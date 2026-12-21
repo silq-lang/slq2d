@@ -166,7 +166,7 @@ final class Emitter{
 	}
 
 	CTy cty(Expression t,Expression at){
-		enforce(t!is null,"untyped expression");
+		if(t is null) unsupported(at,"expression that the frontend left without a type");
 		if(auto ct=cast(ClassicalTy)t) return cty(ct.inner,at);
 		// A value of a union type is a value of the member it was made as.
 		if(auto ut=cast(UnionTy)t) return cty(ut.cod,at);
@@ -784,7 +784,7 @@ final class Emitter{
 		if(auto re=cast(ReturnExp)e){ breturn(re); return; }
 		// Statements with a structure of their own: their conditions and bounds
 		// are lifted where they are evaluated.
-		if(cast(ForExp)e||cast(WhileExp)e||cast(RepeatExp)e||cast(AssertExp)e){ sstmt(e); return; }
+		if(cast(ForExp)e||cast(WhileExp)e||cast(DoWhileExp)e||cast(RepeatExp)e||cast(AssertExp)e){ sstmt(e); return; }
 		if(auto ie=cast(IteExp)e){
 			if(!isQuantum(ie.cond.type)){ sstmt(e); return; }
 			if(rowwise(e)){ hoistAsserts(ie); kernelBlock((){ sstmt(e); }); flags(e); return; }
@@ -1988,6 +1988,41 @@ final class Emitter{
 			line("for (;;) {"); indent++;
 			line("if (!("~texpr(we.cond)~")) break;");
 			block(we.bdy); indent--;
+			line("}");
+			return;
+		}
+		if(auto dw=cast(DoWhileExp)e){
+			// The body runs, then the condition decides: on leaving, what the
+			// body defined stays; before another round the reset block runs
+			// (the frontend supplies one that forgets) and the body's scope ends.
+			void forget(Declaration[] ds){
+				if(!branch||kernel !is null) return;
+				foreach(d;ds) if(auto key=declColumn(d)){ line(key~".live=false;"); line("qCheckDistinct();"); }
+			}
+			loopEntry(dw.bdy);
+			auto lsc=dw.bdy.blscope_;
+			line("for (;;) {"); indent++;
+			if(lsc) forget(lsc.forgottenVarsOnEntry);
+			foreach(x;dw.bdy.s) stmt(x);
+			if(cast(BottomTy)dw.bdy.type){
+				// The body never gets to its end: the frontend has not looked at what follows it.
+				line("assert(0,\"slq: control reached the end of a block that does not end\");");
+				indent--;
+				line("}");
+				return;
+			}
+			line("if (!("~texpr(dw.cond)~")) {"); indent++;
+			if(dw.exitScope){
+				forget(dw.exitScope.forgottenVarsOnEntry);
+				forget(dw.exitScope.forgottenVars);
+				closeScope(dw.exitScope);
+			}
+			line("break;"); indent--;
+			line("}");
+			block(dw.reset);
+			if(lsc) forget(lsc.forgottenVars);
+			closeScope(lsc);
+			indent--;
 			line("}");
 			return;
 		}

@@ -53,13 +53,14 @@ class ProbeTests(unittest.TestCase):
         cases += [("mixed.slq", f"{name}()") for name in "abcdefg"]
         # Array literals, concatenation, loops, global constants, tuple equality...
         cases += [("constructs.slq", f"{name}()") for name in
-                  ("lit", "cat", "app", "idx", "glob", "wh", "rp", "flip", "cn", "nsub", "eq", "pass")]
+                  ("lit", "cat", "app", "idx", "glob", "wh", "rp", "flip", "cn", "nsub", "eq", "pass",
+                   "dw", "dwonce", "dwreset", "dwqubit", "dwboth")]
         # Unbounded integers, rationals, reals, modular integers and their conversions.
         cases += [("numbers.slq", f"{name}()") for name in
                   ("big", "rational", "real_", "modular", "convert", "kinds", "widen")]
         # Gates, measurements and calls in the middle of expressions (with a certain outcome).
         cases += [("effects.slq", f"{name}()") for name in
-                  ("bit", "one", "lazy", "residues", "checked", *(f"nested{k}" for k in range(1, 12)))]
+                  ("bit", "one", "lazy", "residues", "checked", "dowhile", *(f"nested{k}" for k in range(1, 12)))]
         for number, (source, expression) in enumerate(cases):
             with self.subTest(source=source, expression=expression):
                 reference = differential.interpret_expression(self.tools, PROBES, [source], expression)

@@ -35,3 +35,5 @@ def checked(){
 	forget(x = 0:𝔹);
 	return y;
 }
+// A do-while loop around gates: the condition is a measurement with a certain outcome.
+def dowhile(){ n := 0; do{ n += 1; x := H(0:𝔹); y := H(x); }while measure(H(H(0:𝔹)))=1 || n<3 { forget(y=0); } return (n, measure(y)); }

@@ -14,3 +14,11 @@ def nsub()lifted{ return 7 sub 3; }
 def eq()lifted{ return ((1:int[8],2:int[8])=(1:int[8],2:int[8]),(true:𝔹,false:𝔹)=(true:𝔹,true:𝔹),(3:int[8],true:𝔹)≠(3:int[8],true:𝔹)); }
 def vecarg(const a:int[8][])lifted{ return a.length; }
 def pass()lifted{ return vecarg((1:int[8],2:int[8],3:int[8])); }
+// do-while: the body runs first; what it defines stays visible after the loop;
+// a block after the condition runs between two rounds.
+def dw(){ i:=0; s:=0; do{ s+=i; i+=1; }while i<5; return (i,s); }
+def dwonce(){ i:=9; do{ i+=1; k:=2·i; }while i<3; return (i,k); }
+def dwreset(){ i:=0; r:=0; do{ i+=1; a:=vector(i,1:!ℕ); }while i<4 { r+=a.length; } return (i,r,a); }
+def dwqubit(){ k:=0; p:=0:𝔹; do{ k+=1; p:=X(p); t:=dup(p); }while k<3; return (k,t,p); }
+def dwnever(c:!𝔹){ j:=0; if c { do{ j+=1; return j+10; }while j<1; } return j; }
+def dwboth() ⇒ (dwnever(true),dwnever(false));
