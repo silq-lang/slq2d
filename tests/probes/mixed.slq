@@ -1,0 +1,7 @@
+def a(){ x:=7:int[8]; return (x,3:!int[8]); }
+def b(){ return (1:!ℕ,-1:!ℤ); }
+def c(){ return (2:!ℕ,3:!ℕ); }
+def d(){ x:=7:int[8]; return measure((x,3:!int[8])); }
+def e(){ x:=1:𝔹; return (x,true,2:!ℕ); }
+def f(){ return (2,3); }
+def g(){ return (0,1); }

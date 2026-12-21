@@ -11,6 +11,7 @@
 
 import std.stdio, std.conv, std.algorithm, std.array, std.string, std.format;
 import std.exception: enforce;
+import std.range: iota;
 import std.bigint: BigInt;
 import ast.lexer, ast.parser, ast.expression, ast.declaration, ast.error, ast.type;
 import ast.scope_, ast.modules, ast.semantic_;
@@ -27,7 +28,10 @@ void unsupported(Expression e,string what){
 }
 string shorten(string s){
 	s=s.replace("\n"," ");
-	return s.length>60?s[0..60]~"…":s;
+	if(s.length<=60) return s;
+	size_t n=60;
+	while(n>0&&(s[n]&0xC0)==0x80) n--; // never cut inside a UTF-8 sequence
+	return s[0..n]~"…";
 }
 
 // D-side shape of a Silq type. Scalars all live in a long and are wrapped
@@ -80,6 +84,11 @@ final class Emitter{
 		if(name in globalDone) return sym;
 		auto pinit=name in globalInit;
 		if(!pinit) unsupported(at,"top-level variable without a table initializer");
+		if(t.kind==CTy.Kind.scalar){
+			BigInt v;
+			if(!constValue(*pinit,v)) unsupported(at,"top-level constant that is not a literal");
+			return wrap(t,intLiteral(v,t));
+		}
 		if(t.kind!=CTy.Kind.array) unsupported(at,"non-array top-level variable");
 		Expression init=*pinit;
 		while(auto ta=cast(TypeAnnotationExp)init) init=ta.e;
@@ -130,6 +139,9 @@ final class Emitter{
 			return CTy(CTy.Kind.array,0,false,[el]);
 		}
 		if(auto tt=t.isTupleTy()){
+			// `𝔹 × !𝔹` is a subtype of `𝔹^2` with no conversion node: same layout.
+			if(tt.length>=1&&tt.length<=64&&iota(tt.length).all!(i=>isBoolTy(tt[i])))
+				return CTy(CTy.Kind.bits,cast(int)tt.length,false);
 			auto r=CTy(CTy.Kind.tuple);
 			r.vec=cast(VectorTy)t!is null;
 			foreach(i;0..tt.length) r.elems~=cty(tt[i],at);
@@ -179,6 +191,7 @@ final class Emitter{
 	// Per-function state. Versions of a Silq variable share a name, exactly as
 	// in the interpreter, so locals are keyed by name and D type.
 	string[string] locals; // key -> declaration
+	CTy curRet;            // result type of the function being emitted
 	string[] lines;
 	int indent;
 	int tmpCounter;
@@ -190,6 +203,75 @@ final class Emitter{
 			locals[key]=t.cname()~" "~key~";";
 		}
 		return key;
+	}
+
+	// A value of static type `from` used where `to` is expected. Silq inserts no
+	// node for subtyping (classical to quantum components, vector to array), so
+	// every such boundary goes through here: convert, or fail loudly.
+	string coerce(string code,CTy from,CTy to,Expression at){
+		if(from.key()==to.key()) return code;
+		if(from.kind==CTy.Kind.scalar&&to.kind==CTy.Kind.scalar) return wrap(to,code);
+		string fresh(CTy t){ auto tmp=format("t%s",tmpCounter++); locals[tmp]=t.cname()~" "~tmp~";"; return tmp; }
+		if(to.kind==CTy.Kind.array&&(from.kind==CTy.Kind.tuple||from.kind==CTy.Kind.bits)){
+			auto src=fresh(from);
+			line(src~" = "~code~";");
+			string[] items;
+			if(from.kind==CTy.Kind.bits) foreach(i;0..from.bits) items~=coerce(format("slqBit(%s,%s,%s)",src,i,from.bits),CTy(CTy.Kind.scalar,1,false),to.elems[0],at);
+			else foreach(i,x;from.elems) items~=coerce(format("%s.f%s",src,i),x,to.elems[0],at);
+			return "cast(long[])["~items.join(",")~"]";
+		}
+		if(to.kind==CTy.Kind.tuple&&from.kind==CTy.Kind.tuple&&to.elems.length==from.elems.length){
+			auto src=fresh(from),dst=fresh(to);
+			line(src~" = "~code~";");
+			foreach(i,x;from.elems) line(format("%s.f%s = %s;",dst,i,coerce(format("%s.f%s",src,i),x,to.elems[i],at)));
+			return dst;
+		}
+		// A vector whose length is a parameter is an array inside its function but
+		// has a fixed length at a call with a literal argument: check and repack.
+		if(from.kind==CTy.Kind.array&&to.kind==CTy.Kind.bits) return format("slqArrToBits(%s,%s)",code,to.bits);
+		if(from.kind==CTy.Kind.array&&to.kind==CTy.Kind.tuple){
+			auto src=format("t%s",tmpCounter++),dst=fresh(to);
+			locals[src]="const(long)[] "~src~";";
+			line(src~" = "~code~";");
+			line(format("slqCheckLength(%s,%s);",src,to.elems.length));
+			foreach(i,x;to.elems) line(format("%s.f%s = %s;",dst,i,coerce(format("slqAt(%s,%s)",src,i),from.elems[0],x,at)));
+			return dst;
+		}
+		unsupported(at,format("implicit conversion from %s to %s",from.key(),to.key()));
+		assert(0);
+	}
+	string exprAs(Expression e,CTy to){ return coerce(expr(e),cty(e.type,e),to,e); }
+
+	// `=` on values of any supported shape. Operands with different layouts
+	// (say a tuple literal against a packed bit vector) are first brought to one.
+	string equality(string op,Expression a,Expression b){
+		auto ta=cty(a.type,a),tb=cty(b.type,b);
+		auto ca=expr(a),cb=expr(b);
+		bool flat(CTy t){ return t.kind==CTy.Kind.scalar||t.kind==CTy.Kind.bits; }
+		if(flat(ta)&&flat(tb)){
+			// A long holds uint[64] as a bit pattern: against a signed type, equal bits are not equal values.
+			auto ua=ta.kind==CTy.Kind.scalar&&ta.bits==64&&!ta.signed,ub=tb.kind==CTy.Kind.scalar&&tb.bits==64&&!tb.signed;
+			if(ua!=ub) return format("(cast(long)(slqSameU64(%s,%s)))",ua?ca:cb,ua?cb:ca);
+			return format("(cast(long)((%s)%s(%s)))",ca,op,cb);
+		}
+		if(ta.key()!=tb.key()) cb=coerce(cb,tb,ta,b);
+		return format("(cast(long)((%s)%s(%s)))",ca,op,cb);
+	}
+	// A tuple or array literal, built in the layout of its own type.
+	string aggregate(Expression e,Expression[] items){
+		auto t=cty(e.type,e);
+		if(t.kind==CTy.Kind.array) return "cast(long[])["~items.map!(x=>exprAs(x,t.elems[0])).join(",")~"]";
+		auto tmp=format("t%s",tmpCounter++);
+		locals[tmp]=t.cname()~" "~tmp~";";
+		if(t.kind==CTy.Kind.bits){
+			enforce(items.length==t.bits,"bit vector literal length mismatch");
+			line(tmp~" = 0;");
+			foreach(i,x;items) line(format("%s |= cast(long)((cast(ulong)(%s)&1)<<%s);",tmp,expr(x),i));
+			return tmp;
+		}
+		if(t.kind!=CTy.Kind.tuple||t.elems.length!=items.length) unsupported(e,"literal");
+		foreach(i,x;items) line(format("%s.f%s = %s;",tmp,i,exprAs(x,t.elems[i])));
+		return tmp;
 	}
 
 	string binop(Expression e,string op,Expression a,Expression b){
@@ -238,12 +320,12 @@ final class Emitter{
 		}
 		if(auto ta=cast(TypeAnnotationExp)e){
 			auto to_=cty(e.type,e),from=cty(ta.e.type,ta.e);
-			if(to_.kind!=CTy.Kind.tuple&&from.kind!=CTy.Kind.tuple){
+			bool flat(CTy t){ return t.kind==CTy.Kind.scalar||t.kind==CTy.Kind.bits; }
+			if(flat(to_)&&flat(from)){
 				if((to_.kind==CTy.Kind.bits||from.kind==CTy.Kind.bits)&&to_.bits!=from.bits) unsupported(e,"bit-vector conversion of differing width");
 				return wrap(to_,expr(ta.e));
 			}
-			if(to_.key()==from.key()) return expr(ta.e);
-			unsupported(e,"conversion");
+			return coerce(expr(ta.e),from,to_,e);
 		}
 		if(auto x=cast(AddExp)e) return binop(e,"slqAdd",x.e1,x.e2);
 		if(auto x=cast(SubExp)e) return binop(e,"slqSub",x.e1,x.e2);
@@ -259,8 +341,10 @@ final class Emitter{
 		if(auto x=cast(LeExp)e) return cmp("<=",x.e1,x.e2);
 		if(auto x=cast(GtExp)e) return cmp(">",x.e1,x.e2);
 		if(auto x=cast(GeExp)e) return cmp(">=",x.e1,x.e2);
-		if(auto x=cast(EqExp)e) return format("(cast(long)((%s)==(%s)))",expr(x.e1),expr(x.e2));
-		if(auto x=cast(NeqExp)e) return format("(cast(long)((%s)!=(%s)))",expr(x.e1),expr(x.e2));
+		if(auto x=cast(EqExp)e) return equality("==",x.e1,x.e2);
+		if(auto x=cast(NeqExp)e) return "(cast(long)!"~equality("==",x.e1,x.e2)~")";
+		if(auto x=cast(NSubExp)e) return format("slqNSub(%s,%s)",expr(x.e1),expr(x.e2));
+		if(auto ve=cast(VectorExp)e) return aggregate(e,ve.e);
 		// Both operands are evaluated, as in the interpreter: no short circuit.
 		if(auto x=cast(AndExp)e) return format("(cast(long)((%s)&(%s)))",expr(x.e1),expr(x.e2));
 		if(auto x=cast(OrExp)e) return format("(cast(long)((%s)|(%s)))",expr(x.e1),expr(x.e2));
@@ -271,6 +355,7 @@ final class Emitter{
 		if(auto x=cast(OrElseExp)e) return format("(cast(long)(((%s)!=0)|((%s)!=0)))",expr(x.e1),expr(x.e2));
 		if(auto x=cast(CatExp)e){
 			auto t=cty(e.type,e),ta=cty(x.e1.type,x.e1),tb=cty(x.e2.type,x.e2);
+			if(t.kind==CTy.Kind.array) return "("~exprAs(x.e1,t)~"~"~exprAs(x.e2,t)~")";
 			if(t.kind!=CTy.Kind.bits||ta.kind!=CTy.Kind.bits||tb.kind!=CTy.Kind.bits) unsupported(e,"concatenation");
 			enforce(ta.bits+tb.bits==t.bits,"concatenation width mismatch");
 			return wrap(t,format("slqOr(%s,cast(long)(cast(ulong)(%s)<<%s))",expr(x.e1),expr(x.e2),ta.bits));
@@ -287,30 +372,23 @@ final class Emitter{
 		if(auto ie=cast(IndexExp)e){
 			auto tb=cty(ie.e.type,ie.e);
 			if(tb.kind==CTy.Kind.array) return format("slqAt(%s,%s)",expr(ie.e),expr(ie.a));
-			if(tb.kind==CTy.Kind.tuple) unsupported(e,"tuple index");
+			if(tb.kind==CTy.Kind.tuple){
+				BigInt k;
+				if(!constValue(ie.a,k)||k<0||k>=tb.elems.length) unsupported(e,"tuple index that is not a constant in range");
+				return "("~expr(ie.e)~").f"~text(k);
+			}
 			if(tb.bits==0) unsupported(e,"bit index into an unbounded integer");
 			return format("slqBit(%s,%s,%s)",expr(ie.e),expr(ie.a),tb.bits);
 		}
-		if(auto te=cast(TupleExp)e){
-			auto t=cty(e.type,e);
-			auto tmp=format("t%s",tmpCounter++);
-			locals[tmp]=t.cname()~" "~tmp~";";
-			if(t.kind==CTy.Kind.bits){
-				line(tmp~" = 0;");
-				foreach(i,x;te.e) line(format("%s |= cast(long)((cast(ulong)(%s)&1)<<%s);",tmp,expr(x),i));
-				return tmp;
-			}
-			foreach(i,x;te.e) line(format("%s.f%s = %s;",tmp,i,expr(x)));
-			return tmp;
-		}
+		if(auto te=cast(TupleExp)e) return aggregate(e,te.e);
 		if(auto ie=cast(IteExp)e){
 			auto t=cty(e.type,e);
 			auto tmp=format("t%s",tmpCounter++);
 			locals[tmp]=t.cname()~" "~tmp~";";
 			line("if ("~expr(ie.cond)~") {"); indent++;
-			line(tmp~" = "~blockValue(ie.then)~";"); indent--;
+			line(tmp~" = "~blockValue(ie.then,t)~";"); indent--;
 			line("} else {"); indent++;
-			line(tmp~" = "~blockValue(ie.othw)~";"); indent--;
+			line(tmp~" = "~blockValue(ie.othw,t)~";"); indent--;
 			line("}");
 			return tmp;
 		}
@@ -327,10 +405,10 @@ final class Emitter{
 		assert(0);
 	}
 	// Value of a branch of a conditional expression: statements, then a result.
-	string blockValue(CompoundExp c){
+	string blockValue(CompoundExp c,CTy to){
 		enforce(c&&c.s.length,"empty branch in conditional expression");
 		foreach(s;c.s[0..$-1]) stmt(s);
-		return expr(c.s[$-1]);
+		return exprAs(c.s[$-1],to);
 	}
 
 	string call(CallExp ce){
@@ -345,9 +423,9 @@ final class Emitter{
 			if(!inner) unsupported(ce,"square-bracket call");
 			request(sfd);
 			string[] cargs;
-			foreach(i,a;splitArgs(sfd,sq.arg)) if(!isUnit(sfd.params[i].vtype)) cargs~=expr(a);
-			foreach(i,a;splitArgs(inner,ce.arg)) if(!isUnit(inner.params[i].vtype)) cargs~=expr(a);
-			return fname(sfd)~"("~cargs.join(",")~")";
+			foreach(i,a;splitArgs(sfd,sq.arg)) if(!isUnit(sfd.params[i].vtype)) cargs~=exprAs(a,cty(sfd.params[i].vtype,a));
+			foreach(i,a;splitArgs(inner,ce.arg)) if(!isUnit(inner.params[i].vtype)) cargs~=exprAs(a,cty(inner.params[i].vtype,a));
+			return coerce(fname(sfd)~"("~cargs.join(",")~")",cty(inner.ftype.cod,ce),cty(ce.type,ce),ce);
 		}
 		auto id=cast(Identifier)target;
 		if(!id) unsupported(ce,"call target");
@@ -358,8 +436,8 @@ final class Emitter{
 		request(fd);
 		auto args=splitArgs(fd,ce.arg);
 		string[] cargs;
-		foreach(i,a;args) if(!isUnit(fd.params[i].vtype)) cargs~=expr(a);
-		return fname(fd)~"("~cargs.join(",")~")";
+		foreach(i,a;args) if(!isUnit(fd.params[i].vtype)) cargs~=exprAs(a,cty(fd.params[i].vtype,a));
+		return coerce(fname(fd)~"("~cargs.join(",")~")",cty(fd.ftype.cod,ce),cty(ce.type,ce),ce);
 	}
 
 	static Expression[] splitArgs(FunctionDef fd,Expression arg){
@@ -403,6 +481,10 @@ final class Emitter{
 			if(t.kind==CTy.Kind.tuple&&!t.elems.all!(x=>x.kind!=CTy.Kind.tuple)) unsupported(ce,"dup of a nested aggregate");
 			return expr(arg); // scalars, packed bits and flat structs are D values
 		}
+		if(prim=="X"){
+			if(t.kind!=CTy.Kind.scalar||t.bits!=1) unsupported(ce,"X on a value that is not a single bit");
+			return "(("~expr(arg)~")^1)"; // a bit flip maps basis values to basis values
+		}
 		if(prim=="vector"){
 			auto tpl=cast(TupleExp)arg;
 			if(t.kind!=CTy.Kind.bits||!tpl||tpl.e.length!=2) unsupported(ce,"vector construction");
@@ -429,9 +511,9 @@ final class Emitter{
 		}
 		if(auto id=cast(Identifier)lhs){
 			auto t=cty(lhs.type,lhs);
-			enforce(t.key()==vt.key()||(t.kind==CTy.Kind.scalar&&vt.kind==CTy.Kind.scalar),"type mismatch in assignment to "~id.name);
 			auto name=id.meaning?id.meaning.getName:id.name;
-			line(local(name,t,true)~" = "~(t.kind==CTy.Kind.scalar||t.kind==CTy.Kind.bits?wrap(t,value):value)~";");
+			auto v=coerce(value,vt,t,lhs);
+			line(local(name,t,true)~" = "~(t.kind==CTy.Kind.scalar||t.kind==CTy.Kind.bits?wrap(t,v):v)~";");
 			return;
 		}
 		if(auto tpl=cast(TupleExp)lhs){
@@ -467,6 +549,23 @@ final class Emitter{
 		return tmp;
 	}
 
+	// A loop may widen the type of a variable from outside (`i:=0` is a `!𝔹`
+	// that the loop turns into a `!ℕ`). The frontend records these on the loop
+	// body; as in the interpreter, they are applied once before the loop.
+	void loopEntry(CompoundExp bdy){
+		auto bs=bdy?cast(BlockScope)bdy.blscope_:null;
+		if(!bs) return;
+		foreach(c;bs.entryConversions){
+			auto from=cty(c[1],bdy),to=cty(c[2],bdy);
+			if(from.key()==to.key()) continue;
+			auto name=c[0].getName;
+			if(("v_"~mangle(name)~"__"~from.key()) !in locals) continue; // not live yet: a later read would fail loudly
+			auto src=local(name,from,false);
+			auto v=coerce(src,from,to,bdy);
+			line(local(name,to,true)~" = "~v~";");
+		}
+	}
+
 	void stmt(Expression e){
 		if(auto ce=cast(CompoundExp)e){ foreach(s;ce.s) stmt(s); return; }
 		if(auto de=cast(DefineExp)e){
@@ -497,7 +596,7 @@ final class Emitter{
 		}
 		if(auto we=cast(WithExp)e){ stmt(we.trans); stmt(we.bdy); stmt(we.itrans); return; }
 		if(cast(ForgetExp)e) return; // nothing to uncompute for basis values
-		if(auto re=cast(ReturnExp)e){ line("return "~expr(re.e)~";"); return; }
+		if(auto re=cast(ReturnExp)e){ auto v=exprAs(re.e,curRet); line("return "~v~";"); return; }
 		if(auto ie=cast(IteExp)e){
 			line("if ("~expr(ie.cond)~") {"); indent++;
 			stmt(ie.then); indent--;
@@ -511,12 +610,41 @@ final class Emitter{
 			auto vt=CTy(CTy.Kind.scalar,0,true);
 			auto v=local(fe.var.name,vt,true);
 			auto lo=expr(r.left),hi=expr(r.right);
+			loopEntry(fe.bdy);
 			line(format("for (%s = %s%s; %s %s %s; %s++) {",v,lo,r.leftExclusive?"+1":"",v,r.rightExclusive?"<":"<=",hi,v));
 			indent++; stmt(fe.bdy); indent--;
 			line("}");
 			return;
 		}
 		if(auto ae=cast(AssertExp)e){ line("slqAssert("~expr(ae.e)~");"); return; }
+		if(auto we=cast(WhileExp)e){
+			// The condition is re-evaluated each time round, statements included.
+			loopEntry(we.bdy);
+			line("for (;;) {"); indent++;
+			line("if (!("~expr(we.cond)~")) break;");
+			stmt(we.bdy); indent--;
+			line("}");
+			return;
+		}
+		if(auto re=cast(RepeatExp)e){
+			auto n=format("t%s",tmpCounter++),i=format("t%s",tmpCounter++);
+			locals[n]="long "~n~";"; locals[i]="long "~i~";";
+			line(n~" = "~expr(re.num)~";");
+			loopEntry(re.bdy);
+			line(format("for (%s = 0; %s < %s; %s++) {",i,i,n,i)); indent++;
+			stmt(re.bdy); indent--;
+			line("}");
+			return;
+		}
+		if(auto ce=cast(CatAssignExp)e){
+			auto id=cast(Identifier)ce.e1;
+			auto t=cty(ce.e1.type,ce.e1);
+			if(!id||!id.meaning||t.kind!=CTy.Kind.array) unsupported(e,"concatenating assignment");
+			line(local(id.meaning.getName,t,false)~" ~= "~exprAs(ce.e2,t)~";");
+			return;
+		}
+		if(auto ce=cast(CommaExp)e){ stmt(ce.e1); stmt(ce.e2); return; }
+		if(auto ce=cast(CallExp)e){ line("cast(void)("~call(ce)~");"); return; }
 		unsupported(e,"statement");
 	}
 
@@ -535,6 +663,8 @@ final class Emitter{
 		auto bodyFd=inner?inner:fd;
 		if(!bodyFd.ftype||!bodyFd.body_) unsupported(fd,"function without a body");
 		auto ret=cty(bodyFd.ftype.cod,fd);
+		auto savedRet=curRet; curRet=ret;
+		scope(exit) curRet=savedRet;
 		string[] ps;
 		bool[string] isParam;
 		foreach(pfd;inner?[fd,inner]:[fd]) foreach(p;pfd.params){
@@ -555,19 +685,39 @@ final class Emitter{
 		bodies~=b;
 	}
 
-	// Formats exactly like `silq --run`: vectors and arrays in brackets, tuples
-	// in parentheses, booleans as 1/0, uint[64] unsigned, no spaces.
-	string printer(CTy t,string v){
+	// Structural identity of a type for the bracket rule below: classical and
+	// quantum versions of a type are the same, ℕ and ℤ are not.
+	static string pkey(Expression t){
+		if(auto ct=cast(ClassicalTy)t) return pkey(ct.inner);
+		if(isBoolTy(t)) return "B";
+		if(auto it=isFixedIntTy(t)) return (it.isSigned?"i":"u")~it.bits.toString();
+		if(t==ℕt(true)) return "N";
+		if(t==ℤt(true)) return "Z";
+		if(auto at=cast(ArrayTy)t) return "A("~pkey(at.next)~")";
+		if(auto vt=cast(VectorTy)t) return "V"~vt.num.toString()~"("~pkey(vt.next)~")";
+		if(auto tt=t.isTupleTy()) return "T("~iota(tt.length).map!(i=>pkey(tt[i])).join(",")~")";
+		return t.toString();
+	}
+	// Formats like `silq --run` for values the interpreter treats as classical:
+	// arrays and vectors in brackets; a tuple in brackets if it has components
+	// and they all have the same type, else in parentheses; booleans as 1/0;
+	// uint[64] unsigned; no spaces.
+	string printer(Expression type,string v){
+		while(auto ct=cast(ClassicalTy)type) type=ct.inner;
+		auto t=cty(type,type);
 		if(t.kind==CTy.Kind.scalar) return format("printf(\"%s\",%s);",t.bits==64&&!t.signed?"%llu":"%lld",v);
 		if(t.kind==CTy.Kind.bits) return format("slqPrintBits(%s,%s);",v,t.bits);
 		if(t.kind==CTy.Kind.array) return format("slqPrintArr(%s,%s);",v,t.elems[0].bits==64&&!t.elems[0].signed?"true":"false");
-		auto open=t.vec?"[":"(",close=t.vec?"]":")";
-		auto s="putchar('"~open~"');";
-		foreach(i,x;t.elems){
+		auto tt=type.isTupleTy();
+		enforce(tt&&tt.length==t.elems.length,"slq2d: cannot print a value of type "~type.toString());
+		bool uniform=cast(VectorTy)type!is null;
+		if(!uniform&&tt.length) uniform=iota(tt.length).all!(i=>pkey(tt[i])==pkey(tt[0]));
+		auto s="putchar('"~(uniform?"[":"(")~"');";
+		foreach(i;0..tt.length){
 			if(i) s~=" putchar(',');";
-			s~=" "~printer(x,format("%s.f%s",v,i));
+			s~=" "~printer(tt[i],format("%s.f%s",v,i));
 		}
-		return s~" putchar('"~close~"');";
+		return s~" putchar('"~(uniform?"]":")")~"');";
 	}
 }
 
@@ -604,6 +754,15 @@ void slqSet(long[] a,long i,long v){
 	if(i<0||i>=a.length) slqIndexFail(i,a.length);
 	a[cast(size_t)i]=v;
 }
+void slqCheckLength(const(long)[] a,long n){ if(a.length!=n) slqFail("array length does not match its fixed-length type"); }
+long slqArrToBits(const(long)[] a,int n){
+	slqCheckLength(a,n);
+	long r=0;
+	foreach(i,x;a) r|=cast(long)((cast(ulong)x&1)<<i);
+	return r;
+}
+bool slqSameU64(long u,long s){ return s>=0&&u==s; }
+long slqNSub(long a,long b){ if(a<b) slqFail("natural subtraction below zero"); return a-b; }
 long[] slqFill(long n,long v){
 	if(n<0) slqFail("negative array length");
 	auto a=new long[cast(size_t)n];
@@ -712,7 +871,7 @@ int main(string[] args){
 			enforce(fd.params.all!(p=>Emitter.isUnit(p.vtype)),"slq2d: entry "~fd.name.name~" must take no arguments");
 			em.request(fd);
 			auto t=em.cty(fd.ftype.cod,fd);
-			mainBody~=format("\t{ %s r = %s(); %s putchar('\\n'); }\n",t.cname(),Emitter.fname(fd),em.printer(t,"r"));
+			mainBody~=format("\t{ %s r = %s(); %s putchar('\\n'); }\n",t.cname(),Emitter.fname(fd),em.printer(fd.ftype.cod,"r"));
 		}
 		while(em.pending.length){
 			auto fd=em.pending[0];

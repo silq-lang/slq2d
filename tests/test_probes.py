@@ -48,12 +48,18 @@ class ProbeTests(unittest.TestCase):
 
     def test_run_expression_prints_like_the_interpreter(self):
         # `--run=EXPR` with the output compared as an exact string.
-        for expression in ("measure(e())", "(a(),b(),c())", "f()", "(l(),j())"):
-            with self.subTest(expression=expression):
-                reference = differential.interpret_expression(self.tools, PROBES, ["format.slq"], expression)
-                tag = "run-" + str(abs(hash(expression)))
+        cases = [("format.slq", e) for e in ("measure(e())", "(a(),b(),c())", "f()", "(l(),j())")]
+        # Tuples mixing classical and quantum components, and ℕ with ℤ.
+        cases += [("mixed.slq", f"{name}()") for name in "abcdefg"]
+        # Array literals, concatenation, loops, global constants, tuple equality...
+        cases += [("constructs.slq", f"{name}()") for name in
+                  ("lit", "cat", "app", "idx", "glob", "wh", "rp", "flip", "cn", "nsub", "eq", "pass")]
+        for number, (source, expression) in enumerate(cases):
+            with self.subTest(source=source, expression=expression):
+                reference = differential.interpret_expression(self.tools, PROBES, [source], expression)
+                self.assertNotIn("error", reference)
                 ran = differential.run_binary(
-                    differential.build_expression(self.tools, self.work, PROBES, ["format.slq"], expression, tag)
+                    differential.build_expression(self.tools, self.work, PROBES, [source], expression, f"run-{number}")
                 )
                 self.assertEqual(ran.returncode, 0, ran.stderr)
                 self.assertEqual(ran.stdout, reference)
@@ -68,13 +74,17 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(ran.stdout, "")
 
     def test_gates_are_rejected_not_miscompiled(self):
+        # Only operations that map basis values to basis values are translated
+        # (a bit flip is; see `flip` and `cn` in constructs.slq). Anything that
+        # can create a superposition or a phase must be refused.
         source = self.work / "gates.slq"
         source.write_text(
-            "def flip()qfree:𝔹{ x:=0:𝔹; x:=X(x); return x; }\n"
-            "def had(){ x:=H(0:𝔹); return measure(x); }\n",
+            "def had(){ x:=H(0:𝔹); return measure(x); }\n"
+            "def ph()mfree:𝔹{ x:=1:𝔹; phase(π); return x; }\n"
+            "def rot(){ x:=rotY(1.0,0:𝔹); return measure(x); }\n",
             encoding="utf-8",
         )
-        for entry in ("flip", "had"):
+        for entry in ("had", "ph", "rot"):
             with self.subTest(entry=entry):
                 with self.assertRaisesRegex(AssertionError, "unsupported primitive"):
                     differential.build(self.tools, self.work, self.work, "gates.slq", [entry], f"gates-{entry}")

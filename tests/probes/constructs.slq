@@ -1,0 +1,16 @@
+K:=7;
+NEG:=(-3:!int[8]);
+tab:=([1,2,3]:!int[8][]);
+def lit()lifted{ return [1,2,3]:!uint[8][]; }
+def cat()lifted{ a:=[4,5]:!uint[8][]; return a~([6]:!uint[8][]); }
+def app(){ a:=[]:!ℕ[]; for i in 0..4{ a~=[i*i]; } return a; }
+def idx()lifted{ t:=(5:int[8],true:𝔹,9:uint[4]); return (t[0],t[2]); }
+def glob()lifted{ return (K+1,NEG,tab[1]); }
+def wh(){ i:=0; s:=0; while i<5{ s+=i; i+=1; } return s; }
+def rp(){ s:=1; repeat 5{ s*=2; } return s; }
+def flip()qfree{ x:=0:𝔹; x:=X(x); return x; }
+def cn(){ x:=1:𝔹; y:=0:𝔹; if x{ y:=X(y); } return (x,y); }
+def nsub()lifted{ return 7 sub 3; }
+def eq()lifted{ return ((1:int[8],2:int[8])=(1:int[8],2:int[8]),(true:𝔹,false:𝔹)=(true:𝔹,true:𝔹),(3:int[8],true:𝔹)≠(3:int[8],true:𝔹)); }
+def vecarg(const a:int[8][])lifted{ return a.length; }
+def pass()lifted{ return vecarg((1:int[8],2:int[8],3:int[8])); }
