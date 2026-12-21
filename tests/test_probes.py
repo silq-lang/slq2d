@@ -73,21 +73,29 @@ class ProbeTests(unittest.TestCase):
         self.assertIn("overflow in unbounded integer arithmetic", ran.stderr)
         self.assertEqual(ran.stdout, "")
 
-    def test_gates_are_rejected_not_miscompiled(self):
-        # Only operations that map basis values to basis values are translated
-        # (a bit flip is; see `flip` and `cn` in constructs.slq). Anything that
-        # can create a superposition or a phase must be refused.
-        source = self.work / "gates.slq"
-        source.write_text(
-            "def had(){ x:=H(0:𝔹); return measure(x); }\n"
-            "def ph()mfree:𝔹{ x:=1:𝔹; phase(π); return x; }\n"
-            "def rot(){ x:=rotY(1.0,0:𝔹); return measure(x); }\n",
-            encoding="utf-8",
-        )
-        for entry in ("had", "ph", "rot"):
+    def test_superpositions_match_the_interpreter(self):
+        calls = [f"s{number}()" for number in range(1, 34)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["quantum.slq"], calls, "quantum")
+
+    def test_unsupported_superposition_code_is_rejected_not_miscompiled(self):
+        # What the branch mode cannot translate yet must be refused: each of
+        # these was accepted and miscompiled at some point while it was written.
+        cases = {
+            "early": ("def f(const x:𝔹){ y:=H(1:𝔹); if x { return y; } else { return X(y); } }\n"
+                      "def early(){ x:=H(0:𝔹); y:=f(x); return (x,y); }\n", "return under a quantum condition"),
+            "promote": ("def promote(){ x:=H(0:𝔹); if x { y:=0:!𝔹; } else { y:=1:!𝔹; } return (x,y); }\n",
+                        "that a quantum condition turns quantum"),
+            "retype": ("def g(x:!𝔹^2,i:!ℕ){ x[i]:=H(x[i]); return x; }\n"
+                       "def retype(){ x:=vector(2,0); x:=g(x,0); return x; }\n", "component write turns quantum"),
+            "array_": ("def array_(){ x:=array(2,0:𝔹); x[0]:=H(x[0]); return x; }\n", "quantum array or tuple"),
+            "undo": ("def undo(){ x:=H(0:𝔹); with { w:=dup(x); } do { x:=H(x); } return x; }\n", "assignment target"),
+            "nested": ("def nested(){ x:=H(0:𝔹); return measure(x)+1; }\n", "into a larger expression"),
+        }
+        for entry, (text, reason) in cases.items():
             with self.subTest(entry=entry):
-                with self.assertRaisesRegex(AssertionError, "unsupported primitive"):
-                    differential.build(self.tools, self.work, self.work, "gates.slq", [entry], f"gates-{entry}")
+                (self.work / f"{entry}.slq").write_text(text, encoding="utf-8")
+                with self.assertRaisesRegex(AssertionError, "unsupported.*" + reason):
+                    differential.build(self.tools, self.work, self.work, f"{entry}.slq", [entry], f"reject-{entry}")
 
 
 if __name__ == "__main__":

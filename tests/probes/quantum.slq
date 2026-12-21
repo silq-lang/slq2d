@@ -1,0 +1,39 @@
+// Programs that put values in superposition. Every entry is deterministic:
+// it returns an unmeasured state, or measures something whose outcome is certain.
+def oracle(const x:𝔹)lifted:𝔹{ return x; }
+def prep(){ x:=H(0:𝔹); return x; }
+def flipz(x:𝔹){ x:=Z(x); return x; }
+def half(const x:𝔹){ y:=0:𝔹; if x { y:=H(y); } return y; }
+def s1(){ x:=H(0:𝔹); return x; }
+def s2(){ x:=H(1:𝔹); return x; }
+def s3(){ x:=H(0:𝔹); x:=H(x); return measure(x); }
+def s4(){ x:=H(0:𝔹); y:=H(0:𝔹); return (x,y); }
+def s5(){ x:=0:uint[3]; x[0]:=H(x[0]); x[2]:=H(x[2]); return x; }
+def s6(){ x:=H(0:𝔹); y:=0:𝔹; if x { y:=H(y); } return (x,y); }
+def s7(){ x:=rotY(π/3,0:𝔹); return x; }
+def s8(){ x:=rotX(π/2,0:𝔹); return x; }
+def s9(){ x:=H(0:𝔹); x:=Z(x); x:=H(x); return measure(x); }
+def s10(){ x:=Y(H(0:𝔹)); return x; }
+def s11(){ x:=H(0:𝔹); y:=H(0:𝔹); c:=x&&y; return (x,y,c); }
+def s12(){ a:=0:uint[2]; a[0]:=H(a[0]); a[1]:=H(a[1]); b:=a+1; return (a,b); }
+def s13(){ x:=H(0:𝔹); y:=dup(x); x:=H(x); return (x,y); }
+def s14(){ x:=H(0:𝔹); y:=H(1:𝔹); y⊕=oracle(x); x:=H(x); y:=H(y); a:=measure(x); b:=measure(y); return (a,b); }
+def s15(){ x:=0:uint[4]; x[0]:=H(x[0]); for i in 1..4 { if x[0] { x[i]:=X(x[i]); } } return x; }
+def s16(){ x:=prep(); x:=flipz(x); x:=H(x); return measure(x); }
+def s17(){ x:=H(0:𝔹); y:=dup(x); a:=measure(x); if a { y:=X(y); } return measure(y); }
+def s18(){ x:=H(0:𝔹); y:=dup(x); forget(y=x); return x; }
+def s19(){ x:=rotY(π/2,0:𝔹); x:=rotY(π/2,x); return measure(x); }
+def s20(){ x:=H(0:𝔹); if x { phase(π); } x:=H(x); return measure(x); }
+def s21(){ y:=0:int[3]; y[2]:=H(y[2]); y[0]:=H(y[0]); return y; }
+def s22(){ x:=0:uint[4]; for i in 0..4 { x[i]:=H(x[i]); } return x; }
+def s23(){ x:=H(0:𝔹); y:=dup(x); x:=H(x); x:=H(x); forget(y=x); x:=H(x); return measure(x); }
+def s24(){ x:=vector(3,0:𝔹); x[1]:=H(x[1]); return x; }
+def s25(){ x:=H(0:𝔹); y:=0:uint[3]; if x { y+=5; } else { y+=2; } return (x,y); }
+def s26(){ x:=H(0:𝔹); z:=rotZ(π/2,x); return z; }
+def s27(){ x:=H(0:𝔹); y:=half(x); return (x,y); }
+def s28(){ x:=H(0:𝔹); y:=H(0:𝔹); z:=x⊕y; forget(z=x⊕y); x:=H(x); y:=H(y); a:=measure(x); b:=measure(y); return (a,b); }
+def s29(){ x:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); } for i in 0..3 { x[i]:=H(x[i]); } return measure(x); }
+def s30(){ x:=H(0:𝔹); y:=H(0:𝔹); if x&&y { phase(π); } y:=H(y); if x { y:=X(y); } r:=measure(y); x:=H(x); a:=measure(x); return (a,r); }
+def s31(){ x:=H(0:𝔹); x:=rotZ(π,x); x:=H(x); return x; }
+def s32(){ return 5:uint[8]; }
+def s33(){ x:=1:𝔹; y:=2:int[4]; return (x,y); }

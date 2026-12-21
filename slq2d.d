@@ -212,7 +212,11 @@ final class Emitter{
 	}
 	static string slotKey(string name,CTy t){ return "v_"~mangle(name)~"__"~slotClass(t); }
 	string[string] nameClass; // per function: Silq name -> representation
-	string local(string name,CTy t,bool define){
+	string local(string name,CTy t,bool define,bool quantum=false){
+		if(quantum&&branch){
+			if(kernel is null) throw new Exception("slq2d: unsupported: quantum variable `"~name~"` used outside a per-branch statement");
+			return column(name,t)~".v["~kernel~"]";
+		}
 		auto cls=slotClass(t);
 		if(auto known=name in nameClass){
 			if(*known!=cls) throw new Exception("slq2d: unsupported: variable `"~name~"` is used at two representations ("~*known~" and "~cls~") in one function");
@@ -221,8 +225,390 @@ final class Emitter{
 			nameClass[name]=cls;
 		}
 		auto key=slotKey(name,t);
-		if(key !in locals) locals[key]=t.cname()~" "~key~";";
+		if(kernel!is null){
+			// A per-row statement may read the function's classical variables
+			// and define its own, nothing else: a classical variable that a
+			// quantum condition would turn quantum is not supported.
+			if(define&&key in enclosing) throw new Exception("slq2d: unsupported: classical variable `"~name~"` assigned by a statement that runs once per branch");
+			if(define&&name in quantumNames) throw new Exception("slq2d: unsupported: classical variable `"~name~"` that a quantum condition turns quantum");
+			if(key !in locals&&key !in enclosing){ locals[key]=t.cname()~" "~key~";"; rowLocal[key]=true; }
+			return key;
+		}
+		if(key !in locals){
+			if(key in rowLocal&&!define) throw new Exception("slq2d: unsupported: classical variable `"~name~"` defined by a statement that runs once per branch");
+			locals[key]=t.cname()~" "~key~";";
+		}
 		return key;
+	}
+	bool[string] quantumNames; // per function: names that are quantum variables somewhere in it
+	bool[string] quantumBorn;  // per function: names defined as a quantum variable as a whole
+	bool[string] rowLocal;     // per function: classical variables of per-row statements
+
+	// ---- Superposition ----
+	// A function that applies a gate, or that measures in a program where some
+	// function applies one, is emitted in "branch mode": the state is a list
+	// of rows (basis states with amplitudes), each of its quantum variables is
+	// a column with one value per row, and a statement without gates runs as a
+	// nested D function called once per row. Everything else is unchanged.
+	bool branch;             // emitting a branch-mode function
+	bool hasGates;           // some function reachable from an entry applies a gate
+	string kernel;           // row index while emitting a per-row statement, else null
+	string mask="null";      // column of the enclosing quantum conditions
+	bool retQuantum;         // the function being emitted returns one value per row
+	string[string] columns;  // column -> "" for a parameter, else non-empty
+	string[string] enclosing;// the function's locals while a per-row statement is emitted
+	int kernelCounter;
+	int[FunctionDef] effectMemo;
+	static bool isQuantum(Expression t){ return t!is null&&!t.isClassical(); }
+	// Every node below and including `e`. The undo part of a `with` is not
+	// among a node's components, but it is code that runs.
+	static void walk(Expression e,scope void delegate(Expression) visit){
+		if(!e) return;
+		visit(e);
+		if(auto we=cast(WithExp)e){ walk(we.trans,visit); walk(we.bdy,visit); walk(we.itrans,visit); return; }
+		foreach(x;e.components) walk(x,visit);
+	}
+	static bool any(Expression e,scope bool delegate(Expression) test){
+		bool found=false;
+		walk(e,(x){ if(!found&&test(x)) found=true; });
+		return found;
+	}
+	static Expression bare(Expression e){
+		while(auto ta=cast(TypeAnnotationExp)e) e=ta.e;
+		return e;
+	}
+	static string gateName(FunctionDef fd){
+		auto prim=isPrimitive(fd);
+		switch(prim){ case "H","Y","Z","P","rX","rY": return prim; default: }
+		// The prelude's `rotZ` wraps its primitive in a nested function.
+		return isInPrelude(fd)&&fd.name&&fd.name.name=="rotZ"?"rZ":null;
+	}
+	static bool measures(FunctionDef fd){ auto prim=preludeBuiltin(fd); return prim=="measure"||prim=="M"; }
+	static FunctionDef callee(CallExp ce){
+		auto target=unwrap(ce.e);
+		if(auto sq=cast(CallExp)target) if(sq.isSquare) target=unwrap(sq.e);
+		auto id=cast(Identifier)target;
+		return id?cast(FunctionDef)id.meaning:null;
+	}
+	// Bit 0: applies a gate; bit 1: measures. Over everything the function
+	// calls: a least fixed point, so that recursion cannot hide an effect.
+	FunctionDef[][FunctionDef] callGraph;
+	void explore(FunctionDef fd){
+		if(fd in callGraph) return;
+		callGraph[fd]=[];
+		effectMemo[fd]=gateName(fd)?1:measures(fd)?2:0;
+		if(effectMemo[fd]) return;
+		auto inner=templateBody(fd);
+		auto bdy=inner?inner.body_:fd.body_;
+		if(!bdy) return;
+		walk(bdy,(sub){ if(auto ce=cast(CallExp)sub) if(auto g=callee(ce)){ callGraph[fd]~=g; explore(g); } });
+	}
+	int effect(FunctionDef fd){
+		if(fd !in callGraph){
+			explore(fd);
+			for(bool changed=true;changed;){
+				changed=false;
+				foreach(f,gs;callGraph){
+					auto r=effectMemo[f];
+					foreach(g;gs) r|=effectMemo[g];
+					if(r!=effectMemo[f]){ effectMemo[f]=r; changed=true; }
+				}
+			}
+		}
+		return effectMemo[fd];
+	}
+	bool needsBranch(FunctionDef fd){ return hasGates&&effect(fd)!=0&&!gateName(fd)&&!preludeBuiltin(fd); }
+	string column(string name,CTy t){
+		if(slotClass(t)!="L") throw new Exception("slq2d: unsupported: quantum array or tuple variable `"~name~"` in a function that works on a superposition");
+		auto key="q_"~mangle(name);
+		if(key !in columns) columns[key]="local";
+		return key;
+	}
+	string columnOf(Expression e){
+		auto id=cast(Identifier)e;
+		if(!id||!id.meaning||cast(FunctionDef)id.meaning||!isQuantum(e.type)) unsupported(e,"quantum operand that is not a variable");
+		return column(id.meaning.getName,cty(e.type,e));
+	}
+	bool isColumn(Expression e){
+		auto id=cast(Identifier)e;
+		if(!id||!id.meaning||cast(FunctionDef)id.meaning||!isQuantum(e.type)) return false;
+		return !(id.meaning.scope_&&cast(TopScope)id.meaning.scope_);
+	}
+	bool mentionsQuantum(Expression e){ return any(e,x=>isColumn(x)); }
+	// A gate, measurement, forget or return of its own, as opposed to through a call.
+	bool direct(Expression e){
+		bool bad(Expression x){
+			if(cast(ForgetExp)x||cast(ReturnExp)x) return true;
+			if(auto ce=cast(CallExp)x) if(auto fd=callee(ce)) return gateName(fd)||measures(fd);
+			return false;
+		}
+		return any(e,x=>bad(x));
+	}
+	// No gate, measurement, forget or return inside: can run row by row.
+	bool rowwise(Expression e){
+		bool bad(Expression x){
+			if(cast(ForgetExp)x||cast(ReturnExp)x) return true;
+			if(auto ce=cast(CallExp)x) if(auto fd=callee(ce)) return gateName(fd)||measures(fd)||needsBranch(fd);
+			return false;
+		}
+		return !any(e,x=>bad(x));
+	}
+	// Emits `emitBody` as a nested function of the row index and runs it over
+	// the rows of the current mask. Variables it introduces are its own.
+	void kernelBlock(void delegate() emitBody){
+		enforce(kernel is null,"slq2d: nested per-row statement");
+		auto name=format("k%s",kernelCounter++);
+		auto outerLocals=locals, outerLines=lines, outerEnclosing=enclosing;
+		locals=null; lines=null; enclosing=outerLocals; kernel="qi"; indent++;
+		scope(failure){ kernel=null; }
+		emitBody();
+		auto inner=locals, bodyLines=lines;
+		locals=outerLocals; lines=outerLines; enclosing=outerEnclosing; kernel=null; indent--;
+		line("void "~name~"(size_t qi){");
+		foreach(k;inner.keys.sort()) if(inner[k].length) line("\t"~inner[k]);
+		lines~=bodyLines;
+		line("}");
+		line("qFor("~mask~",&"~name~");");
+	}
+	// Which columns a statement leaves holding a variable: the last thing that
+	// happens to each. A use that is not a const lookup consumes the variable.
+	void events(Expression e,ref string[] keys,ref bool[] live){
+		void note(Expression x,bool on){
+			x=bare(x);
+			if(auto tpl=cast(TupleExp)x){ foreach(y;tpl.e) note(y,on); return; }
+			if(isColumn(x)){ keys~=columnOf(x); live~=on; }
+		}
+		if(auto we=cast(WithExp)e){ events(we.trans,keys,live); events(we.bdy,keys,live); events(we.itrans,keys,live); return; }
+		if(auto ce=cast(CompoundExp)e) if(ce.blscope_) foreach(d;ce.blscope_.forgottenVarsOnEntry) if(auto key=declColumn(d)){ keys~=key; live~=false; }
+		if(auto de=cast(DefineExp)e){ events(de.e2,keys,live); note(de.e1,true); return; }
+		if(auto ae=cast(AssignExp)e){ events(ae.e2,keys,live); note(ae.e1,true); return; }
+		if(auto fe=cast(ForgetExp)e){ note(fe.var,false); return; }
+		if(auto id=cast(Identifier)e){ if(isColumn(e)&&!(id.constLookup||id.implicitDup)) note(e,false); return; }
+		static foreach(name;["AddAssignExp","SubAssignExp","MulAssignExp","IDivAssignExp","ModAssignExp","BitAndAssignExp","BitOrAssignExp","BitXorAssignExp","CatAssignExp"]){
+			if(auto ce=mixin("cast("~name~")e")){ events(ce.e2,keys,live); return; }
+		}
+		foreach(x;e.components) events(x,keys,live);
+		if(auto ce=cast(CompoundExp)e) if(ce.blscope_) foreach(d;ce.blscope_.forgottenVars) if(auto key=declColumn(d)){ keys~=key; live~=false; }
+	}
+	string declColumn(Declaration d){
+		auto vd=cast(VarDecl)d;
+		if(!vd||!vd.vtype||!isQuantum(vd.vtype)) return null;
+		auto key="q_"~mangle(vd.getName);
+		return key in columns?key:null;
+	}
+	void flags(Expression e){
+		string[] keys; bool[] live;
+		events(e,keys,live);
+		bool[string] seen;
+		foreach_reverse(i,k;keys){ if(k in seen) continue; seen[k]=true; line(k~".live="~(live[i]?"true":"false")~";"); }
+	}
+	// A classical real number, for gate angles.
+	string realExpr(Expression e){
+		if(auto ta=cast(TypeAnnotationExp)e) return realExpr(ta.e);
+		if(auto id=cast(Identifier)e) if(id.name=="π"||id.name=="pi") return "PI";
+		if(auto um=cast(UMinusExp)e) return "(-"~realExpr(um.e)~")";
+		static foreach(pair;[["AddExp","+"],["SubExp","-"],["MulExp","*"],["DivExp","/"]]){
+			if(auto be=mixin("cast("~pair[0]~")e")) return "("~realExpr(be.e1)~pair[1]~realExpr(be.e2)~")";
+		}
+		if(auto le=cast(LiteralExp)e) if(!le.asIntegerConstant()) return "(cast(double)"~le.lit.str~")";
+		if(e.type&&e.type.isClassical()) if(cty(e.type,e).kind==CTy.Kind.scalar) return "(cast(double)("~expr(e)~"))";
+		unsupported(e,"real-valued expression");
+		assert(0);
+	}
+	void bstmt(Expression e){
+		if(auto ce=cast(CompoundExp)e){
+			if(ce.blscope_) foreach(d;ce.blscope_.forgottenVarsOnEntry) if(auto key=declColumn(d)){ line(key~".live=false;"); line("qCheckDistinct();"); }
+			foreach(s;ce.s) bstmt(s);
+			if(ce.blscope_) foreach(d;ce.blscope_.forgottenVars) if(auto key=declColumn(d)){ line(key~".live=false;"); line("qCheckDistinct();"); }
+			return;
+		}
+		if(auto ce=cast(CommaExp)e){ bstmt(ce.e1); bstmt(ce.e2); return; }
+		if(auto fe=cast(ForgetExp)e){
+			bool plain(Expression x){
+				x=bare(x);
+				if(auto tpl=cast(TupleExp)x) return tpl.e.all!(y=>plain(y));
+				auto id=cast(Identifier)x;
+				return id&&id.meaning&&!cast(FunctionDef)id.meaning;
+			}
+			if(!plain(fe.var)||(fe.val&&!isColumn(bare(fe.var)))||(fe.val&&!rowwise(fe.val))) unsupported(e,"this form of forget on a superposition");
+			if(fe.val){
+				auto t=cty(fe.var.type,fe.var);
+				kernelBlock((){ line("if ("~expr(fe.var)~" != "~exprAs(fe.val,t)~") slqFail(\"bad forget\");"); });
+			}
+			flags(e);
+			line("qCheckDistinct();");
+			return;
+		}
+		if(auto re=cast(ReturnExp)e){ breturn(re); return; }
+		if(!mentionsQuantum(e)&&!direct(e)){ sstmt(e); return; }
+		if(cast(ForExp)e||cast(WhileExp)e||cast(RepeatExp)e||cast(AssertExp)e){ sstmt(e); return; }
+		if(auto ie=cast(IteExp)e) if(!isQuantum(ie.cond.type)){ sstmt(e); return; }
+		if(rowwise(e)){ kernelBlock((){ sstmt(e); }); flags(e); return; }
+		if(auto we=cast(WithExp)e){ bstmt(we.trans); bstmt(we.bdy); bstmt(we.itrans); return; }
+		if(auto ie=cast(IteExp)e){
+			// A block under a quantum condition: its rows are a mask column.
+			auto m=format("qm%s",kernelCounter++);
+			columns[m]="local";
+			line(m~".v[]=0;");
+			kernelBlock((){ line(m~".v[qi] = ("~expr(ie.cond)~")!=0;"); });
+			auto saved=mask;
+			mask=m; bstmt(ie.then);
+			if(ie.othw&&ie.othw.s.length){
+				auto m2=format("qm%s",kernelCounter++);
+				columns[m2]="local";
+				line(m2~".v[]=0;");
+				mask=saved; kernelBlock((){ line(m2~".v[qi] = "~m~".v[qi]==0;"); });
+				mask=m2; bstmt(ie.othw);
+			}
+			mask=saved;
+			return;
+		}
+		if(auto de=cast(DefineExp)e){
+			Expression rhs=de.e2;
+			while(auto ta=cast(TypeAnnotationExp)rhs) rhs=ta.e;
+			auto ce=cast(CallExp)rhs;
+			auto fd=ce?callee(ce):null;
+			if(fd){
+				auto g=gateName(fd);
+				if(g&&g!="P"){
+					auto dst=columnOf(de.e1);
+					gateInto(dst,ce,e);
+					line(dst~".live=true;");
+					return;
+				}
+				if(measures(fd)){
+					if(mask!="qmask") unsupported(e,"measurement under a quantum condition");
+					auto rt=cty(ce.type,ce);
+					auto tmp=format("t%s",tmpCounter++);
+					locals[tmp]=rt.cname()~"[] "~tmp~";";
+					line(tmp~" = new "~rt.cname()~"[qN];");
+					kernelBlock((){ line(tmp~"[qi] = "~exprAs(ce.arg,rt)~";"); });
+					flags(ce.arg);
+					auto v=openWitnesses(e,de.witnesses,de.opened,"qMeasure("~tmp~")",rt);
+					assign(de.e1,v,rt,true);
+					return;
+				}
+				if(needsBranch(fd)){
+					auto code=bcall(ce,fd);
+					auto inner=templateBody(fd);
+					if(isQuantum((inner?inner:fd).ftype.cod)){
+						if(cty(ce.type,ce).kind==CTy.Kind.tuple||cty(ce.type,ce).kind==CTy.Kind.array) unsupported(e,"quantum array or tuple result");
+						auto dst=columnOf(de.e1);
+						line("{ auto r = "~code~"; "~dst~".v[]=r[]; }");
+						flags(ce.arg);
+						line(dst~".live=true;");
+					}else{
+						auto rt=cty(ce.type,ce);
+						auto v=openWitnesses(e,de.witnesses,de.opened,code,rt);
+						assign(de.e1,v,rt,true);
+						flags(ce.arg);
+					}
+					return;
+				}
+			}
+			unsupported(e,"definition that mixes a gate or a measurement into a larger expression");
+		}
+		if(auto ce=cast(CallExp)e){
+			if(auto fd=callee(ce)){
+				if(gateName(fd)=="P"){ line(format("qPhase(%s,%s);",realExpr(ce.arg),mask)); return; }
+				if(needsBranch(fd)){ line("cast(void)("~bcall(ce,fd)~");"); flags(ce.arg); return; }
+			}
+		}
+		unsupported(e,"statement on a superposition");
+	}
+	// `dst := G(operand)`: the operand is computed into the column, row by row
+	// or by another gate, and the gate is then applied in place.
+	void gateInto(string dst,CallExp ce,Expression at){
+		auto g=gateName(callee(ce));
+		Expression operand=ce.arg; string matrix="q"~g;
+		if(g=="rX"||g=="rY"||g=="rZ"){
+			auto tpl=cast(TupleExp)ce.arg;
+			if(!tpl||tpl.e.length!=2) unsupported(at,"rotation arguments");
+			matrix=format("qRot%s(%s)",g[1..$],realExpr(tpl.e[0])); operand=tpl.e[1];
+		}
+		auto ot=cty(operand.type,operand);
+		if(ot.kind!=CTy.Kind.scalar||ot.bits!=1) unsupported(at,"gate on a value that is not a single bit");
+		Expression inner=operand;
+		while(auto ta=cast(TypeAnnotationExp)inner) inner=ta.e;
+		auto ice=cast(CallExp)inner;
+		auto ifd=ice?callee(ice):null;
+		if(ifd&&gateName(ifd)&&gateName(ifd)!="P") gateInto(dst,ice,at);
+		else{
+			if(!rowwise(operand)) unsupported(at,"gate operand that measures or calls into a superposition");
+			if(!(isColumn(operand)&&columnOf(operand)==dst)) kernelBlock((){ line(dst~".v[qi] = "~expr(operand)~";"); });
+			flags(operand);
+		}
+		line(format("qGate(%s,1,%s,%s);",dst,matrix,mask));
+	}
+	// Call of another branch-mode function: quantum arguments are its columns.
+	string bcall(CallExp ce,FunctionDef fd){
+		auto target=unwrap(ce.e);
+		if(fd.isSquare||ce.isSquare||cast(CallExp)target) unsupported(ce,"square-bracket call of a function that works on a superposition");
+		request(fd);
+		string[] cargs;
+		foreach(i,a;splitArgs(fd,ce.arg)){
+			if(isUnit(fd.params[i].vtype)) continue;
+			if(isQuantum(fd.params[i].vtype)) cargs~=columnOf(a);
+			else cargs~=exprAs(a,cty(fd.params[i].vtype,a));
+		}
+		cargs~=mask;
+		return fname(fd)~"("~cargs.join(",")~")";
+	}
+	void breturn(ReturnExp re){
+		Expression rhs=re.e;
+		while(auto ta=cast(TypeAnnotationExp)rhs) rhs=ta.e;
+		auto ce=cast(CallExp)rhs;
+		auto fd=ce?callee(ce):null;
+		auto rname=format("t%s",tmpCounter++);
+		// Each branch of a quantum condition would return for its own rows only.
+		if(mask!="qmask") unsupported(re,"return under a quantum condition");
+		if(fd&&measures(fd)){
+			if(mask!="qmask") unsupported(re,"measurement under a quantum condition");
+			if(retQuantum) unsupported(re,"measurement returned as a quantum value");
+			auto rt=cty(ce.type,ce);
+			locals[rname]=rt.cname()~"[] "~rname~";";
+			line(rname~" = new "~rt.cname()~"[qN];");
+			kernelBlock((){ line(rname~"[qi] = "~exprAs(ce.arg,rt)~";"); });
+			flags(ce.arg);
+			line("return "~coerce("qMeasure("~rname~")",rt,curRet,re)~";");
+			return;
+		}
+		if(fd&&needsBranch(fd)){
+			auto inner=templateBody(fd);
+			auto calleeQuantum=isQuantum((inner?inner:fd).ftype.cod);
+			if(calleeQuantum!=retQuantum||cty((inner?inner:fd).ftype.cod,re)!=curRet) unsupported(re,"returning the result of this call");
+			line("{ auto r = "~bcall(ce,fd)~";");
+			flags(ce.arg);
+			line("return r; }");
+			return;
+		}
+		if(!rowwise(re.e)) unsupported(re,"return that mixes a gate or a measurement into a larger expression");
+		if(!retQuantum){
+			if(mentionsQuantum(re.e)) unsupported(re,"classical result computed from quantum variables");
+			sstmt(re);
+			return;
+		}
+		locals[rname]=curRet.cname()~"[] "~rname~";";
+		line(rname~" = new "~curRet.cname()~"[qN];");
+		kernelBlock((){ line(rname~"[qi] = "~exprAs(re.e,curRet)~";"); });
+		flags(re.e);
+		line("return "~rname~";");
+	}
+	// Order of two values of a type, as the interpreter sorts the terms of a state.
+	string lessCode(Expression type,string a,string b){
+		while(auto ct=cast(ClassicalTy)type) type=ct.inner;
+		auto t=cty(type,type);
+		if(t.kind==CTy.Kind.scalar) return t.bits==64&&!t.signed?format("(cast(ulong)%s<cast(ulong)%s)",a,b):format("(%s<%s)",a,b);
+		if(t.kind==CTy.Kind.bits) return format("(slqRev(%s,%s)<slqRev(%s,%s))",a,t.bits,b,t.bits);
+		if(t.kind==CTy.Kind.array) return format("slqLessArr(%s,%s)",a,b);
+		auto tt=type.isTupleTy();
+		enforce(tt&&tt.length==t.elems.length,"slq2d: cannot order values of type "~type.toString());
+		string r="false";
+		foreach_reverse(i;0..tt.length){
+			auto x=format("%s.f%s",a,i), y=format("%s.f%s",b,i);
+			r=format("(%s||(%s==%s&&%s))",lessCode(tt[i],x,y),x,y,r);
+		}
+		return r;
 	}
 
 	// A value of static type `from` used where `to` is expected. Silq inserts no
@@ -345,7 +731,7 @@ final class Emitter{
 				if(name !in globalInit) if(auto vd=cast(VarDecl)id.meaning) if(vd.initializer) globalInit[name]=vd.initializer;
 				return global(name,cty(e.type,e),e);
 			}
-			return local(id.meaning.getName,cty(e.type,e),false);
+			return local(id.meaning.getName,cty(e.type,e),false,isQuantum(e.type));
 		}
 		if(auto ta=cast(TypeAnnotationExp)e){
 			auto to_=cty(e.type,e),from=cty(ta.e.type,ta.e);
@@ -409,6 +795,16 @@ final class Emitter{
 				return "("~expr(ie.e)~").f"~text(k);
 			}
 			if(tb.bits==0) unsupported(e,"bit index into an unbounded integer");
+			if(branch&&kernel!is null&&isQuantum(ie.e.type)&&!(ie.constLookup||ie.implicitDup)){
+				// The bit is moved out of the vector, not copied: rows must not
+				// stay distinguishable by a stale copy while a gate acts on it.
+				auto base=expr(ie.e), index=expr(ie.a);
+				auto tmp=format("t%s",tmpCounter++);
+				locals[tmp]="long "~tmp~";";
+				line(format("%s = slqBit(%s,%s,%s);",tmp,base,index,tb.bits));
+				line(format("%s = %s;",base,wrap(tb,format("slqSetBit(%s,%s,0,%s)",base,index,tb.bits))));
+				return tmp;
+			}
 			return format("slqBit(%s,%s,%s)",expr(ie.e),expr(ie.a),tb.bits);
 		}
 		if(auto te=cast(TupleExp)e) return aggregate(e,te.e);
@@ -452,6 +848,7 @@ final class Emitter{
 			if(prim) return primitive(ce,prim,ce.arg);
 			auto inner=sfd?templateBody(sfd):null;
 			if(!inner) unsupported(ce,"square-bracket call");
+			if(needsBranch(sfd)) unsupported(ce,"square-bracket call of a function that works on a superposition");
 			request(sfd);
 			string[] cargs;
 			foreach(i,a;splitArgs(sfd,sq.arg)) if(!isUnit(sfd.params[i].vtype)) cargs~=exprAs(a,cty(sfd.params[i].vtype,a));
@@ -463,6 +860,12 @@ final class Emitter{
 		auto fd=cast(FunctionDef)id.meaning;
 		if(!fd) unsupported(ce,"call of a non-function");
 		if(auto prim=preludeBuiltin(fd)) return primitive(ce,prim,ce.arg);
+		if(gateName(fd)) unsupported(ce,"gate inside a larger expression");
+		if(needsBranch(fd)){
+			if(kernel!is null) unsupported(ce,"call of a function that works on a superposition from a statement that runs once per branch");
+			if(isQuantum(fd.ftype.cod)) unsupported(ce,"quantum result of a function that works on a superposition inside a larger expression");
+			return coerce(bcall(ce,fd),cty(fd.ftype.cod,ce),cty(ce.type,ce),ce);
+		}
 		if(fd.isSquare||ce.isSquare) unsupported(ce,"square-bracket call");
 		request(fd);
 		auto args=splitArgs(fd,ce.arg);
@@ -506,8 +909,12 @@ final class Emitter{
 				return format("slqFill(%s,%s)",expr(tpl.e[0]),wrap(t.elems[0],expr(tpl.e[1])));
 			}
 		}
-		// Every value here is a single basis value, so measuring it changes nothing.
-		if(prim=="measure"||prim=="M") return expr(arg);
+		// In a function that never sees a superposition every value is a single
+		// basis value, so measuring it changes nothing.
+		if(prim=="measure"||prim=="M"){
+			if(branch) unsupported(ce,"measurement inside a larger expression");
+			return expr(arg);
+		}
 		if(prim=="dup"){
 			if(t.kind==CTy.Kind.tuple&&!t.elems.all!(x=>x.kind!=CTy.Kind.tuple)) unsupported(ce,"dup of a nested aggregate");
 			return expr(arg); // scalars, packed bits and flat structs are D values
@@ -532,11 +939,17 @@ final class Emitter{
 			if(!bid||!bid.meaning) unsupported(lhs,"component write target");
 			auto tb=cty(ie.e.type,ie.e);
 			if(tb.kind==CTy.Kind.array){
-				line(format("slqSet(%s,%s,%s);",local(bid.meaning.getName,tb,false),expr(ie.a),wrap(tb.elems[0],value)));
+				auto arr=local(bid.meaning.getName,tb,false,isQuantum(ie.e.type));
+				if(kernel!is null&&arr in enclosing) unsupported(lhs,"classical array written by a statement that runs once per branch");
+				line(format("slqSet(%s,%s,%s);",arr,expr(ie.a),wrap(tb.elems[0],value)));
 				return;
 			}
 			if(tb.kind==CTy.Kind.tuple||tb.bits==0) unsupported(lhs,"component write into this type");
-			auto base=local(bid.meaning.getName,tb,false);
+			// `x[i]:=H(x[i])` on a classical vector makes the vector quantum:
+			// its other components would have to move into a column here.
+			if(branch&&isQuantum(ie.e.type)&&bid.meaning.getName !in quantumBorn) unsupported(lhs,"classical vector that a component write turns quantum");
+			auto base=local(bid.meaning.getName,tb,false,isQuantum(ie.e.type));
+			if(kernel!is null&&base in enclosing) unsupported(lhs,"classical value written by a statement that runs once per branch");
 			line(format("%s = %s;",base,wrap(tb,format("slqSetBit(%s,%s,%s,%s)",base,expr(ie.a),value,tb.bits))));
 			return;
 		}
@@ -546,8 +959,8 @@ final class Emitter{
 			// An assignment can retype a classical variable (`p=N+2` turns a `!𝔹`
 			// into a `!ℕ`), and this node still carries the old type. As in the
 			// interpreter, the value is stored as computed, never wrapped to it.
-			if(slotClass(vt)==slotClass(t)){ line(local(name,vt,true)~" = "~value~";"); return; }
-			line(local(name,t,true)~" = "~coerce(value,vt,t,lhs)~";");
+			if(slotClass(vt)==slotClass(t)){ line(local(name,vt,true,isQuantum(lhs.type))~" = "~value~";"); return; }
+			line(local(name,t,true,isQuantum(lhs.type))~" = "~coerce(value,vt,t,lhs)~";");
 			return;
 		}
 		if(auto tpl=cast(TupleExp)lhs){
@@ -597,6 +1010,9 @@ final class Emitter{
 	}
 
 	void stmt(Expression e){
+		if(branch&&kernel is null) bstmt(e); else sstmt(e);
+	}
+	void sstmt(Expression e){
 		if(auto ce=cast(CompoundExp)e){ foreach(s;ce.s) stmt(s); return; }
 		if(auto de=cast(DefineExp)e){
 			if(de.isSwap) unsupported(e,"swap");
@@ -623,7 +1039,8 @@ final class Emitter{
 				foreach(r;ce.replacements) if(r.previous is id.meaning) if(auto nd=cast(VarDecl)r.new_) if(nd.vtype) newType=nd.vtype;
 				auto t=cty(newType,ce.e1);
 				if(t.kind!=CTy.Kind.scalar) unsupported(e,"compound assignment on a non-scalar");
-				auto v=local(id.meaning.getName,t,false);
+				auto v=local(id.meaning.getName,t,false,isQuantum(newType));
+				if(kernel!is null&&v in enclosing) unsupported(e,"classical variable updated by a statement that runs once per branch");
 				auto rhs=expr(ce.e2);
 				line(v~" = "~arith(t,pair[1],v,rhs)~";");
 				return;
@@ -635,7 +1052,7 @@ final class Emitter{
 		if(auto ie=cast(IteExp)e){
 			line("if ("~expr(ie.cond)~") {"); indent++;
 			stmt(ie.then); indent--;
-			if(ie.othw&&ie.othw.s.length){ line("} else {"); indent++; stmt(ie.othw); indent--; }
+			if(ie.othw&&(ie.othw.s.length||(branch&&kernel is null))){ line("} else {"); indent++; stmt(ie.othw); indent--; }
 			line("}");
 			return;
 		}
@@ -695,14 +1112,23 @@ final class Emitter{
 	}
 	void emit(FunctionDef fd){
 		auto savedLocals=locals; auto savedLines=lines; auto savedIndent=indent; auto savedTmp=tmpCounter; auto savedClasses=nameClass;
+		auto savedBranch=branch, savedColumns=columns, savedMask=mask, savedKernel=kernel, savedEnclosing=enclosing, savedRetQuantum=retQuantum, savedKernels=kernelCounter;
 		locals=null; lines=null; indent=1; tmpCounter=0; nameClass=null;
-		scope(exit){ locals=savedLocals; lines=savedLines; indent=savedIndent; tmpCounter=savedTmp; nameClass=savedClasses; }
+		branch=needsBranch(fd); columns=null; mask=branch?"qmask":"null"; kernel=null; enclosing=null; kernelCounter=0;
+		auto savedNames=quantumNames, savedRowLocal=rowLocal, savedBorn=quantumBorn;
+		quantumNames=null; rowLocal=null; quantumBorn=null;
+		scope(exit){ quantumNames=savedNames; rowLocal=savedRowLocal; quantumBorn=savedBorn; }
+		scope(exit){
+			locals=savedLocals; lines=savedLines; indent=savedIndent; tmpCounter=savedTmp; nameClass=savedClasses;
+			branch=savedBranch; columns=savedColumns; mask=savedMask; kernel=savedKernel; enclosing=savedEnclosing; retQuantum=savedRetQuantum; kernelCounter=savedKernels;
+		}
 		if(!fd.ftype||!fd.body_) unsupported(fd,"function without a body");
 		auto inner=templateBody(fd);
 		if(fd.isSquare&&!inner) unsupported(fd,"square function that is not a plain template");
 		auto bodyFd=inner?inner:fd;
 		if(!bodyFd.ftype||!bodyFd.body_) unsupported(fd,"function without a body");
 		auto ret=cty(bodyFd.ftype.cod,fd);
+		retQuantum=branch&&isQuantum(bodyFd.ftype.cod);
 		auto savedRet=curRet; curRet=ret;
 		scope(exit) curRet=savedRet;
 		string[] ps;
@@ -710,6 +1136,13 @@ final class Emitter{
 		foreach(pfd;inner?[fd,inner]:[fd]) foreach(p;pfd.params){
 			if(isUnit(p.vtype)) continue;
 			auto t=cty(p.vtype,p);
+			if(branch&&isQuantum(p.vtype)){
+				quantumBorn[p.getName]=true;
+				auto qkey=column(p.getName,t);
+				columns[qkey]="";
+				ps~="Col "~qkey;
+				continue;
+			}
 			auto key=slotKey(p.getName,t);
 			nameClass[p.getName]=slotClass(t);
 			if(key in isParam) unsupported(fd,"template whose round parameter shadows a square parameter");
@@ -718,17 +1151,33 @@ final class Emitter{
 			// `const` array parameters are const in D too, so a stray write is a compile error.
 			ps~=(t.kind==CTy.Kind.array&&p.isConst?"const(long)[]":t.cname())~" "~key;
 		}
+		if(branch){
+			ps~="Col qmask";
+			void born(Expression x){
+				if(auto tpl=cast(TupleExp)x){ foreach(y;tpl.e) born(y); return; }
+				if(isColumn(x)) quantumBorn[(cast(Identifier)x).meaning.getName]=true;
+			}
+			walk(bodyFd.body_,(sub){
+				if(isColumn(sub)) quantumNames[(cast(Identifier)sub).meaning.getName]=true;
+				if(auto de=cast(DefineExp)sub) born(de.e1);
+				if(auto ae=cast(AssignExp)sub) born(ae.e1);
+			});
+		}
 		stmt(bodyFd.body_);
-		auto sig=ret.cname()~" "~fname(fd)~"("~ps.join(", ")~")";
+		auto sig=ret.cname()~(retQuantum?"[]":"")~" "~fname(fd)~"("~ps.join(", ")~")";
 		auto b=sig~" {\n";
 		foreach(k;locals.keys.sort()) if(k !in isParam) b~="\t"~locals[k]~"\n";
+		string[] own;
+		foreach(k;columns.keys.sort()) if(columns[k].length){ b~="\tCol "~k~" = qNew();\n"; own~="qRelease("~k~");"; }
+		if(own.length) b~="\tscope(exit){ "~own.join(" ")~" }\n";
 		b~=lines.join("\n")~"\n\tassert(0,\"slq: control reached the end of a function\");\n}\n";
 		bodies~=b;
 	}
 
 	// Structural identity of a type for the bracket rule below: classical and
 	// quantum versions of a type are the same, ℕ and ℤ are not.
-	static string pkey(Expression t){
+	static string pkey(Expression t,bool exact=false){
+		if(exact) return t.toString();
 		if(auto ct=cast(ClassicalTy)t) return pkey(ct.inner);
 		if(isBoolTy(t)) return "B";
 		if(auto it=isFixedIntTy(t)) return (it.isSigned?"i":"u")~it.bits.toString();
@@ -743,21 +1192,28 @@ final class Emitter{
 	// arrays and vectors in brackets; a tuple in brackets if it has components
 	// and they all have the same type, else in parentheses; booleans as 1/0;
 	// uint[64] unsigned; no spaces.
-	string printer(Expression type,string v){
+	// In a printed state (`exact`) the components keep their own types, so a
+	// pair of a quantum and a classical bit is a tuple there, not a vector.
+	string printer(Expression type,string v,bool exact=false){
 		while(auto ct=cast(ClassicalTy)type) type=ct.inner;
 		auto t=cty(type,type);
 		if(t.kind==CTy.Kind.scalar) return format("printf(\"%s\",%s);",t.bits==64&&!t.signed?"%llu":"%lld",v);
-		if(t.kind==CTy.Kind.bits) return format("slqPrintBits(%s,%s);",v,t.bits);
+		if(t.kind==CTy.Kind.bits){
+			// Bits of mixed classicality are a tuple in a printed state.
+			auto bt=exact&&!cast(VectorTy)type?type.isTupleTy():null;
+			bool mixed=bt&&bt.length&&!iota(bt.length).all!(i=>pkey(bt[i],true)==pkey(bt[0],true));
+			return format("slqPrintBits(%s,%s,%s);",v,t.bits,mixed);
+		}
 		if(t.kind==CTy.Kind.array&&t.elems[0].kind==CTy.Kind.bits) return format("slqPrintBitsArr(%s,%s);",v,t.elems[0].bits);
 		if(t.kind==CTy.Kind.array) return format("slqPrintArr(%s,%s);",v,t.elems[0].bits==64&&!t.elems[0].signed?"true":"false");
 		auto tt=type.isTupleTy();
 		enforce(tt&&tt.length==t.elems.length,"slq2d: cannot print a value of type "~type.toString());
 		bool uniform=cast(VectorTy)type!is null;
-		if(!uniform&&tt.length) uniform=iota(tt.length).all!(i=>pkey(tt[i])==pkey(tt[0]));
+		if(!uniform&&tt.length) uniform=iota(tt.length).all!(i=>pkey(tt[i],exact)==pkey(tt[0],exact));
 		auto s="putchar('"~(uniform?"[":"(")~"');";
 		foreach(i;0..tt.length){
 			if(i) s~=" putchar(',');";
-			s~=" "~printer(tt[i],format("%s.f%s",v,i));
+			s~=" "~printer(tt[i],format("%s.f%s",v,i),exact);
 		}
 		return s~" putchar('"~(uniform?"]":")")~"');";
 	}
@@ -766,8 +1222,21 @@ final class Emitter{
 immutable string runtime=q"EOD
 // Generated by slq2d; do not edit.
 module slqmain;
-import core.stdc.stdio : printf, putchar, fprintf, stderr;
+import core.stdc.stdio : cprintf=printf, cputchar=putchar, fprintf, stderr, snprintf, fwrite, stdout;
+import core.stdc.math : cos, sin, sqrt, atan2, floor, log10, pow, fabs;
 import core.checkedint : adds, subs, muls;
+
+// All output goes through these two, so that a value can also be formatted
+// into a buffer (the basis states of a printed superposition are aligned).
+__gshared bool slqCapture;
+__gshared char[] slqBuf;
+void putchar(int c){ if(slqCapture) slqBuf~=cast(char)c; else cputchar(c); }
+void printf(A...)(const(char)* f,A a){
+	if(!slqCapture){ cprintf(f,a); return; }
+	char[80] tmp;
+	auto n=snprintf(tmp.ptr,tmp.length,f,a);
+	slqBuf~=tmp[0..n];
+}
 
 noreturn slqFail(string msg){ throw new Exception("slq: "~msg); }
 noreturn slqIndexFail(long i,size_t n){
@@ -819,10 +1288,10 @@ long slqSetBit(long v,long i,long b,int n){
 	if(i<0||i>=n) slqFail("bit index out of range");
 	return cast(long)((cast(ulong)v&~(1UL<<cast(uint)i))|((cast(ulong)b&1)<<cast(uint)i));
 }
-void slqPrintBits(long v,int n){
-	putchar('[');
+void slqPrintBits(long v,int n,bool tuple=false){
+	putchar(tuple?'(':'[');
 	foreach(i;0..n){ if(i) putchar(','); putchar('0'+cast(int)((cast(ulong)v>>i)&1)); }
-	putchar(']');
+	putchar(tuple?')':']');
 }
 void slqPrintBitsArr(const(long)[] a,int n){
 	putchar('[');
@@ -844,18 +1313,247 @@ long slqFmod(long a,long b){
 	if(b==-1) return 0;
 	long r=a%b; if(r!=0&&((r<0)!=(b<0))) r+=b; return r;
 }
+
+// ---- Superposition ----
+// The state is a list of rows: basis states with complex amplitudes. A quantum
+// variable of a branch-mode function is a column, one value per row. Rows are
+// told apart by the live columns only; a column that holds no variable at the
+// moment keeps stale values that nothing reads.
+enum double PI=3.14159265358979323846264338327950288;
+final class Col{ long[] v; bool live; size_t slot; }
+__gshared size_t qN=1;
+__gshared double[] qRe=[1.0], qIm=[0.0];
+__gshared Col[] qCols;
+void qReset(){ qN=1; qRe=[1.0]; qIm=[0.0]; qCols=null; }
+Col qNew(){ auto c=new Col; c.v=new long[qN]; c.slot=qCols.length; qCols~=c; return c; }
+void qRelease(Col c){
+	auto last=qCols[$-1];
+	qCols[c.slot]=last; last.slot=c.slot;
+	qCols=qCols[0..$-1]; qCols.assumeSafeAppend();
+}
+void qFor(Col mask,scope void delegate(size_t) row){
+	if(mask is null){ foreach(i;0..qN) row(i); }
+	else foreach(i;0..qN) if(mask.v[i]) row(i);
+}
+pragma(inline,true) ulong qMix(ulong h,ulong v){
+	v*=0x9E3779B97F4A7C15UL; v^=v>>32;
+	return (h^v)*0xD6E8FEB86659FD93UL+0x2545F4914F6CDD1DUL;
+}
+// Hash of every row over the live columns, with only the bits `keep` of `skip`.
+ulong[] qHashes(Col skip,long keep){
+	auto h=new ulong[qN];
+	foreach(col;qCols) if(col.live){
+		if(col is skip){ if(keep!=0) foreach(i;0..qN) h[i]=qMix(h[i],cast(ulong)(col.v[i]&keep)); }
+		else foreach(i;0..qN) h[i]=qMix(h[i],cast(ulong)col.v[i]);
+	}
+	return h;
+}
+bool qSame(size_t i,size_t j,Col skip,long keep){
+	foreach(col;qCols) if(col.live){
+		if(col is skip){ if(((col.v[i]^col.v[j])&keep)!=0) return false; }
+		else if(col.v[i]!=col.v[j]) return false;
+	}
+	return true;
+}
+// Drops rows whose amplitude is at most 1e-15 in magnitude, like the interpreter.
+void qCompact(){
+	size_t w=0;
+	foreach(i;0..qN){
+		if(qRe[i]*qRe[i]+qIm[i]*qIm[i]<=1e-30) continue;
+		if(w!=i){ foreach(col;qCols) col.v[w]=col.v[i]; qRe[w]=qRe[i]; qIm[w]=qIm[i]; }
+		w++;
+	}
+	if(w==qN) return;
+	foreach(col;qCols){ col.v=col.v[0..w]; col.v.assumeSafeAppend(); }
+	qRe=qRe[0..w]; qRe.assumeSafeAppend(); qIm=qIm[0..w]; qIm.assumeSafeAppend();
+	qN=w;
+}
+// Matrices are [m00, m01, m10, m11] as (re, im) pairs: a value s gets
+// m[s][0] times the amplitude of 0 plus m[s][1] times the amplitude of 1.
+immutable double[8] qH=[0.70710678118654752440,0, 0.70710678118654752440,0, 0.70710678118654752440,0, -0.70710678118654752440,0];
+immutable double[8] qY=[0,0, 0,-1, 0,1, 0,0];
+immutable double[8] qZ=[1,0, 0,0, 0,0, -1,0];
+double[8] qRotX(double phi){ immutable c=cos(0.5*phi), s=sin(0.5*phi); return [c,0, 0,-s, 0,-s, c,0]; }
+double[8] qRotY(double phi){ immutable c=cos(0.5*phi), s=sin(0.5*phi); return [c,0, -s,0, s,0, c,0]; }
+double[8] qRotZ(double phi){ immutable c=cos(0.5*phi), s=sin(0.5*phi); return [c,-s, 0,0, 0,0, c,s]; }
+void qPhase(double phi,Col mask){
+	immutable c=cos(phi), s=sin(phi);
+	foreach(i;0..qN){
+		if(mask !is null&&!mask.v[i]) continue;
+		immutable re=qRe[i]*c-qIm[i]*s, im=qRe[i]*s+qIm[i]*c;
+		qRe[i]=re; qIm[i]=im;
+	}
+}
+// A one-qubit gate on the bit `tm` of a column, on the rows of `mask`. Rows
+// that agree on everything else are found by hashing and combined in pairs; a
+// row without a partner gets one if the gate gives its other value an amplitude.
+void qGate(Col c,long tm,const double[8] m,Col mask){
+	immutable n=qN;
+	immutable diag=m[2]==0&&m[3]==0&&m[4]==0&&m[5]==0, anti=m[0]==0&&m[1]==0&&m[6]==0&&m[7]==0;
+	if(diag||anti){
+		foreach(i;0..n){
+			if(mask !is null&&!mask.v[i]) continue;
+			immutable s=(c.v[i]&tm)!=0?1:0, t=diag?s:1-s, k=2*(2*t+s);
+			immutable re=qRe[i]*m[k]-qIm[i]*m[k+1], im=qRe[i]*m[k+1]+qIm[i]*m[k];
+			qRe[i]=re; qIm[i]=im;
+			if(anti) c.v[i]^=tm;
+		}
+		qCompact();
+		return;
+	}
+	auto h=qHashes(c,~tm);
+	size_t cap=4;
+	while(cap<2*n+2) cap<<=1;
+	auto table=new size_t[cap];
+	auto partner=new size_t[n];
+	partner[]=size_t.max;
+	foreach(i;0..n){
+		if(mask !is null&&!mask.v[i]) continue;
+		auto p=cast(size_t)(h[i]>>20)&(cap-1);
+		for(;;){
+			immutable e=table[p];
+			if(!e){ table[p]=i+1; break; }
+			immutable j=e-1;
+			if(h[j]==h[i]&&partner[j]==size_t.max&&qSame(i,j,c,~tm)){ partner[i]=j; partner[j]=i; break; }
+			p=(p+1)&(cap-1);
+		}
+	}
+	size_t[] clone; double[] cre,cim;
+	foreach(i;0..n){
+		if(mask !is null&&!mask.v[i]) continue;
+		immutable j=partner[i];
+		immutable s=(c.v[i]&tm)!=0?1:0;
+		if(j==size_t.max){
+			immutable ar=qRe[i], ai=qIm[i], ks=2*(2*s+s), kt=2*(2*(1-s)+s);
+			qRe[i]=ar*m[ks]-ai*m[ks+1]; qIm[i]=ar*m[ks+1]+ai*m[ks];
+			immutable xr=ar*m[kt]-ai*m[kt+1], xi=ar*m[kt+1]+ai*m[kt];
+			if(xr*xr+xi*xi>1e-30){ clone~=i; cre~=xr; cim~=xi; }
+		}else if(i<j){
+			immutable i0=s?j:i, i1=s?i:j;
+			immutable a0r=qRe[i0], a0i=qIm[i0], a1r=qRe[i1], a1i=qIm[i1];
+			qRe[i0]=a0r*m[0]-a0i*m[1]+a1r*m[2]-a1i*m[3]; qIm[i0]=a0r*m[1]+a0i*m[0]+a1r*m[3]+a1i*m[2];
+			qRe[i1]=a0r*m[4]-a0i*m[5]+a1r*m[6]-a1i*m[7]; qIm[i1]=a0r*m[5]+a0i*m[4]+a1r*m[7]+a1i*m[6];
+		}
+	}
+	foreach(k,i;clone){
+		foreach(col;qCols){ auto v=col.v[i]; if(col is c) v^=tm; col.v~=v; }
+		qRe~=cre[k]; qIm~=cim[k];
+	}
+	qN+=clone.length;
+	qCompact();
+}
+// A variable was dropped: no two rows may have become the same basis state.
+void qCheckDistinct(){
+	immutable n=qN;
+	if(n<2) return;
+	auto h=qHashes(null,0);
+	size_t cap=4;
+	while(cap<2*n+2) cap<<=1;
+	auto table=new size_t[cap];
+	foreach(i;0..n){
+		auto p=cast(size_t)(h[i]>>20)&(cap-1);
+		for(;;){
+			immutable e=table[p];
+			if(!e){ table[p]=i+1; break; }
+			if(h[e-1]==h[i]&&qSame(i,e-1,null,0)) slqFail("bad forget");
+			p=(p+1)&(cap-1);
+		}
+	}
+}
+// Measures a value given per row: picks a row by probability, keeps the rows
+// with the same value and renormalises.
+T qMeasure(T)(T[] vals){
+	import std.random : uniform01;
+	double total=0;
+	foreach(i;0..qN) total+=qRe[i]*qRe[i]+qIm[i]*qIm[i];
+	auto x=uniform01()*total;
+	size_t pick=qN-1;
+	foreach(i;0..qN){ x-=qRe[i]*qRe[i]+qIm[i]*qIm[i]; if(x<0){ pick=i; break; } }
+	auto chosen=vals[pick];
+	double kept=0;
+	foreach(i;0..qN){
+		if(vals[i]==chosen) kept+=qRe[i]*qRe[i]+qIm[i]*qIm[i];
+		else{ qRe[i]=0; qIm[i]=0; }
+	}
+	immutable scale=sqrt(total/kept);
+	foreach(i;0..qN){ qRe[i]*=scale; qIm[i]*=scale; }
+	qCompact();
+	return chosen;
+}
+long slqRev(long v,int n){ ulong r=0; foreach(i;0..n) if((v>>i)&1) r|=1UL<<(n-1-i); return cast(long)r; }
+bool slqLessArr(const(long)[] a,const(long)[] b){
+	foreach(i;0..(a.length<b.length?a.length:b.length)) if(a[i]!=b[i]) return a[i]<b[i];
+	return a.length<b.length;
+}
+// Prints the state of a value given per row, in the layout of `silq --run`:
+// one term per line, sorted by value, as sign, sqrt of the probability, the
+// phase if any term has one, and the basis state.
+void qPrintState(T)(T[] vals,scope void delegate(T) show,scope bool delegate(T,T) less){
+	import std.format : format;
+	import std.algorithm : sort;
+	if(!qN){ cputchar('0'); return; }
+	auto order=new size_t[qN];
+	foreach(i,ref o;order) o=i;
+	order.sort!((a,b)=>less(vals[a],vals[b]));
+	static double argNorm(double a){ if(a<=-PI) a+=2*PI; else if(a>PI) a-=2*PI; return a; }
+	static bool argClose(double a,double b){ immutable d=argNorm(a-b); return fabs(d)<1e-6||fabs(d-2*PI)<1e-6; }
+	bool anyArg=false;
+	double maxAbs=0;
+	foreach(i;order){
+		immutable a=sqrt(qRe[i]*qRe[i]+qIm[i]*qIm[i]);
+		if(a>maxAbs) maxAbs=a;
+		immutable th=atan2(qIm[i],qRe[i]);
+		if(!(argClose(0.0,th)||argClose(PI,th))) anyArg=true;
+	}
+	double scale=1.0;
+	string suffix="";
+	immutable maxSq=maxAbs*maxAbs;
+	if(maxSq>0.0){
+		immutable ex=cast(int)floor(-log10(maxSq));
+		if(ex>0){ scale=pow(10.0,ex); suffix=format("e-%s",ex); }
+	}
+	string[] c1,c2,c3;
+	foreach(k,i;order){
+		immutable r=sqrt(qRe[i]*qRe[i]+qIm[i]*qIm[i]);
+		double va=argNorm(atan2(qIm[i],qRe[i]));
+		bool neg=false;
+		if(va>PI/2+1e-15){ neg=true; va-=PI; }
+		else if(va<=-PI/2+1e-15){ neg=true; va+=PI; }
+		if(!anyArg&&fabs(va)<1e-5) va=0;
+		c1~=(neg?"-":k==0?" ":"+")~format("√%.07f%s",(r*r)*scale,suffix);
+		c2~=anyArg?format("%.7f",va):"";
+		slqCapture=true; show(vals[i]); slqCapture=false;
+		c3~=" · |"~slqBuf.idup~"⟩";
+		slqBuf.length=0; slqBuf.assumeSafeAppend();
+	}
+	size_t w1,w2,w3;
+	foreach(k;0..c1.length){
+		if(c1[k].length>w1) w1=c1[k].length;
+		if(c2[k].length>w2) w2=c2[k].length;
+		if(c3[k].length>w3) w3=c3[k].length;
+	}
+	void put(string s){ fwrite(s.ptr,1,s.length,stdout); }
+	void pad(size_t count){ foreach(_;0..count) cputchar(' '); }
+	foreach(k;0..c1.length){
+		pad(w1-c1[k].length); put(c1[k]);
+		if(w2>0){ put("∠"); pad(w2-c2[k].length); put(c2[k]); }
+		put(c3[k]); pad(w3-c3[k].length);
+		if(k+1<c1.length) cputchar('\n');
+	}
+}
 EOD";
 
 // The Silq library directory this binary was built against (see the Makefile).
 enum defaultLibrary=import("slq2d_config.txt").strip;
 
 immutable string usage="usage: slq2d [OPTIONS] FILE.slq ENTRY...
-       slq2d [OPTIONS] --run=EXPR FILE.slq...
+       slq2d [OPTIONS] --run=EXPR... FILE.slq...
 
-Emits a D program that prints the value of each zero-argument ENTRY, or of
-EXPR evaluated with the given files imported, formatted like `silq --run`.
+Emits a D program that prints `measure(ENTRY())` for each zero-argument ENTRY,
+or each EXPR evaluated with the given files imported, exactly as `silq
+--run=EXPR` prints it: an unmeasured quantum value is printed as a state.
 
-  --run=EXPR       evaluate EXPR instead of named entries
+  --run=EXPR       evaluate EXPR instead of named entries; may be repeated
   -o FILE          write the D program to FILE instead of standard output
   --library=DIR    Silq library directory (default: $SILQ_LIBRARY, else the one
                    this binary was built against)
@@ -863,18 +1561,19 @@ EXPR evaluated with the given files imported, formatted like `silq --run`.
 ";
 
 int main(string[] args){
-	string runExp, outPath, library;
+	string[] runExps;
+	string outPath, library;
 	string[] positional;
 	for(size_t i=1;i<args.length;i++){
 		auto a=args[i];
 		if(a=="--help"){ write(usage); return 0; }
-		else if(a.startsWith("--run=")) runExp=a["--run=".length..$];
+		else if(a.startsWith("--run=")) runExps~=a["--run=".length..$];
 		else if(a.startsWith("--library=")) library=a["--library=".length..$];
 		else if(a=="-o"&&i+1<args.length) outPath=args[++i];
 		else if(a.startsWith("-")&&a.length>1){ stderr.writeln("slq2d: unknown option ",a,"\n",usage); return 2; }
 		else positional~=a;
 	}
-	if(!positional.length||(!runExp&&positional.length<2)){ stderr.write(usage); return 2; }
+	if(!positional.length||(!runExps.length&&positional.length<2)){ stderr.write(usage); return 2; }
 	if(!library){
 		import std.process: environment;
 		library=environment.get("SILQ_LIBRARY",defaultLibrary);
@@ -883,23 +1582,30 @@ int main(string[] args){
 	ErrorHandler err=new VerboseErrorHandler();
 	auto em=new Emitter;
 	FunctionDef[] entries;
-	if(runExp){
+	Expression[FunctionDef] printTypes;
+	if(runExps.length){
 		// As `silq --run=EXPR`: a synthetic nullary function in a scope that imports the files.
 		import ast.semantic_: makeLambdaBody, semantic;
-		auto exp=parseExpression(new Source(".cli",runExp~"\0\0\0\0"),err);
-		if(err.nerrors||!exp) return 1;
-		auto toRun=new FunctionDef(new Identifier(Id.s!"`main"),[],true,null,makeLambdaBody(exp,exp.loc));
-		toRun.loc=exp.loc;
 		auto sc=new TopScope(".cli",err);
-		sc.import_(getPreludeScope(err,toRun.loc));
+		sc.import_(getPreludeScope(err,Location.init));
 		foreach(path;positional){
 			Expression[] exprs; TopScope tsc;
-			if(auto r=importModule(path,err,exprs,tsc,toRun.loc)) return r;
+			if(auto r=importModule(path,err,exprs,tsc,Location.init)) return r;
 			if(tsc) sc.import_(tsc);
 		}
-		semantic([cast(Expression)toRun],sc);
-		if(err.nerrors) return 1;
-		entries=[toRun];
+		foreach(i,runExp;runExps){
+			auto exp=parseExpression(new Source(".cli",runExp~"\0\0\0\0"),err);
+			if(err.nerrors||!exp) return 1;
+			auto toRun=new FunctionDef(new Identifier(Id.intern(i?text("`main",i):"`main")),[],true,null,makeLambdaBody(exp,exp.loc));
+			toRun.loc=exp.loc;
+			semantic([cast(Expression)toRun],sc);
+			if(err.nerrors) return 1;
+			entries~=toRun;
+			// The interpreter prints a tuple by the type it was built with,
+			// which the type of the expression matches more often than the
+			// (normalised) result type of the function wrapped around it.
+			printTypes[toRun]=exp.type?exp.type:toRun.ftype.cod;
+		}
 	}else{
 		TopScope sc; Expression[] exprs;
 		if(auto r=importModule(positional[0],err,exprs,sc,Location.init)) return r;
@@ -914,11 +1620,23 @@ int main(string[] args){
 	}
 	string mainBody;
 	try{
+		foreach(fd;entries) if(em.effect(fd)&1) em.hasGates=true;
 		foreach(fd;entries){
 			enforce(fd.params.all!(p=>Emitter.isUnit(p.vtype)),"slq2d: entry "~fd.name.name~" must take no arguments");
 			em.request(fd);
 			auto t=em.cty(fd.ftype.cod,fd);
-			mainBody~=format("\t{ %s r = %s(); %s putchar('\\n'); }\n",t.cname(),Emitter.fname(fd),em.printer(fd.ftype.cod,"r"));
+			auto inBranch=em.needsBranch(fd);
+			auto call=Emitter.fname(fd)~(inBranch?"(null)":"()");
+			auto n=t.cname();
+			if(runExps.length&&Emitter.isQuantum(fd.ftype.cod)){
+				// An unmeasured result is printed as a state, as `silq --run` does.
+				mainBody~=format("\t{ qReset(); %s[] r = %s; qPrintState!(%s)(r,(%s v){ %s },(%s a,%s b)=>%s); putchar('\\n'); }\n",
+					n,inBranch?call:"["~call~"]",n,n,em.printer(printTypes[fd],"v",true),n,n,em.lessCode(fd.ftype.cod,"a","b"));
+			}else{
+				// A named entry prints `measure(entry())`: a plain value.
+				if(inBranch&&Emitter.isQuantum(fd.ftype.cod)) call="qMeasure("~call~")";
+				mainBody~=format("\t{ qReset(); %s r = %s; %s putchar('\\n'); }\n",n,call,em.printer(fd.ftype.cod,"r"));
+			}
 		}
 		while(em.pending.length){
 			auto fd=em.pending[0];

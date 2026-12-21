@@ -134,6 +134,24 @@ def compare_values(case: unittest.TestCase, tools: Tools, work: Path, cwd: Path,
             case.assertEqual(line, reference.rstrip("\n"))
 
 
+def compare_expressions(case: unittest.TestCase, tools: Tools, work: Path, cwd: Path,
+                        sources: list[str], expressions: list[str], tag: str) -> None:
+    """Assert that `slq2d --run=e1 --run=e2 ...` prints exactly what `silq
+    --run=e` prints for each expression in turn. A result can take several
+    lines: an unmeasured superposition is printed one term per line."""
+    binary = _emit_and_compile(tools, work, cwd, [*(f"--run={e}" for e in expressions), *sources], tag)
+    ran = run_binary(binary)
+    case.assertEqual(ran.returncode, 0, f"emitted D failed: {ran.stderr}")
+    rest = ran.stdout
+    for expression in expressions:
+        with case.subTest(expression=expression):
+            reference = interpret_expression(tools, cwd, sources, expression)
+            case.assertNotIn("error", reference, f"interpreter failed on {expression}")
+            case.assertEqual(rest[:len(reference)], reference)
+        rest = rest[len(reference):]
+    case.assertEqual(rest, "")
+
+
 def compare_fault(case: unittest.TestCase, tools: Tools, work: Path, cwd: Path,
                   source: str, entry: str, tag: str, message: str = "index out of bounds") -> None:
     """Assert that the entry faults with `message` on both sides."""
