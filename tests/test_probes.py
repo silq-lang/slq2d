@@ -79,16 +79,54 @@ class ProbeTests(unittest.TestCase):
     def test_shor_factors(self):
         # The order finding of Silq's own test: a residue in superposition,
         # multiplied under a quantum condition, with rational and real phases.
-        source = differential.REPO / "silq" / "test" / "shor_semiprime_kitaev.slq"
-        if not source.is_file():
-            self.skipTest("the pinned Silq checkout is not there")
+        # It is taken from the pinned checkout, else from the one of the interpreter.
         import subprocess
+        from pathlib import Path
+        roots = [differential.REPO / "silq", Path(self.tools.silq).resolve().parent]
+        sources = [root / "test" / "shor_semiprime_kitaev.slq" for root in roots]
+        source = next((path for path in sources if path.is_file()), None)
+        if source is None:
+            self.skipTest("no Silq checkout with test/shor_semiprime_kitaev.slq")
         ran = subprocess.run([self.tools.slq2d, "--run", "--repeat=30", source.name], cwd=source.parent, text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600, check=False)
         self.assertEqual(ran.returncode, 0, ran.stderr)
         lines = ran.stdout.split()
         self.assertEqual(len(lines), 30)
         self.assertEqual(set(lines) - {"3", "7"}, set())
+
+    def test_order_finding_benchmark(self):
+        # bench/order.slq estimates s/r for the order r of the base with 39
+        # bits: every estimate of this run is far closer to a multiple of 1/r
+        # than the 2^-29 allowed here, and the seed makes the run a fixed one.
+        # The same seed must give the same outcomes however the rows are split
+        # over threads: the state has 43 blocks of rows at its largest, and
+        # the threshold of one row hands every loop to the pool.
+        import os
+        import subprocess
+        from fractions import Fraction
+        modulus, base, order = 355207, 28, 177008  # 28 has order 2^4·13·23·37 modulo 593·599
+        self.assertEqual(pow(base, order, modulus), 1)
+        self.assertTrue(all(pow(base, order // p, modulus) != 1 for p in (2, 13, 23, 37)))
+        bench = differential.REPO / "bench" / "order.slq"
+        binary = self.work / "order"
+        built = subprocess.run([self.tools.slq2d, f"--exe={binary}", f"--run-on=({modulus},{base})", str(bench)],
+                               text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600, check=False)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        def run(threads, **settings):
+            ran = subprocess.run([str(binary), "--seed=3", "--repeat=12", f"--threads={threads}"],
+                                 env={**os.environ, **settings}, text=True, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, timeout=600, check=False)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            return ran.stdout.split()
+        results = run(1)
+        self.assertEqual(len(results), 12)
+        for text in results:
+            multiple = Fraction(text) * order
+            self.assertLess(abs(multiple - round(multiple)), Fraction(order, 2**29), text)
+        self.assertGreater(len(set(results)), 6)
+        for threads in (2, 5):
+            with self.subTest(threads=threads):
+                self.assertEqual(run(threads, SLQ_PARALLEL_ROWS="1"), results)
 
     def test_superpositions_match_the_interpreter(self):
         calls = [f"s{number}()" for number in range(1, 34)]

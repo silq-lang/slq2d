@@ -1,0 +1,24 @@
+// One run of the order finding in Shor's algorithm, with phase estimation on
+// a single control qubit (as in Silq's test/shor_semiprime_kitaev.slq): the
+// residue x ends up in a superposition of as many values as the order of a
+// modulo n, and each of the 2m+1 rounds multiplies it under a quantum
+// condition and measures the control in the Hadamard basis.
+//
+//   slq2d --run-on='(n,a)' bench/order.slq
+//
+// prints an approximation s/r of a multiple of 1/order(a).
+def order(n:!ℕ,a:!ℕ){
+	m := ceil(log2(n)) coerce !ℕ;
+	(q,x,a) := (0,1,a) coerce _×!ℤstar[n]×!ℤstar[n];
+	for i in 0..2·m+1 {
+		(bit,y) := (H(0),2^(2·m sub i));
+		if bit {
+			x ·= a^y;
+			phase(-2·π·q·y);
+		}
+		q += measure(H(bit))/(2·y);
+	}
+	measure(x);
+	return q;
+}
+def main(n:!ℕ,a:!ℕ) ⇒ order(n,a);

@@ -293,6 +293,7 @@ final class Emitter{
 		if(quantum&&branch){
 			if(kernel is null) throw new Exception("slq2d: unsupported: quantum variable `"~name~"` used outside a per-branch statement");
 			if(t.kind==K.mod) throw new Exception("slq2d: internal error: modular column `"~name~"` used as a word");
+			if(define) kernelWrites[column(name,t)]=true;
 			return column(name,t)~".v["~kernel~"]";
 		}
 		auto key=slotKey(name,t);
@@ -328,6 +329,7 @@ final class Emitter{
 	void writeLocal(string name,CTy t,bool quantum,string value){
 		if(quantum&&branch&&t.kind==K.mod){
 			if(kernel is null) throw new Exception("slq2d: unsupported: quantum variable `"~name~"` used outside a per-branch statement");
+			kernelWrites[column(name,t)]=true;
 			line(format("%s.v[%s] = slqModRaw(%s,%s);",column(name,t),kernel,column(name,t),value));
 			return;
 		}
@@ -342,13 +344,14 @@ final class Emitter{
 	// function applies one, is emitted in "branch mode": the state is a list
 	// of rows (basis states with amplitudes), each of its quantum variables is
 	// a column with one value per row, and a statement without gates runs as a
-	// nested D function called once per row. Everything else is unchanged.
+	// nested D function over a range of rows. Everything else is unchanged.
 	bool branch;             // emitting a branch-mode function
 	bool hasGates;           // some function reachable from an entry applies a gate
 	string kernel;           // row index while emitting a per-row statement, else null
 	string mask="null";      // column of the enclosing quantum conditions
 	bool retQuantum;         // the function being emitted returns one value per row
 	string[string] columns;  // column -> "" for a parameter, else non-empty
+	string[] masks;          // the mask columns of the function being emitted
 	string[string] enclosing;// the function's locals while a per-row statement is emitted
 	int kernelCounter;
 	int[FunctionDef] effectMemo;
@@ -536,12 +539,13 @@ final class Emitter{
 	// Computes one value per row into a column.
 	void intoColumn(string dst,Expression e,CTy t){
 		if(!t.word()&&t.kind!=K.mod) unsupported(e,"quantum array, tuple or wide integer value in a function that works on a superposition");
-		auto ce=cast(CallExp)bare(e);
+		auto ce=cast(CallExp)e;
 		auto fd=ce?callee(ce):null;
-		if(fd&&gateName(fd)&&gateName(fd)!="P"&&bare(e) is e){ gateInto(dst,ce,e); line(dst~".live=true;"); return; }
+		if(fd&&gateName(fd)&&gateName(fd)!="P"){ gate(dst,ce,e); line(dst~".live=true;"); return; }
 		lift(e);
 		if(t.kind==K.mod) line(dst~".n = "~modCode(t,e)~";");
 		kernelBlock((){
+			kernelWrites[dst]=true;
 			auto v=exprAs(e,t);
 			line(t.kind==K.mod?format("%s.v[qi] = slqModRaw(%s,%s);",dst,dst,v):dst~".v[qi] = "~v~";");
 		});
@@ -566,18 +570,39 @@ final class Emitter{
 				lifted[key]=Lifted(freshLocal(t),false,t);
 				return;
 			}
-			auto tmp=tempColumn();
-			gateInto(tmp,ce,e);
-			line(tmp~".live=true;");
-			lifted[key]=Lifted(tmp,true,t);
+			auto col=gate(null,ce,e);
+			line(col~".live=true;");
+			lifted[key]=Lifted(col,true,t);
 			return;
 		}
 		if(kind==2){
 			if(mask!="qmask") unsupported(e,"measurement under a quantum condition");
-			lift(ce.arg);
 			auto tmp=freshLocal(t);
+			// A gate whose result is measured at once: the state does not grow in between.
+			auto gce=cast(CallExp)ce.arg;
+			auto gfd=gce?callee(gce):null;
+			if(gfd&&gateName(gfd)&&gateName(gfd)!="P"&&t.kind==K.scalar){
+				auto a=gateOperand(null,gce,e);
+				if(a.fresh.length) line(format("%s = qFreshMeasure(%s,%s);",tmp,a.fresh,a.matrix));
+				else{
+					line(format("%s = qGateMeasure(%s,1,%s,%s);",tmp,a.col,a.matrix,mask));
+					line(a.col~".live=false;");
+				}
+				lifted[key]=Lifted(tmp,false,t);
+				return;
+			}
+			lift(ce.arg);
+			string direct=null; // a column that is measured as it is
+			if(t.word()||t.kind==K.mod){
+				if(auto l=cast(void*)ce.arg in lifted){ if(l.column) direct=l.code; }
+				else if(isColumn(ce.arg)) direct=columnOf(ce.arg);
+			}
 			if(!mentionsQuantum(ce.arg)) line(tmp~" = "~exprAs(ce.arg,t)~";"); // a classical value is what it is
-			else{
+			else if(direct.length){
+				if(t.kind==K.mod) line(format("%s = Mod(%s.n,Z(qMeasure(%s.v)));",tmp,direct,direct));
+				else line(tmp~" = qMeasure("~direct~".v);");
+				flags(ce.arg);
+			}else{
 				auto vals=format("t%s",tmpCounter++);
 				locals[vals]=t.cname()~"[] "~vals~";";
 				line(vals~" = new "~t.cname()~"[qN];");
@@ -594,7 +619,7 @@ final class Emitter{
 		if(isQuantum(cod)){
 			if(!t.word()) unsupported(e,"quantum array, tuple or modular result of a function that works on a superposition");
 			auto tmp=tempColumn();
-			line("{ auto r = "~code~"; "~tmp~".v[]=r[]; }");
+			line("{ auto r = "~code~"; qCopy("~tmp~",r); }");
 			flags(ce.arg);
 			line(tmp~".live=true;");
 			lifted[key]=Lifted(tmp,true,t);
@@ -647,22 +672,29 @@ final class Emitter{
 		if(auto ce=cast(CallExp)e){ hoistClassical(ce.arg); return; }
 		foreach(x;e.components) hoistClassical(x);
 	}
-	// Emits `emitBody` as a nested function of the row index and runs it over
-	// the rows of the current mask. Variables it introduces are its own.
+	// Emits `emitBody` as the body of a loop over a range of rows, in a nested
+	// function that the runtime calls for pieces of the state; rows outside the
+	// current mask are skipped. Variables it introduces are its own.
+	bool[string] kernelWrites; // the columns that the per-row statement being emitted writes
 	void kernelBlock(void delegate() emitBody){
 		enforce(kernel is null,"slq2d: nested per-row statement");
 		auto name=format("k%s",kernelCounter++);
 		auto outerLocals=locals, outerLines=lines, outerEnclosing=enclosing;
-		locals=null; lines=null; enclosing=outerLocals; kernel="qi"; indent++;
+		locals=null; lines=null; enclosing=outerLocals; kernel="qi"; indent+=2; kernelWrites=null;
 		scope(failure){ kernel=null; }
 		emitBody();
 		auto inner=locals, bodyLines=lines;
-		locals=outerLocals; lines=outerLines; enclosing=outerEnclosing; kernel=null; indent--;
-		line("void "~name~"(size_t qi){");
+		locals=outerLocals; lines=outerLines; enclosing=outerEnclosing; kernel=null; indent-=2;
+		// A column gets its rows when it is first written.
+		foreach(k;kernelWrites.keys.sort()) line("qNeed("~k~");");
+		line("void "~name~"(size_t qlo,size_t qhi){");
 		foreach(k;inner.keys.sort()) if(inner[k].length) line("\t"~inner[k]);
+		line("\tforeach(qi;qlo..qhi){");
+		if(mask!="null") line("\t\tif("~(mask=="qmask"?"qmask !is null&&":"")~"!"~mask~".v[qi]) continue;");
 		lines~=bodyLines;
+		line("\t}");
 		line("}");
-		line("qFor("~mask~",&"~name~");");
+		line("qRows(&"~name~");");
 	}
 	// Which columns a statement leaves holding a variable: the last thing that
 	// happens to each. A use that is not a const lookup consumes the variable.
@@ -759,16 +791,22 @@ final class Emitter{
 			// A block under a quantum condition: its rows are a mask column.
 			lift(ie.cond);
 			auto m=format("qm%s",kernelCounter++);
-			columns[m]="local";
-			line(m~".v[]=0;");
-			kernelBlock((){ line(m~".v[qi] = ("~expr(ie.cond)~")!=0;"); });
-			flags(ie.cond);
+			masks~=m;
 			auto saved=mask;
+			auto bit=cty(ie.cond.type,ie.cond);
+			if(isColumn(ie.cond)&&bit.kind==K.scalar&&bit.bits==1){
+				// A qubit is its own mask, unless a mask around it restricts the rows further.
+				line(format("%s = qMaskOf(%s,%s,%s);",m,m~"s",columnOf(ie.cond),saved));
+			}else{
+				line(format("%s = qClear(%s);",m,m~"s"));
+				kernelBlock((){ line(m~".v[qi] = ("~expr(ie.cond)~")!=0;"); });
+				flags(ie.cond);
+			}
 			mask=m; bstmt(ie.then); closeScope(ie.then.blscope_);
 			if(ie.othw&&(ie.othw.s.length||needsClose(ie.othw.blscope_))){
 				auto m2=format("qm%s",kernelCounter++);
-				columns[m2]="local";
-				line(m2~".v[]=0;");
+				masks~=m2;
+				line(format("%s = qClear(%s);",m2,m2~"s"));
 				mask=saved; kernelBlock((){ line(m2~".v[qi] = "~m~".v[qi]==0;"); });
 				mask=m2; bstmt(ie.othw); closeScope(ie.othw.blscope_);
 			}
@@ -835,7 +873,7 @@ final class Emitter{
 			if(g&&g!="P"&&lt.word()){
 				// The gate acts where the result lives.
 				auto dst=columnOf(lhs);
-				gateInto(dst,ce,at);
+				gate(dst,ce,at);
 				line(dst~".live=true;");
 				return;
 			}
@@ -843,7 +881,7 @@ final class Emitter{
 			if(needsBranch(fd)&&isQuantum((inner?inner:fd).ftype.cod)&&lt.word()&&cty(ce.type,ce).word()){
 				auto code=bcall(ce,fd);
 				auto dst=columnOf(lhs);
-				line("{ auto r = "~code~"; "~dst~".v[]=r[]; }");
+				line("{ auto r = "~code~"; qCopy("~dst~",r); }");
 				flags(ce.arg);
 				line(dst~".live=true;");
 				return;
@@ -869,9 +907,13 @@ final class Emitter{
 		}
 		return true;
 	}
-	// `dst := G(operand)`: the operand is computed into the column, row by row
-	// or by another gate, and the gate is then applied in place.
-	void gateInto(string dst,CallExp ce,Expression at){
+	// What a gate acts on: a column that holds the operand, or the code of a
+	// classical operand, which is then the same in every row.
+	static struct GateOperand{ string col; string matrix; string fresh; }
+	// Prepares the operand of a gate. With a destination the operand is
+	// brought there; without one a variable that the gate consumes is
+	// transformed where it is, and only another operand gets a column of its own.
+	GateOperand gateOperand(string dst,CallExp ce,Expression at){
 		auto g=gateName(callee(ce));
 		Expression operand=ce.arg; string matrix="q"~g;
 		if(g=="rX"||g=="rY"||g=="rZ"){
@@ -882,26 +924,37 @@ final class Emitter{
 		}
 		auto ot=cty(operand.type,operand);
 		if(ot.kind!=K.scalar||ot.bits!=1) unsupported(at,"gate on a value that is not a single bit");
-		Expression inner=operand;
-		while(auto ta=cast(TypeAnnotationExp)inner) inner=ta.e;
-		auto ice=cast(CallExp)inner;
+		auto ice=cast(CallExp)bare(operand);
 		auto ifd=ice?callee(ice):null;
-		if(ifd&&gateName(ifd)&&gateName(ifd)!="P") gateInto(dst,ice,at);
-		else{
-			lift(operand);
-			if(!mentionsQuantum(operand)){
-				// A fresh qubit: the same value in every row.
-				line(format("%s.v[] = %s;",dst,expr(operand)));
-			}else if(auto l=cast(void*)operand in lifted){
-				if(l.code!=dst) line(format("%s.v[] = %s.v[];",dst,l.code));
-				line(l.code~".live=false;");
-			}else{
-				if(!rowwise(operand)) unsupported(at,"gate operand");
-				if(!(isColumn(operand)&&columnOf(operand)==dst)) kernelBlock((){ line(dst~".v[qi] = "~expr(operand)~";"); });
-				flags(operand);
-			}
+		// A gate on the result of a gate: the inner one first, in the same place.
+		if(ifd&&gateName(ifd)&&gateName(ifd)!="P") return GateOperand(gate(dst,ice,at),matrix,null);
+		lift(operand);
+		if(!mentionsQuantum(operand)) return GateOperand(dst,matrix,expr(operand));
+		if(auto l=cast(void*)operand in lifted){
+			if(dst is null||l.code==dst) return GateOperand(l.code,matrix,null);
+			line(format("qCopy(%s,%s.v);",dst,l.code));
+			line(l.code~".live=false;");
+			return GateOperand(dst,matrix,null);
 		}
-		line(format("qGate(%s,1,%s,%s);",dst,matrix,mask));
+		if(!rowwise(operand)) unsupported(at,"gate operand");
+		auto id=cast(Identifier)operand;
+		if(id&&isColumn(operand)&&!(id.constLookup||id.implicitDup)){
+			auto src=columnOf(operand);
+			if(dst is null||dst==src) return GateOperand(src,matrix,null);
+		}
+		if(dst is null) dst=tempColumn();
+		kernelBlock((){ kernelWrites[dst]=true; line(dst~".v[qi] = "~expr(operand)~";"); });
+		flags(operand);
+		return GateOperand(dst,matrix,null);
+	}
+	// `G(operand)`: applies the gate and returns the column that holds the result.
+	string gate(string dst,CallExp ce,Expression at){
+		auto a=gateOperand(dst,ce,at);
+		if(a.fresh.length){
+			if(a.col is null) a.col=tempColumn();
+			line(format("qFresh(%s,%s,%s,%s);",a.col,a.fresh,a.matrix,mask));
+		}else line(format("qGate(%s,1,%s,%s);",a.col,a.matrix,mask));
+		return a.col;
 	}
 	// Call of another branch-mode function: quantum arguments are its columns.
 	string bcall(CallExp ce,FunctionDef fd){
@@ -1977,7 +2030,9 @@ final class Emitter{
 	void emit(FunctionDef fd){
 		auto savedLocals=locals; auto savedLines=lines; auto savedIndent=indent; auto savedTmp=tmpCounter;
 		auto savedBranch=branch, savedColumns=columns, savedMask=mask, savedKernel=kernel, savedEnclosing=enclosing, savedRetQuantum=retQuantum, savedKernels=kernelCounter;
-		auto savedLifted=lifted, savedReplaced=replaced, savedPerformed=performed;
+		auto savedLifted=lifted, savedReplaced=replaced, savedPerformed=performed, savedMasks=masks;
+		masks=null;
+		scope(exit) masks=savedMasks;
 		locals=null; lines=null; indent=1; tmpCounter=0; lifted=null; replaced=null; performed=null;
 		branch=needsBranch(fd); columns=null; mask=branch?"qmask":"null"; kernel=null; enclosing=null; kernelCounter=0;
 		auto savedNames=quantumNames, savedRowLocal=rowLocal, savedBorn=quantumBorn;
@@ -2034,6 +2089,7 @@ final class Emitter{
 		foreach(k;locals.keys.sort()) if(k !in isParam) b~="\t"~locals[k]~"\n";
 		string[] own;
 		foreach(k;columns.keys.sort()) if(columns[k].length){ b~="\tCol "~k~" = qNew();\n"; own~="qRelease("~k~");"; }
+		foreach(k;masks){ b~="\tCol "~k~", "~k~"s = qNew();\n"; own~="qRelease("~k~"s);"; }
 		if(own.length) b~="\tscope(exit){ "~own.join(" ")~" }\n";
 		b~=lines.join("\n")~"\n\tassert(0,\"slq: control reached the end of a function\");\n}\n";
 		bodies~=b;
@@ -2177,6 +2233,7 @@ int slqMain(string[] args,void function()[] entries){
 			errors++;
 		}
 	}
+	qReport();
 	return errors?1:0;
 }
 pragma(inline,true){
@@ -2715,116 +2772,303 @@ bool slqLessArr(T)(const(T)[] a,const(T)[] b){
 // variable of a branch-mode function is a column, one value per row. Rows are
 // told apart by the live columns only; a column that holds no variable at the
 // moment keeps stale values that nothing reads.
+//
+// Everything that touches every row is split over threads once a state is
+// large, and nothing depends on how: rows keep their order, new rows are
+// appended in the order of the rows they come from, and sums are taken over
+// fixed blocks of rows, so a seed gives the same run on any number of threads.
 enum double PI=3.14159265358979323846264338327950288;
-final class Col{ long[] v; bool live; size_t slot; Z n; } // n: the modulus, for a column of residues
+final class Col{ long[] v; size_t room; bool live; size_t slot=size_t.max; Z n; } // room: rows allocated; n: the modulus, for a column of residues
 pragma(inline,true) Mod slqModAt(Col c,size_t i){ Mod m; m.n=c.n; m.v=Z(c.v[i]); return m; }
 pragma(inline,true) long slqModRaw(Col c,Mod m){
 	if(!c.n.small) slqFail("modulus beyond 62 bits in a superposition");
 	return m.v.val;
 }
 __gshared size_t qN=1;
-__gshared double[] qRe=[1.0], qIm=[0.0];
+struct Amp{ double re, im; }
+__gshared Amp[] qA; // the amplitude of each row
+__gshared size_t qRoom; // rows allocated for the amplitudes
 __gshared Col[] qCols;
-void qReset(){ qConfigure(); qN=1; qRe=[1.0]; qIm=[0.0]; qCols=null; }
-Col qNew(){ auto c=new Col; c.v=new long[qN]; c.slot=qCols.length; qCols~=c; return c; }
+// Rows live outside the garbage collector: a column of a large state is one
+// block that grows in place where the C library can arrange that.
+version(linux) extern(C) int madvise(void*,size_t,int) nothrow @nogc;
+// A large block is read at random places when rows are paired: huge pages
+// are asked for, so that such a read does not also miss the TLB.
+void qHuge(void* p,size_t bytes){
+	version(linux) if(bytes>=(8UL<<20)){
+		enum MADV_HUGEPAGE=14;
+		immutable page=2UL<<20, from=(cast(size_t)p+page-1)&~(page-1), to=(cast(size_t)p+bytes)&~(page-1);
+		if(to>from) madvise(cast(void*)from,to-from,MADV_HUGEPAGE);
+	}
+}
+// Makes a block n long and keeps its first `keep` elements.
+T[] qResize(T)(T[] a,size_t keep,size_t n){
+	import core.stdc.stdlib : malloc, realloc, free;
+	if(n==0){ free(a.ptr); return null; }
+	T* p;
+	if(n>a.length&&a.length*T.sizeof>=(1UL<<20)){
+		// A large block rarely grows in place, and the C library would then
+		// move it on one thread. A new block is filled by all of them
+		// instead, each touching first the part that it will work on.
+		if(!keep){ free(a.ptr); a=null; }
+		p=cast(T*)malloc(n*T.sizeof);
+		if(p is null) slqFail("out of memory");
+		qHuge(p,n*T.sizeof);
+		if(keep){
+			auto old=a.ptr;
+			qChunks(keep,(lo,hi){ p[lo..hi]=old[lo..hi]; });
+			free(old);
+		}
+	}else{
+		p=cast(T*)realloc(a.ptr,n*T.sizeof);
+		if(p is null) slqFail("out of memory");
+		qHuge(p,n*T.sizeof);
+	}
+	return p[0..n];
+}
+// A state that shrinks keeps its memory, as the next gate tends to need it
+// again; so do the tables and flags that gates and measurements work with.
+void qFit(T)(ref T[] a,ref size_t room,size_t n){
+	if(n>room||n<room/8){ a=qResize(a.ptr[0..room],a.length<n?a.length:n,n); room=n; }
+	else a=a.ptr[0..n];
+}
+__gshared ubyte[][3] qSpare;
+enum{ qFlags, qTable, qMoves }
+T[] qScratch(T)(size_t which,size_t n){
+	if(qSpare[which].length<n*T.sizeof) qSpare[which]=qResize(qSpare[which],0,n*T.sizeof);
+	return (cast(T*)qSpare[which].ptr)[0..n];
+}
+void qReset(){
+	qConfigure();
+	foreach(ref spare;qSpare) spare=qResize(spare,0,0);
+	qFit(qA,qRoom,1);
+	qN=1; qA[0]=Amp(1.0,0.0);
+	foreach(c;qCols){ c.v=qResize(c.v.ptr[0..c.room],0,0); c.room=0; c.slot=size_t.max; }
+	qCols=null;
+	qProfile(null);
+}
+// A column gets its rows when it is first written: until then it costs nothing.
+Col qNew(){ return new Col; }
+void qNeed(Col c){
+	if(c.slot!=size_t.max) return;
+	qFit(c.v,c.room,qN);
+	qChunks(qN,(lo,hi){ c.v[lo..hi]=0; });
+	c.slot=qCols.length; qCols~=c;
+}
 void qRelease(Col c){
+	if(c.slot==size_t.max) return;
 	auto last=qCols[$-1];
 	qCols[c.slot]=last; last.slot=c.slot;
 	qCols=qCols[0..$-1]; qCols.assumeSafeAppend();
+	c.v=qResize(c.v.ptr[0..c.room],0,0); c.room=0; c.slot=size_t.max;
 }
-// Gives the rows of a mask the same value in a column.
-void qFill(Col c,long v,Col mask){
-	if(mask is null) c.v[]=v;
-	else foreach(i;0..qN) if(mask.v[i]) c.v[i]=v;
-}
-// Large states are processed in parallel: per-row statements, hashing,
-// diagonal gates, and the pairing of rows inside hash buckets. SLQ_THREADS
-// sets the number of threads (default: one per CPU) and SLQ_PARALLEL_ROWS the
-// number of rows from which loops are split (default 4096).
+// SLQ_THREADS sets the number of threads (default: one per CPU) and
+// SLQ_PARALLEL_ROWS the number of rows from which loops are split (default
+// 4096). The thread pool starts only when a state gets that large, so a
+// program without superposition never pays for it.
 __gshared size_t qThreads=0, qParallelRows=4096, qWanted=0;
-__gshared bool qConfigured;
-// Reads the settings; the thread pool itself starts only when a state gets
-// large enough to use it, so a program without superposition never pays for it.
+__gshared bool qConfigured, qProfiling;
 void qConfigure(){
 	import core.stdc.stdlib : getenv, strtoul;
 	if(qConfigured) return;
 	qConfigured=true;
 	if(auto e=getenv("SLQ_THREADS")) qWanted=strtoul(e,null,10);
 	if(auto e=getenv("SLQ_PARALLEL_ROWS")) qParallelRows=strtoul(e,null,10);
+	if(auto e=getenv("SLQ_PROFILE")) qProfiling=e[0]!='0'&&e[0]!=0;
 }
 void qInit(){
 	import std.parallelism : defaultPoolThreads, taskPool;
 	if(qWanted>=1) defaultPoolThreads=cast(uint)(qWanted-1);
 	qThreads=taskPool.size+1;
 }
-// Calls part(lo, hi) for consecutive pieces of [0, n), on several threads
-// when there are enough rows. Pieces never overlap.
-void qChunks(size_t n,scope void delegate(size_t,size_t) part){
+// SLQ_PROFILE=1 prints where the time went, and the largest state, at the end.
+__gshared string qCurrent;
+__gshared long qStarted, qBegan, qSplit;
+__gshared long[string] qSpent;
+__gshared size_t qPeak;
+void qProfile(string what){
+	if(!qProfiling) return;
+	import core.time : MonoTime;
+	immutable now=MonoTime.currTime.ticks;
+	if(!qBegan) qBegan=now;
+	if(qCurrent.length) qSpent[qCurrent]+=now-qStarted;
+	qCurrent=what; qStarted=now;
+	if(qN>qPeak) qPeak=qN;
+}
+void qReport(){
+	if(!qProfiling) return;
+	import core.time : MonoTime;
+	import std.algorithm : sort;
+	qProfile(null);
+	auto keys=qSpent.keys;
+	keys.sort!((a,b)=>qSpent[a]>qSpent[b]);
+	immutable second=cast(double)MonoTime.ticksPerSecond, whole=(qStarted-qBegan)/second, split=qSplit/second;
+	fprintf(stderr,"slq2d: largest state %llu rows, %llu threads\n",cast(ulong)qPeak,cast(ulong)(qThreads?qThreads:1));
+	// What is not a loop over rows runs on one thread whatever their number.
+	fprintf(stderr,"slq2d: %10.3f s  in all, of which %.3f s (%.2f%%) outside the loops that threads share\n",whole,whole-split,whole>0?100*(whole-split)/whole:0.0);
+	foreach(k;keys) fprintf(stderr,"slq2d: %10.3f s  %.*s\n",qSpent[k]/second,cast(int)k.length,k.ptr);
+}
+// Into how many pieces a loop over n rows may be split: one piece below
+// SLQ_PARALLEL_ROWS rows, and a piece should be worth the hand-over.
+size_t qMost(size_t n){
+	if(n<qParallelRows) return 1;
+	immutable least=qParallelRows/4;
+	return least>1?n/least:n;
+}
+// Calls part(lo, hi) for consecutive pieces of [0, units), which stand for
+// `rows` rows, on several threads if there are enough rows. Pieces never
+// overlap. Several pieces per thread even out rows that take longer.
+void qShare(size_t units,size_t rows,scope void delegate(size_t,size_t) part){
 	import std.parallelism : parallel;
 	import std.range : iota;
-	if(n<qParallelRows){ part(0,n); return; }
-	if(!qThreads) qInit();
-	if(qThreads==1){ part(0,n); return; }
-	immutable pieces=qThreads*4, step=(n+pieces-1)/pieces;
+	import core.time : MonoTime;
+	immutable most=qMost(rows)<units?qMost(rows):units;
+	// The profile counts a loop that more threads would share, however many there are.
+	immutable began=qProfiling&&most>=2?MonoTime.currTime.ticks:0;
+	scope(exit) if(began) qSplit+=MonoTime.currTime.ticks-began;
+	if(most>=2&&!qThreads) qInit();
+	immutable pieces=most<2||qThreads==1?1:most<qThreads*8?most:qThreads*8;
+	if(pieces==1){ part(0,units); return; }
 	foreach(k;parallel(iota(pieces),1)){
-		immutable lo=k*step;
-		if(lo<n) part(lo,lo+step<n?lo+step:n);
+		immutable lo=units/pieces*k+(k<units%pieces?k:units%pieces), hi=units/pieces*(k+1)+(k+1<units%pieces?k+1:units%pieces);
+		if(lo<hi) part(lo,hi);
 	}
 }
-void qFor(Col mask,scope void delegate(size_t) row){
+void qChunks(size_t n,scope void delegate(size_t,size_t) part){ qShare(n,n,part); }
+// The same over fixed blocks of rows, each with its number: for sums and
+// counts that must not depend on the number of threads.
+enum size_t qBlock=4096;
+void qBlocks(size_t n,scope void delegate(size_t,size_t,size_t) part){
+	immutable blocks=(n+qBlock-1)/qBlock;
+	qShare(blocks,n,(lo,hi){ foreach(b;lo..hi) part(b,b*qBlock,(b+1)*qBlock<n?(b+1)*qBlock:n); });
+}
+double qSum(size_t n,scope double delegate(size_t) term){
+	immutable blocks=(n+qBlock-1)/qBlock;
+	if(blocks<=1){ double s=0; foreach(i;0..n) s+=term(i); return s; }
+	auto sums=new double[blocks];
+	qBlocks(n,(b,lo,hi){ double s=0; foreach(i;lo..hi) s+=term(i); sums[b]=s; });
+	double total=0;
+	foreach(s;sums) total+=s;
+	return total;
+}
+pragma(inline,true) double qProb(size_t i){ return qA[i].re*qA[i].re+qA[i].im*qA[i].im; }
+// A per-row statement: `rows` handles the rows of a piece.
+void qRows(scope void delegate(size_t,size_t) rows){
+	qProfile("statements per row");
+	qChunks(qN,rows);
+	qProfile(null);
+}
+// Gives the rows of a mask the same value in a column.
+void qFill(Col c,long v,Col mask){
+	qNeed(c);
 	qChunks(qN,(lo,hi){
-		if(mask is null){ foreach(i;lo..hi) row(i); }
-		else foreach(i;lo..hi) if(mask.v[i]) row(i);
+		if(mask is null) c.v[lo..hi]=v;
+		else foreach(i;lo..hi) if(mask.v[i]) c.v[i]=v;
 	});
+}
+void qCopy(Col dst,const(long)[] src){ qNeed(dst); qChunks(qN,(lo,hi){ dst.v[lo..hi]=src[lo..hi]; }); }
+// The rows of a quantum condition. A qubit is its own mask unless a mask
+// around it restricts the rows further; any other condition is written into
+// a column that starts out empty.
+Col qMaskOf(Col storage,Col bit,Col outer){
+	if(outer is null) return bit;
+	qNeed(storage);
+	qChunks(qN,(lo,hi){ foreach(i;lo..hi) storage.v[i]=outer.v[i]!=0&&bit.v[i]!=0; });
+	return storage;
+}
+Col qClear(Col storage){
+	qNeed(storage);
+	qChunks(qN,(lo,hi){ storage.v[lo..hi]=0; });
+	return storage;
+}
+// Changes the number of rows in every column and in the amplitudes.
+void qSetRows(size_t n){
+	foreach(col;qCols) qFit(col.v,col.room,n);
+	qFit(qA,qRoom,n);
+	qN=n;
 }
 pragma(inline,true) ulong qMix(ulong h,ulong v){
 	v*=0x9E3779B97F4A7C15UL; v^=v>>32;
 	return (h^v)*0xD6E8FEB86659FD93UL+0x2545F4914F6CDD1DUL;
 }
-// Hash of every row over the live columns, with only the bits `keep` of `skip`.
-ulong[] qHashes(Col skip,long keep){
-	auto h=new ulong[qN];
-	qChunks(qN,(lo,hi){
-		foreach(col;qCols) if(col.live){
-			if(col is skip){ if(keep!=0) foreach(i;lo..hi) h[i]=qMix(h[i],cast(ulong)(col.v[i]&keep)); }
-			else foreach(i;lo..hi) h[i]=qMix(h[i],cast(ulong)col.v[i]);
-		}
-	});
-	return h;
+// Hash of a row over the live columns, with only the bits `keep` of `skip`.
+pragma(inline,true) ulong qHash(Col[] live,size_t i,Col skip,long keep){
+	ulong h=0;
+	foreach(col;live) h=qMix(h,cast(ulong)(col is skip?col.v[i]&keep:col.v[i]));
+	h^=h>>29;
+	return h*0xBF58476D1CE4E5B9UL;
 }
-bool qSame(size_t i,size_t j,Col skip,long keep){
-	foreach(col;qCols) if(col.live){
+pragma(inline,true) bool qSame(Col[] live,size_t i,size_t j,Col skip,long keep){
+	foreach(col;live){
 		if(col is skip){ if(((col.v[i]^col.v[j])&keep)!=0) return false; }
 		else if(col.v[i]!=col.v[j]) return false;
 	}
 	return true;
 }
-// Drops rows whose amplitude is at most 1e-15 in magnitude, like the interpreter.
+// The columns that tell rows apart, the one with the bit a gate acts on
+// included only if it holds more than that bit.
+Col[] qLive(Col skip,long keep){
+	Col[] r;
+	foreach(col;qCols) if(col.live&&!(col is skip&&keep==0)) r~=col;
+	return r;
+}
+// Keeps the rows for which keep[i] is set. The rows that stay behind the
+// new end of the state move into the gaps before it, in order: no row moves
+// that does not have to, and which row goes where does not depend on threads.
+void qKeep(const(ubyte)[] keep){
+	immutable n=qN, blocks=(n+qBlock-1)/qBlock;
+	auto stay=new size_t[blocks+1];
+	qBlocks(n,(b,lo,hi){ size_t k=0; foreach(i;lo..hi) k+=keep[i]!=0; stay[b+1]=k; });
+	foreach(b;0..blocks) stay[b+1]+=stay[b];
+	immutable total=stay[blocks];
+	if(total==n) return;
+	// gap[b]: the gaps before block b that lie before the new end; from[b]:
+	// the rows that stay behind the new end before block b. Both end at the same count.
+	auto gap=new size_t[blocks+1], from=new size_t[blocks+1];
+	foreach(b;0..blocks){
+		immutable lo=b*qBlock, hi=(b+1)*qBlock<n?(b+1)*qBlock:n, kept=stay[b+1]-stay[b];
+		if(hi<=total){ gap[b+1]=gap[b]+(hi-lo-kept); from[b+1]=0; }
+		else if(lo>=total){ gap[b+1]=gap[b]; from[b+1]=from[b]+kept; }
+		else{
+			// The block that the new end falls into: counted exactly.
+			size_t g=0, f=0;
+			foreach(i;lo..hi){ if(i<total) g+=!keep[i]; else f+=keep[i]!=0; }
+			gap[b+1]=gap[b]+g; from[b+1]=f;
+		}
+	}
+	immutable moves=gap[blocks];
+	if(moves){
+		auto source=qScratch!size_t(qMoves,moves);
+		qBlocks(n,(b,lo,hi){
+			if(hi<=total) return;
+			size_t w=from[b];
+			foreach(i;(lo<total?total:lo)..hi) if(keep[i]) source[w++]=i;
+		});
+		// One array after the other: each gap is written once, front to back.
+		void fill(T)(T[] a){
+			qBlocks(total,(b,lo,hi){
+				size_t r=gap[b];
+				foreach(i;lo..hi) if(!keep[i]) a[i]=a[source[r++]];
+			});
+		}
+		fill(qA);
+		foreach(col;qCols) fill(col.v);
+	}
+	qSetRows(total);
+}
+// Drops rows whose amplitude is at most 1e-15 in magnitude, like the simulator.
 void qCompact(){
 	immutable n=qN;
-	size_t w=0;
-	while(w<n&&qRe[w]*qRe[w]+qIm[w]*qIm[w]>1e-30) w++;
-	if(w==n) return;
-	// The rows that stay, in order; every column then moves them up by itself.
-	auto keep=new size_t[n-w-1];
-	size_t kept=0;
-	foreach(i;w+1..n) if(qRe[i]*qRe[i]+qIm[i]*qIm[i]>1e-30) keep[kept++]=i;
-	keep=keep[0..kept];
-	foreach(k,i;keep){ qRe[w+k]=qRe[i]; qIm[w+k]=qIm[i]; }
-	void move(Col col){
-		foreach(k,i;keep) col.v[w+k]=col.v[i];
-		col.v=col.v[0..w+kept]; col.v.assumeSafeAppend();
-	}
-	qColumns(n,&move);
-	qRe=qRe[0..w+kept]; qRe.assumeSafeAppend(); qIm=qIm[0..w+kept]; qIm.assumeSafeAppend();
-	qN=w+kept;
-}
-// Does something to every column, several at a time for a large state.
-void qColumns(size_t rows,scope void delegate(Col) each){
-	import std.parallelism : parallel;
-	if(rows>=qParallelRows&&!qThreads) qInit();
-	if(rows<qParallelRows||qThreads==1||qCols.length<2){ foreach(col;qCols) each(col); return; }
-	foreach(col;parallel(qCols,1)) each(col);
+	auto keep=qScratch!ubyte(qFlags,n);
+	auto dropped=new size_t[(n+qBlock-1)/qBlock];
+	qBlocks(n,(b,lo,hi){
+		size_t d=0;
+		foreach(i;lo..hi){ keep[i]=qProb(i)>1e-30; d+=!keep[i]; }
+		dropped[b]=d;
+	});
+	size_t d=0;
+	foreach(x;dropped) d+=x;
+	if(d) qKeep(keep);
 }
 // Matrices are [m00, m01, m10, m11] as (re, im) pairs: a value s gets
 // m[s][0] times the amplitude of 0 plus m[s][1] times the amplitude of 1.
@@ -2835,149 +3079,369 @@ double[8] qRotX(double phi){ immutable c=cos(0.5*phi), s=sin(0.5*phi); return [c
 double[8] qRotY(double phi){ immutable c=cos(0.5*phi), s=sin(0.5*phi); return [c,0, -s,0, s,0, c,0]; }
 double[8] qRotZ(double phi){ immutable c=cos(0.5*phi), s=sin(0.5*phi); return [c,-s, 0,0, 0,0, c,s]; }
 void qPhase(double phi,Col mask){
+	qProfile("phase");
 	immutable c=cos(phi), s=sin(phi);
 	qChunks(qN,(lo,hi){
 		foreach(i;lo..hi){
 			if(mask !is null&&!mask.v[i]) continue;
-			immutable re=qRe[i]*c-qIm[i]*s, im=qRe[i]*s+qIm[i]*c;
-			qRe[i]=re; qIm[i]=im;
+			immutable re=qA[i].re*c-qA[i].im*s, im=qA[i].re*s+qA[i].im*c;
+			qA[i].re=re; qA[i].im=im;
 		}
 	});
-}
-// A one-qubit gate on the bit `tm` of a column, on the rows of `mask`. Rows
-// that agree on everything else are found by hashing and combined in pairs; a
-// row without a partner gets one if the gate gives its other value an amplitude.
-void qGate(Col c,long tm,const double[8] m,Col mask){
-	import std.parallelism : parallel;
-	import std.range : iota;
-	immutable n=qN;
-	immutable diag=m[2]==0&&m[3]==0&&m[4]==0&&m[5]==0, anti=m[0]==0&&m[1]==0&&m[6]==0&&m[7]==0;
-	if(diag||anti){
-		qChunks(n,(lo,hi){
-			foreach(i;lo..hi){
-				if(mask !is null&&!mask.v[i]) continue;
-				immutable s=(c.v[i]&tm)!=0?1:0, t=diag?s:1-s, k=2*(2*t+s);
-				immutable re=qRe[i]*m[k]-qIm[i]*m[k+1], im=qRe[i]*m[k+1]+qIm[i]*m[k];
-				qRe[i]=re; qIm[i]=im;
-				if(anti) c.v[i]^=tm;
-			}
-		});
-		qCompact();
-		return;
-	}
-	auto h=qHashes(c,~tm);
-	// Partners share a hash, so rows are first spread over buckets by the top
-	// bits of the hash and each bucket is then paired and updated on its own.
-	// On one thread a single bucket is fastest: partitioning costs more than
-	// the smaller tables save.
-	if(n>=qParallelRows&&!qThreads) qInit();
-	int bits=0;
-	if(n>=qParallelRows&&qThreads>1) while(bits<16&&(1UL<<bits)<qThreads*16&&(n>>bits)>qParallelRows/16) bits++;
-	immutable buckets=cast(size_t)1<<bits;
-	auto start=new size_t[buckets+1];
-	size_t bucketOf(size_t i){ return bits?cast(size_t)(h[i]>>(64-bits)):0; }
-	foreach(i;0..n) if(mask is null||mask.v[i]) start[bucketOf(i)+1]++;
-	foreach(b;0..buckets) start[b+1]+=start[b];
-	auto order=new size_t[start[buckets]];
-	auto fill=start[0..buckets].dup;
-	foreach(i;0..n) if(mask is null||mask.v[i]) order[fill[bucketOf(i)]++]=i;
-	auto partner=new size_t[n];
-	partner[]=size_t.max;
-	auto clones=new size_t[][buckets];
-	auto cre=new double[][buckets], cim=new double[][buckets];
-	void bucket(size_t b){
-		auto rows=order[start[b]..start[b+1]];
-		if(!rows.length) return;
-		size_t cap=4;
-		while(cap<2*rows.length+2) cap<<=1;
-		auto table=new size_t[cap];
-		foreach(i;rows){
-			auto p=cast(size_t)(h[i]>>7)&(cap-1);
-			for(;;){
-				immutable e=table[p];
-				if(!e){ table[p]=i+1; break; }
-				immutable j=e-1;
-				if(h[j]==h[i]&&partner[j]==size_t.max&&qSame(i,j,c,~tm)){ partner[i]=j; partner[j]=i; break; }
-				p=(p+1)&(cap-1);
-			}
-		}
-		foreach(i;rows){
-			immutable j=partner[i];
-			immutable s=(c.v[i]&tm)!=0?1:0;
-			if(j==size_t.max){
-				immutable ar=qRe[i], ai=qIm[i], ks=2*(2*s+s), kt=2*(2*(1-s)+s);
-				qRe[i]=ar*m[ks]-ai*m[ks+1]; qIm[i]=ar*m[ks+1]+ai*m[ks];
-				immutable xr=ar*m[kt]-ai*m[kt+1], xi=ar*m[kt+1]+ai*m[kt];
-				if(xr*xr+xi*xi>1e-30){ clones[b]~=i; cre[b]~=xr; cim[b]~=xi; }
-			}else if(i<j){
-				immutable i0=s?j:i, i1=s?i:j;
-				immutable a0r=qRe[i0], a0i=qIm[i0], a1r=qRe[i1], a1i=qIm[i1];
-				qRe[i0]=a0r*m[0]-a0i*m[1]+a1r*m[2]-a1i*m[3]; qIm[i0]=a0r*m[1]+a0i*m[0]+a1r*m[3]+a1i*m[2];
-				qRe[i1]=a0r*m[4]-a0i*m[5]+a1r*m[6]-a1i*m[7]; qIm[i1]=a0r*m[5]+a0i*m[4]+a1r*m[7]+a1i*m[6];
-			}
-		}
-	}
-	if(buckets==1) bucket(0);
-	else foreach(b;parallel(iota(buckets),1)) bucket(b);
-	// New rows are appended in bucket order, so the result does not depend on timing.
-	size_t[] clone;
-	foreach(b;0..buckets){ clone~=clones[b]; qRe~=cre[b]; qIm~=cim[b]; }
-	if(clone.length){
-		void grow(Col col){
-			col.v.length=n+clone.length;
-			foreach(k,i;clone) col.v[n+k]=col is c?col.v[i]^tm:col.v[i];
-		}
-		qColumns(n,&grow);
-		qN=n+clone.length;
-	}
-	qCompact();
+	qProfile(null);
 }
 // Multiplies a column of residues by a classical unit, on the rows of `mask`.
 void qMulConst(Col c,Mod k,Col mask){
 	if(!k.n.small) slqFail("modulus beyond 62 bits in a superposition");
+	qProfile("multiplication of residues");
 	immutable n=cast(ulong)k.n.val, m=cast(ulong)k.v.val, mp=slqShoup(m,n);
 	qChunks(qN,(lo,hi){
 		if(mask is null){ foreach(i;lo..hi) c.v[i]=cast(long)slqMulShoup(cast(ulong)c.v[i],m,mp,n); }
 		else foreach(i;lo..hi) if(mask.v[i]) c.v[i]=cast(long)slqMulShoup(cast(ulong)c.v[i],m,mp,n);
 	});
+	qProfile(null);
 }
-// A variable was dropped: no two rows may have become the same basis state.
-void qCheckDistinct(){
-	immutable n=qN;
-	if(n<2) return;
-	auto h=qHashes(null,0);
-	size_t cap=4;
-	while(cap<2*n+2) cap<<=1;
-	auto table=new size_t[cap];
-	foreach(i;0..n){
-		auto p=cast(size_t)(h[i]>>20)&(cap-1);
-		for(;;){
-			immutable e=table[p];
-			if(!e){ table[p]=i+1; break; }
-			if(h[e-1]==h[i]&&qSame(i,e-1,null,0)) slqFail("bad forget");
-			p=(p+1)&(cap-1);
-		}
+// A gate on a qubit that has the same value v in every row of `mask`: each
+// of those rows becomes two, and nothing has to be paired.
+void qFresh(Col c,long v,const double[8] m,Col mask){
+	qProfile("gate on a fresh qubit");
+	qNeed(c);
+	immutable n=qN, s=v&1;
+	immutable ar=m[2*s], ai=m[2*s+1], br=m[4+2*s], bi=m[4+2*s+1]; // the amplitudes of 0 and of 1
+	immutable zero=ar*ar+ai*ai>1e-30, one=br*br+bi*bi>1e-30;
+	if(!(zero&&one)){
+		// One value only: no new rows.
+		immutable fr=zero?ar:br, fi=zero?ai:bi, value=zero?0L:1L;
+		qChunks(n,(lo,hi){
+			foreach(i;lo..hi){
+				if(mask !is null&&!mask.v[i]){ c.v[i]=s; continue; }
+				immutable re=qA[i].re*fr-qA[i].im*fi, im=qA[i].re*fi+qA[i].im*fr;
+				qA[i].re=re; qA[i].im=im; c.v[i]=value;
+			}
+		});
+		qProfile(null);
+		return;
 	}
+	if(mask is null){
+		// Every row splits: the second half of each column is a copy of the first.
+		qSetRows(2*n);
+		foreach(col;qCols) if(col !is c) qChunks(n,(lo,hi){ col.v[n+lo..n+hi]=col.v[lo..hi]; });
+		qChunks(n,(lo,hi){
+			c.v[lo..hi]=0; c.v[n+lo..n+hi]=1;
+			foreach(i;lo..hi){
+				immutable re=qA[i].re, im=qA[i].im;
+				qA[i].re=re*ar-im*ai; qA[i].im=re*ai+im*ar;
+				qA[n+i].re=re*br-im*bi; qA[n+i].im=re*bi+im*br;
+			}
+		});
+		qProfile(null);
+		return;
+	}
+	// Where each block of rows puts its new rows.
+	immutable blocks=(n+qBlock-1)/qBlock;
+	auto start=new size_t[blocks+1];
+	qBlocks(n,(b,lo,hi){ size_t k=0; foreach(i;lo..hi) k+=mask.v[i]!=0; start[b+1]=k; });
+	foreach(b;0..blocks) start[b+1]+=start[b];
+	qSetRows(n+start[blocks]);
+	qBlocks(n,(b,lo,hi){
+		size_t w=n+start[b];
+		foreach(i;lo..hi){
+			if(!mask.v[i]){ c.v[i]=s; continue; }
+			immutable re=qA[i].re, im=qA[i].im;
+			foreach(col;qCols) col.v[w]=col.v[i];
+			c.v[i]=0; qA[i].re=re*ar-im*ai; qA[i].im=re*ai+im*ar;
+			c.v[w]=1; qA[w].re=re*br-im*bi; qA[w].im=re*bi+im*br;
+			w++;
+		}
+	});
+	qProfile(null);
+}
+// Finds, for the rows of `mask`, the pairs of rows that agree on everything
+// but the bit `tm` of the column c, and applies the matrix m to the amplitudes
+// of each pair. `partnered` tells afterwards which rows were in a pair.
+//
+// This is a hash join: the rows with the bit clear are entered into a table
+// (in parallel, a slot is claimed with one atomic exchange), then each row with
+// the bit set looks its partner up, and whoever finds a pair updates it. The
+// table lies outside the cache for a large state, so both passes work on a
+// few rows at a time and ask for the memory they will touch ahead of using it.
+void qPairs(Col c,long tm,const double[8] m,Col mask,ubyte[] partnered){
+	immutable n=qN;
+	size_t clear=0;
+	{
+		auto counts=new size_t[(n+qBlock-1)/qBlock];
+		qBlocks(n,(b,lo,hi){ size_t k=0; foreach(i;lo..hi) k+=(c.v[i]&tm)==0&&(mask is null||mask.v[i]); counts[b]=k; });
+		foreach(k;counts) clear+=k;
+	}
+	if(n<uint.max-1) qPairsWith!uint(c,tm,m,mask,partnered,clear);
+	else qPairsWith!size_t(c,tm,m,mask,partnered,clear);
+}
+void qPairsWith(E)(Col c,long tm,const double[8] m,Col mask,ubyte[] partnered,size_t clear){
+	import core.atomic : cas, atomicLoad, atomicStore, MemoryOrder;
+	import core.simd : prefetch;
+	immutable n=qN;
+	auto live=qLive(c,~tm);
+	size_t cap=16;
+	while(cap<2*clear+2) cap<<=1;
+	auto table=qScratch!E(qTable,cap);
+	qChunks(cap,(lo,hi){ table[lo..hi]=0; });
+	// A row with the bit clear counts as paired until the table shows otherwise,
+	// so that finding a pair does not have to write to a far-away flag.
+	qChunks(n,(lo,hi){ foreach(i;lo..hi) partnered[i]=(c.v[i]&tm)==0&&(mask is null||mask.v[i]); });
+	enum E met=E.max;
+	enum batch=16;
+	auto outer=qCurrent;
+	qProfile("pairing: entering rows into the table");
+	// The rows with the bit clear take their slots.
+	qChunks(n,(lo,hi){
+		size_t[batch] row, slot;
+		for(size_t at=lo;at<hi;){
+			size_t k=0;
+			for(;at<hi&&k<batch;at++){
+				if((c.v[at]&tm)!=0||(mask !is null&&!mask.v[at])) continue;
+				row[k]=at;
+				slot[k]=cast(size_t)(qHash(live,at,c,~tm)>>20)&(cap-1);
+				prefetch!(true,3)(table.ptr+slot[k]);
+				k++;
+			}
+			foreach(t;0..k){
+				auto p=slot[t];
+				while(!cas(cast(shared(E)*)(table.ptr+p),cast(E)0,cast(E)(row[t]+1))) p=(p+1)&(cap-1);
+			}
+		}
+	});
+	qProfile("pairing: looking partners up");
+	// The rows with the bit set look for their partners.
+	scope(exit) qProfile(outer);
+	qChunks(n,(lo,hi){
+		size_t[batch] row, slot;
+		for(size_t at=lo;at<hi;){
+			size_t k=0;
+			for(;at<hi&&k<batch;at++){
+				if((c.v[at]&tm)==0||(mask !is null&&!mask.v[at])) continue;
+				row[k]=at;
+				slot[k]=cast(size_t)(qHash(live,at,c,~tm)>>20)&(cap-1);
+				prefetch!(false,3)(table.ptr+slot[k]);
+				k++;
+			}
+			// What the first candidate needs is fetched while the others are looked at.
+			foreach(t;0..k){
+				immutable e=table[slot[t]];
+				if(!e) continue;
+				immutable j=cast(size_t)e-1;
+				if(e==met) continue;
+				foreach(col;live) prefetch!(false,3)(col.v.ptr+j);
+				prefetch!(true,3)(qA.ptr+j);
+			}
+			foreach(t;0..k){
+				immutable i1=row[t];
+				for(auto p=slot[t];;p=(p+1)&(cap-1)){
+					immutable e=atomicLoad!(MemoryOrder.raw)(*cast(shared(E)*)(table.ptr+p));
+					if(!e) break;
+					if(e==met) continue; // another row's partner
+					immutable i0=cast(size_t)e-1;
+					if(!qSame(live,i1,i0,c,~tm)) continue;
+					atomicStore!(MemoryOrder.raw)(*cast(shared(E)*)(table.ptr+p),met);
+					partnered[i1]=1;
+					immutable a0r=qA[i0].re, a0i=qA[i0].im, a1r=qA[i1].re, a1i=qA[i1].im;
+					qA[i0].re=a0r*m[0]-a0i*m[1]+a1r*m[2]-a1i*m[3]; qA[i0].im=a0r*m[1]+a0i*m[0]+a1r*m[3]+a1i*m[2];
+					qA[i1].re=a0r*m[4]-a0i*m[5]+a1r*m[6]-a1i*m[7]; qA[i1].im=a0r*m[5]+a0i*m[4]+a1r*m[7]+a1i*m[6];
+					break;
+				}
+			}
+		}
+	});
+	// What is still in the table found no partner.
+	qChunks(cap,(lo,hi){ foreach(p;lo..hi){ immutable e=table[p]; if(e&&e!=met) partnered[cast(size_t)e-1]=0; } });
+}
+// A one-qubit gate on the bit `tm` of a column, on the rows of `mask`. Rows
+// that agree on everything else are combined in pairs; a row without a
+// partner gets one if the gate gives its other value an amplitude.
+void qGate(Col c,long tm,const double[8] m,Col mask){
+	immutable n=qN;
+	immutable diag=m[2]==0&&m[3]==0&&m[4]==0&&m[5]==0, anti=m[0]==0&&m[1]==0&&m[6]==0&&m[7]==0;
+	if(diag||anti){
+		qProfile("gates without pairing");
+		qChunks(n,(lo,hi){
+			foreach(i;lo..hi){
+				if(mask !is null&&!mask.v[i]) continue;
+				immutable s=(c.v[i]&tm)!=0?1:0, t=diag?s:1-s, k=2*(2*t+s);
+				immutable re=qA[i].re*m[k]-qA[i].im*m[k+1], im=qA[i].re*m[k+1]+qA[i].im*m[k];
+				qA[i].re=re; qA[i].im=im;
+				if(anti) c.v[i]^=tm;
+			}
+		});
+		qCompact();
+		qProfile(null);
+		return;
+	}
+	qProfile("gate: preparation, new rows");
+	auto partnered=qScratch!ubyte(qFlags,n);
+	qPairs(c,tm,m,mask,partnered);
+	// A row without partner keeps its value with one amplitude and gets a
+	// new row for the other value, after the rows of the blocks before it.
+	immutable blocks=(n+qBlock-1)/qBlock;
+	auto start=new size_t[blocks+1];
+	bool lone(size_t i){ return !partnered[i]&&(mask is null||mask.v[i]); }
+	bool grows(size_t i){
+		immutable s=(c.v[i]&tm)!=0?1:0, kt=2*(2*(1-s)+s);
+		immutable xr=qA[i].re*m[kt]-qA[i].im*m[kt+1], xi=qA[i].re*m[kt+1]+qA[i].im*m[kt];
+		return xr*xr+xi*xi>1e-30;
+	}
+	qBlocks(n,(b,lo,hi){ size_t k=0; foreach(i;lo..hi) if(lone(i)&&grows(i)) k++; start[b+1]=k; });
+	foreach(b;0..blocks) start[b+1]+=start[b];
+	if(start[blocks]) qSetRows(n+start[blocks]);
+	qBlocks(n,(b,lo,hi){
+		size_t w=n+start[b];
+		foreach(i;lo..hi) if(lone(i)){
+			immutable s=(c.v[i]&tm)!=0?1:0;
+			immutable ar=qA[i].re, ai=qA[i].im, ks=2*(2*s+s), kt=2*(2*(1-s)+s);
+			immutable xr=ar*m[kt]-ai*m[kt+1], xi=ar*m[kt+1]+ai*m[kt];
+			qA[i].re=ar*m[ks]-ai*m[ks+1]; qA[i].im=ar*m[ks+1]+ai*m[ks];
+			if(xr*xr+xi*xi>1e-30){
+				foreach(col;qCols) col.v[w]=col is c?col.v[i]^tm:col.v[i];
+				qA[w].re=xr; qA[w].im=xi;
+				w++;
+			}
+		}
+	});
+	qCompact();
+	qProfile(null);
+}
+// Where a random number in [0, total) falls among the weights of the rows.
+size_t qPick(double x,scope double delegate(size_t) weight){
+	immutable n=qN, blocks=(n+qBlock-1)/qBlock;
+	auto sums=new double[blocks];
+	qBlocks(n,(b,lo,hi){ double s=0; foreach(i;lo..hi) s+=weight(i); sums[b]=s; });
+	size_t b=0;
+	while(b+1<blocks&&x>=sums[b]){ x-=sums[b]; b++; }
+	immutable hi=(b+1)*qBlock<n?(b+1)*qBlock:n;
+	size_t last=b*qBlock;
+	foreach(i;b*qBlock..hi){
+		immutable w=weight(i);
+		if(w>0){ last=i; if(x<w) return i; }
+		x-=w;
+	}
+	return last;
+}
+// Keeps the rows that `chosen` marks and scales them to norm one.
+void qProject(const(ubyte)[] chosen,double total,double kept){
+	immutable scale=sqrt(total/kept);
+	qChunks(qN,(lo,hi){ foreach(i;lo..hi) if(chosen[i]){ qA[i].re*=scale; qA[i].im*=scale; } });
+	qKeep(chosen);
 }
 // Measures a value given per row: picks a row by probability, keeps the rows
 // with the same value and renormalises.
-T qMeasure(T)(T[] vals){
+T qMeasure(T)(const(T)[] vals){
 	import std.random : uniform01;
-	double total=0;
-	foreach(i;0..qN) total+=qRe[i]*qRe[i]+qIm[i]*qIm[i];
-	auto x=uniform01()*total;
-	size_t pick=qN-1;
-	foreach(i;0..qN){ x-=qRe[i]*qRe[i]+qIm[i]*qIm[i]; if(x<0){ pick=i; break; } }
-	auto chosen=vals[pick];
-	double kept=0;
-	foreach(i;0..qN){
-		if(vals[i]==chosen) kept+=qRe[i]*qRe[i]+qIm[i]*qIm[i];
-		else{ qRe[i]=0; qIm[i]=0; }
-	}
-	immutable scale=sqrt(total/kept);
-	foreach(i;0..qN){ qRe[i]*=scale; qIm[i]*=scale; }
-	qCompact();
-	return chosen;
+	qProfile("measurement");
+	immutable n=qN;
+	immutable total=qSum(n,i=>qProb(i));
+	immutable pick=qPick(uniform01()*total,i=>qProb(i));
+	T value=cast(T)vals[pick];
+	auto chosen=qScratch!ubyte(qFlags,n);
+	qChunks(n,(lo,hi){ foreach(i;lo..hi) chosen[i]=vals[i]==value; });
+	immutable kept=qSum(n,i=>chosen[i]?qProb(i):0.0);
+	qProject(chosen,total,kept);
+	qProfile(null);
+	return value;
+}
+// A gate on the bit `tm` of a column that is measured at once: the pairs are
+// found as for the gate, but each pair leaves a single row, and a row
+// without partner stays a single row, so the state never grows.
+long qGateMeasure(Col c,long tm,const double[8] m,Col mask){
+	import std.random : uniform01;
+	if(mask !is null) slqFail("measurement under a quantum condition");
+	qProfile("measured gate: preparation");
+	immutable n=qN;
+	auto partnered=qScratch!ubyte(qFlags,n);
+	qPairs(c,tm,m,null,partnered);
+	// What each row contributes to the probabilities of the two outcomes: a
+	// row of a pair to that of its bit, a row without partner to both.
+	qProfile("measured gate: probabilities");
+	immutable w=[m[0]*m[0]+m[1]*m[1], m[2]*m[2]+m[3]*m[3], m[4]*m[4]+m[5]*m[5], m[6]*m[6]+m[7]*m[7]];
+	auto sums=new double[2*((n+qBlock-1)/qBlock)];
+	qBlocks(n,(b,lo,hi){
+		double s0=0, s1=0;
+		foreach(i;lo..hi){
+			immutable s=(c.v[i]&tm)!=0?1:0;
+			immutable p=qProb(i);
+			if(partnered[i]){ if(s) s1+=p; else s0+=p; }
+			else{ s0+=p*w[s]; s1+=p*w[2+s]; }
+		}
+		sums[2*b]=s0; sums[2*b+1]=s1;
+	});
+	double p0=0, p1=0;
+	foreach(b;0..sums.length/2){ p0+=sums[2*b]; p1+=sums[2*b+1]; }
+	immutable o=uniform01()*(p0+p1)<p0?0:1;
+	immutable scale=sqrt((p0+p1)/(o?p1:p0));
+	qProfile("measured gate: projection");
+	auto chosen=partnered; // reused: from "has a partner" to "stays"
+	qChunks(n,(lo,hi){
+		foreach(i;lo..hi){
+			immutable s=(c.v[i]&tm)!=0?1:0;
+			if(partnered[i]){
+				chosen[i]=s==o;
+				if(s==o){ qA[i].re*=scale; qA[i].im*=scale; }
+				continue;
+			}
+			immutable k=2*(2*o+s);
+			immutable re=(qA[i].re*m[k]-qA[i].im*m[k+1])*scale, im=(qA[i].re*m[k+1]+qA[i].im*m[k])*scale;
+			qA[i].re=re; qA[i].im=im;
+			if(s!=o) c.v[i]^=tm;
+			chosen[i]=re*re+im*im>1e-30;
+		}
+	});
+	qProfile("measured gate: dropping rows");
+	qKeep(chosen);
+	qProfile(null);
+	return o;
+}
+// The same for a qubit that has the value v in every row: nothing changes
+// but, possibly, the phase of the whole state.
+long qFreshMeasure(long v,const double[8] m){
+	import std.random : uniform01;
+	immutable s=v&1;
+	immutable p0=m[2*s]*m[2*s]+m[2*s+1]*m[2*s+1], p1=m[4+2*s]*m[4+2*s]+m[4+2*s+1]*m[4+2*s+1];
+	immutable o=uniform01()*(p0+p1)<p0?0:1;
+	immutable k=2*(2*o+s);
+	immutable norm=sqrt(o?p1:p0), fr=m[k]/norm, fi=m[k+1]/norm;
+	if(fr!=1||fi!=0) qChunks(qN,(lo,hi){
+		foreach(i;lo..hi){
+			immutable re=qA[i].re*fr-qA[i].im*fi, im=qA[i].re*fi+qA[i].im*fr;
+			qA[i].re=re; qA[i].im=im;
+		}
+	});
+	return o;
+}
+// A variable was dropped: no two rows may have become the same basis state.
+void qCheckDistinct(){
+	import core.atomic : cas, atomicLoad, atomicStore, MemoryOrder;
+	immutable n=qN;
+	if(n<2) return;
+	qProfile("checks after forget");
+	auto live=qLive(null,0);
+	size_t cap=16;
+	while(cap<2*n+2) cap<<=1;
+	auto table=cast(shared(size_t)[])qScratch!size_t(qTable,cap);
+	qChunks(cap,(lo,hi){ (cast(size_t[])table)[lo..hi]=0; });
+	shared bool clash=false;
+	qChunks(n,(lo,hi){
+		foreach(i;lo..hi){
+			auto p=cast(size_t)(qHash(live,i,null,0)>>20)&(cap-1);
+			for(;;){
+				auto e=atomicLoad!(MemoryOrder.raw)(table[p]);
+				if(e==0){
+					if(cas(&table[p],cast(size_t)0,i+1)) break;
+					continue;
+				}
+				if(qSame(live,i,e-1,null,0)){ atomicStore(clash,true); break; }
+				p=(p+1)&(cap-1);
+			}
+		}
+	});
+	qProfile(null);
+	if(atomicLoad(clash)) slqFail("bad forget");
 }
 long slqRev(long v,int n){ ulong r=0; foreach(i;0..n) if((v>>i)&1) r|=1UL<<(n-1-i); return cast(long)r; }
 // Prints the state of a value given per row, in the layout of `silq --run`:
@@ -2995,9 +3459,9 @@ void qPrintState(T)(T[] vals,scope void delegate(T) show,scope bool delegate(T,T
 	bool anyArg=false;
 	double maxAbs=0;
 	foreach(i;order){
-		immutable a=sqrt(qRe[i]*qRe[i]+qIm[i]*qIm[i]);
+		immutable a=sqrt(qA[i].re*qA[i].re+qA[i].im*qA[i].im);
 		if(a>maxAbs) maxAbs=a;
-		immutable th=atan2(qIm[i],qRe[i]);
+		immutable th=atan2(qA[i].im,qA[i].re);
 		if(!(argClose(0.0,th)||argClose(PI,th))) anyArg=true;
 	}
 	double scale=1.0;
@@ -3009,8 +3473,8 @@ void qPrintState(T)(T[] vals,scope void delegate(T) show,scope bool delegate(T,T
 	}
 	string[] c1,c2,c3;
 	foreach(k,i;order){
-		immutable r=sqrt(qRe[i]*qRe[i]+qIm[i]*qIm[i]);
-		double va=argNorm(atan2(qIm[i],qRe[i]));
+		immutable r=sqrt(qA[i].re*qA[i].re+qA[i].im*qA[i].im);
+		double va=argNorm(atan2(qA[i].im,qA[i].re));
 		bool neg=false;
 		if(va>PI/2+1e-15){ neg=true; va-=PI; }
 		else if(va<=-PI/2+1e-15){ neg=true; va+=PI; }
@@ -3136,7 +3600,8 @@ string buildProgram(string source,ref Cli cli){
 	else{
 		auto base=environment.get("SLQ2D_CACHE",buildPath(environment.get("XDG_CACHE_HOME",buildPath(environment.get("HOME",tempDir()),".cache")),"slq2d"));
 		mkdirRecurse(base);
-		auto key=toHexString(sha1Of(source~"\0"~dc~"\0"~flags.join(" "))).idup;
+		// The same program built against another runtime is another program.
+		auto key=toHexString(sha1Of(source~"\0"~runtime~"\0"~dc~"\0"~flags.join(" "))).idup;
 		exe=buildPath(base,key);
 		if(!cli.noCache&&exists(exe)){
 			try setTimes(exe,Clock.currTime(),Clock.currTime()); catch(Exception){}

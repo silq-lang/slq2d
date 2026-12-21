@@ -44,7 +44,7 @@ and slq2d adds its own:
 | `--exe=file` | build the program as `file` and do not run it |
 | `--dc=cmd`, `--dflags=flags`, `--fast` | D compiler (default `$DC`, else the pinned one), its flags (default `-O`), or `-O3 -release -boundscheck=off -mcpu=native` |
 | `--no-cache` | build even if the same program was built before |
-| `--threads=n`, `--parallel-rows=n` | for large superpositions, see [Threads](#threads) |
+| `--threads=n`, `--parallel-rows=n` | for large superpositions, see [Large states](#large-states) |
 | `--library=dir` | Silq library directory (default: that of the checkout slq2d was built with) |
 
 A program prints each result exactly as the simulator does: a classical value on one line, an unmeasured quantum value as a state with one term per line. Run-time errors go to standard error and give exit status 1, as there. Status 3 means that slq2d refused a construct or an option, 4 that the D compiler rejected what slq2d wrote, which is a bug in slq2d. `--trace`, `--summarize`, `--check`, `--compile`, `--project-forget`, `--lsp`, `--stdin`, `--print-format=json-stream`, `--top` and the compact and cartesian state formats are refused.
@@ -67,7 +67,7 @@ A function that applies `H`, `Y`, `Z`, `phase`, `rotX`, `rotY` or `rotZ`, or tha
 
 In branch mode the state is a list of rows, each a basis state with a complex amplitude, and each quantum variable of the function is a column with one value per row. Classical variables stay ordinary D variables, since every row shares the classical control flow.
 
-- **A statement without gates** is emitted as a nested D function of the row index and run once per row: the code a lifted function gets, with quantum variables read from and written to their columns. A call of a lifted function is part of that code. Classical operands are computed once, ahead of the rows.
+- **A statement without gates** is emitted as a nested D function that loops over a range of rows: the code a lifted function gets, with quantum variables read from and written to their columns. A call of a lifted function is part of that code. Classical operands are computed once, ahead of the rows.
 - **A gate** on a bit pairs up the rows that agree on everything else, found by hashing the live columns, and applies its 2×2 matrix to each pair; a row without a partner gets one if the gate gives its other value an amplitude. Rows whose amplitude is at most 1e-15 in magnitude are dropped, the simulator's threshold. `Z`, `Y` and `rotZ` need no pairing, and `phase` multiplies amplitudes.
 - **Effects inside expressions.** A gate, a measurement or a call into a superposition in the middle of an expression is performed first, in evaluation order, into a temporary of its own: `q += measure(H(bit))/(2·y)` is a gate, a measurement, and then a classical statement. What the expression reads before such an effect is taken first. A tuple defined from a tuple is defined component by component, so `(bit,y) := (H(0),2^k)` is a gate and a classical definition.
 - **A quantum condition** around gates is a mask column; gates and per-row statements inside it touch only its rows, and classical statements inside it run once, whatever the rows. A condition whose branches contain no gate is simply part of a per-row statement.
@@ -78,11 +78,27 @@ In branch mode the state is a list of rows, each a basis state with a complex am
 
 Silq's own `test/shor_semiprime_kitaev.slq` (order finding with one control qubit, a residue in superposition, rational and real phases, continued fractions) runs as it is.
 
-### Threads
+### Large states
 
-Above 4,096 rows (`--parallel-rows`, `SLQ_PARALLEL_ROWS`) the work is split over a thread pool with one thread per CPU (`--threads`, `SLQ_THREADS`): per-row statements, hashing, `phase` and the gates that need no pairing run on consecutive pieces of the rows, and for the other gates the rows are spread over buckets by the top bits of their hash, so that partners share a bucket and each bucket is paired and updated on its own. New rows are appended in bucket order, so the result does not depend on timing. Compaction and growth go column by column in parallel. Spreading the rows over buckets, `measure` and the check after `forget` are still sequential, and every gate allocates its tables afresh.
+What follows matters once a state has millions of rows. `SLQ_PROFILE=1` makes a program print its largest state, where the time went, and how much of it lay outside the loops that the threads share.
 
-The results are the same on any number of threads: the tests force every one of these paths on states of a few rows and run three programs with about a million rows each. Whether it is *faster* is not established. On the two-CPU virtual machine this was written on, those three programs take about as long on two threads as on one; it has not been run on a machine with more cores.
+- **Storage.** Rows live outside the garbage collector, the amplitudes side by side and each column in one block. A column gets its rows when it is first written, a state that shrinks keeps its memory for the next gate, and large blocks ask for huge pages. A large block that has to grow is copied into a new one by all threads, each touching first the part it will work on, rather than moved by the C library on one.
+- **Statements per row** are loops over consecutive pieces of the rows.
+- **A gate on a fresh qubit** (`H(0)`) pairs nothing: every row becomes two, by copying each column once.
+- **A qubit is its own mask**: `if bit { … }` needs no column for its rows unless it is nested in another quantum condition.
+- **A gate with pairing** is a hash join. The rows with the bit clear are entered into a table, a slot being claimed with one atomic exchange; the rows with the bit set then look their partners up, and whoever finds a pair updates its two amplitudes. For a large state every one of these accesses misses the cache, so both passes work on sixteen rows at a time and ask for the memory they will touch ahead of using it. The table has 4 bytes per slot (8 beyond 2^32 rows) and is at most half full.
+- **A gate whose result is measured at once** (`measure(H(bit))`) finds the pairs the same way, but each pair leaves one row and a row without partner stays one row, so the state never grows; a fresh qubit that is measured at once changes at most the phase of the state.
+- **Dropping rows** (after a measurement, or amplitudes that cancel) moves the rows behind the new end into the gaps before it and nothing else.
+- **Threads.** Above 4,096 rows (`--parallel-rows`, `SLQ_PARALLEL_ROWS`) all of this is split over a thread pool with one thread per CPU (`--threads`, `SLQ_THREADS`); only bookkeeping per block of 4,096 rows is left to one thread. Sums are taken over those fixed blocks and rows move by counts over them, so a seed gives the same run on any number of threads, which the tests check with every loop forced onto the pool.
+
+`bench/order.slq` is one run of the order finding of Shor's algorithm with a single control qubit, the kernel of Silq's own `test/shor_semiprime_kitaev.slq`: the residue ends up in a superposition of as many values as the order of the base, and each of the 2m+1 rounds is a fresh `H`, a multiplication and a phase under a quantum condition, and an `H` that is measured. `bench/order.py N A` builds it for a modulus and a base and prints time, peak memory and profile for each number of threads; `--list` names moduli up to an order of four billion. On the two-CPU virtual machine this was written on, for `N=24324623`, `A=39` (a state of up to 12.2 million rows, 51 rounds, most of them on 3 million rows that become 6 million in between):
+
+| threads | time | peak memory | outside shared loops |
+|---:|---:|---:|---:|
+| 1 | 10.6 s | 0.53 GiB | 0.009 s |
+| 2 | 6.0 s | 0.51 GiB | 0.010 s |
+
+(The fastest of three runs each; the times of equal runs differ by a tenth on this machine.) On one thread two thirds of the time is the hash join, which waits for memory. With a thousandth of the time outside the loops that threads share, nothing in the program itself stands in the way of many cores, but these two rows are all that has been measured: how it scales on a machine with many cores, where the memory rather than the processors may set the pace, is not known yet. `bench/order.py --list` says how much memory the larger moduli need (about 50 bytes per row of the largest state).
 
 ## Behaviour copied from the simulator
 
@@ -108,20 +124,20 @@ The results are the same on any number of threads: the tests force every one of 
 make test
 ```
 
-`tests/test_probes.py` runs small programs through both the simulator and slq2d and requires the printed text to be identical: integers beyond 64 bits, rationals, reals, modular integers and their conversions; gates, measurements and calls inside expressions; 33 programs whose superposition is deterministic; cases that must fault on both sides; and programs that branch mode cannot translate, each of which it once accepted and got wrong, which must be refused. It runs the Shor example thirty times and expects a factor each time. `tests/test_cli.py` gives both tools the same command lines and compares output, messages and exit status. The tests skip if a tool is missing. `tests/differential.py` is the harness and can be loaded by other projects.
+`tests/test_probes.py` runs small programs through both the simulator and slq2d and requires the printed text to be identical: integers beyond 64 bits, rationals, reals, modular integers and their conversions; gates, measurements and calls inside expressions; 33 programs whose superposition is deterministic; cases that must fault on both sides; and programs that branch mode cannot translate, each of which it once accepted and got wrong, which must be refused. It runs the Shor example thirty times and expects a factor each time, and the order-finding benchmark with a fixed seed on one, two and five threads, expecting a multiple of the inverse of the order each time and the same outcomes on each number of threads. `tests/test_cli.py` gives both tools the same command lines and compares output, messages and exit status. The tests skip if a tool is missing. `tests/differential.py` is the harness and can be loaded by other projects.
 
 `tests/survey.py` runs a whole directory of `.slq` files through both tools, each file with the options its `// args:` line asks for. On Silq's own `test/` directory at the pinned commit (4,044 files, of which 2,751 run something):
 
 | outcome | files |
 |---|---:|
-| same output and exit status | 807 |
+| same output and exit status | 819 |
 | … of which a failing program with the same message but no place | 45 |
 | different output or exit status | 2 |
 | the generated D does not compile, or runs too long | 0 |
-| random: the simulator's own runs differ, or both tools vary and overlap | 116 |
-| refused by slq2d | 1,826 |
+| random: both tools vary and overlap, or the simulator varies | 25 |
+| refused by slq2d | 1,905 |
 
-The two differences are `returnUnderQuantumControlNoDependency1.slq` and `zeroAmplitude3.slq`: each expects an assertion to fail in code that follows a `return` under a quantum condition (see [Where it differs](#where-it-differs)). A program counts as random if the simulator's own two runs differ; where the tools disagree, both are run six more times, and a program whose outputs vary and overlap is counted as random too. The counts move by a few between runs for that reason.
+The two differences are `returnUnderQuantumControlNoDependency1.slq` and `zeroAmplitude3.slq`: each expects an assertion to fail in code that follows a `return` under a quantum condition (see [Where it differs](#where-it-differs)). Where the tools disagree, both are run six more times, and a program whose outputs vary is counted as random; a random program whose first runs happen to agree counts as the same, so these two counts move by a few between runs. What slq2d refuses is counted as refused whatever the program would print.
 
 The largest groups of refusals are lambdas and calls on the result of a call, nested functions that use variables around them, quantum arrays and tuples in branch mode, forms of `forget` and of assignment targets that are not translated, and blocks with gates that are used as values.
 

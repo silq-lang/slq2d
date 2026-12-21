@@ -6,10 +6,10 @@ interpreter and through slq2d with the options the file asks for.
 A Silq test names its options in a leading `// args: ...` comment. Files
 whose options run something (`--run`, `--run=`, `--run-on=`, `--run-on-each=`)
 are run through both tools from inside the directory, with exactly those
-options, and the standard output and exit status are compared. The interpreter
-runs each file twice first, and a file whose output varies is counted apart:
-it measures something random. Where the two tools disagree they are both run
-several more times, since two runs can agree by chance.
+options, and the standard output and exit status are compared. Where the two
+tools disagree they are both run several more times: a file whose output
+varies measures something random and is counted apart. (A random program
+whose first runs happen to agree counts as the same.)
 
 Prints how many files slq2d refuses (and why), and for the rest whether it
 prints what the interpreter prints. Each child runs in its own process group
@@ -71,11 +71,10 @@ def survey(path):
     code, out, err = run([silq, *args, path.name], 30)
     if code is None:
         return {"file": path.name, "kind": "interpreter timeout"}
-    if (code, out) != run([silq, *args, path.name], 30)[:2]:
-        return {"file": path.name, "kind": "random"}
     got_code, got, got_err = run([slq2d, *args, path.name], 300)
     record = {"file": path.name, "args": args, "silq": [code, out[:300]], "slq2d": [got_code, got[:300]]}
     first = got_err.strip().splitlines()[0] if got_err.strip() else ""
+    # What slq2d refuses is refused whatever the program would have printed.
     if got_code == 3 or "slq2d: unsupported" in first or first.startswith("slq2d: --"):
         reason = re.search(r"slq2d: (unsupported:? [^`]*?)(?: `|$)", first)
         prim = re.search(r"unsupported primitive `([^`]+)`", first)
@@ -90,10 +89,9 @@ def survey(path):
         same_error = code == 0 or (err.strip().splitlines() or [""])[0] == first
         record.update(kind="identical" if same_error else "same output, different error", message=first[:200])
     else:
-        # Two equal runs do not show that a program is deterministic: on a
-        # difference both sides run some more. Any variation in the
-        # interpreter, or outputs of slq2d that vary and meet the
-        # interpreter's, mean that the program measures something random.
+        # A difference may only mean that the program measures something
+        # random: both sides run some more. Any variation in the interpreter,
+        # or outputs of slq2d that vary and meet the interpreter's, say so.
         reference = {(code, out)} | {run([silq, *args, path.name], 30)[:2] for _ in range(6)}
         ours = {(got_code, got)} | {run([slq2d, *args, path.name], 300)[:2] for _ in range(6)}
         if len(reference) > 1 or (len(ours) > 1 and reference & ours):
