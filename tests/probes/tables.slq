@@ -1,0 +1,13 @@
+tab:=([3,-1,4,-1,5,-9,2,6]:!int[32][]);
+big:=([18446744073709551615,72623859790382856,9223372036854775808]:!uint[64][]);
+def tabCount():!ℕ ⇒ 8;
+def look(const i:uint[3])lifted:int[32]{ return tab[i]; }
+def lookOff(const i:int[64],const k:int[64])lifted:int[32]{ return tab[i+k]; }
+def total()lifted:int[32]{ s:=0:int[32]; for k in 0..tabCount(){ s+=tab[k]; } return s; }
+def bitOf(const w:uint[2],const b:uint[6])lifted:𝔹{ return big[w][b]; }
+def g1()lifted{ return (look(0:uint[3]),look(5:uint[3]),look(7:uint[3])); }
+def g2()lifted{ return (lookOff(2:int[64],3:int[64]),lookOff(9:int[64],-9:int[64])); }
+def g3()lifted{ return total(); }
+def g4()lifted{ return (bitOf(0:uint[2],63:uint[6]),bitOf(1:uint[2],3:uint[6]),bitOf(2:uint[2],63:uint[6]),bitOf(2:uint[2],0:uint[6])); }
+def g5()lifted{ return lookOff(5:int[64],3:int[64]); }
+def g6()lifted{ return lookOff(0:int[64],-1:int[64]); }

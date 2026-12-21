@@ -1,0 +1,16 @@
+tab:=([3,-1,4,-1,5,-9,2,6]:!int[32][]);
+def guard(const i:int[64])lifted:𝔹{ return i<8 && tab[i]>0; }
+def guard2(const i:int[64])lifted:𝔹{ return i>=8 || tab[i]>0; }
+def small()lifted:uint[8][]{ a:=array(4,0:uint[8]); a[1]=7:uint[8]; return a; }
+def sized(const n:!ℕ)lifted:uint[8][]{ a:=array(n*3,1:uint[8]); a[n]=9:uint[8]; return a; }
+def put(const a:int[32][],const i:uint[8],const c:𝔹,const v:int[32])lifted:int[32][]{ b:=dup(a); b[2]=v; if c{ b[i]=v+1; } return b; }
+def len(const a:int[32][])lifted:!ℕ{ return a.length; }
+def h1()lifted{ return (guard(2:int[64]),guard(1:int[64])); }
+def h2()lifted{ return guard(9:int[64]); }
+def h3()lifted{ return guard2(9:int[64]); }
+def h4()lifted{ return small(); }
+def h5()lifted{ return sized(2); }
+def h6()lifted{ return put(array(5,10:int[32]),4:uint[8],true:𝔹,-3:int[32]); }
+def h7()lifted{ return put(array(5,10:int[32]),4:uint[8],false:𝔹,-3:int[32]); }
+def h8()lifted{ return put(array(5,10:int[32]),5:uint[8],true:𝔹,-3:int[32]); }
+def h9()lifted{ return len(array(6,0:int[32])); }

@@ -1,0 +1,16 @@
+def d(const a:int[32],const b:int[32])lifted:int[32]×int[32]{ return (a div b, a%b); }
+def sh(const a:int[32])lifted:int[32]×int[32]×int[32]{ return (a div 65536, a&65535, (a*3) div 2); }
+def wr(const a:int[32])lifted:int[32]×int[32]×int[32]{ return (a*a, a+a, -a); }
+def u8(const a:uint[8])lifted:uint[8]×uint[8]×uint[8]×uint[8]×uint[8]{ return (a+a, a*a, a-200, a div 3, 0-a); }
+def mx(const a:int[32],const n:!ℕ)lifted:int[32]×int[32]×int[32]×int[32]{ return (a+n, a*n, a div n, n-a); }
+def cm(const a:int[32],const b:int[32])lifted:𝔹×𝔹×𝔹×𝔹×𝔹×𝔹×𝔹×𝔹×𝔹{ return (a<b,a<=b,a=b,a≠b,a>b,a>=b, a<0, a>-5 && b>3 || a=b, !(a<b)); }
+def it(const a:int[32])lifted:int[32]{ return if a>0 then a else -a; }
+def lp(const a:int[32])lifted:int[32]{ r:=a; for k in 0..5{ if r>10{ r=r-7; } else { r=r*3+k; } } return r; }
+def e1()lifted{ return (d(-7:int[32],2:int[32]),d(7:int[32],-2:int[32]),d(-7:int[32],-2:int[32])); }
+def e2()lifted{ return sh(-100000:int[32]); }
+def e3()lifted{ return wr(100000:int[32]); }
+def e4()lifted{ return u8(100:uint[8]); }
+def e5()lifted{ return mx(-10:int[32],3); }
+def e6()lifted{ return cm(-3:int[32],4:int[32]); }
+def e7()lifted{ return (it(-9:int[32]),it(4:int[32])); }
+def e8()lifted{ return (lp(1:int[32]),lp(-4:int[32]),lp(100:int[32])); }

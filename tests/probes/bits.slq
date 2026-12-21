@@ -1,0 +1,12 @@
+def widen32(const x:int[32])lifted:int[64]{ return ((x as 𝔹^32)~vector(32,x[31])) as int[64]; }
+def widenU8(const x:uint[8])lifted:uint[16]{ return ((x as 𝔹^8)~vector(8,0:𝔹)) as uint[16]; }
+def narrow(const a:int[64])lifted:int[32]{ return ((a as 𝔹^64)[0..32]) as int[32]; }
+def reint(const a:int[32])lifted:uint[32]{ return (a as 𝔹^32) as uint[32]; }
+def bits(const a:uint[32])lifted:𝔹×𝔹×uint[32]×uint[32]×uint[32]{ return (a[0],a[31], a&255, a|256, a⊕3); }
+def pick(const p:uint[64],const s:int[64])lifted:uint[8]{ r:=0:uint[8]; for b in 0..8{ r[b]=p[s*8+b]; } return r; }
+def f1()lifted{ return (widen32(-5:int[32]),widen32(7:int[32]),widen32(-2147483648:int[32])); }
+def f2()lifted{ return (widenU8(200:uint[8]),widenU8(0:uint[8])); }
+def f3()lifted{ return (narrow(-5000000000:int[64]),narrow(4294967295:int[64]),narrow(17:int[64])); }
+def f4()lifted{ return (reint(-5:int[32]),reint(5:int[32])); }
+def f5()lifted{ return bits(2147483653:uint[32]); }
+def f6()lifted{ return (pick(72623859790382856:uint[64],0:int[64]),pick(72623859790382856:uint[64],3:int[64]),pick(72623859790382856:uint[64],7:int[64])); }
