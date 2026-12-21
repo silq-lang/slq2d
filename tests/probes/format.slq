@@ -1,0 +1,12 @@
+def a()lifted{ return (1:int[8],true:𝔹,(2:uint[4],3:uint[4])); }
+def b()lifted{ return (); }
+def c()lifted{ return (7:int[8],); }
+def d()lifted{ return array(0,0:int[8]); }
+def e()lifted{ return (array(2,5:int[8]),(true:𝔹,false:𝔹),-3:int[8]); }
+def f()lifted{ return 18446744073709551615:uint[64]; }
+def g()lifted{ return true:𝔹; }
+def h()lifted{ return (true,false,3); }
+def i()lifted{ return ((1:int[8],2:int[8]),(3:int[8],4:int[8])); }
+def j()lifted{ return ((1:int[8],true:𝔹),(3:int[8],false:𝔹)); }
+def k()lifted{ return 5; }
+def l()lifted{ return (-5:int[8],250:uint[8],-1); }

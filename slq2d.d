@@ -38,6 +38,7 @@ struct CTy{
 	int bits;       // scalar: 1 for 𝔹, n for (u)int[n], 0 for unbounded classical ℕ/ℤ
 	bool signed;
 	CTy[] elems;    // tuple
+	bool vec;       // tuple kind only: a fixed-length vector type, printed with brackets
 	string cname()const{
 		if(kind==Kind.array) return "long[]";
 		if(kind!=Kind.tuple) return "long";
@@ -130,6 +131,7 @@ final class Emitter{
 		}
 		if(auto tt=t.isTupleTy()){
 			auto r=CTy(CTy.Kind.tuple);
+			r.vec=cast(VectorTy)t!is null;
 			foreach(i;0..tt.length) r.elems~=cty(tt[i],at);
 			declareStruct(r);
 			return r;
@@ -381,7 +383,7 @@ final class Emitter{
 		if(auto prim=isPrimitive(fd)) return prim;
 		if(!isInPrelude(fd)) return null;
 		switch(fd.name.name){
-			case "dup","vector","array": return fd.name.name;
+			case "dup","vector","array","measure": return fd.name.name;
 			default: return null;
 		}
 	}
@@ -395,6 +397,8 @@ final class Emitter{
 				return format("slqFill(%s,%s)",expr(tpl.e[0]),wrap(t.elems[0],expr(tpl.e[1])));
 			}
 		}
+		// Every value here is a single basis value, so measuring it changes nothing.
+		if(prim=="measure"||prim=="M") return expr(arg);
 		if(prim=="dup"){
 			if(t.kind==CTy.Kind.tuple&&!t.elems.all!(x=>x.kind!=CTy.Kind.tuple)) unsupported(ce,"dup of a nested aggregate");
 			return expr(arg); // scalars, packed bits and flat structs are D values
@@ -551,16 +555,19 @@ final class Emitter{
 		bodies~=b;
 	}
 
+	// Formats exactly like `silq --run`: vectors and arrays in brackets, tuples
+	// in parentheses, booleans as 1/0, uint[64] unsigned, no spaces.
 	string printer(CTy t,string v){
-		if(t.kind==CTy.Kind.scalar) return format("printf(\"%%lld\",cast(long)(%s));",v);
+		if(t.kind==CTy.Kind.scalar) return format("printf(\"%s\",%s);",t.bits==64&&!t.signed?"%llu":"%lld",v);
 		if(t.kind==CTy.Kind.bits) return format("slqPrintBits(%s,%s);",v,t.bits);
-		if(t.kind==CTy.Kind.array) return format("slqPrintArr(%s);",v);
-		auto s="putchar('[');";
+		if(t.kind==CTy.Kind.array) return format("slqPrintArr(%s,%s);",v,t.elems[0].bits==64&&!t.elems[0].signed?"true":"false");
+		auto open=t.vec?"[":"(",close=t.vec?"]":")";
+		auto s="putchar('"~open~"');";
 		foreach(i,x;t.elems){
 			if(i) s~=" putchar(',');";
 			s~=" "~printer(x,format("%s.f%s",v,i));
 		}
-		return s~" putchar(']');";
+		return s~" putchar('"~close~"');";
 	}
 }
 
@@ -616,9 +623,9 @@ void slqPrintBits(long v,int n){
 	foreach(i;0..n){ if(i) putchar(','); putchar('0'+cast(int)((cast(ulong)v>>i)&1)); }
 	putchar(']');
 }
-void slqPrintArr(const(long)[] a){
+void slqPrintArr(const(long)[] a,bool unsigned64){
 	putchar('[');
-	foreach(i,x;a){ if(i) putchar(','); printf("%lld",x); }
+	foreach(i,x;a){ if(i) putchar(','); if(unsigned64) printf("%llu",x); else printf("%lld",x); }
 	putchar(']');
 }
 long slqFdiv(long a,long b){
@@ -633,27 +640,76 @@ long slqFmod(long a,long b){
 }
 EOD";
 
+// The Silq library directory this binary was built against (see the Makefile).
+enum defaultLibrary=import("slq2d_config.txt").strip;
+
+immutable string usage="usage: slq2d [OPTIONS] FILE.slq ENTRY...
+       slq2d [OPTIONS] --run=EXPR FILE.slq...
+
+Emits a D program that prints the value of each zero-argument ENTRY, or of
+EXPR evaluated with the given files imported, formatted like `silq --run`.
+
+  --run=EXPR       evaluate EXPR instead of named entries
+  -o FILE          write the D program to FILE instead of standard output
+  --library=DIR    Silq library directory (default: $SILQ_LIBRARY, else the one
+                   this binary was built against)
+  --help           show this text
+";
+
 int main(string[] args){
-	if(args.length<4){
-		stderr.writeln("usage: slq2d SILQ_LIBRARY_DIR FILE.slq ENTRY...\n  Emits D for each zero-argument ENTRY and a main that prints its result.");
-		return 2;
+	string runExp, outPath, library;
+	string[] positional;
+	for(size_t i=1;i<args.length;i++){
+		auto a=args[i];
+		if(a=="--help"){ write(usage); return 0; }
+		else if(a.startsWith("--run=")) runExp=a["--run=".length..$];
+		else if(a.startsWith("--library=")) library=a["--library=".length..$];
+		else if(a=="-o"&&i+1<args.length) outPath=args[++i];
+		else if(a.startsWith("-")&&a.length>1){ stderr.writeln("slq2d: unknown option ",a,"\n",usage); return 2; }
+		else positional~=a;
 	}
-	astopt.importPath~=args[1];
+	if(!positional.length||(!runExp&&positional.length<2)){ stderr.write(usage); return 2; }
+	if(!library){
+		import std.process: environment;
+		library=environment.get("SILQ_LIBRARY",defaultLibrary);
+	}
+	astopt.importPath~=library;
 	ErrorHandler err=new VerboseErrorHandler();
-	TopScope sc; Expression[] exprs;
-	if(auto r=importModule(args[2],err,exprs,sc,Location.init)) return r;
-	if(err.nerrors) return 1;
-	FunctionDef[string] byName;
-	foreach(e;exprs) if(auto fd=cast(FunctionDef)e) byName[fd.name.name]=fd;
 	auto em=new Emitter;
-	foreach(e;exprs) if(auto de=cast(DefineExp)e) if(auto id=cast(Identifier)de.e1) if(id.meaning) em.globalInit[id.meaning.getName]=de.e2;
+	FunctionDef[] entries;
+	if(runExp){
+		// As `silq --run=EXPR`: a synthetic nullary function in a scope that imports the files.
+		import ast.semantic_: makeLambdaBody, semantic;
+		auto exp=parseExpression(new Source(".cli",runExp~"\0\0\0\0"),err);
+		if(err.nerrors||!exp) return 1;
+		auto toRun=new FunctionDef(new Identifier(Id.s!"`main"),[],true,null,makeLambdaBody(exp,exp.loc));
+		toRun.loc=exp.loc;
+		auto sc=new TopScope(".cli",err);
+		sc.import_(getPreludeScope(err,toRun.loc));
+		foreach(path;positional){
+			Expression[] exprs; TopScope tsc;
+			if(auto r=importModule(path,err,exprs,tsc,toRun.loc)) return r;
+			if(tsc) sc.import_(tsc);
+		}
+		semantic([cast(Expression)toRun],sc);
+		if(err.nerrors) return 1;
+		entries=[toRun];
+	}else{
+		TopScope sc; Expression[] exprs;
+		if(auto r=importModule(positional[0],err,exprs,sc,Location.init)) return r;
+		if(err.nerrors) return 1;
+		FunctionDef[string] byName;
+		foreach(e;exprs) if(auto fd=cast(FunctionDef)e) byName[fd.name.name]=fd;
+		foreach(name;positional[1..$]){
+			auto pfd=name in byName;
+			if(pfd is null){ stderr.writeln("slq2d: no such function: ",name); return 1; }
+			entries~=*pfd;
+		}
+	}
 	string mainBody;
 	try{
-		foreach(name;args[3..$]){
-			auto pfd=name in byName;
-			enforce(pfd!is null,"no such function: "~name);
-			auto fd=*pfd;
-			enforce(fd.params.all!(p=>Emitter.isUnit(p.vtype)),"entry "~name~" must take no arguments");
+		foreach(fd;entries){
+			enforce(fd.params.all!(p=>Emitter.isUnit(p.vtype)),"slq2d: entry "~fd.name.name~" must take no arguments");
 			em.request(fd);
 			auto t=em.cty(fd.ftype.cod,fd);
 			mainBody~=format("\t{ %s r = %s(); %s putchar('\\n'); }\n",t.cname(),Emitter.fname(fd),em.printer(t,"r"));
@@ -667,10 +723,11 @@ int main(string[] args){
 		stderr.writeln(ex.msg);
 		return 1;
 	}
-	write(runtime);
-	foreach(s;em.structDecls) writeln(s);
-	foreach(g;em.globalDecls) writeln(g);
-	foreach(b;em.bodies) write(b);
-	writeln("void main(){\n",mainBody,"}");
+	auto o=outPath?File(outPath,"w"):stdout;
+	o.write(runtime);
+	foreach(x;em.structDecls) o.writeln(x);
+	foreach(g;em.globalDecls) o.writeln(g);
+	foreach(b;em.bodies) o.write(b);
+	o.writeln("void main(){\n",mainBody,"}");
 	return 0;
 }

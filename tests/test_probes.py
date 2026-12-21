@@ -18,6 +18,7 @@ CASES = {
     "tables.slq": (["g1", "g2", "g3", "g4"], ["g5", "g6"]),
     "arrays.slq": (["h1", "h4", "h5", "h6", "h7", "h9"], ["h2", "h3", "h8"]),
     "wide.slq": (["u2"], []),
+    "format.slq": (list("abcdefghijkl"), []),
 }
 
 
@@ -44,6 +45,18 @@ class ProbeTests(unittest.TestCase):
                     differential.compare_fault(
                         self, self.tools, self.work, PROBES, name, entry, f"{Path(name).stem}-{entry}"
                     )
+
+    def test_run_expression_prints_like_the_interpreter(self):
+        # `--run=EXPR` with the output compared as an exact string.
+        for expression in ("measure(e())", "(a(),b(),c())", "f()", "(l(),j())"):
+            with self.subTest(expression=expression):
+                reference = differential.interpret_expression(self.tools, PROBES, ["format.slq"], expression)
+                tag = "run-" + str(abs(hash(expression)))
+                ran = differential.run_binary(
+                    differential.build_expression(self.tools, self.work, PROBES, ["format.slq"], expression, tag)
+                )
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertEqual(ran.stdout, reference)
 
     def test_unbounded_overflow_fails_instead_of_wrapping(self):
         # ℕ and ℤ are unbounded in Silq but live in a 64-bit long here: a value

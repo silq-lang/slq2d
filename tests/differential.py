@@ -5,7 +5,6 @@ Reusable from other projects: load this file and call `find_tools()` once.
 """
 from __future__ import annotations
 
-import ast
 import os
 import shutil
 import subprocess
@@ -21,7 +20,7 @@ class Tools:
     silq: str
     slq2d: str
     dc: str
-    library: str
+    library: str | None  # None: use the directory slq2d was built against
 
 
 def find_tools() -> Tools:
@@ -37,14 +36,14 @@ def find_tools() -> Tools:
     if dc is None:
         raise unittest.SkipTest("no D compiler found; set DC or SILQ_SRC")
     library = os.environ.get("SILQ_LIBRARY")
-    if not library:
-        source = os.environ.get("SILQ_SRC")
-        base = Path(source) if source else Path(silq).resolve().parent
-        library = str(base / "library")
-    if not Path(library, "prelude.slq").is_file():
-        raise unittest.SkipTest(f"Silq library not found at {library}; set SILQ_SRC or SILQ_LIBRARY")
+    if not library and os.environ.get("SILQ_SRC"):
+        library = str(Path(os.environ["SILQ_SRC"]) / "library")
+    if library:
+        if not Path(library, "prelude.slq").is_file():
+            raise unittest.SkipTest(f"Silq library not found at {library}; set SILQ_SRC or SILQ_LIBRARY")
+        library = str(Path(library).resolve())
     # The tools are run from other working directories: keep absolute paths.
-    return Tools(str(Path(silq).absolute()), str(Path(slq2d).resolve()), dc, str(Path(library).resolve()))
+    return Tools(str(Path(silq).absolute()), str(Path(slq2d).resolve()), dc, library)
 
 
 def find_d_compiler() -> str | None:
@@ -67,20 +66,17 @@ def find_d_compiler() -> str | None:
     return None
 
 
-def to_lists(value):
-    """Silq prints mixed tuples with parentheses and uniform ones with brackets;
-    compare shape-insensitively."""
-    if isinstance(value, (list, tuple)):
-        return [to_lists(item) for item in value]
-    return int(value)
-
-
 def interpret(tools: Tools, cwd: Path, source: str, entry: str, timeout: int = 300) -> str:
     """Return the interpreter's combined output for `measure(entry())`.
 
     Its exit status is 0 even for a runtime error, so inspect the text."""
+    return interpret_expression(tools, cwd, [source], f"measure({entry}())", timeout)
+
+
+def interpret_expression(tools: Tools, cwd: Path, sources: list[str], expression: str, timeout: int = 300) -> str:
+    """Return the combined output of `silq --run=expression sources...`."""
     result = subprocess.run(
-        [tools.silq, f"--run=measure({entry}())", source],
+        [tools.silq, f"--run={expression}", *sources],
         cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         timeout=timeout, check=False,
     )
@@ -90,14 +86,23 @@ def interpret(tools: Tools, cwd: Path, source: str, entry: str, timeout: int = 3
 def build(tools: Tools, work: Path, cwd: Path, source: str, entries: list[str], tag: str) -> Path:
     """Emit D for `entries` and compile it; raise AssertionError with the tool's
     message if slq2d rejects the source or the D does not compile."""
+    return _emit_and_compile(tools, work, cwd, [source, *entries], tag)
+
+
+def build_expression(tools: Tools, work: Path, cwd: Path, sources: list[str], expression: str, tag: str) -> Path:
+    """As `build`, for `slq2d --run=expression sources...`."""
+    return _emit_and_compile(tools, work, cwd, [f"--run={expression}", *sources], tag)
+
+
+def _emit_and_compile(tools: Tools, work: Path, cwd: Path, arguments: list[str], tag: str) -> Path:
+    d_file = work / f"{tag}.d"
+    options = [f"--library={tools.library}"] if tools.library else []
     emitted = subprocess.run(
-        [tools.slq2d, tools.library, source, *entries],
+        [tools.slq2d, *options, "-o", str(d_file), *arguments],
         cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300, check=False,
     )
     if emitted.returncode:
-        raise AssertionError(f"slq2d rejected {source} {entries}:\n{emitted.stderr}")
-    d_file = work / f"{tag}.d"
-    d_file.write_text(emitted.stdout, encoding="utf-8")
+        raise AssertionError(f"slq2d rejected {arguments}:\n{emitted.stderr}")
     binary = work / tag
     compiled = subprocess.run(
         [tools.dc, f"-of={binary}", f"-od={work}", str(d_file)],
@@ -117,7 +122,7 @@ def run_binary(binary: Path, timeout: int = 300) -> subprocess.CompletedProcess:
 
 def compare_values(case: unittest.TestCase, tools: Tools, work: Path, cwd: Path,
                    source: str, entries: list[str], tag: str) -> None:
-    """Assert that every entry gives the same value in D as in the interpreter."""
+    """Assert that every entry prints exactly the same line in D as in the interpreter."""
     ran = run_binary(build(tools, work, cwd, source, entries, tag))
     case.assertEqual(ran.returncode, 0, f"emitted D failed: {ran.stderr}")
     lines = ran.stdout.strip().splitlines()
@@ -126,7 +131,7 @@ def compare_values(case: unittest.TestCase, tools: Tools, work: Path, cwd: Path,
         with case.subTest(source=source, entry=entry):
             reference = interpret(tools, cwd, source, entry)
             case.assertNotIn("error", reference, f"interpreter failed on {entry}")
-            case.assertEqual(to_lists(ast.literal_eval(line)), to_lists(ast.literal_eval(reference.strip())))
+            case.assertEqual(line, reference.rstrip("\n"))
 
 
 def compare_fault(case: unittest.TestCase, tools: Tools, work: Path, cwd: Path,

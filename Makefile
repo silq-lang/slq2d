@@ -21,8 +21,9 @@ all: $(OUT)
 # build with; it has not been minimised.
 $(OUT): slq2d.d
 	@test -n "$(SILQ_SRC)" && test -f "$(SILQ_SRC)/ast/semantic_.d" || { printf 'Set SILQ_SRC=/path/to/silq (a source checkout with its ast and util submodules).\n'; exit 2; }
-	@mkdir -p "$(abspath $(dir $(OUT)))/obj"
-	cd "$(SILQ_SRC)" && $(ldmd_cmd) $(DFLAGS) -J. -Jlibrary astopt.d help.d hqir.d lsp.d options.d qsim.d "$(abspath slq2d.d)" ast/*.d util/*.d -od="$(abspath $(dir $(OUT)))/obj" -of="$(abspath $(OUT))"
+	@mkdir -p "$(abspath $(dir $(OUT)))/obj" "$(abspath $(dir $(OUT)))/config"
+	@printf '%s\n' "$(abspath $(SILQ_SRC))/library" > "$(abspath $(dir $(OUT)))/config/slq2d_config.txt"
+	cd "$(SILQ_SRC)" && $(ldmd_cmd) $(DFLAGS) -J. -Jlibrary -J"$(abspath $(dir $(OUT)))/config" astopt.d help.d hqir.d lsp.d options.d qsim.d "$(abspath slq2d.d)" ast/*.d util/*.d -od="$(abspath $(dir $(OUT)))/obj" -of="$(abspath $(OUT))"
 
 # Differential tests against the Silq interpreter; they skip if a tool is missing.
 test:
