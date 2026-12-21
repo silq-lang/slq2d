@@ -1,0 +1,37 @@
+// Gates, measurements and calls inside larger expressions.
+def flip(x:𝔹) ⇒ H(x);
+def bit() ⇒ measure(H(H(0:𝔹)));
+def one() ⇒ measure(H(H(1:𝔹)));
+def nested1() ⇒ measure(H(H(0:𝔹)))+1;
+def nested2(){ x := H(0:𝔹); return (H(x), 5); }
+def nested3(){ (a, k) := (H(0:𝔹), 2^10); return (H(a), k); }
+def nested4() ⇒ (bit(), one(), 2+one());
+def nested5(){ x := H(0:𝔹); return measure(flip(x)) + 2·measure(H(H(1:𝔹))); }
+def nested6(){ s := 0; for i in 0..5 { s += measure(H(H(1:𝔹)))/(2·(i+1)); } return s; }
+def nested7(){ n := 0; while measure(H(H(0:𝔹)))=0 && n<3 { n += 1; } return n; }
+def nested8(){ x := H(0:𝔹); if x { phase(π); } return H(x); }
+def nested9() ⇒ [measure(H(H(1:𝔹))) for i in 0..4];
+def nested10(){ k := 3; x := [measure(H(H(1:𝔹))) for _ in 0..k] as !uint[k] as !ℕ; return x; }
+def nested11(){ r := 0; if measure(H(H(1:𝔹)))=1 || measure(H(H(0:𝔹)))=1 { r = 1; } if measure(H(H(0:𝔹)))=1 && measure(H(H(1:𝔹)))=1 { r = 2; } return r; }
+// `&&` and `||` stop at a classical left operand that decides.
+def lazy(){ a := [1]; i := 3; r := 0; if a.length=1 || a[i]=0 { r = 1; } if a.length=2 && a[i]=0 { r = 2; } return r; }
+// A residue that becomes quantum inside a loop, multiplied under a condition.
+def residues(){
+	n := 15;
+	(x, a) := (1, 7) coerce !ℤstar[n]×!ℤstar[n];
+	r := 0:𝔹;
+	for i in 0..2 {
+		bit := H(r);
+		if bit { x ·= a^2; }
+		r := bit;
+	}
+	return (r, x);
+}
+// Classical statements under a quantum condition, and a forget that names the value.
+def checked(){
+	x := 0:𝔹;
+	y := 1:𝔹;
+	if x { assert(1<2); y := X(y); }
+	forget(x = 0:𝔹);
+	return y;
+}

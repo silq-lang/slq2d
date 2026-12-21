@@ -17,7 +17,7 @@ CASES = {
     "bits.slq": (["f1", "f2", "f3", "f4", "f5", "f6"], []),
     "tables.slq": (["g1", "g2", "g3", "g4"], ["g5", "g6"]),
     "arrays.slq": (["h1", "h4", "h5", "h6", "h7", "h9"], ["h2", "h3", "h8"]),
-    "wide.slq": (["u2"], []),
+    "wide.slq": (["u1", "u2"], []),
     "format.slq": (list("abcdefghijkl"), []),
 }
 
@@ -54,6 +54,12 @@ class ProbeTests(unittest.TestCase):
         # Array literals, concatenation, loops, global constants, tuple equality...
         cases += [("constructs.slq", f"{name}()") for name in
                   ("lit", "cat", "app", "idx", "glob", "wh", "rp", "flip", "cn", "nsub", "eq", "pass")]
+        # Unbounded integers, rationals, reals, modular integers and their conversions.
+        cases += [("numbers.slq", f"{name}()") for name in
+                  ("big", "rational", "real_", "modular", "convert", "kinds", "widen")]
+        # Gates, measurements and calls in the middle of expressions (with a certain outcome).
+        cases += [("effects.slq", f"{name}()") for name in
+                  ("bit", "one", "lazy", "residues", "checked", *(f"nested{k}" for k in range(1, 12)))]
         for number, (source, expression) in enumerate(cases):
             with self.subTest(source=source, expression=expression):
                 reference = differential.interpret_expression(self.tools, PROBES, [source], expression)
@@ -64,14 +70,23 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual(ran.returncode, 0, ran.stderr)
                 self.assertEqual(ran.stdout, reference)
 
-    def test_unbounded_overflow_fails_instead_of_wrapping(self):
-        # ℕ and ℤ are unbounded in Silq but live in a 64-bit long here: a value
-        # that does not fit must stop the program, never wrap silently.
+    def test_unbounded_integers_do_not_wrap(self):
+        # ℕ and ℤ are unbounded: a value beyond 64 bits is computed exactly.
         self.assertEqual(differential.interpret(self.tools, PROBES, "wide.slq", "u1").strip(), "100000000000000000000")
         ran = differential.run_binary(differential.build(self.tools, self.work, PROBES, "wide.slq", ["u1"], "wide-u1"))
-        self.assertNotEqual(ran.returncode, 0)
-        self.assertIn("overflow in unbounded integer arithmetic", ran.stderr)
-        self.assertEqual(ran.stdout, "")
+        self.assertEqual((ran.returncode, ran.stdout.strip()), (0, "100000000000000000000"), ran.stderr)
+
+    def test_shor_factors(self):
+        # The order finding of Silq's own test: a residue in superposition,
+        # multiplied under a quantum condition, with rational and real phases.
+        source = differential.REPO / "silq" / "test" / "shor_semiprime_kitaev.slq"
+        if not source.is_file():
+            self.skipTest("the pinned Silq checkout is not there")
+        binary = differential.build_expression(self.tools, self.work, source.parent, [source.name], "main()", "shor")
+        for _ in range(30):
+            ran = differential.run_binary(binary)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            self.assertIn(ran.stdout.strip(), ("3", "7"))
 
     def test_superpositions_match_the_interpreter(self):
         calls = [f"s{number}()" for number in range(1, 34)]
@@ -116,9 +131,8 @@ class ProbeTests(unittest.TestCase):
                         "that a quantum condition turns quantum"),
             "retype": ("def g(x:!𝔹^2,i:!ℕ){ x[i]:=H(x[i]); return x; }\n"
                        "def retype(){ x:=vector(2,0); x:=g(x,0); return x; }\n", "component write turns quantum"),
-            "array_": ("def array_(){ x:=array(2,0:𝔹); x[0]:=H(x[0]); return x; }\n", "quantum array or tuple"),
+            "array_": ("def array_(){ x:=array(2,0:𝔹); x[0]:=H(x[0]); return x; }\n", "quantum array"),
             "undo": ("def undo(){ x:=H(0:𝔹); with { w:=dup(x); } do { x:=H(x); } return x; }\n", "assignment target"),
-            "nested": ("def nested(){ x:=H(0:𝔹); return measure(x)+1; }\n", "into a larger expression"),
         }
         for entry, (text, reason) in cases.items():
             with self.subTest(entry=entry):

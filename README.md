@@ -20,11 +20,13 @@ The generated `main` prints each result exactly as `silq --run=EXPR` does: a cla
 
 ## What is supported
 
-`𝔹`, `int[n]`/`uint[n]` up to 64 bits, classical `ℕ`/`ℤ`, tuples, `𝔹^n` bit vectors up to 64 bits (packed in one word), arrays of scalars or bit vectors, array and tuple literals, array concatenation and `~=`, global classical tables and constants, quantum-indexed reads and writes, constant tuple indexing, `if`, `for`, `while`, `repeat`, templates with value parameters (`f[w,h](…)`), and the prelude's `dup`, `array` and `vector`.
+**Types.** `𝔹`; `int[n]` and `uint[n]`, as machine words for a literal width of at most 64 and as unbounded integers for any other; `ℕ` and `ℤ`, unbounded (a value of up to 62 bits is held in place, a larger one on the heap); `ℚ`, exact; `ℝ`, a float or, as in the simulator, still the exact number it was made from (see below); `ℤmod[n]` and `ℤstar[n]`; tuples; `𝔹^n` up to 64 bits, packed in one word; arrays and vectors of anything, nested too; union types as their members. `ℂ`, function values and type values are not supported yet.
+
+**Expressions and statements.** Arithmetic, comparison and bit operations, `div`, `%`, `sub`, `^`, `/`; conversions with `as`, `coerce` and `:`; `gcd`, `floor`, `ceil` and the real functions of the prelude; `π`; array and tuple literals, comprehensions over a range, indexing, slicing, concatenation and `~=`; patterns that take tuples and arrays apart, including `head ~ tail`; `if`, `for`, `while`, `repeat`, `assert`, `forget`, `print`; global tables and constants; templates with value parameters (`f[w,h](…)`); and the prelude's `dup`, `array` and `vector`.
 
 `X` on a bit is a flip. `measure` is the identity in a program without gates, where every value is a single basis value.
 
-Anything else is a hard error naming the construct and source line, never a guess. A variable that one function uses at two different representations (say a tuple and then an array) is also refused.
+Anything else is a hard error naming the construct and source line, never a guess: among the larger gaps are lambdas, nested functions that use variables around them and `reverse`.
 
 slq2d does not check `lifted`/`qfree` annotations. It rejects by construct, so an unannotated function made only of supported operations is translated.
 
@@ -34,14 +36,18 @@ A function that applies `H`, `Y`, `Z`, `phase`, `rotX`, `rotY` or `rotZ`, or tha
 
 In branch mode the state is a list of rows, each a basis state with a complex amplitude, and each quantum variable of the function is a column with one value per row. Classical variables stay ordinary D variables, since every row shares the classical control flow.
 
-- **A statement without gates** is emitted as a nested D function of the row index and run once per row: the same code a lifted function gets, with quantum variables read from and written to their columns. A call of a lifted function is part of that code.
+- **A statement without gates** is emitted as a nested D function of the row index and run once per row: the same code a lifted function gets, with quantum variables read from and written to their columns. A call of a lifted function is part of that code. Classical operands are computed once, ahead of the rows.
 - **A gate** on a bit pairs up the rows that agree on everything else, found by hashing the live columns, and applies its 2×2 matrix to each pair; a row without a partner gets one if the gate gives its other value an amplitude. Rows whose amplitude is at most 1e-15 in magnitude are dropped, the interpreter's threshold. `Z`, `Y` and `rotZ` need no pairing, and `phase` multiplies amplitudes.
-- **A quantum condition** around gates is a mask column; gates and per-row statements inside it touch only its rows. A condition whose branches contain no gate is simply part of a per-row statement.
+- **Effects inside expressions.** A gate, a measurement or a call into a superposition in the middle of an expression is performed first, in evaluation order, into a temporary of its own: `q += measure(H(bit))/(2·y)` is a gate, a measurement, and then a classical statement. What the expression reads before such an effect is taken first. A tuple defined from a tuple is defined component by component, so `(bit,y) := (H(0),2^k)` is a gate and a classical definition.
+- **A quantum condition** around gates is a mask column; gates and per-row statements inside it touch only its rows, and classical statements inside it run once, whatever the rows. A condition whose branches contain no gate is simply part of a per-row statement.
+- **A classical value that turns quantum** at the start of a loop becomes a column there. A quantum `ℤmod[n]` or `ℤstar[n]` is a column of residues with its modulus kept once (below 2^62); `x ·= c` with a classical `c` is one pass over the rows with a multiplication that needs no division.
 - **Liveness.** A column takes part in pairing only while it holds a variable. A use that is not a const lookup consumes the variable, as in the interpreter, and so do `forget` and the forgets the frontend records at scope boundaries; `forget` then fails with `bad forget` if two rows have become the same basis state.
 - **`measure`** evaluates its argument per row, picks a row with probability |amplitude|², keeps the rows with the same value and renormalises.
 - **Calls** between branch-mode functions pass columns for quantum arguments and return one value per row.
 
-Not translated yet, and refused: quantum arrays and tuples as variables of a branch-mode function (bit vectors up to 64 bits are fine, and `x[i]:=H(x[i])` works on them), a gate or measurement in the middle of a larger expression (bind it to a variable first), `return` under a quantum condition, a classical variable that a quantum condition turns quantum, a classical vector that a component write turns quantum, the pattern-matching undo of a user-written `with` block, square-bracket calls of branch-mode functions, real-valued variables (angles may be constant expressions and classical integers), nested functions and `reverse`. Large states are processed on several threads: see below.
+Silq's own `test/shor_semiprime_kitaev.slq` (order finding with one control qubit, a residue in superposition, rational and real phases, continued fractions) runs as it is.
+
+Not translated yet, and refused: quantum arrays and tuples as variables of a branch-mode function (bit vectors up to 64 bits are fine, and `x[i]:=H(x[i])` works on them), `return` under a quantum condition, a classical variable that a quantum condition turns quantum outside the start of a loop, a classical vector that a component write turns quantum, the pattern-matching undo of a user-written `with` block, square-bracket calls of branch-mode functions and gates in a block that is used as a value. Large states are processed on several threads: see below.
 
 ### Threads
 
@@ -49,17 +55,23 @@ Above 4,096 rows (`SLQ_PARALLEL_ROWS`) the work is split over a thread pool with
 
 The results are the same on any number of threads: the tests force every one of these paths on states of a few rows and run three programs with about a million rows each. Whether it is *faster* is not established. On the two-CPU virtual machine this was written on, those three programs take 0.78 to 0.81 s on one thread and 0.82 to 0.83 s on two; it has not been run on a machine with more cores.
 
-## Behaviour copied from the interpreter
+## Behaviour copied from the simulator
 
-- `div` and `%` round toward negative infinity; fixed-width results wrap.
-- `&&` and `||` evaluate both operands. An out-of-range index on the right is an error even when the left operand decides the result, so guard table reads with nested `if`s.
-- An out-of-range index or bit position is an error. The interpreter prints `index out of bounds` but still exits with status 0; the emitted program throws and exits non-zero.
+- **Numbers keep their kind.** Silq has no conversion node where an integer or a rational is used as a real, and the simulator leaves the value as it is: `x:!ℝ` can hold `7/2` exactly, arithmetic on exact values stays exact, and `floor` of such a value is exact however large it is. A value becomes a float where the simulator converts: at `as`, `coerce` and `:`, in an array literal whose elements have different types, where a function returns, at the end of a branch whose variables continue with a wider type, and for a literal. The same places convert here, so `(1:!ℝ)/3` prints `0.3333333333333333` and `b := sqrt(2); b = 7/2` prints `7/2` in both.
+- Floats print in the shortest form that reads back as the same number (`1e2`, `0.1`), rationals as `n/d`.
+- `div` and `%` round toward negative infinity; fixed-width results wrap; a conversion to an integer rounds half up; a conversion to `𝔹` asks whether the number is not zero; a conversion to `ℕ` fails on a negative value.
+- `&&` and `||` stop at a classical left operand that decides the result; after a quantum one both sides are evaluated.
+- A classical `assert` in a branch of a quantum condition is performed whether or not any basis state takes the branch.
+- A `forget` that names a value fails with `bad forget` if the value is another one, also in a program without gates.
+- An out-of-range index or bit position is an error.
 
 ## Where it differs
 
-- `ℕ` and `ℤ` are unbounded in Silq but are held in a 64-bit `long` here. Their arithmetic is overflow-checked: a result that does not fit stops the program with `overflow in unbounded integer arithmetic` rather than wrapping, and a literal that does not fit is refused.
-- A measurement draws from D's default random generator, not from the interpreter's, so two runs of a program whose outcome is random agree only in distribution.
-- Amplitudes are computed in a different order than in the interpreter, so a printed probability could in principle differ in its last digit. None does in the tests or the survey below.
+- A measurement draws from D's default random generator, not from the simulator's, so two runs of a program whose outcome is random agree only in distribution.
+- After a `return` under a quantum condition the simulator goes on with the basis states that did not return, even if there are none, and a classical `assert` further down still fails. In a program without gates slq2d returns; in branch mode such a `return` is refused. The same holds for a run-time error in a classical operand under a quantum condition that no basis state takes.
+- `x div y` with a float among the operands is the float `3.0` in the simulator although its type is an integer; here it is the integer `3`.
+- An exponent of type `ℚ` or `ℝ` that holds an integer (a variable that was given one) makes an exact power in the simulator and a float here.
+- Amplitudes are computed in a different order than in the simulator, so a printed probability could in principle differ in its last digit. None does in the tests.
 
 ## What the D target provides
 
@@ -70,7 +82,6 @@ The results are the same on any number of threads: the tests force every one of 
 ## Known limits
 
 - Named entries must take no arguments; use `--run=EXPR` to pass some.
-- An ordering comparison between `uint[64]` and a different type is rejected (two `uint[64]` operands are fine).
 - See [Superposition](#superposition) for what branch mode refuses.
 
 ## Tests
@@ -81,20 +92,9 @@ make test
 
 This builds the interpreter of the pinned checkout first, as the reference. `SILQ=/path/to/silq/silq` names another one.
 
-`tests/test_probes.py` runs small entry points through both the interpreter and the emitted D and requires the printed lines to be identical, plus cases that must fault on both sides and overflow that must fail. For superposition, 33 programs whose result is deterministic (an unmeasured state, or a measurement with a certain outcome) must print exactly the interpreter's text, and six programs that branch mode cannot translate, each of which it once accepted and got wrong, must be refused. The tests skip if a tool is missing. `tests/differential.py` is the harness and can be loaded by other projects.
+`tests/test_probes.py` runs small entry points through both the interpreter and the emitted D and requires the printed lines to be identical: integers beyond 64 bits, rationals, reals, modular integers and their conversions; gates, measurements and calls inside expressions; and cases that must fault on both sides. For superposition, 33 programs whose result is deterministic (an unmeasured state, or a measurement with a certain outcome) must print exactly the interpreter's text, five programs that branch mode cannot translate, each of which it once accepted and got wrong, must be refused, and the Shor example is run thirty times and must find a factor each time. The tests skip if a tool is missing. `tests/differential.py` is the harness and can be loaded by other projects.
 
-`tests/survey.py` runs a whole directory of `.slq` files through both tools. On Silq's own `test/` directory at commit `a62ddc1925565c7c5efc1d37f4562674a43f43b9` (4,017 files, about 2,600 of which give a stable interpreter result for `main()`):
-
-| outcome | files |
-|---|---:|
-| accepted, output identical | 489 |
-| accepted, output differs | 1 |
-| accepted, but fails to compile or fails at run time | 0 |
-| rejected | 2,101 |
-
-The one difference is `lowerLoopSplit32.slq`, which measures a superposed bit and so has two possible outputs; both tools produce both, about equally often, and the survey happened to catch them apart. It only filters out programs whose interpreter output differed between its own two runs. The counts move by a few between runs for the same reason.
-
-The largest groups of rejections are statements and call forms outside the subset (nested functions, lambdas, calls on the result of a call), gates and measurements inside larger expressions, and integer types whose width is not a literal.
+`tests/survey.py` runs a whole directory of `.slq` files through both tools and reports what slq2d refuses and whether the rest prints what the interpreter prints.
 
 ## License
 
