@@ -77,6 +77,35 @@ class ProbeTests(unittest.TestCase):
         calls = [f"s{number}()" for number in range(1, 34)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["quantum.slq"], calls, "quantum")
 
+    def test_parallel_paths_give_the_same_states(self):
+        # Force every loop and every pairing onto the thread pool, with states
+        # of a handful of rows, and with a million rows at the default settings.
+        import os
+        import subprocess
+        calls = [f"s{number}()" for number in range(1, 34)]
+        binary = differential._emit_and_compile(
+            self.tools, self.work, PROBES, [*(f"--run={call}" for call in calls), "quantum.slq"], "quantum-parallel"
+        )
+        def run(**settings):
+            ran = subprocess.run(
+                [str(binary)], env={**os.environ, **settings}, text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300, check=False,
+            )
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            return ran.stdout
+        plain = run(SLQ_THREADS="1")
+        for threads in ("2", "5"):
+            with self.subTest(threads=threads):
+                self.assertEqual(run(SLQ_THREADS=threads, SLQ_PARALLEL_ROWS="1"), plain)
+        large = differential.build(self.tools, self.work, PROBES, "large.slq", ["roundTrip", "ghz", "parity"], "large")
+        for threads in ("1", "3"):
+            with self.subTest(threads=threads, rows="2^20"):
+                ran = subprocess.run(
+                    [str(large)], env={**os.environ, "SLQ_THREADS": threads}, text=True,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600, check=False,
+                )
+                self.assertEqual((ran.returncode, ran.stdout), (0, "0\n0\n0\n"), ran.stderr)
+
     def test_unsupported_superposition_code_is_rejected_not_miscompiled(self):
         # What the branch mode cannot translate yet must be refused: each of
         # these was accepted and miscompiled at some point while it was written.

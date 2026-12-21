@@ -1324,16 +1324,52 @@ final class Col{ long[] v; bool live; size_t slot; }
 __gshared size_t qN=1;
 __gshared double[] qRe=[1.0], qIm=[0.0];
 __gshared Col[] qCols;
-void qReset(){ qN=1; qRe=[1.0]; qIm=[0.0]; qCols=null; }
+void qReset(){ qConfigure(); qN=1; qRe=[1.0]; qIm=[0.0]; qCols=null; }
 Col qNew(){ auto c=new Col; c.v=new long[qN]; c.slot=qCols.length; qCols~=c; return c; }
 void qRelease(Col c){
 	auto last=qCols[$-1];
 	qCols[c.slot]=last; last.slot=c.slot;
 	qCols=qCols[0..$-1]; qCols.assumeSafeAppend();
 }
+// Large states are processed in parallel: per-row statements, hashing,
+// diagonal gates, and the pairing of rows inside hash buckets. SLQ_THREADS
+// sets the number of threads (default: one per CPU) and SLQ_PARALLEL_ROWS the
+// number of rows from which loops are split (default 4096).
+__gshared size_t qThreads=0, qParallelRows=4096, qWanted=0;
+__gshared bool qConfigured;
+// Reads the settings; the thread pool itself starts only when a state gets
+// large enough to use it, so a program without superposition never pays for it.
+void qConfigure(){
+	import core.stdc.stdlib : getenv, strtoul;
+	if(qConfigured) return;
+	qConfigured=true;
+	if(auto e=getenv("SLQ_THREADS")) qWanted=strtoul(e,null,10);
+	if(auto e=getenv("SLQ_PARALLEL_ROWS")) qParallelRows=strtoul(e,null,10);
+}
+void qInit(){
+	import std.parallelism : defaultPoolThreads, taskPool;
+	if(qWanted>=1) defaultPoolThreads=cast(uint)(qWanted-1);
+	qThreads=taskPool.size+1;
+}
+// Calls part(lo, hi) for consecutive pieces of [0, n), on several threads
+// when there are enough rows. Pieces never overlap.
+void qChunks(size_t n,scope void delegate(size_t,size_t) part){
+	import std.parallelism : parallel;
+	import std.range : iota;
+	if(n<qParallelRows){ part(0,n); return; }
+	if(!qThreads) qInit();
+	if(qThreads==1){ part(0,n); return; }
+	immutable pieces=qThreads*4, step=(n+pieces-1)/pieces;
+	foreach(k;parallel(iota(pieces),1)){
+		immutable lo=k*step;
+		if(lo<n) part(lo,lo+step<n?lo+step:n);
+	}
+}
 void qFor(Col mask,scope void delegate(size_t) row){
-	if(mask is null){ foreach(i;0..qN) row(i); }
-	else foreach(i;0..qN) if(mask.v[i]) row(i);
+	qChunks(qN,(lo,hi){
+		if(mask is null){ foreach(i;lo..hi) row(i); }
+		else foreach(i;lo..hi) if(mask.v[i]) row(i);
+	});
 }
 pragma(inline,true) ulong qMix(ulong h,ulong v){
 	v*=0x9E3779B97F4A7C15UL; v^=v>>32;
@@ -1342,10 +1378,12 @@ pragma(inline,true) ulong qMix(ulong h,ulong v){
 // Hash of every row over the live columns, with only the bits `keep` of `skip`.
 ulong[] qHashes(Col skip,long keep){
 	auto h=new ulong[qN];
-	foreach(col;qCols) if(col.live){
-		if(col is skip){ if(keep!=0) foreach(i;0..qN) h[i]=qMix(h[i],cast(ulong)(col.v[i]&keep)); }
-		else foreach(i;0..qN) h[i]=qMix(h[i],cast(ulong)col.v[i]);
-	}
+	qChunks(qN,(lo,hi){
+		foreach(col;qCols) if(col.live){
+			if(col is skip){ if(keep!=0) foreach(i;lo..hi) h[i]=qMix(h[i],cast(ulong)(col.v[i]&keep)); }
+			else foreach(i;lo..hi) h[i]=qMix(h[i],cast(ulong)col.v[i]);
+		}
+	});
 	return h;
 }
 bool qSame(size_t i,size_t j,Col skip,long keep){
@@ -1357,16 +1395,30 @@ bool qSame(size_t i,size_t j,Col skip,long keep){
 }
 // Drops rows whose amplitude is at most 1e-15 in magnitude, like the interpreter.
 void qCompact(){
+	immutable n=qN;
 	size_t w=0;
-	foreach(i;0..qN){
-		if(qRe[i]*qRe[i]+qIm[i]*qIm[i]<=1e-30) continue;
-		if(w!=i){ foreach(col;qCols) col.v[w]=col.v[i]; qRe[w]=qRe[i]; qIm[w]=qIm[i]; }
-		w++;
+	while(w<n&&qRe[w]*qRe[w]+qIm[w]*qIm[w]>1e-30) w++;
+	if(w==n) return;
+	// The rows that stay, in order; every column then moves them up by itself.
+	auto keep=new size_t[n-w-1];
+	size_t kept=0;
+	foreach(i;w+1..n) if(qRe[i]*qRe[i]+qIm[i]*qIm[i]>1e-30) keep[kept++]=i;
+	keep=keep[0..kept];
+	foreach(k,i;keep){ qRe[w+k]=qRe[i]; qIm[w+k]=qIm[i]; }
+	void move(Col col){
+		foreach(k,i;keep) col.v[w+k]=col.v[i];
+		col.v=col.v[0..w+kept]; col.v.assumeSafeAppend();
 	}
-	if(w==qN) return;
-	foreach(col;qCols){ col.v=col.v[0..w]; col.v.assumeSafeAppend(); }
-	qRe=qRe[0..w]; qRe.assumeSafeAppend(); qIm=qIm[0..w]; qIm.assumeSafeAppend();
-	qN=w;
+	qColumns(n,&move);
+	qRe=qRe[0..w+kept]; qRe.assumeSafeAppend(); qIm=qIm[0..w+kept]; qIm.assumeSafeAppend();
+	qN=w+kept;
+}
+// Does something to every column, several at a time for a large state.
+void qColumns(size_t rows,scope void delegate(Col) each){
+	import std.parallelism : parallel;
+	if(rows>=qParallelRows&&!qThreads) qInit();
+	if(rows<qParallelRows||qThreads==1||qCols.length<2){ foreach(col;qCols) each(col); return; }
+	foreach(col;parallel(qCols,1)) each(col);
 }
 // Matrices are [m00, m01, m10, m11] as (re, im) pairs: a value s gets
 // m[s][0] times the amplitude of 0 plus m[s][1] times the amplitude of 1.
@@ -1378,68 +1430,100 @@ double[8] qRotY(double phi){ immutable c=cos(0.5*phi), s=sin(0.5*phi); return [c
 double[8] qRotZ(double phi){ immutable c=cos(0.5*phi), s=sin(0.5*phi); return [c,-s, 0,0, 0,0, c,s]; }
 void qPhase(double phi,Col mask){
 	immutable c=cos(phi), s=sin(phi);
-	foreach(i;0..qN){
-		if(mask !is null&&!mask.v[i]) continue;
-		immutable re=qRe[i]*c-qIm[i]*s, im=qRe[i]*s+qIm[i]*c;
-		qRe[i]=re; qIm[i]=im;
-	}
+	qChunks(qN,(lo,hi){
+		foreach(i;lo..hi){
+			if(mask !is null&&!mask.v[i]) continue;
+			immutable re=qRe[i]*c-qIm[i]*s, im=qRe[i]*s+qIm[i]*c;
+			qRe[i]=re; qIm[i]=im;
+		}
+	});
 }
 // A one-qubit gate on the bit `tm` of a column, on the rows of `mask`. Rows
 // that agree on everything else are found by hashing and combined in pairs; a
 // row without a partner gets one if the gate gives its other value an amplitude.
 void qGate(Col c,long tm,const double[8] m,Col mask){
+	import std.parallelism : parallel;
+	import std.range : iota;
 	immutable n=qN;
 	immutable diag=m[2]==0&&m[3]==0&&m[4]==0&&m[5]==0, anti=m[0]==0&&m[1]==0&&m[6]==0&&m[7]==0;
 	if(diag||anti){
-		foreach(i;0..n){
-			if(mask !is null&&!mask.v[i]) continue;
-			immutable s=(c.v[i]&tm)!=0?1:0, t=diag?s:1-s, k=2*(2*t+s);
-			immutable re=qRe[i]*m[k]-qIm[i]*m[k+1], im=qRe[i]*m[k+1]+qIm[i]*m[k];
-			qRe[i]=re; qIm[i]=im;
-			if(anti) c.v[i]^=tm;
-		}
+		qChunks(n,(lo,hi){
+			foreach(i;lo..hi){
+				if(mask !is null&&!mask.v[i]) continue;
+				immutable s=(c.v[i]&tm)!=0?1:0, t=diag?s:1-s, k=2*(2*t+s);
+				immutable re=qRe[i]*m[k]-qIm[i]*m[k+1], im=qRe[i]*m[k+1]+qIm[i]*m[k];
+				qRe[i]=re; qIm[i]=im;
+				if(anti) c.v[i]^=tm;
+			}
+		});
 		qCompact();
 		return;
 	}
 	auto h=qHashes(c,~tm);
-	size_t cap=4;
-	while(cap<2*n+2) cap<<=1;
-	auto table=new size_t[cap];
+	// Partners share a hash, so rows are first spread over buckets by the top
+	// bits of the hash and each bucket is then paired and updated on its own.
+	// On one thread a single bucket is fastest: partitioning costs more than
+	// the smaller tables save.
+	if(n>=qParallelRows&&!qThreads) qInit();
+	int bits=0;
+	if(n>=qParallelRows&&qThreads>1) while(bits<16&&(1UL<<bits)<qThreads*16&&(n>>bits)>qParallelRows/16) bits++;
+	immutable buckets=cast(size_t)1<<bits;
+	auto start=new size_t[buckets+1];
+	size_t bucketOf(size_t i){ return bits?cast(size_t)(h[i]>>(64-bits)):0; }
+	foreach(i;0..n) if(mask is null||mask.v[i]) start[bucketOf(i)+1]++;
+	foreach(b;0..buckets) start[b+1]+=start[b];
+	auto order=new size_t[start[buckets]];
+	auto fill=start[0..buckets].dup;
+	foreach(i;0..n) if(mask is null||mask.v[i]) order[fill[bucketOf(i)]++]=i;
 	auto partner=new size_t[n];
 	partner[]=size_t.max;
-	foreach(i;0..n){
-		if(mask !is null&&!mask.v[i]) continue;
-		auto p=cast(size_t)(h[i]>>20)&(cap-1);
-		for(;;){
-			immutable e=table[p];
-			if(!e){ table[p]=i+1; break; }
-			immutable j=e-1;
-			if(h[j]==h[i]&&partner[j]==size_t.max&&qSame(i,j,c,~tm)){ partner[i]=j; partner[j]=i; break; }
-			p=(p+1)&(cap-1);
+	auto clones=new size_t[][buckets];
+	auto cre=new double[][buckets], cim=new double[][buckets];
+	void bucket(size_t b){
+		auto rows=order[start[b]..start[b+1]];
+		if(!rows.length) return;
+		size_t cap=4;
+		while(cap<2*rows.length+2) cap<<=1;
+		auto table=new size_t[cap];
+		foreach(i;rows){
+			auto p=cast(size_t)(h[i]>>7)&(cap-1);
+			for(;;){
+				immutable e=table[p];
+				if(!e){ table[p]=i+1; break; }
+				immutable j=e-1;
+				if(h[j]==h[i]&&partner[j]==size_t.max&&qSame(i,j,c,~tm)){ partner[i]=j; partner[j]=i; break; }
+				p=(p+1)&(cap-1);
+			}
+		}
+		foreach(i;rows){
+			immutable j=partner[i];
+			immutable s=(c.v[i]&tm)!=0?1:0;
+			if(j==size_t.max){
+				immutable ar=qRe[i], ai=qIm[i], ks=2*(2*s+s), kt=2*(2*(1-s)+s);
+				qRe[i]=ar*m[ks]-ai*m[ks+1]; qIm[i]=ar*m[ks+1]+ai*m[ks];
+				immutable xr=ar*m[kt]-ai*m[kt+1], xi=ar*m[kt+1]+ai*m[kt];
+				if(xr*xr+xi*xi>1e-30){ clones[b]~=i; cre[b]~=xr; cim[b]~=xi; }
+			}else if(i<j){
+				immutable i0=s?j:i, i1=s?i:j;
+				immutable a0r=qRe[i0], a0i=qIm[i0], a1r=qRe[i1], a1i=qIm[i1];
+				qRe[i0]=a0r*m[0]-a0i*m[1]+a1r*m[2]-a1i*m[3]; qIm[i0]=a0r*m[1]+a0i*m[0]+a1r*m[3]+a1i*m[2];
+				qRe[i1]=a0r*m[4]-a0i*m[5]+a1r*m[6]-a1i*m[7]; qIm[i1]=a0r*m[5]+a0i*m[4]+a1r*m[7]+a1i*m[6];
+			}
 		}
 	}
-	size_t[] clone; double[] cre,cim;
-	foreach(i;0..n){
-		if(mask !is null&&!mask.v[i]) continue;
-		immutable j=partner[i];
-		immutable s=(c.v[i]&tm)!=0?1:0;
-		if(j==size_t.max){
-			immutable ar=qRe[i], ai=qIm[i], ks=2*(2*s+s), kt=2*(2*(1-s)+s);
-			qRe[i]=ar*m[ks]-ai*m[ks+1]; qIm[i]=ar*m[ks+1]+ai*m[ks];
-			immutable xr=ar*m[kt]-ai*m[kt+1], xi=ar*m[kt+1]+ai*m[kt];
-			if(xr*xr+xi*xi>1e-30){ clone~=i; cre~=xr; cim~=xi; }
-		}else if(i<j){
-			immutable i0=s?j:i, i1=s?i:j;
-			immutable a0r=qRe[i0], a0i=qIm[i0], a1r=qRe[i1], a1i=qIm[i1];
-			qRe[i0]=a0r*m[0]-a0i*m[1]+a1r*m[2]-a1i*m[3]; qIm[i0]=a0r*m[1]+a0i*m[0]+a1r*m[3]+a1i*m[2];
-			qRe[i1]=a0r*m[4]-a0i*m[5]+a1r*m[6]-a1i*m[7]; qIm[i1]=a0r*m[5]+a0i*m[4]+a1r*m[7]+a1i*m[6];
+	if(buckets==1) bucket(0);
+	else foreach(b;parallel(iota(buckets),1)) bucket(b);
+	// New rows are appended in bucket order, so the result does not depend on timing.
+	size_t[] clone;
+	foreach(b;0..buckets){ clone~=clones[b]; qRe~=cre[b]; qIm~=cim[b]; }
+	if(clone.length){
+		void grow(Col col){
+			col.v.length=n+clone.length;
+			foreach(k,i;clone) col.v[n+k]=col is c?col.v[i]^tm:col.v[i];
 		}
+		qColumns(n,&grow);
+		qN=n+clone.length;
 	}
-	foreach(k,i;clone){
-		foreach(col;qCols){ auto v=col.v[i]; if(col is c) v^=tm; col.v~=v; }
-		qRe~=cre[k]; qIm~=cim[k];
-	}
-	qN+=clone.length;
 	qCompact();
 }
 // A variable was dropped: no two rows may have become the same basis state.

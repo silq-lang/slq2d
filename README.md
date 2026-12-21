@@ -40,7 +40,13 @@ In branch mode the state is a list of rows, each a basis state with a complex am
 - **`measure`** evaluates its argument per row, picks a row with probability |amplitude|², keeps the rows with the same value and renormalises.
 - **Calls** between branch-mode functions pass columns for quantum arguments and return one value per row.
 
-Not translated yet, and refused: quantum arrays and tuples as variables of a branch-mode function (bit vectors up to 64 bits are fine, and `x[i]:=H(x[i])` works on them), a gate or measurement in the middle of a larger expression (bind it to a variable first), `return` under a quantum condition, a classical variable that a quantum condition turns quantum, a classical vector that a component write turns quantum, the pattern-matching undo of a user-written `with` block, square-bracket calls of branch-mode functions, real-valued variables (angles may be constant expressions and classical integers), nested functions and `reverse`. Rows are processed on one thread so far.
+Not translated yet, and refused: quantum arrays and tuples as variables of a branch-mode function (bit vectors up to 64 bits are fine, and `x[i]:=H(x[i])` works on them), a gate or measurement in the middle of a larger expression (bind it to a variable first), `return` under a quantum condition, a classical variable that a quantum condition turns quantum, a classical vector that a component write turns quantum, the pattern-matching undo of a user-written `with` block, square-bracket calls of branch-mode functions, real-valued variables (angles may be constant expressions and classical integers), nested functions and `reverse`. Large states are processed on several threads: see below.
+
+### Threads
+
+Above 4,096 rows (`SLQ_PARALLEL_ROWS`) the work is split over a thread pool with one thread per CPU (`SLQ_THREADS`): per-row statements, hashing, `phase` and the gates that need no pairing run on consecutive pieces of the rows, and for the other gates the rows are spread over buckets by the top bits of their hash, so that partners share a bucket and each bucket is paired and updated on its own. New rows are appended in bucket order, so the result does not depend on timing. Compaction and growth go column by column in parallel. Spreading the rows over buckets, `measure` and the check after `forget` are still sequential, and every gate allocates its tables afresh.
+
+The results are the same on any number of threads: the tests force every one of these paths on states of a few rows and run three programs with about a million rows each. Whether it is *faster* is not established. On the two-CPU virtual machine this was written on, those three programs take 0.78 to 0.81 s on one thread and 0.82 to 0.83 s on two; it has not been run on a machine with more cores.
 
 ## Behaviour copied from the interpreter
 

@@ -1,0 +1,35 @@
+// About a million rows each; every entry ends in a certain outcome.
+def square(const x:uint[20])lifted:uint[20]{ return x*x+3; }
+// H on every bit, a lifted function computed and uncomputed, H on every bit again.
+def roundTrip(){
+	x:=0:uint[20];
+	for i in 0..20 { x[i]:=H(x[i]); }
+	y:=square(x);
+	if y[3] { phase(π); }
+	if y[3] { phase(π); }
+	forget(y=square(x));
+	for i in 0..20 { x[i]:=H(x[i]); }
+	return measure(x);
+}
+// A GHZ state over 20 bits, made and undone.
+def ghz(){
+	x:=0:uint[20];
+	x[0]:=H(x[0]);
+	for i in 1..20 { if x[0] { x[i]:=X(x[i]); } }
+	for i in 1..20 { if x[0] { x[i]:=X(x[i]); } }
+	x[0]:=H(x[0]);
+	return measure(x);
+}
+// Phase kickback: the parity of all 20 bits flips the sign, which turns every bit to 1; undo and compare.
+def parity(){
+	x:=0:uint[20];
+	for i in 0..20 { x[i]:=H(x[i]); }
+	p:=0:𝔹;
+	for i in 0..20 { p⊕=x[i]; }
+	if p { phase(π); }
+	for i in 0..20 { p⊕=x[i]; }
+	forget(p=0:𝔹);
+	for i in 0..20 { x[i]:=H(x[i]); }
+	r:=measure(x);
+	return r+1;
+}
