@@ -1,0 +1,3 @@
+[submodule "silq"]
+	path = silq
+	url = https://github.com/silq-lang/silq

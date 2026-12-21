@@ -6,16 +6,17 @@ The Silq interpreter is the semantic reference, but it is slow for large classic
 
 ## Build and use
 
-slq2d is compiled together with Silq's frontend, so it needs a Silq source checkout (with its `ast/` and `util/` submodules) and that checkout's LDC. The same LDC compiles the emitted code.
+slq2d is compiled together with Silq's frontend. The version it is known to work with is pinned as the `silq` submodule; `make` checks it out if it is missing and lets Silq's own `dependencies-release.sh` download the LDC that Silq names in `version-ldc.txt`. The same LDC compiles the emitted code.
 
 ```sh
-make SILQ_SRC=/path/to/silq
+git clone --recursive https://github.com/tgehr/slq2d && cd slq2d
+make
 build/slq2d --run='f(3:int[8])' -o out.d FILE.slq     # like `silq --run=EXPR FILE.slq`; may be repeated
 build/slq2d -o out.d FILE.slq ENTRY...                # or: measure(ENTRY()) for named zero-argument functions
-ldmd2 -O out.d -of=out && ./out
+silq/ldc2-*/bin/ldmd2 -O out.d -of=out && ./out
 ```
 
-The generated `main` prints each result exactly as `silq --run=EXPR` does: a classical value on one line, an unmeasured quantum value as a state with one term per line. A named entry is measured first, so it always prints a plain value. The Silq library directory of the checkout it was built against is compiled in; `--library=DIR` or `SILQ_LIBRARY` overrides it. `LDMD` defaults to the LDC version named in the checkout's `version-ldc.txt`, falling back to `ldmd2` on `PATH`. `DFLAGS=-O` gives a faster emitter at the cost of a build of several minutes instead of about half a minute.
+The generated `main` prints each result exactly as `silq --run=EXPR` does: a classical value on one line, an unmeasured quantum value as a state with one term per line. A named entry is measured first, so it always prints a plain value. To build against another Silq checkout (with its `ast/` and `util/` submodules), pass `SILQ_SRC=/path/to/silq`; then nothing is fetched. The Silq library directory of the checkout it was built against is compiled in; `--library=DIR` or `SILQ_LIBRARY` overrides it. `LDMD` defaults to the LDC version named in the checkout's `version-ldc.txt`, falling back to `ldmd2` on `PATH`. `DFLAGS=-O` gives a faster emitter at the cost of a build of several minutes instead of about twenty seconds.
 
 ## What is supported
 
@@ -75,8 +76,10 @@ The results are the same on any number of threads: the tests force every one of 
 ## Tests
 
 ```sh
-make test SILQ=/path/to/silq/silq SILQ_SRC=/path/to/silq
+make test
 ```
+
+This builds the interpreter of the pinned checkout first, as the reference. `SILQ=/path/to/silq/silq` names another one.
 
 `tests/test_probes.py` runs small entry points through both the interpreter and the emitted D and requires the printed lines to be identical, plus cases that must fault on both sides and overflow that must fail. For superposition, 33 programs whose result is deterministic (an unmeasured state, or a measurement with a certain outcome) must print exactly the interpreter's text, and six programs that branch mode cannot translate, each of which it once accepted and got wrong, must be refused. The tests skip if a tool is missing. `tests/differential.py` is the harness and can be loaded by other projects.
 
