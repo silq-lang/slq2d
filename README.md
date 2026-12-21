@@ -10,17 +10,20 @@ slq2d is compiled together with Silq's frontend, so it needs a Silq source check
 
 ```sh
 make SILQ_SRC=/path/to/silq
-build/slq2d /path/to/silq/library FILE.slq ENTRY... > out.d
+build/slq2d --run='f(3:int[8])' -o out.d FILE.slq     # like `silq --run=EXPR FILE.slq`
+build/slq2d -o out.d FILE.slq ENTRY...                # or: named zero-argument functions
 ldmd2 -O out.d -of=out && ./out
 ```
 
-Each `ENTRY` is a zero-argument function; the generated `main` prints its result, one line per entry. `LDMD` defaults to the LDC version named in the checkout's `version-ldc.txt`, falling back to `ldmd2` on `PATH`. `DFLAGS=-O` gives a faster emitter at the cost of a build of several minutes instead of about half a minute.
+The generated `main` prints each result on its own line, formatted like `silq --run` (see below for the one exception). The Silq library directory of the checkout it was built against is compiled in; `--library=DIR` or `SILQ_LIBRARY` overrides it. `LDMD` defaults to the LDC version named in the checkout's `version-ldc.txt`, falling back to `ldmd2` on `PATH`. `DFLAGS=-O` gives a faster emitter at the cost of a build of several minutes instead of about half a minute.
 
 ## What is supported
 
-`𝔹`, `int[n]`/`uint[n]` up to 64 bits, classical `ℕ`/`ℤ`, tuples, `𝔹^n` bit vectors up to 64 bits (packed in one word), arrays of scalars, global classical tables, quantum-indexed reads and writes, `if`, range `for`, templates with value parameters (`f[w,h](…)`), and the prelude's `dup`, `array` and `vector`.
+`𝔹`, `int[n]`/`uint[n]` up to 64 bits, classical `ℕ`/`ℤ`, tuples, `𝔹^n` bit vectors up to 64 bits (packed in one word), arrays of scalars or bit vectors, array and tuple literals, array concatenation and `~=`, global classical tables and constants, quantum-indexed reads and writes, constant tuple indexing, `if`, `for`, `while`, `repeat`, templates with value parameters (`f[w,h](…)`), and the prelude's `dup`, `array` and `vector`.
 
-Anything else is a hard error naming the construct and source line, never a guess. That includes `X`, `H`, `phase` and `measure`.
+Two operations on quantum values are accepted because they map basis values to basis values: `X` on a bit is a flip, and `measure` is the identity. Anything that can create a superposition or a phase (`H`, `phase`, rotations) is refused.
+
+Anything else is a hard error naming the construct and source line, never a guess. A variable that one function uses at two different representations (say a tuple and then an array) is also refused.
 
 slq2d does not check `lifted`/`qfree` annotations. It rejects by construct, so an unannotated function made only of supported operations is translated.
 
@@ -30,9 +33,10 @@ slq2d does not check `lifted`/`qfree` annotations. It rejects by construct, so a
 - `&&` and `||` evaluate both operands. An out-of-range index on the right is an error even when the left operand decides the result, so guard table reads with nested `if`s.
 - An out-of-range index or bit position is an error. The interpreter prints `index out of bounds` but still exits with status 0; the emitted program throws and exits non-zero.
 
-## Where it deliberately differs
+## Where it differs
 
-- `ℕ` and `ℤ` are unbounded in Silq but are held in a 64-bit `long` here. Their arithmetic is overflow-checked: a result that does not fit stops the program with `overflow in unbounded integer arithmetic` rather than wrapping.
+- `ℕ` and `ℤ` are unbounded in Silq but are held in a 64-bit `long` here. Their arithmetic is overflow-checked: a result that does not fit stops the program with `overflow in unbounded integer arithmetic` rather than wrapping, and a literal that does not fit is refused.
+- **Unmeasured quantum results print differently.** For a result it holds as a quantum value, the interpreter prints a state, such as ` √1.0000000 · |5⟩`; slq2d prints `5`. Which form the interpreter uses depends on how the value was produced, not on its static type (`--run='main()'` and `--run='id(5:int[8])'` can differ for the same type), and that rule is not reproduced here. Measured results, and all classical ones, match exactly.
 
 ## What the D target provides
 
@@ -42,7 +46,7 @@ slq2d does not check `lifted`/`qfree` annotations. It rejects by construct, so a
 
 ## Known limits
 
-- Entries must take no arguments.
+- Named entries must take no arguments; use `--run=EXPR` to pass some.
 - An ordering comparison between `uint[64]` and a different type is rejected (two `uint[64]` operands are fine).
 - Every value is a single basis value: there is no superposition, so nothing here simulates quantum behaviour.
 
@@ -52,9 +56,18 @@ slq2d does not check `lifted`/`qfree` annotations. It rejects by construct, so a
 make test SILQ=/path/to/silq/silq SILQ_SRC=/path/to/silq
 ```
 
-`tests/test_probes.py` runs 25 small entry points through both the interpreter and the emitted D and requires equal results, plus 5 cases that must fault on both sides. It also checks that gates are rejected and that unbounded overflow fails. The tests skip if a tool is missing. `tests/differential.py` is the harness and can be loaded by other projects.
+`tests/test_probes.py` runs small entry points through both the interpreter and the emitted D and requires the printed lines to be identical, plus cases that must fault on both sides, overflow that must fail, and gates that must be refused. The tests skip if a tool is missing. `tests/differential.py` is the harness and can be loaded by other projects.
 
-Checked against Silq commit `a62ddc1925565c7c5efc1d37f4562674a43f43b9`.
+`tests/survey.py` runs a whole directory of `.slq` files through both tools. On Silq's own `test/` directory at commit `a62ddc1925565c7c5efc1d37f4562674a43f43b9` (4,017 files, about 2,600 of which give a stable interpreter result for `main()`):
+
+| outcome | files |
+|---|---:|
+| accepted, output identical | 381 |
+| accepted, output differs only in the state notation described above | 20 |
+| accepted, but fails to compile or fails at run time | 0 |
+| rejected | 2,210 |
+
+About 700 of the rejections are `H`. The largest remaining groups are calls on the result of a call, nested functions and lambdas, and integer types whose width is not a literal. The counts move by a few between runs because the survey filters out programs whose interpreter output varies.
 
 ## License
 

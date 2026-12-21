@@ -73,6 +73,12 @@ final class Emitter{
 		if(v==BigInt(long.min)) return "long.min";
 		return text(v)~"L";
 	}
+	// The low 64 bits of an integer, as a value in [0, 2^64).
+	static BigInt low64(BigInt v){
+		auto m=BigInt(1)<<64;
+		auto r=v%m;
+		return r<0?r+m:r;
+	}
 	static bool constValue(Expression e,ref BigInt v){
 		if(auto ta=cast(TypeAnnotationExp)e) return constValue(ta.e,v);
 		if(auto le=cast(LiteralExp)e){ auto c=le.asIntegerConstant(); if(!c) return false; v=BigInt(text(c.get())); return true; }
@@ -196,12 +202,26 @@ final class Emitter{
 	int indent;
 	int tmpCounter;
 	void line(string s){ lines~="\t".replicate(indent)~s; }
+	// Storage is keyed by name and representation, not by exact type. Every
+	// scalar and packed bit vector is a long holding the exact value, so a
+	// variable whose type widens (a `!𝔹` assigned an `!ℕ` in a loop) keeps one
+	// slot, as in the interpreter, and no write can leave a stale copy behind.
+	// A name used at two different representations is refused outright.
+	static string slotClass(CTy t){
+		return t.kind==CTy.Kind.tuple?t.tupleName():t.kind==CTy.Kind.array?"A":"L";
+	}
+	static string slotKey(string name,CTy t){ return "v_"~mangle(name)~"__"~slotClass(t); }
+	string[string] nameClass; // per function: Silq name -> representation
 	string local(string name,CTy t,bool define){
-		auto key="v_"~mangle(name)~"__"~t.key();
-		if(key !in locals){
-			if(!define) throw new Exception("slq2d: read of `"~name~"` at type "~t.key()~" before any definition at that type");
-			locals[key]=t.cname()~" "~key~";";
+		auto cls=slotClass(t);
+		if(auto known=name in nameClass){
+			if(*known!=cls) throw new Exception("slq2d: unsupported: variable `"~name~"` is used at two representations ("~*known~" and "~cls~") in one function");
+		}else{
+			if(!define) throw new Exception("slq2d: read of `"~name~"` before any definition");
+			nameClass[name]=cls;
 		}
+		auto key=slotKey(name,t);
+		if(key !in locals) locals[key]=t.cname()~" "~key~";";
 		return key;
 	}
 
@@ -246,6 +266,12 @@ final class Emitter{
 	// (say a tuple literal against a packed bit vector) are first brought to one.
 	string equality(string op,Expression a,Expression b){
 		auto ta=cty(a.type,a),tb=cty(b.type,b);
+		foreach(pair;[[a,b],[b,a]]){
+			auto tu=cty(pair[0].type,pair[0]);
+			BigInt lv;
+			if(tu.kind==CTy.Kind.scalar&&tu.bits==64&&!tu.signed&&cast(LiteralExp)pair[1]&&constValue(pair[1],lv)&&lv>=0&&lv<(BigInt(1)<<64))
+				return format("(cast(long)((%s)%s(%s)))",expr(pair[0]),op,intLiteral(lv,tu));
+		}
 		auto ca=expr(a),cb=expr(b);
 		bool flat(CTy t){ return t.kind==CTy.Kind.scalar||t.kind==CTy.Kind.bits; }
 		if(flat(ta)&&flat(tb)){
@@ -306,7 +332,10 @@ final class Emitter{
 		if(auto le=cast(LiteralExp)e){
 			auto v=le.asIntegerConstant();
 			if(!v) unsupported(e,"literal");
-			return intLiteral(BigInt(text(v.get())),CTy(CTy.Kind.scalar,0,true));
+			auto lv=BigInt(text(v.get())); auto lt=cty(e.type,e);
+			// ℕ and ℤ live in a long: a literal that does not fit must not wrap silently.
+			if(lt.kind==CTy.Kind.scalar&&lt.bits==0&&(lv>BigInt(long.max)||lv<BigInt(long.min))) unsupported(e,"unbounded integer literal that does not fit in 64 bits");
+			return intLiteral(lv,lt);
 		}
 		if(auto id=cast(Identifier)e){
 			if(!id.meaning) unsupported(e,"unresolved identifier");
@@ -321,6 +350,8 @@ final class Emitter{
 		if(auto ta=cast(TypeAnnotationExp)e){
 			auto to_=cty(e.type,e),from=cty(ta.e.type,ta.e);
 			bool flat(CTy t){ return t.kind==CTy.Kind.scalar||t.kind==CTy.Kind.bits; }
+			BigInt cv;
+			if(to_.kind==CTy.Kind.scalar&&to_.bits>0&&from.kind==CTy.Kind.scalar&&constValue(ta.e,cv)) return wrap(to_,intLiteral(low64(cv),to_));
 			if(flat(to_)&&flat(from)){
 				if((to_.kind==CTy.Kind.bits||from.kind==CTy.Kind.bits)&&to_.bits!=from.bits) unsupported(e,"bit-vector conversion of differing width");
 				return wrap(to_,expr(ta.e));
@@ -512,8 +543,11 @@ final class Emitter{
 		if(auto id=cast(Identifier)lhs){
 			auto t=cty(lhs.type,lhs);
 			auto name=id.meaning?id.meaning.getName:id.name;
-			auto v=coerce(value,vt,t,lhs);
-			line(local(name,t,true)~" = "~(t.kind==CTy.Kind.scalar||t.kind==CTy.Kind.bits?wrap(t,v):v)~";");
+			// An assignment can retype a classical variable (`p=N+2` turns a `!𝔹`
+			// into a `!ℕ`), and this node still carries the old type. As in the
+			// interpreter, the value is stored as computed, never wrapped to it.
+			if(slotClass(vt)==slotClass(t)){ line(local(name,vt,true)~" = "~value~";"); return; }
+			line(local(name,t,true)~" = "~coerce(value,vt,t,lhs)~";");
 			return;
 		}
 		if(auto tpl=cast(TupleExp)lhs){
@@ -557,12 +591,8 @@ final class Emitter{
 		if(!bs) return;
 		foreach(c;bs.entryConversions){
 			auto from=cty(c[1],bdy),to=cty(c[2],bdy);
-			if(from.key()==to.key()) continue;
-			auto name=c[0].getName;
-			if(("v_"~mangle(name)~"__"~from.key()) !in locals) continue; // not live yet: a later read would fail loudly
-			auto src=local(name,from,false);
-			auto v=coerce(src,from,to,bdy);
-			line(local(name,to,true)~" = "~v~";");
+			// Within one representation the slot is shared and nothing needs doing.
+			if(slotClass(from)!=slotClass(to)) unsupported(bdy,"loop that changes the representation of `"~c[0].getName~"`");
 		}
 	}
 
@@ -586,7 +616,12 @@ final class Emitter{
 			if(auto ce=mixin("cast("~pair[0]~")e")){
 				auto id=cast(Identifier)ce.e1;
 				if(!id||!id.meaning) unsupported(e,"compound assignment target");
-				auto t=cty(ce.e1.type,ce.e1);
+				// `r+=n` can retype a classical variable (a `!𝔹` becomes a `!ℕ`).
+				// The result has the type of the variable's new declaration, which
+				// the frontend records on the assignment; this node has the old one.
+				Expression newType=ce.e1.type;
+				foreach(r;ce.replacements) if(r.previous is id.meaning) if(auto nd=cast(VarDecl)r.new_) if(nd.vtype) newType=nd.vtype;
+				auto t=cty(newType,ce.e1);
 				if(t.kind!=CTy.Kind.scalar) unsupported(e,"compound assignment on a non-scalar");
 				auto v=local(id.meaning.getName,t,false);
 				auto rhs=expr(ce.e2);
@@ -616,7 +651,12 @@ final class Emitter{
 			line("}");
 			return;
 		}
-		if(auto ae=cast(AssertExp)e){ line("slqAssert("~expr(ae.e)~");"); return; }
+		if(auto ae=cast(AssertExp)e){
+			import std.path: baseName;
+			auto where=ae.loc.source?format("%s:%s",baseName(ae.loc.source.name).replace("\\","/").replace("\"","'"),ae.loc.line):"?";
+			line(format("slqAssert(%s,\"%s\");",expr(ae.e),where));
+			return;
+		}
 		if(auto we=cast(WhileExp)e){
 			// The condition is re-evaluated each time round, statements included.
 			loopEntry(we.bdy);
@@ -654,9 +694,9 @@ final class Emitter{
 		pending~=fd;
 	}
 	void emit(FunctionDef fd){
-		auto savedLocals=locals; auto savedLines=lines; auto savedIndent=indent; auto savedTmp=tmpCounter;
-		locals=null; lines=null; indent=1; tmpCounter=0;
-		scope(exit){ locals=savedLocals; lines=savedLines; indent=savedIndent; tmpCounter=savedTmp; }
+		auto savedLocals=locals; auto savedLines=lines; auto savedIndent=indent; auto savedTmp=tmpCounter; auto savedClasses=nameClass;
+		locals=null; lines=null; indent=1; tmpCounter=0; nameClass=null;
+		scope(exit){ locals=savedLocals; lines=savedLines; indent=savedIndent; tmpCounter=savedTmp; nameClass=savedClasses; }
 		if(!fd.ftype||!fd.body_) unsupported(fd,"function without a body");
 		auto inner=templateBody(fd);
 		if(fd.isSquare&&!inner) unsupported(fd,"square function that is not a plain template");
@@ -670,7 +710,8 @@ final class Emitter{
 		foreach(pfd;inner?[fd,inner]:[fd]) foreach(p;pfd.params){
 			if(isUnit(p.vtype)) continue;
 			auto t=cty(p.vtype,p);
-			auto key="v_"~mangle(p.getName)~"__"~t.key();
+			auto key=slotKey(p.getName,t);
+			nameClass[p.getName]=slotClass(t);
 			if(key in isParam) unsupported(fd,"template whose round parameter shadows a square parameter");
 			isParam[key]=true;
 			locals[key]="";
@@ -707,6 +748,7 @@ final class Emitter{
 		auto t=cty(type,type);
 		if(t.kind==CTy.Kind.scalar) return format("printf(\"%s\",%s);",t.bits==64&&!t.signed?"%llu":"%lld",v);
 		if(t.kind==CTy.Kind.bits) return format("slqPrintBits(%s,%s);",v,t.bits);
+		if(t.kind==CTy.Kind.array&&t.elems[0].kind==CTy.Kind.bits) return format("slqPrintBitsArr(%s,%s);",v,t.elems[0].bits);
 		if(t.kind==CTy.Kind.array) return format("slqPrintArr(%s,%s);",v,t.elems[0].bits==64&&!t.elems[0].signed?"true":"false");
 		auto tt=type.isTupleTy();
 		enforce(tt&&tt.length==t.elems.length,"slq2d: cannot print a value of type "~type.toString());
@@ -732,7 +774,7 @@ noreturn slqIndexFail(long i,size_t n){
 	fprintf(stderr,"slq: index %lld of %llu\n",i,cast(ulong)n);
 	throw new Exception("slq: index out of bounds");
 }
-void slqAssert(long c){ if(!c) slqFail("assertion failed"); }
+void slqAssert(long c,string where){ if(!c) slqFail("assertion failed at "~where); }
 pragma(inline,true){
 	long slqAdd(long a,long b){ return cast(long)(cast(ulong)a+cast(ulong)b); }
 	long slqSub(long a,long b){ return cast(long)(cast(ulong)a-cast(ulong)b); }
@@ -780,6 +822,11 @@ long slqSetBit(long v,long i,long b,int n){
 void slqPrintBits(long v,int n){
 	putchar('[');
 	foreach(i;0..n){ if(i) putchar(','); putchar('0'+cast(int)((cast(ulong)v>>i)&1)); }
+	putchar(']');
+}
+void slqPrintBitsArr(const(long)[] a,int n){
+	putchar('[');
+	foreach(i,x;a){ if(i) putchar(','); slqPrintBits(x,n); }
 	putchar(']');
 }
 void slqPrintArr(const(long)[] a,bool unsigned64){
