@@ -82,11 +82,13 @@ class ProbeTests(unittest.TestCase):
         source = differential.REPO / "silq" / "test" / "shor_semiprime_kitaev.slq"
         if not source.is_file():
             self.skipTest("the pinned Silq checkout is not there")
-        binary = differential.build_expression(self.tools, self.work, source.parent, [source.name], "main()", "shor")
-        for _ in range(30):
-            ran = differential.run_binary(binary)
-            self.assertEqual(ran.returncode, 0, ran.stderr)
-            self.assertIn(ran.stdout.strip(), ("3", "7"))
+        import subprocess
+        ran = subprocess.run([self.tools.slq2d, "--run", "--repeat=30", source.name], cwd=source.parent, text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600, check=False)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        lines = ran.stdout.split()
+        self.assertEqual(len(lines), 30)
+        self.assertEqual(set(lines) - {"3", "7"}, set())
 
     def test_superpositions_match_the_interpreter(self):
         calls = [f"s{number}()" for number in range(1, 34)]
@@ -98,9 +100,7 @@ class ProbeTests(unittest.TestCase):
         import os
         import subprocess
         calls = [f"s{number}()" for number in range(1, 34)]
-        binary = differential._emit_and_compile(
-            self.tools, self.work, PROBES, [*(f"--run={call}" for call in calls), "quantum.slq"], "quantum-parallel"
-        )
+        binary = differential.build_expressions(self.tools, self.work, PROBES, ["quantum.slq"], calls, "quantum-parallel")
         def run(**settings):
             ran = subprocess.run(
                 [str(binary)], env={**os.environ, **settings}, text=True,

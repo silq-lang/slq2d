@@ -1,0 +1,86 @@
+"""slq2d is called like the Silq interpreter: the same options must give the
+same output, the same messages and the same exit status."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import differential  # noqa: E402
+
+CLI = Path(__file__).resolve().parent / "probes" / "cli"
+
+
+class CommandLineTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tools = differential.find_tools()
+        cls.temporary_directory = tempfile.TemporaryDirectory(prefix="slq2d-cli-")
+        cls.work = Path(cls.temporary_directory.name)
+
+    @classmethod
+    def tearDownClass(cls):
+        if hasattr(cls, "temporary_directory"):
+            cls.temporary_directory.cleanup()
+
+    def run_tool(self, tool, *arguments):
+        ran = subprocess.run([tool, *arguments], cwd=CLI, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             timeout=300, check=False, env={**os.environ, "SLQ2D_CACHE": str(self.work / "cache")})
+        return ran.returncode, ran.stdout, ran.stderr
+
+    def test_same_options_same_behaviour(self):
+        cases = [
+            ("--run", "unit.slq"),                    # a result of unit type
+            ("--run", "nomain.slq"),                  # nothing to run
+            ("--run", "fails.slq"),                   # a failing assertion: message, place and status
+            ("--run", "sum.slq"),                     # main needs arguments
+            ("--run-on=(3,4)", "sum.slq"),
+            ("--run=2+3",),                           # no source file at all
+            ("--run=second()+main()", "other.slq"),
+            ("--run", "other.slq", "unit.slq"),       # one file at a time
+            ("--run", "--repeat=3", "other.slq"),
+        ]
+        for arguments in cases:
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.run_tool(self.tools.slq2d, *arguments), self.run_tool(self.tools.silq, *arguments))
+
+    def test_main_function_and_extra_expressions(self):
+        self.assertEqual(self.run_tool(self.tools.slq2d, "--main-function=second", "other.slq"), (0, "2\n", ""))
+        self.assertEqual(self.run_tool(self.tools.slq2d, "--run=main()", "--and-run=second()", "other.slq"), (0, "1\n2\n", ""))
+        self.assertEqual(self.run_tool(self.tools.slq2d, "other.slq"), (0, "1\n", ""))  # runs `main` by default
+
+    def test_seed_makes_a_run_repeatable(self):
+        first = self.run_tool(self.tools.slq2d, "--run=measure(state())", "--seed=7", "--repeat=40", "other.slq")
+        again = self.run_tool(self.tools.slq2d, "--run=measure(state())", "--seed=7", "--repeat=40", "other.slq")
+        self.assertEqual(first, again)
+        self.assertEqual(set(first[1].split()), {"0", "1"})
+
+    def test_generated_d_can_be_kept(self):
+        code, text, _ = self.run_tool(self.tools.slq2d, "--emit-d", "other.slq")
+        self.assertEqual(code, 0)
+        self.assertIn("module slqmain;", text)
+        self.assertIn("slq_main", text)
+        target = self.work / "kept.d"
+        self.assertEqual(self.run_tool(self.tools.slq2d, f"--emit-d={target}", "other.slq"), (0, "", ""))
+        self.assertEqual(target.read_text(encoding="utf-8"), text)
+        binary = self.work / "kept"
+        self.assertEqual(self.run_tool(self.tools.slq2d, f"--exe={binary}", "--root=second", "other.slq"), (0, "", ""))
+        self.assertEqual(self.run_tool(str(binary)), (0, "1\n", ""))
+
+    def test_what_is_not_supported_is_refused(self):
+        for arguments in (("--trace", "--run", "other.slq"), ("--summarize", "other.slq"), ("--fmt=compact", "--run", "other.slq")):
+            with self.subTest(arguments=arguments):
+                code, out, err = self.run_tool(self.tools.slq2d, *arguments)
+                self.assertEqual((code, out), (3, ""))
+                self.assertIn("is not supported", err)
+        code, out, err = self.run_tool(self.tools.slq2d, "--run=H", "other.slq")  # a function as a value
+        self.assertEqual((code, out), (3, ""))
+        self.assertIn("slq2d: unsupported", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

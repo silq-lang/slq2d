@@ -3,7 +3,7 @@
 # another source checkout (with its ast/ and util/ submodules).
 SILQ_SRC ?= silq
 # The D compiler pinned by that checkout (fetched by its dependency script),
-# else ldmd2 from PATH. The tests build the emitted programs with it too.
+# else ldmd2 from PATH. It also builds the programs slq2d emits.
 LDMD ?= $(firstword $(wildcard $(SILQ_SRC)/ldc2-$(shell cat $(SILQ_SRC)/version-ldc.txt 2>/dev/null)*/bin/ldmd2) ldmd2)
 # Extra D compiler flags, e.g. DFLAGS=-O (slower build, faster emitter).
 DFLAGS ?=
@@ -42,12 +42,12 @@ $(OUT): slq2d.d $(wildcard .git/modules/silq/HEAD $(SILQ_SRC)/.git/HEAD)
 build-slq2d:
 	@test -f "$(SILQ_SRC)/ast/semantic_.d" || { printf 'No Silq frontend at $(SILQ_SRC): run `git submodule update --init --recursive`, or set SILQ_SRC=/path/to/silq.\n'; exit 2; }
 	@mkdir -p "$(abspath $(dir $(OUT)))/obj" "$(abspath $(dir $(OUT)))/config"
-	@printf '%s\n' "$(abspath $(SILQ_SRC))/library" > "$(abspath $(dir $(OUT)))/config/slq2d_config.txt"
+	@printf '%s\n%s\n' "$(abspath $(SILQ_SRC))/library" "$(ldmd_cmd)" > "$(abspath $(dir $(OUT)))/config/slq2d_config.txt"
 	cd "$(SILQ_SRC)" && $(ldmd_cmd) $(DFLAGS) -J. -Jlibrary -J"$(abspath $(dir $(OUT)))/config" astopt.d help.d hqir.d lsp.d options.d qsim.d "$(abspath slq2d.d)" ast/*.d util/*.d -od="$(abspath $(dir $(OUT)))/obj" -of="$(abspath $(OUT))"
 
 # Differential tests against the Silq interpreter; they skip if a tool is missing.
 test: $(OUT) interpreter
-	SILQ="$(abspath $(SILQ))" SLQ2D="$(abspath $(OUT))" SILQ_SRC="$(abspath $(SILQ_SRC))" DC="$(ldmd_cmd)" $(PYTHON) -m unittest discover -s tests -p 'test_*.py' -v
+	SILQ="$(SILQ)" SLQ2D="$(abspath $(OUT))" $(PYTHON) -m unittest discover -s tests -p 'test_*.py' -v
 
 clean:
 	rm -rf build tests/__pycache__

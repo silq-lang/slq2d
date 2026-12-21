@@ -1,72 +1,122 @@
-"""Coverage and agreement survey: run every .slq file in a directory through
-the Silq interpreter and through slq2d, as `--run=main()` on both sides.
+"""Drop-in survey: run every .slq file in a directory through the Silq
+interpreter and through slq2d with the options the file asks for.
 
-    python3 tests/survey.py SILQ SLQ2D D_COMPILER DIRECTORY [RECORDS.jsonl]
+    python3 tests/survey.py SILQ SLQ2D DIRECTORY [RECORDS.jsonl] [JOBS]
 
-Prints how many files slq2d rejects (and why), and for those it accepts whether
-the emitted program compiles, runs, and prints exactly what the interpreter
-prints. Each child runs in its own process group with a memory cap, so a
-runaway is recorded instead of disturbing the rest. Run it by itself: it is
-sensitive to memory pressure from other jobs.
+A Silq test names its options in a leading `// args: ...` comment. Files
+whose options run something (`--run`, `--run=`, `--run-on=`, `--run-on-each=`)
+are run through both tools from inside the directory, with exactly those
+options, and the standard output and exit status are compared. The interpreter
+runs each file twice first, and a file whose output varies is counted apart:
+it measures something random. Where the two tools disagree they are both run
+several more times, since two runs can agree by chance.
+
+Prints how many files slq2d refuses (and why), and for the rest whether it
+prints what the interpreter prints. Each child runs in its own process group
+with a memory cap, so a runaway is recorded instead of disturbing the rest.
 """
-import collections, os, re, subprocess, sys, tempfile
+import collections, json, os, re, shlex, signal, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-silq, slq2d, dc, directory = sys.argv[1:5]
+
+silq, slq2d, directory = sys.argv[1:4]
+jobs = int(sys.argv[5]) if len(sys.argv) > 5 else os.cpu_count() or 1
 work = Path(tempfile.mkdtemp(prefix="slq2d-survey-"))
+MEMORY_CAP = 4 << 30
+RUNS = ("--run", "--run-on", "--run-on-each")
+
+
 def limit():
     # Own process group (so a timeout can kill everything the child started)
     # and an address-space cap (so a runaway fails by itself, deterministically).
     import resource
     os.setsid()
     resource.setrlimit(resource.RLIMIT_AS, (MEMORY_CAP, MEMORY_CAP))
-MEMORY_CAP = 4 << 30
-def run(cmd, cwd=None, timeout=20):
-    import signal
-    p = subprocess.Popen(cmd, cwd=cwd, text=True, errors="replace", stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=limit)
+
+
+def run(cmd, timeout):
+    p = subprocess.Popen(cmd, cwd=directory, text=True, errors="replace", stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, preexec_fn=limit,
+                         env={**os.environ, "SLQ2D_CACHE": str(work)})
     try:
         out, err = p.communicate(timeout=timeout)
         return p.returncode, out, err
     except subprocess.TimeoutExpired:
-        try: os.killpg(p.pid, signal.SIGKILL)
-        except ProcessLookupError: pass
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         p.communicate()
         return None, "", "timeout"
-records = []
-tally = collections.Counter(); reasons = collections.Counter(); mismatches = []; other = []
-files = sorted(Path(directory).glob("*.slq"))
-for f in files:
-    code, out, errtext = run([silq, "--run=main()", f.name], cwd=directory)
-    if code is None: tally["interpreter timeout"] += 1; continue
-    if code != 0 or "error" in out or "error" in errtext or not out.strip():
-        tally["no deterministic interpreter result (error, no main, or no output)"] += 1; continue
-    if run([silq, "--run=main()", f.name], cwd=directory)[1] != out:
-        tally["interpreter output varies between runs"] += 1; continue
-    tally["interpreter gives a stable result"] += 1
-    d = work / (f.stem + ".d")
-    code, _, errtext = run([slq2d, "--run=main()", "-o", str(d), f.name], cwd=directory)
-    if code != 0:
-        first = errtext.strip().splitlines()[0] if errtext.strip() else "no message"
-        records.append({"file": f.name, "kind": "rejected", "message": first})
-        m = re.search(r"slq2d: (unsupported [a-z -]+?)(?: `|$)", first)
+
+
+def options(path):
+    head = path.read_bytes()[:400].decode("utf-8", "replace").lstrip()
+    if head.startswith(("// skip", "//skip")):
+        return None
+    match = re.search(r"^// ?args:(.*)$", head, re.M)
+    if not match:
+        return None
+    try:
+        found = shlex.split(match.group(1))
+    except ValueError:
+        return None
+    return found if any(o.split("=")[0] in RUNS for o in found) else None
+
+
+def survey(path):
+    args = options(path)
+    if args is None:
+        return {"file": path.name, "kind": "not run"}
+    code, out, err = run([silq, *args, path.name], 30)
+    if code is None:
+        return {"file": path.name, "kind": "interpreter timeout"}
+    if (code, out) != run([silq, *args, path.name], 30)[:2]:
+        return {"file": path.name, "kind": "random"}
+    got_code, got, got_err = run([slq2d, *args, path.name], 300)
+    record = {"file": path.name, "args": args, "silq": [code, out[:300]], "slq2d": [got_code, got[:300]]}
+    first = got_err.strip().splitlines()[0] if got_err.strip() else ""
+    if got_code == 3 or "slq2d: unsupported" in first or first.startswith("slq2d: --"):
+        reason = re.search(r"slq2d: (unsupported:? [^`]*?)(?: `|$)", first)
         prim = re.search(r"unsupported primitive `([^`]+)`", first)
-        reasons[("unsupported primitive " + prim.group(1)) if prim else (m.group(1) if m else re.sub(r"^\S+:\d+:(\d+:)? ?", "", first)[:70])] += 1
-        tally["rejected by slq2d"] += 1; continue
-    binary = work / f.stem
-    code, cout, cerr = run([dc, f"-of={binary}", f"-od={work}", str(d)], timeout=120)
-    if code != 0:
-        tally["emitted D does not compile"] += 1; records.append({"file": f.name, "kind": "nocompile", "message": (cerr or cout).strip()[:300]}); other.append((f.name, (cerr or cout).strip().splitlines()[0][:150] if (cerr or cout).strip() else "")); continue
-    code, got, gerr = run([str(binary)])
-    if code != 0:
-        tally["emitted program fails at run time"] += 1; records.append({"file": f.name, "kind": "runfail", "message": gerr.strip()[:300]}); other.append((f.name, gerr.strip().splitlines()[0][:150] if gerr.strip() else "")); continue
-    if got == out: tally["accepted and output identical"] += 1; records.append({"file": f.name, "kind": "identical"})
-    else: tally["accepted but output DIFFERS"] += 1; mismatches.append((f.name, out.strip()[:70], got.strip()[:70])); records.append({"file": f.name, "kind": "differs", "silq": out.strip()[:200], "slq2d": got.strip()[:200]})
-import json
-if len(sys.argv) > 5:
-    with open(sys.argv[5], "w", encoding="utf-8") as fh:
-        for r in records: fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+        record.update(kind="refused", reason=("unsupported primitive " + prim.group(1)) if prim
+                      else reason.group(1).strip() if reason else first[:80])
+    elif got_code == 4:
+        record.update(kind="generated D does not compile", message=got_err[:400])
+    elif got_code is None:
+        record.update(kind="slq2d timeout")
+    elif (got_code, got) == (code, out):
+        # Same output and status; for a failing program also the same first error line.
+        same_error = code == 0 or (err.strip().splitlines() or [""])[0] == first
+        record.update(kind="identical" if same_error else "same output, different error", message=first[:200])
+    else:
+        # Two equal runs do not show that a program is deterministic: on a
+        # difference both sides run some more. Any variation in the
+        # interpreter, or outputs of slq2d that vary and meet the
+        # interpreter's, mean that the program measures something random.
+        reference = {(code, out)} | {run([silq, *args, path.name], 30)[:2] for _ in range(6)}
+        ours = {(got_code, got)} | {run([slq2d, *args, path.name], 300)[:2] for _ in range(6)}
+        if len(reference) > 1 or (len(ours) > 1 and reference & ours):
+            return {"file": path.name, "kind": "random"}
+        record.update(kind="differs", message=got_err[:300])
+    return record
+
+
+files = sorted(Path(directory).glob("*.slq"))
+with ThreadPoolExecutor(max_workers=jobs) as pool:
+    records = list(pool.map(survey, files))
+if len(sys.argv) > 4 and sys.argv[4] != "-":
+    with open(sys.argv[4], "w", encoding="utf-8") as handle:
+        for record in records:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+tally = collections.Counter(record["kind"] for record in records)
 print("files:", len(files))
-for k, v in tally.most_common(): print(f"  {v:5d}  {k}")
-print("top rejection reasons:")
-for k, v in reasons.most_common(14): print(f"  {v:5d}  {k}")
-for name, a, b in mismatches[:10]: print(f"MISMATCH {name}: silq={a!r} slq2d={b!r}")
-for name, msg in other[:10]: print(f"PROBLEM {name}: {msg}")
+for kind, count in tally.most_common():
+    print(f"  {count:5d}  {kind}")
+print("top reasons for refusing:")
+for reason, count in collections.Counter(r["reason"] for r in records if r["kind"] == "refused").most_common(20):
+    print(f"  {count:5d}  {reason}")
+for record in records:
+    if record["kind"] in ("differs", "same output, different error", "generated D does not compile", "slq2d timeout"):
+        print(f"{record['kind'].upper()} {record['file']} {' '.join(record.get('args', []))}: "
+              f"silq={record['silq']!r} slq2d={record['slq2d']!r} {record.get('message', '')[:160]!r}")

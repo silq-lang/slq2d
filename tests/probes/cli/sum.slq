@@ -1,0 +1,1 @@
+def main(x:!ℕ,y:!ℕ){ return x+y; }

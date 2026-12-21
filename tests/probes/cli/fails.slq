@@ -1,0 +1,5 @@
+def main(){
+	x:=3;
+	assert(x<2);
+	return x;
+}
