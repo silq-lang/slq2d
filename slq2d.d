@@ -1,8 +1,8 @@
-// slq2c: translate type-checked, lifted Silq functions into C.
+// slq2d: translate type-checked, lifted Silq functions into D.
 //
 // A reference executor, not a general Silq backend. It links Silq's own
 // frontend, so parsing, typing and lowering are Silq's; only the walk over the
-// lowered tree and the C emission live here. Every value is treated as a
+// lowered tree and the D emission live here. Every value is treated as a
 // computational-basis value, which is sound for lifted (classical-reversible)
 // code. Gates, phases and measurement are rejected.
 //
@@ -23,14 +23,14 @@ class Unsupported: Exception{
 	}
 }
 void unsupported(Expression e,string what){
-	throw new Unsupported(format("slq2c: unsupported %s `%s` (%s)",what,e?shorten(e.toString()):"null",e?typeid(e).name:"null"),e);
+	throw new Unsupported(format("slq2d: unsupported %s `%s` (%s)",what,e?shorten(e.toString()):"null",e?typeid(e).name:"null"),e);
 }
 string shorten(string s){
 	s=s.replace("\n"," ");
 	return s.length>60?s[0..60]~"…":s;
 }
 
-// C-side shape of a Silq type. Scalars all live in an int64_t and are wrapped
+// D-side shape of a Silq type. Scalars all live in a long and are wrapped
 // to their declared width after each operation.
 struct CTy{
 	enum Kind{ scalar, tuple, bits, array } // bits: 𝔹^n packed LSB-first in one word; array: elems[0] is the element
@@ -39,9 +39,9 @@ struct CTy{
 	bool signed;
 	CTy[] elems;    // tuple
 	string cname()const{
-		if(kind==Kind.array) return "struct slq_arr";
-		if(kind!=Kind.tuple) return "int64_t";
-		return "struct "~tupleName();
+		if(kind==Kind.array) return "long[]";
+		if(kind!=Kind.tuple) return "long";
+		return tupleName();
 	}
 	string tupleName()const{ return "T_"~elems.map!(e=>e.key()).join("_")~"_E"; }
 	string key()const{
@@ -55,7 +55,7 @@ struct CTy{
 final class Emitter{
 	string[] structDecls;
 	bool[string] structSeen;
-	string[] protos, bodies;
+	string[] bodies;
 	bool[FunctionDef] done;
 	FunctionDef[] pending;
 	Expression[string] globalInit; // top-level table name -> initializer
@@ -63,10 +63,10 @@ final class Emitter{
 	string[] globalDecls;
 
 	static string intLiteral(BigInt v,CTy el){
-		// Stored as the element's bit pattern in an int64_t.
-		if(v>BigInt(long.max)) return "(int64_t)UINT64_C("~text(v)~")";
-		if(v==BigInt(long.min)) return "INT64_MIN";
-		return "INT64_C("~text(v)~")";
+		// Stored as the element's bit pattern in a long.
+		if(v>BigInt(long.max)) return "cast(long)"~text(v)~"UL";
+		if(v==BigInt(long.min)) return "long.min";
+		return text(v)~"L";
 	}
 	static bool constValue(Expression e,ref BigInt v){
 		if(auto ta=cast(TypeAnnotationExp)e) return constValue(ta.e,v);
@@ -86,7 +86,7 @@ final class Emitter{
 		if(!ve) unsupported(at,"top-level initializer that is not an array literal");
 		auto el=t.elems[0];
 		auto d=appender!string;
-		d.put("static const int64_t "~sym~"_data[] = {");
+		d.put("immutable long[] "~sym~" = [");
 		foreach(i,x;ve.e){
 			BigInt v;
 			if(!constValue(x,v)) unsupported(x,"non-constant table entry");
@@ -94,8 +94,7 @@ final class Emitter{
 			if(i%16==0) d.put("\n\t");
 			d.put(intLiteral(v,el));
 		}
-		if(!ve.e.length) d.put("0");
-		d.put(format("\n};\nstatic const struct slq_arr %s = { %s, (int64_t*)%s_data };",sym,ve.e.length,sym));
+		d.put("\n];");
 		globalDecls~=d[];
 		globalDone[name]=true;
 		return sym;
@@ -144,16 +143,15 @@ final class Emitter{
 		structSeen[n]=true;
 		auto s="struct "~n~" {";
 		foreach(i,e;t.elems) s~=" "~e.cname()~" f"~to!string(i)~";";
-		if(!t.elems.length) s~=" char unit;";
-		structDecls~=s~" };";
+		structDecls~=s~" }";
 	}
 
-	// Wrap an int64_t expression to the range of a scalar type.
+	// Wrap a long expression to the range of a scalar type.
 	static string wrap(CTy t,string code){
 		assert(t.kind!=CTy.Kind.tuple);
 		if(t.bits==0||t.bits==64) return code;
-		if(t.bits==1&&!t.signed) return "((int64_t)(("~code~")&1))";
-		return format("%s(%s,%s)",t.signed?"SLQ_SX":"SLQ_ZX",code,t.bits);
+		if(t.bits==1&&!t.signed) return "(cast(long)(("~code~")&1))";
+		return format("%s(%s,%s)",t.signed?"slqSx":"slqZx",code,t.bits);
 	}
 
 	static string mangle(string name){
@@ -177,7 +175,7 @@ final class Emitter{
 	}
 
 	// Per-function state. Versions of a Silq variable share a name, exactly as
-	// in the interpreter, so locals are keyed by name and C type.
+	// in the interpreter, so locals are keyed by name and D type.
 	string[string] locals; // key -> declaration
 	string[] lines;
 	int indent;
@@ -186,7 +184,7 @@ final class Emitter{
 	string local(string name,CTy t,bool define){
 		auto key="v_"~mangle(name)~"__"~t.key();
 		if(key !in locals){
-			if(!define) throw new Exception("slq2c: read of `"~name~"` at C type "~t.key()~" before any definition at that type");
+			if(!define) throw new Exception("slq2d: read of `"~name~"` at type "~t.key()~" before any definition at that type");
 			locals[key]=t.cname()~" "~key~";";
 		}
 		return key;
@@ -195,27 +193,36 @@ final class Emitter{
 	string binop(Expression e,string op,Expression a,Expression b){
 		auto t=cty(e.type,e);
 		enforce(t.kind==CTy.Kind.scalar,"non-scalar arithmetic");
-		return wrap(t,format("%s(%s,%s)",op,expr(a),expr(b)));
+		return arith(t,op,expr(a),expr(b));
+	}
+	// Fixed-width results wrap. Unbounded classical ℕ/ℤ live in a long, so their
+	// arithmetic is overflow-checked instead of silently wrapping.
+	static string arith(CTy t,string op,string a,string b){
+		if(t.bits==0&&(op=="slqAdd"||op=="slqSub"||op=="slqMul")) return format("%sZ(%s,%s)",op,a,b);
+		return wrap(t,format("%s(%s,%s)",op,a,b));
 	}
 	string cmp(string op,Expression a,Expression b){
 		auto ta=cty(a.type,a),tb=cty(b.type,b);
 		enforce(ta.kind==CTy.Kind.scalar&&tb.kind==CTy.Kind.scalar,"non-scalar comparison");
-		// int64_t holds every supported value exactly except uint[64] above 2^63-1.
-		if((ta.bits==64&&!ta.signed)||(tb.bits==64&&!tb.signed)) throw new Exception("slq2c: ordering comparison on uint[64] is not supported");
-		return format("((int64_t)((%s)%s(%s)))",expr(a),op,expr(b));
+		// A long holds every supported value exactly except uint[64] above 2^63-1:
+		// two uint[64] operands compare as ulong, mixing one with another type is rejected.
+		auto ua=ta.bits==64&&!ta.signed,ub=tb.bits==64&&!tb.signed;
+		if(ua&&ub) return format("(cast(long)(cast(ulong)(%s)%scast(ulong)(%s)))",expr(a),op,expr(b));
+		if(ua||ub) throw new Exception("slq2d: ordering comparison between uint[64] and another type is not supported");
+		return format("(cast(long)((%s)%s(%s)))",expr(a),op,expr(b));
 	}
 
 	string expr(Expression e){
 		auto r=expr1(e);
-		// Arrays are pointer+length in C: copy exactly where Silq duplicates.
-		if(e.implicitDup&&e.type&&cty(e.type,e).kind==CTy.Kind.array) r="slq_array_dup("~r~")";
+		// D slices alias: copy exactly where Silq duplicates.
+		if(e.implicitDup&&e.type&&cty(e.type,e).kind==CTy.Kind.array) r="("~r~").dup";
 		return r;
 	}
 	string expr1(Expression e){
 		if(auto le=cast(LiteralExp)e){
 			auto v=le.asIntegerConstant();
 			if(!v) unsupported(e,"literal");
-			return "INT64_C("~text(v.get())~")";
+			return intLiteral(BigInt(text(v.get())),CTy(CTy.Kind.scalar,0,true));
 		}
 		if(auto id=cast(Identifier)e){
 			if(!id.meaning) unsupported(e,"unresolved identifier");
@@ -236,35 +243,35 @@ final class Emitter{
 			if(to_.key()==from.key()) return expr(ta.e);
 			unsupported(e,"conversion");
 		}
-		if(auto x=cast(AddExp)e) return binop(e,"SLQ_ADD",x.e1,x.e2);
-		if(auto x=cast(SubExp)e) return binop(e,"SLQ_SUB",x.e1,x.e2);
-		if(auto x=cast(MulExp)e) return binop(e,"SLQ_MUL",x.e1,x.e2);
-		if(auto x=cast(IDivExp)e) return binop(e,"slq_fdiv",x.e1,x.e2);
-		if(auto x=cast(ModExp)e) return binop(e,"slq_fmod",x.e1,x.e2);
-		if(auto x=cast(BitAndExp)e) return binop(e,"SLQ_AND",x.e1,x.e2);
-		if(auto x=cast(BitOrExp)e) return binop(e,"SLQ_OR",x.e1,x.e2);
-		if(auto x=cast(BitXorExp)e) return binop(e,"SLQ_XOR",x.e1,x.e2);
-		if(auto x=cast(UMinusExp)e) return wrap(cty(e.type,e),"SLQ_SUB(0,"~expr(x.e)~")");
-		if(auto x=cast(UNotExp)e) return "((int64_t)!("~expr(x.e)~"))";
+		if(auto x=cast(AddExp)e) return binop(e,"slqAdd",x.e1,x.e2);
+		if(auto x=cast(SubExp)e) return binop(e,"slqSub",x.e1,x.e2);
+		if(auto x=cast(MulExp)e) return binop(e,"slqMul",x.e1,x.e2);
+		if(auto x=cast(IDivExp)e) return binop(e,"slqFdiv",x.e1,x.e2);
+		if(auto x=cast(ModExp)e) return binop(e,"slqFmod",x.e1,x.e2);
+		if(auto x=cast(BitAndExp)e) return binop(e,"slqAnd",x.e1,x.e2);
+		if(auto x=cast(BitOrExp)e) return binop(e,"slqOr",x.e1,x.e2);
+		if(auto x=cast(BitXorExp)e) return binop(e,"slqXor",x.e1,x.e2);
+		if(auto x=cast(UMinusExp)e) return arith(cty(e.type,e),"slqSub","0L",expr(x.e));
+		if(auto x=cast(UNotExp)e) return "(cast(long)!("~expr(x.e)~"))";
 		if(auto x=cast(LtExp)e) return cmp("<",x.e1,x.e2);
 		if(auto x=cast(LeExp)e) return cmp("<=",x.e1,x.e2);
 		if(auto x=cast(GtExp)e) return cmp(">",x.e1,x.e2);
 		if(auto x=cast(GeExp)e) return cmp(">=",x.e1,x.e2);
-		if(auto x=cast(EqExp)e) return format("((int64_t)((%s)==(%s)))",expr(x.e1),expr(x.e2));
-		if(auto x=cast(NeqExp)e) return format("((int64_t)((%s)!=(%s)))",expr(x.e1),expr(x.e2));
+		if(auto x=cast(EqExp)e) return format("(cast(long)((%s)==(%s)))",expr(x.e1),expr(x.e2));
+		if(auto x=cast(NeqExp)e) return format("(cast(long)((%s)!=(%s)))",expr(x.e1),expr(x.e2));
 		// Both operands are evaluated, as in the interpreter: no short circuit.
-		if(auto x=cast(AndExp)e) return format("((int64_t)((%s)&(%s)))",expr(x.e1),expr(x.e2));
-		if(auto x=cast(OrExp)e) return format("((int64_t)((%s)|(%s)))",expr(x.e1),expr(x.e2));
+		if(auto x=cast(AndExp)e) return format("(cast(long)((%s)&(%s)))",expr(x.e1),expr(x.e2));
+		if(auto x=cast(OrExp)e) return format("(cast(long)((%s)|(%s)))",expr(x.e1),expr(x.e2));
 		// `&&` and `||` are eager as well: the interpreter evaluates the right
 		// operand even when the left decides the result (an out-of-range index
-		// there is an error), so the C must not short-circuit either.
-		if(auto x=cast(AndThenExp)e) return format("((int64_t)(((%s)!=0)&((%s)!=0)))",expr(x.e1),expr(x.e2));
-		if(auto x=cast(OrElseExp)e) return format("((int64_t)(((%s)!=0)|((%s)!=0)))",expr(x.e1),expr(x.e2));
+		// there is an error), so the D must not short-circuit either.
+		if(auto x=cast(AndThenExp)e) return format("(cast(long)(((%s)!=0)&((%s)!=0)))",expr(x.e1),expr(x.e2));
+		if(auto x=cast(OrElseExp)e) return format("(cast(long)(((%s)!=0)|((%s)!=0)))",expr(x.e1),expr(x.e2));
 		if(auto x=cast(CatExp)e){
 			auto t=cty(e.type,e),ta=cty(x.e1.type,x.e1),tb=cty(x.e2.type,x.e2);
 			if(t.kind!=CTy.Kind.bits||ta.kind!=CTy.Kind.bits||tb.kind!=CTy.Kind.bits) unsupported(e,"concatenation");
 			enforce(ta.bits+tb.bits==t.bits,"concatenation width mismatch");
-			return wrap(t,format("SLQ_OR(%s,(int64_t)((uint64_t)(%s)<<%s))",expr(x.e1),expr(x.e2),ta.bits));
+			return wrap(t,format("slqOr(%s,cast(long)(cast(ulong)(%s)<<%s))",expr(x.e1),expr(x.e2),ta.bits));
 		}
 		if(auto se=cast(SliceExp)e){
 			auto t=cty(e.type,e),tb=cty(se.e.type,se.e);
@@ -273,14 +280,14 @@ final class Emitter{
 			if(!lo||!lo.asIntegerConstant()) unsupported(e,"slice with non-literal bound");
 			auto l=lo.asIntegerConstant().get().toLong();
 			enforce(0<=l&&l+t.bits<=tb.bits,"slice out of range");
-			return wrap(t,format("(int64_t)((uint64_t)(%s)>>%s)",expr(se.e),l));
+			return wrap(t,format("cast(long)(cast(ulong)(%s)>>%s)",expr(se.e),l));
 		}
 		if(auto ie=cast(IndexExp)e){
 			auto tb=cty(ie.e.type,ie.e);
-			if(tb.kind==CTy.Kind.array) return format("slq_at(%s,%s)",expr(ie.e),expr(ie.a));
+			if(tb.kind==CTy.Kind.array) return format("slqAt(%s,%s)",expr(ie.e),expr(ie.a));
 			if(tb.kind==CTy.Kind.tuple) unsupported(e,"tuple index");
 			if(tb.bits==0) unsupported(e,"bit index into an unbounded integer");
-			return format("slq_bit(%s,%s,%s)",expr(ie.e),expr(ie.a),tb.bits);
+			return format("slqBit(%s,%s,%s)",expr(ie.e),expr(ie.a),tb.bits);
 		}
 		if(auto te=cast(TupleExp)e){
 			auto t=cty(e.type,e);
@@ -288,7 +295,7 @@ final class Emitter{
 			locals[tmp]=t.cname()~" "~tmp~";";
 			if(t.kind==CTy.Kind.bits){
 				line(tmp~" = 0;");
-				foreach(i,x;te.e) line(format("%s |= (int64_t)(((uint64_t)(%s)&1)<<%s);",tmp,expr(x),i));
+				foreach(i,x;te.e) line(format("%s |= cast(long)((cast(ulong)(%s)&1)<<%s);",tmp,expr(x),i));
 				return tmp;
 			}
 			foreach(i,x;te.e) line(format("%s.f%s = %s;",tmp,i,expr(x)));
@@ -311,7 +318,7 @@ final class Emitter{
 		}
 		if(auto fe=cast(FieldExp)e){
 			if(fe.f.name!="length"||cty(fe.e.type,fe.e).kind!=CTy.Kind.array) unsupported(e,"field access");
-			return "("~expr(fe.e)~").n";
+			return "cast(long)("~expr(fe.e)~").length";
 		}
 		if(auto ce=cast(CallExp)e) return call(ce);
 		unsupported(e,"expression");
@@ -381,21 +388,21 @@ final class Emitter{
 	string primitive(CallExp ce,string prim,Expression arg){
 		auto t=cty(ce.type,ce);
 		if(t.kind==CTy.Kind.array){
-			if(prim=="dup") return "slq_array_dup("~expr(arg)~")";
+			if(prim=="dup") return "("~expr(arg)~").dup";
 			if(prim=="array"||prim=="vector"){
 				auto tpl=cast(TupleExp)arg;
 				if(!tpl||tpl.e.length!=2) unsupported(ce,"array construction");
-				return format("slq_array_fill(%s,%s)",expr(tpl.e[0]),wrap(t.elems[0],expr(tpl.e[1])));
+				return format("slqFill(%s,%s)",expr(tpl.e[0]),wrap(t.elems[0],expr(tpl.e[1])));
 			}
 		}
 		if(prim=="dup"){
 			if(t.kind==CTy.Kind.tuple&&!t.elems.all!(x=>x.kind!=CTy.Kind.tuple)) unsupported(ce,"dup of a nested aggregate");
-			return expr(arg); // scalars, packed bits and flat structs are C values
+			return expr(arg); // scalars, packed bits and flat structs are D values
 		}
 		if(prim=="vector"){
 			auto tpl=cast(TupleExp)arg;
 			if(t.kind!=CTy.Kind.bits||!tpl||tpl.e.length!=2) unsupported(ce,"vector construction");
-			return wrap(t,format("SLQ_SUB(0,(%s)&1)",expr(tpl.e[1])));
+			return wrap(t,format("slqSub(0,(%s)&1)",expr(tpl.e[1])));
 		}
 		unsupported(ce,"primitive `"~prim~"`");
 		assert(0);
@@ -408,12 +415,12 @@ final class Emitter{
 			if(!bid||!bid.meaning) unsupported(lhs,"component write target");
 			auto tb=cty(ie.e.type,ie.e);
 			if(tb.kind==CTy.Kind.array){
-				line(format("slq_set(%s,%s,%s);",local(bid.meaning.getName,tb,false),expr(ie.a),wrap(tb.elems[0],value)));
+				line(format("slqSet(%s,%s,%s);",local(bid.meaning.getName,tb,false),expr(ie.a),wrap(tb.elems[0],value)));
 				return;
 			}
 			if(tb.kind==CTy.Kind.tuple||tb.bits==0) unsupported(lhs,"component write into this type");
 			auto base=local(bid.meaning.getName,tb,false);
-			line(format("%s = %s;",base,wrap(tb,format("slq_setbit(%s,%s,%s,%s)",base,expr(ie.a),value,tb.bits))));
+			line(format("%s = %s;",base,wrap(tb,format("slqSetBit(%s,%s,%s,%s)",base,expr(ie.a),value,tb.bits))));
 			return;
 		}
 		if(auto id=cast(Identifier)lhs){
@@ -429,7 +436,7 @@ final class Emitter{
 			line(tmp~" = "~value~";");
 			if(vt.kind==CTy.Kind.bits){
 				enforce(vt.bits==tpl.e.length,"bit pattern mismatch");
-				foreach(i,x;tpl.e) assign(x,format("(int64_t)(((uint64_t)%s>>%s)&1)",tmp,i),CTy(CTy.Kind.scalar,1,false),define);
+				foreach(i,x;tpl.e) assign(x,format("cast(long)((cast(ulong)%s>>%s)&1)",tmp,i),CTy(CTy.Kind.scalar,1,false),define);
 				return;
 			}
 			enforce(vt.kind==CTy.Kind.tuple&&vt.elems.length==tpl.e.length,"tuple pattern mismatch");
@@ -451,7 +458,7 @@ final class Emitter{
 			Expression o=i<opened.length?opened[i]:null;
 			while(o) if(auto ct=cast(ClassicalTy)o) o=ct.inner; else break;
 			if(vt.kind!=CTy.Kind.array||!cast(ArrayTy)o) unsupported(at,"union witnesses");
-			line(local(w.getName,CTy(CTy.Kind.scalar,0,true),true)~" = "~tmp~".n;");
+			line(local(w.getName,CTy(CTy.Kind.scalar,0,true),true)~" = cast(long)"~tmp~".length;");
 		}
 		return tmp;
 	}
@@ -470,9 +477,9 @@ final class Emitter{
 			return;
 		}
 		// `x op= y`: only plain variables so far; the result takes x's type.
-		static foreach(pair;[["AddAssignExp","SLQ_ADD"],["SubAssignExp","SLQ_SUB"],["MulAssignExp","SLQ_MUL"],
-		                     ["IDivAssignExp","slq_fdiv"],["ModAssignExp","slq_fmod"],["BitAndAssignExp","SLQ_AND"],
-		                     ["BitOrAssignExp","SLQ_OR"],["BitXorAssignExp","SLQ_XOR"]]){
+		static foreach(pair;[["AddAssignExp","slqAdd"],["SubAssignExp","slqSub"],["MulAssignExp","slqMul"],
+		                     ["IDivAssignExp","slqFdiv"],["ModAssignExp","slqFmod"],["BitAndAssignExp","slqAnd"],
+		                     ["BitOrAssignExp","slqOr"],["BitXorAssignExp","slqXor"]]){
 			if(auto ce=mixin("cast("~pair[0]~")e")){
 				auto id=cast(Identifier)ce.e1;
 				if(!id||!id.meaning) unsupported(e,"compound assignment target");
@@ -480,7 +487,7 @@ final class Emitter{
 				if(t.kind!=CTy.Kind.scalar) unsupported(e,"compound assignment on a non-scalar");
 				auto v=local(id.meaning.getName,t,false);
 				auto rhs=expr(ce.e2);
-				line(v~" = "~wrap(t,pair[1]~"("~v~","~rhs~")")~";");
+				line(v~" = "~arith(t,pair[1],v,rhs)~";");
 				return;
 			}
 		}
@@ -505,7 +512,7 @@ final class Emitter{
 			line("}");
 			return;
 		}
-		if(auto ae=cast(AssertExp)e){ line("SLQ_ASSERT("~expr(ae.e)~");"); return; }
+		if(auto ae=cast(AssertExp)e){ line("slqAssert("~expr(ae.e)~");"); return; }
 		unsupported(e,"statement");
 	}
 
@@ -533,21 +540,21 @@ final class Emitter{
 			if(key in isParam) unsupported(fd,"template whose round parameter shadows a square parameter");
 			isParam[key]=true;
 			locals[key]="";
-			ps~=t.cname()~" "~key;
+			// `const` array parameters are const in D too, so a stray write is a compile error.
+			ps~=(t.kind==CTy.Kind.array&&p.isConst?"const(long)[]":t.cname())~" "~key;
 		}
 		stmt(bodyFd.body_);
-		auto sig="static "~ret.cname()~" "~fname(fd)~"("~(ps.length?ps.join(", "):"void")~")";
-		protos~=sig~";";
+		auto sig=ret.cname()~" "~fname(fd)~"("~ps.join(", ")~")";
 		auto b=sig~" {\n";
 		foreach(k;locals.keys.sort()) if(k !in isParam) b~="\t"~locals[k]~"\n";
-		b~=lines.join("\n")~"\n\tslq_unreachable();\n}\n";
+		b~=lines.join("\n")~"\n\tassert(0,\"slq: control reached the end of a function\");\n}\n";
 		bodies~=b;
 	}
 
 	string printer(CTy t,string v){
-		if(t.kind==CTy.Kind.scalar) return format("printf(\"%%lld\",(long long)(%s));",v);
-		if(t.kind==CTy.Kind.bits) return format("slq_print_bits(%s,%s);",v,t.bits);
-		if(t.kind==CTy.Kind.array) return format("slq_print_arr(%s);",v);
+		if(t.kind==CTy.Kind.scalar) return format("printf(\"%%lld\",cast(long)(%s));",v);
+		if(t.kind==CTy.Kind.bits) return format("slqPrintBits(%s,%s);",v,t.bits);
+		if(t.kind==CTy.Kind.array) return format("slqPrintArr(%s);",v);
 		auto s="putchar('[');";
 		foreach(i,x;t.elems){
 			if(i) s~=" putchar(',');";
@@ -557,73 +564,78 @@ final class Emitter{
 	}
 }
 
-immutable string runtime=q"C
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#define SLQ_ADD(a,b) ((int64_t)((uint64_t)(a)+(uint64_t)(b)))
-#define SLQ_SUB(a,b) ((int64_t)((uint64_t)(a)-(uint64_t)(b)))
-#define SLQ_MUL(a,b) ((int64_t)((uint64_t)(a)*(uint64_t)(b)))
-#define SLQ_AND(a,b) ((int64_t)((uint64_t)(a)&(uint64_t)(b)))
-#define SLQ_OR(a,b)  ((int64_t)((uint64_t)(a)|(uint64_t)(b)))
-#define SLQ_XOR(a,b) ((int64_t)((uint64_t)(a)^(uint64_t)(b)))
-#define SLQ_ZX(v,n) ((int64_t)((uint64_t)(v)&((UINT64_C(1)<<(n))-1)))
-#define SLQ_SX(v,n) ((int64_t)((uint64_t)(v)<<(64-(n)))>>(64-(n)))
-#define SLQ_ASSERT(c) do{ if(!(c)){ fprintf(stderr,"slq: assertion failed\n"); abort(); } }while(0)
-static void slq_unreachable(void){ fprintf(stderr,"slq: control reached the end of a function\n"); abort(); }
-struct slq_arr { int64_t n; int64_t *p; };
-static int64_t slq_at(struct slq_arr a,int64_t i){
-	if(i<0||i>=a.n){ fprintf(stderr,"slq: index out of bounds (%lld of %lld)\n",(long long)i,(long long)a.n); abort(); }
-	return a.p[i];
+immutable string runtime=q"EOD
+// Generated by slq2d; do not edit.
+module slqmain;
+import core.stdc.stdio : printf, putchar, fprintf, stderr;
+import core.checkedint : adds, subs, muls;
+
+noreturn slqFail(string msg){ throw new Exception("slq: "~msg); }
+noreturn slqIndexFail(long i,size_t n){
+	fprintf(stderr,"slq: index %lld of %llu\n",i,cast(ulong)n);
+	throw new Exception("slq: index out of bounds");
 }
-static void slq_set(struct slq_arr a,int64_t i,int64_t v){
-	if(i<0||i>=a.n){ fprintf(stderr,"slq: index out of bounds (%lld of %lld)\n",(long long)i,(long long)a.n); abort(); }
-	a.p[i]=v;
+void slqAssert(long c){ if(!c) slqFail("assertion failed"); }
+pragma(inline,true){
+	long slqAdd(long a,long b){ return cast(long)(cast(ulong)a+cast(ulong)b); }
+	long slqSub(long a,long b){ return cast(long)(cast(ulong)a-cast(ulong)b); }
+	long slqMul(long a,long b){ return cast(long)(cast(ulong)a*cast(ulong)b); }
+	long slqAnd(long a,long b){ return a&b; }
+	long slqOr(long a,long b){ return a|b; }
+	long slqXor(long a,long b){ return a^b; }
+	long slqZx(long v,int n){ return cast(long)(cast(ulong)v&((1UL<<n)-1)); }
+	long slqSx(long v,int n){ return cast(long)(cast(ulong)v<<(64-n))>>(64-n); }
 }
-// Allocation is a plain malloc with no reclamation yet: adequate for small
-// checks, to be replaced by a per-step arena before long runs.
-static struct slq_arr slq_array_fill(int64_t n,int64_t v){
-	if(n<0){ fprintf(stderr,"slq: negative array length\n"); abort(); }
-	struct slq_arr a={n,(int64_t*)malloc((size_t)(n?n:1)*sizeof(int64_t))};
-	if(!a.p){ fprintf(stderr,"slq: out of memory\n"); abort(); }
-	for(int64_t i=0;i<n;i++) a.p[i]=v;
+long slqAddZ(long a,long b){ bool o; auto r=adds(a,b,o); if(o) slqFail("overflow in unbounded integer arithmetic"); return r; }
+long slqSubZ(long a,long b){ bool o; auto r=subs(a,b,o); if(o) slqFail("overflow in unbounded integer arithmetic"); return r; }
+long slqMulZ(long a,long b){ bool o; auto r=muls(a,b,o); if(o) slqFail("overflow in unbounded integer arithmetic"); return r; }
+long slqAt(const(long)[] a,long i){
+	if(i<0||i>=a.length) slqIndexFail(i,a.length);
+	return a[cast(size_t)i];
+}
+void slqSet(long[] a,long i,long v){
+	if(i<0||i>=a.length) slqIndexFail(i,a.length);
+	a[cast(size_t)i]=v;
+}
+long[] slqFill(long n,long v){
+	if(n<0) slqFail("negative array length");
+	auto a=new long[cast(size_t)n];
+	a[]=v;
 	return a;
 }
-static struct slq_arr slq_array_dup(struct slq_arr s){
-	struct slq_arr a={s.n,(int64_t*)malloc((size_t)(s.n?s.n:1)*sizeof(int64_t))};
-	if(!a.p){ fprintf(stderr,"slq: out of memory\n"); abort(); }
-	for(int64_t i=0;i<s.n;i++) a.p[i]=s.p[i];
-	return a;
+long slqBit(long v,long i,int n){
+	if(i<0||i>=n) slqFail("bit index out of range");
+	return cast(long)((cast(ulong)v>>cast(uint)i)&1);
 }
-static void slq_print_arr(struct slq_arr a){
-	putchar('['); for(int64_t i=0;i<a.n;i++){ if(i) putchar(','); printf("%lld",(long long)a.p[i]); } putchar(']');
+long slqSetBit(long v,long i,long b,int n){
+	if(i<0||i>=n) slqFail("bit index out of range");
+	return cast(long)((cast(ulong)v&~(1UL<<cast(uint)i))|((cast(ulong)b&1)<<cast(uint)i));
 }
-static int64_t slq_bit(int64_t v,int64_t i,int n){
-	if(i<0||i>=n){ fprintf(stderr,"slq: bit index %lld out of range for width %d\n",(long long)i,n); abort(); }
-	return (int64_t)(((uint64_t)v>>i)&1);
+void slqPrintBits(long v,int n){
+	putchar('[');
+	foreach(i;0..n){ if(i) putchar(','); putchar('0'+cast(int)((cast(ulong)v>>i)&1)); }
+	putchar(']');
 }
-static int64_t slq_setbit(int64_t v,int64_t i,int64_t b,int n){
-	if(i<0||i>=n){ fprintf(stderr,"slq: bit index %lld out of range for width %d\n",(long long)i,n); abort(); }
-	return (int64_t)(((uint64_t)v&~(UINT64_C(1)<<i))|(((uint64_t)b&1)<<i));
+void slqPrintArr(const(long)[] a){
+	putchar('[');
+	foreach(i,x;a){ if(i) putchar(','); printf("%lld",x); }
+	putchar(']');
 }
-static void slq_print_bits(int64_t v,int n){
-	putchar('['); for(int i=0;i<n;i++){ if(i) putchar(','); putchar('0'+(int)(((uint64_t)v>>i)&1)); } putchar(']');
+long slqFdiv(long a,long b){
+	if(b==0) slqFail("division by zero");
+	if(b==-1) return slqSub(0,a);
+	long q=a/b; if((a%b!=0)&&((a<0)!=(b<0))) q--; return q;
 }
-static int64_t slq_fdiv(int64_t a,int64_t b){
-	if(b==0){ fprintf(stderr,"slq: division by zero\n"); abort(); }
-	if(b==-1) return SLQ_SUB(0,a);
-	int64_t q=a/b; if((a%b!=0)&&((a<0)!=(b<0))) q--; return q;
-}
-static int64_t slq_fmod(int64_t a,int64_t b){
-	if(b==0){ fprintf(stderr,"slq: modulo by zero\n"); abort(); }
+long slqFmod(long a,long b){
+	if(b==0) slqFail("modulo by zero");
 	if(b==-1) return 0;
-	int64_t r=a%b; if(r!=0&&((r<0)!=(b<0))) r+=b; return r;
+	long r=a%b; if(r!=0&&((r<0)!=(b<0))) r+=b; return r;
 }
-C";
+EOD";
 
 int main(string[] args){
 	if(args.length<4){
-		stderr.writeln("usage: slq2c SILQ_LIBRARY_DIR FILE.slq ENTRY...\n  Emits C for each zero-argument ENTRY and a main that prints its result.");
+		stderr.writeln("usage: slq2d SILQ_LIBRARY_DIR FILE.slq ENTRY...\n  Emits D for each zero-argument ENTRY and a main that prints its result.");
 		return 2;
 	}
 	astopt.importPath~=args[1];
@@ -658,8 +670,7 @@ int main(string[] args){
 	write(runtime);
 	foreach(s;em.structDecls) writeln(s);
 	foreach(g;em.globalDecls) writeln(g);
-	foreach(p;em.protos) writeln(p);
 	foreach(b;em.bodies) write(b);
-	writeln("int main(void){\n",mainBody,"\treturn 0;\n}");
+	writeln("void main(){\n",mainBody,"}");
 	return 0;
 }

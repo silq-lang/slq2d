@@ -1,0 +1,4 @@
+def big(const n:!ℕ)lifted:!ℕ{ return n*n*n*n; }
+def u1()lifted{ return big(100000); }
+def cmpu(const a:uint[64],const b:uint[64])lifted:𝔹×𝔹{ return (a<b,a>=b); }
+def u2()lifted{ return (cmpu(18446744073709551615:uint[64],1:uint[64]),cmpu(1:uint[64],9223372036854775808:uint[64])); }

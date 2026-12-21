@@ -1,4 +1,4 @@
-"""Differential tests of slq2c against the Silq interpreter on small probes."""
+"""Differential tests of slq2d against the Silq interpreter on small probes."""
 from __future__ import annotations
 
 import sys
@@ -17,6 +17,7 @@ CASES = {
     "bits.slq": (["f1", "f2", "f3", "f4", "f5", "f6"], []),
     "tables.slq": (["g1", "g2", "g3", "g4"], ["g5", "g6"]),
     "arrays.slq": (["h1", "h4", "h5", "h6", "h7", "h9"], ["h2", "h3", "h8"]),
+    "wide.slq": (["u2"], []),
 }
 
 
@@ -43,6 +44,15 @@ class ProbeTests(unittest.TestCase):
                     differential.compare_fault(
                         self, self.tools, self.work, PROBES, name, entry, f"{Path(name).stem}-{entry}"
                     )
+
+    def test_unbounded_overflow_fails_instead_of_wrapping(self):
+        # ℕ and ℤ are unbounded in Silq but live in a 64-bit long here: a value
+        # that does not fit must stop the program, never wrap silently.
+        self.assertEqual(differential.interpret(self.tools, PROBES, "wide.slq", "u1").strip(), "100000000000000000000")
+        ran = differential.run_binary(differential.build(self.tools, self.work, PROBES, "wide.slq", ["u1"], "wide-u1"))
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("overflow in unbounded integer arithmetic", ran.stderr)
+        self.assertEqual(ran.stdout, "")
 
     def test_gates_are_rejected_not_miscompiled(self):
         source = self.work / "gates.slq"
