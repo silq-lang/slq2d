@@ -48,3 +48,76 @@ def s37(){ x:=H(0:𝔹); y:=H(1:𝔹); if x { y:=X(y); } x:=H(x); y:=H(y); a:=me
 def s38(){ x:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); } y:=H(1:𝔹); if x[0]⊕x[2] { y:=X(y); } y:=H(y); for i in 0..3 { x[i]:=H(x[i]); } return (measure(x),measure(y)); }
 def s39(){ x:=H(0:𝔹); y:=dup(x); z:=dup(x); a:=measure(y); b:=measure(x); c:=measure(z); return (a⊕b,a⊕c); }
 def s40(){ x:=H(0:𝔹); y:=H(0:𝔹); z:=H(0:𝔹); if y { x:=X(x); } w:=dup(x); if y { x:=X(x); } forget(w=x⊕y); x:=H(x); y:=H(y); z:=H(z); return (measure(x),measure(y),measure(z)); }
+// Order finding twice over one register (as bench/order.slq does it once):
+// the first estimate leaves the register an eigenstate of the multiplication,
+// with as many rows as the order, so that in the second every row meets its
+// partner in every round and the estimate has to be the same. A measured gate
+// on the qubit that the rows are dealt out by, with the second run a product
+// that is still owed (s41, s44), beside a qubit that makes the rows wider
+// and gives them two columns to go by (s42, s45), and with a control qubit
+// that has a column of its own, as another qubit is made after it and two
+// gates bring the rows back to being dealt out by it (s43, s46).
+def twice(n:!ℕ,a:!ℕ){
+	m := ceil(log2(n)) coerce !ℕ;
+	(q,x,a) := (0,1,a) coerce _×!ℤstar[n]×!ℤstar[n];
+	for i in 0..2·m+1 {
+		(bit,y) := (H(0),2^(2·m sub i));
+		if bit { x ·= a^y; phase(-2·π·q·y); }
+		q += measure(H(bit))/(2·y);
+	}
+	p := q-q;
+	for i in 0..2·m+1 {
+		(bit,y) := (H(0),2^(2·m sub i));
+		if bit { x ·= a^y; phase(-2·π·p·y); }
+		p += measure(H(bit))/(2·y);
+	}
+	measure(x);
+	return q==p;
+}
+def beside(n:!ℕ,a:!ℕ){
+	m := ceil(log2(n)) coerce !ℕ;
+	(q,x,a) := (0,1,a) coerce _×!ℤstar[n]×!ℤstar[n];
+	z := H(0:𝔹);
+	for i in 0..2·m+1 {
+		(bit,y) := (H(0),2^(2·m sub i));
+		if bit { x ·= a^y; phase(-2·π·q·y); }
+		q += measure(H(bit))/(2·y);
+	}
+	p := q-q;
+	for i in 0..2·m+1 {
+		(bit,y) := (H(0),2^(2·m sub i));
+		if bit { x ·= a^y; phase(-2·π·p·y); }
+		p += measure(H(bit))/(2·y);
+	}
+	measure(x);
+	return (q==p,measure(H(z)));
+}
+def stored(n:!ℕ,a:!ℕ){
+	m := ceil(log2(n)) coerce !ℕ;
+	(q,x,a) := (0,1,a) coerce _×!ℤstar[n]×!ℤstar[n];
+	for i in 0..2·m+1 {
+		(bit,y) := (H(0),2^(2·m sub i));
+		z := H(0:𝔹);
+		bit := H(H(bit));
+		if bit { x ·= a^y; phase(-2·π·q·y); }
+		q += measure(H(bit))/(2·y);
+		measure(H(z));
+	}
+	p := q-q;
+	for i in 0..2·m+1 {
+		(bit,y) := (H(0),2^(2·m sub i));
+		z := H(0:𝔹);
+		bit := H(H(bit));
+		if bit { x ·= a^y; phase(-2·π·p·y); }
+		p += measure(H(bit))/(2·y);
+		measure(H(z));
+	}
+	measure(x);
+	return q==p;
+}
+def s41() ⇒ twice(17,3);
+def s42() ⇒ beside(17,3);
+def s43() ⇒ stored(17,3);
+def s44() ⇒ twice(257,3);
+def s45() ⇒ beside(257,3);
+def s46() ⇒ stored(257,3);

@@ -140,6 +140,12 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual(run(threads, SLQ_PARALLEL_ROWS="1", SLQ_PIN="1"), results)
                 self.assertEqual(run(threads, SLQ_PARALLEL_ROWS="1", SLQ_PIN="2"), results)
                 self.assertEqual(run(threads, SLQ_PARALLEL_ROWS="2000"), results)
+        # A cache so small that the sort deals into fewer buckets than the
+        # number of rows asks for: the probabilities are still summed over the
+        # same ranges of keys, so nothing may change.
+        for sort in ("bucket", "fused"):
+            with self.subTest(sort=sort, buckets="fewer"):
+                self.assertEqual(run(3, SLQ_PARALLEL_ROWS="1", SLQ_SORT=sort, SLQ_STREAM="1", SLQ_CHUNK="4096"), results)
         # The build that bench/order.py times: no bounds checks, no assertions,
         # the instructions of this processor. It must do what the checked one does.
         checked, binary = binary, self.work / "order-yolo"
@@ -151,8 +157,50 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual(run(1, SLQ_SORT=sort), results)
                 self.assertEqual(run(3, SLQ_PARALLEL_ROWS="1", SLQ_SORT=sort, SLQ_STREAM="1"), results)
 
+    def test_rows_that_all_meet_their_partners(self):
+        # Order finding twice over one register, with an order of 2^16: after
+        # the first estimate the 65,536 rows are an eigenstate, and in every
+        # round of the second each row meets its partner, the gate is applied
+        # in the sort and no pass follows. The interpreter takes most of a
+        # minute for this; that the two estimates agree is checked here, and
+        # the same program with orders of 16 and 256 against the interpreter
+        # (s41 to s46).
+        import os
+        import subprocess
+        binary = self.work / "twice"
+        built = subprocess.run([self.tools.slq2d, f"--exe={binary}", "--run=twice(65537,3)", str(PROBES / "quantum.slq")],
+                               text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600, check=False)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        for threads in ("1", "2", "5"):
+            for settings in ({}, {"SLQ_SORT": "fused"}, {"SLQ_SORT": "quick"}, {"SLQ_STREAM": "1", "SLQ_CHUNK": "4096"}):
+                with self.subTest(threads=threads, **settings):
+                    ran = subprocess.run([str(binary)], env={**os.environ, "SLQ_THREADS": threads, "SLQ_PARALLEL_ROWS": "1",
+                                                             "SLQ_PROFILE": "1", **settings},
+                                         text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300, check=False)
+                    self.assertEqual((ran.returncode, ran.stdout), (0, "1\n"), ran.stderr)
+                    if settings.get("SLQ_SORT") != "quick":
+                        self.assertRegex(ran.stderr, r"measured gates were applied in the sort of the second run: \d\d with no pass after it")
+        # A modulus of 27 bits with an order of 4,096: few rows with long
+        # keys, so that a bucket leaves 24 bits to sort by, which is three
+        # passes over its rows and not two.
+        modulus, base = 134176769, 51394918
+        self.assertEqual(pow(base, 4096, modulus), 1)
+        self.assertNotEqual(pow(base, 2048, modulus), 1)
+        binary = self.work / "twice-long"
+        built = subprocess.run([self.tools.slq2d, f"--exe={binary}", f"--run=twice({modulus},{base})", str(PROBES / "quantum.slq")],
+                               text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600, check=False)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        for threads in ("1", "3"):
+            for settings in ({}, {"SLQ_SORT": "fused"}):
+                with self.subTest(threads=threads, keys="long", **settings):
+                    ran = subprocess.run([str(binary)], env={**os.environ, "SLQ_THREADS": threads, "SLQ_PARALLEL_ROWS": "1",
+                                                             "SLQ_BUCKET_ROWS": "2", "SLQ_PROFILE": "1", **settings},
+                                         text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300, check=False)
+                    self.assertEqual((ran.returncode, ran.stdout), (0, "1\n"), ran.stderr)
+                    self.assertRegex(ran.stderr, r"measured gates were applied in the sort of the second run: \d\d with no pass after it")
+
     def test_superpositions_match_the_interpreter(self):
-        calls = [f"s{number}()" for number in range(1, 41)]
+        calls = [f"s{number}()" for number in range(1, 47)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["quantum.slq"], calls, "quantum")
 
     def test_parallel_paths_give_the_same_states(self):
@@ -160,7 +208,7 @@ class ProbeTests(unittest.TestCase):
         # of a handful of rows, and with a million rows at the default settings.
         import os
         import subprocess
-        calls = [f"s{number}()" for number in range(1, 41)]
+        calls = [f"s{number}()" for number in range(1, 47)]
         binary = differential.build_expressions(self.tools, self.work, PROBES, ["quantum.slq"], calls, "quantum-parallel")
         def run(**settings):
             ran = subprocess.run(
@@ -174,6 +222,13 @@ class ProbeTests(unittest.TestCase):
             for sort in ("bucket", "quick", "fused"):
                 with self.subTest(threads=threads, sort=sort):
                     self.assertEqual(run(SLQ_THREADS=threads, SLQ_PARALLEL_ROWS="1", SLQ_SORT=sort), plain)
+        # States of more than two rows through the buckets of the sort, which
+        # the default keeps for states beyond 4,096 rows: so the handful of
+        # rows of every probe meets the gate that is applied in the sort.
+        for threads in ("1", "3"):
+            for settings in ({}, {"SLQ_SORT": "fused"}, {"SLQ_STREAM": "1"}):
+                with self.subTest(threads=threads, buckets="always", **settings):
+                    self.assertEqual(run(SLQ_THREADS=threads, SLQ_PARALLEL_ROWS="1", SLQ_BUCKET_ROWS="2", **settings), plain)
         large = differential.build(self.tools, self.work, PROBES, "large.slq", ["roundTrip", "ghz", "parity"], "large")
         for threads, sort, stream in (("1", "bucket", "0"), ("3", "bucket", "0"), ("1", "quick", "0"), ("3", "quick", "0"),
                                       ("3", "bucket", "1")):
