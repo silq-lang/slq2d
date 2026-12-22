@@ -121,3 +121,9 @@ def s43() ⇒ stored(17,3);
 def s44() ⇒ twice(257,3);
 def s45() ⇒ beside(257,3);
 def s46() ⇒ stored(257,3);
+// Gates on single components of a vector that is one column, with other
+// statements in between that the order of the rows depends on (s47), and a
+// negative real amplitude beside amplitudes with a phase, whose angle the
+// simulator prints as -0.0000000 (s48).
+def s47(){ x:=vector(4,0:𝔹); y:=H(0:𝔹); for i in 0..4 { x[i]:=H(x[i]); } if y { x[1]:=X(x[1]); } x[3]:=H(x[3]); if x[0] { phase(π/3); } x[1]:=H(x[1]); y:=H(y); x[2]:=H(x[2]); x[0]:=H(x[0]); return (x,y); }
+def s48(){ a:=H(0:𝔹); b:=H(1:𝔹); c:=H(0:𝔹); if c { phase(π/2); } return (a,b,c); }

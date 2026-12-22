@@ -941,7 +941,8 @@ final class Emitter{
 			// A per-row statement may read the function's classical variables
 			// and define its own, nothing else: a classical variable that a
 			// quantum condition would turn quantum is not supported.
-			if(define&&key in enclosing) throw new Exception("slq2d: unsupported: classical variable `"~name~"` assigned by a statement that runs once per branch");
+			if(define&&declaring&&key in enclosing&&key !in locals){ locals[key]=t.cname()~" "~key~";"; rowLocal[key]=true; return key; }
+			if(define&&key in enclosing&&key !in locals) throw new Exception("slq2d: unsupported: classical variable `"~name~"` assigned by a statement that runs once per branch");
 			if(define&&name in quantumNames) throw new Exception("slq2d: unsupported: classical variable `"~name~"` that a quantum condition turns quantum");
 			if(key !in locals&&key !in enclosing){
 				if(!define) throw new Exception("slq2d: read of `"~name~"` before any definition");
@@ -976,6 +977,7 @@ final class Emitter{
 		}
 		line(local(name,t,true,quantum)~" = "~value~";");
 	}
+	bool declaring;            // the variable that is being defined is a new one, whatever else has its name
 	CTy[string] holds;         // per function: the representation that each classical variable was last given
 	bool[string] quantumNames; // per function: names that are quantum variables somewhere in it
 	bool[string] quantumBorn;  // per function: names defined as a quantum variable as a whole
@@ -990,7 +992,8 @@ final class Emitter{
 	bool branch;             // emitting a branch-mode function
 	bool hasGates;           // some function reachable from an entry applies a gate
 	string kernel;           // row index while emitting a per-row statement, else null
-	string mask="null";      // column of the enclosing quantum conditions
+	string mask="null";      // column of the enclosing quantum conditions whose blocks run in place
+	int apart;               // how many quantum conditions around have a state of their own for their block
 	bool retQuantum;         // the function being emitted returns one value per row
 	string[string] columns;  // column -> "" for a parameter, else non-empty
 	string[] masks;          // the mask columns of the function being emitted
@@ -1138,6 +1141,13 @@ final class Emitter{
 		if(key !in columns) columns[key]="local";
 		return key;
 	}
+	// A per-row statement changes part of what a column holds: the runtime has
+	// to know that the column is written, as its rows may not stay in order.
+	void writes(Expression base){
+		if(!branch||kernel is null) return;
+		if(auto l=cast(void*)base in lifted){ if(l.column) kernelWrites[l.code]=true; return; }
+		if(isColumn(base)) kernelWrites[columnOf(base)]=true;
+	}
 	string tempColumn(){
 		auto key=format("qt%s",kernelCounter++);
 		columns[key]="local";
@@ -1236,7 +1246,30 @@ final class Emitter{
 				return;
 			}
 		}
-		if(cast(LetExp)e||cast(CompoundExp)e||cast(WithExp)e) unsupported(e,"gate or measurement inside a block that is a value");
+		if(auto le=cast(LetExp)e){
+			// The statements of the block as they stand, then its value:
+			// a variable of the block is taken as the column that it is.
+			foreach(x;le.s.s){ stmt(x); if(failed) return; }
+			auto t=cty(ty(e),e);
+			auto key=cast(void*)e;
+			lift(le.e);
+			auto v=bare(le.e);
+			auto vid=cast(Identifier)v;
+			if(auto l=cast(void*)le.e in lifted) lifted[key]=*l;
+			else if(!mentionsQuantum(le.e)){
+				auto tmp=freshLocal(t);
+				line(tmp~" = "~exprAs(le.e,t)~";");
+				lifted[key]=Lifted(tmp,false,t);
+			}else if(v is le.e&&vid&&isColumn(v)&&!(vid.constLookup||vid.implicitDup)&&cty(ty(v),v).key()==t.key()) lifted[key]=Lifted(columnOf(v),true,t);
+			else{
+				if(!rowwise(le.e)) unsupported(e,"gate or measurement inside a block that is a value");
+				materialise(le.e);
+				lifted[key]=lifted[cast(void*)le.e];
+			}
+			if(le.s.blscope_) closeScope(le.s.blscope_);
+			return;
+		}
+		if(cast(CompoundExp)e||cast(WithExp)e) unsupported(e,"gate or measurement inside a block that is a value");
 		if(auto k=effectOf(e)){ liftEffect(e,k); return; }
 		// An operator or a call without effects of its own: the operands in
 		// order. What is read before an effect must not see it, so it is taken first.
@@ -1268,8 +1301,9 @@ final class Emitter{
 			auto v=exprAs(e,t);
 			line(t.kind==K.mod?format("%s.v[qi] = slqModRaw(%s,%s);",dst,dst,v):dst~".v[qi] = "~v~";");
 		});
-		flags(e);
+		// (Live before what it was computed from ends: the rows are told apart throughout.)
 		line(dst~".live=true;");
+		flags(e);
 	}
 	void liftEffect(Expression e,int kind){
 		auto t=cty(ty(e),e);
@@ -1295,7 +1329,7 @@ final class Emitter{
 			return;
 		}
 		if(kind==2){
-			if(mask!="qmask") unsupported(e,"measurement under a quantum condition");
+			if(mask!="null"||apart) unsupported(e,"measurement under a quantum condition");
 			auto tmp=freshLocal(t);
 			// A gate whose result is measured at once: the state does not grow in between.
 			auto gce=cast(CallExp)ce.arg;
@@ -1336,11 +1370,11 @@ final class Emitter{
 		auto code=bcall(ce,tg);
 		auto cod=codOf(tg.inst);
 		if(isQuantum(cod)){
-			if(!t.word()||!retCTy(tg.inst,ce).word()) unsupported(e,"quantum array, tuple or modular result of a function that works on a superposition");
+			auto rt=retCTy(tg.inst,ce);
+			if(!givesColumn(t)||!givesColumn(rt)||(t.kind==K.mod)!=(rt.kind==K.mod)) unsupported(e,"quantum array or tuple result of a function that works on a superposition");
 			auto tmp=tempColumn();
-			line("{ auto r = "~code~"; qCopy("~tmp~",r); }");
+			adopt(tmp,code);
 			flags(ce.arg);
-			line(tmp~".live=true;");
 			lifted[key]=Lifted(tmp,true,t);
 		}else{
 			auto tmp=freshLocal(t);
@@ -1351,11 +1385,12 @@ final class Emitter{
 	}
 	// A conditional value with effects in its branches, under a classical condition.
 	void liftIte(IteExp ie){
-		if(isQuantum(ty(ie.cond))) unsupported(ie,"gate or measurement in a conditional value under a quantum condition");
 		auto t=cty(ty(ie),ie);
 		bool q=isQuantum(ty(ie));
+		immutable quantum=isQuantum(ty(ie.cond));
+		if(quantum&&(!q||mask!="null")) unsupported(ie,"gate or measurement in a conditional value under a quantum condition");
 		auto dst=q?tempColumn():freshLocal(t);
-		lift(ie.cond);
+		if(!quantum) lift(ie.cond);
 		void branchInto(CompoundExp c){
 			enforce(c&&c.s.length,"empty branch in conditional expression");
 			foreach(s;c.s[0..$-1]) stmt(s);
@@ -1366,6 +1401,12 @@ final class Emitter{
 				line(dst~" = "~coerce(expr(last),cty(ty(last),last),t,last,true)~";");
 			}
 			closeScope(c.blscope_);
+		}
+		if(quantum){
+			// Each value on the rows of its own, as a state apart.
+			apartBlocks(ie.cond,(){ branchInto(ie.then); },(){ branchInto(ie.othw); });
+			lifted[cast(void*)ie]=Lifted(dst,q,t);
+			return;
 		}
 		line("if ("~expr(ie.cond)~") {"); indent++;
 		branchInto(ie.then); indent--;
@@ -1413,7 +1454,7 @@ final class Emitter{
 		line("void "~name~"(size_t qlo,size_t qhi){");
 		foreach(k;inner.keys.sort()) if(inner[k].length) line("\t"~inner[k]);
 		line("\tforeach(qi;qlo..qhi){");
-		if(mask!="null") line("\t\tif("~(mask=="qmask"?"qmask !is null&&":"")~"!"~mask~".v[qi]) continue;");
+		if(mask!="null") line("\t\tif(!"~mask~".v[qi]) continue;");
 		lines~=bodyLines;
 		line("\t}");
 		line("}");
@@ -1512,8 +1553,9 @@ final class Emitter{
 		if(cast(ForExp)e||cast(WhileExp)e||cast(DoWhileExp)e||cast(RepeatExp)e||cast(AssertExp)e){ sstmt(e); return; }
 		if(auto ie=cast(IteExp)e){
 			if(!isQuantum(ty(ie.cond))){ sstmt(e); return; }
-			if(rowwise(e)){ hoistAsserts(ie); kernelBlock((){ sstmt(e); }); flags(e); return; }
-			// A block under a quantum condition: its rows are a mask column.
+			if(rowwise(e)&&hoistAsserts(ie)){ kernelBlock((){ sstmt(e); }); flags(e); return; }
+			if(hasEffect(ie.cond)||!inPlace(ie.then)||!inPlace(ie.othw)){ apartIte(ie); return; }
+			// Blocks that only change variables where they are: their rows are a mask column.
 			lift(ie.cond);
 			auto m=format("qm%s",kernelCounter++);
 			masks~=m;
@@ -1576,6 +1618,134 @@ final class Emitter{
 		kernelBlock((){ sstmt(e); });
 		flags(e);
 	}
+	// Whether a block under a quantum condition can run where the rows are, on
+	// those of the condition alone: all it does is change variables in place.
+	// It makes and ends none, but for what a statement needs for itself, and
+	// it has no loop, no forget and no call into a superposition.
+	bool inPlace(Expression e){
+		if(!e) return true;
+		if(loweredReverse(e) !is null||cast(FailExp)e) return false;
+		if(auto ce=cast(CompoundExp)e){
+			if(auto sc=ce.blscope_){
+				static bool quantum(Declaration d){ auto vd=cast(VarDecl)d; return vd&&vd.vtype&&isQuantum(vd.vtype); }
+				foreach(d;sc.forgottenVarsOnEntry) if(quantum(d)) return false;
+				foreach(d;sc.forgottenVars) if(quantum(d)) return false;
+				if(needsClose(sc)) return false;
+			}
+			foreach(s;ce.s) if(!inPlace(s)) return false;
+			return true;
+		}
+		if(auto ce=cast(CommaExp)e) return inPlace(ce.e1)&&inPlace(ce.e2);
+		if(auto ie=cast(IteExp)e) return !hasEffect(ie.cond)&&inPlace(ie.then)&&inPlace(ie.othw);
+		if(cast(ForExp)e||cast(WhileExp)e||cast(DoWhileExp)e||cast(RepeatExp)e||cast(ForgetExp)e||cast(ReturnExp)e) return false;
+		// One statement: a gate only as what a variable becomes, a phase, or
+		// values per row; and every variable that was there is there after it.
+		bool gate(Expression x){
+			auto de=cast(DefineExp)x;
+			if(!de||de.isSwap||de.witnesses.length||!isColumn(de.e1)) return false;
+			auto ce=cast(CallExp)de.e2;
+			auto fd=ce?calleeFd(ce):null;
+			auto g=fd?gateName(fd):null;
+			return g&&g!="P"&&!hasEffect(ce.arg);
+		}
+		bool shape(){
+			if(rowwise(e)||gate(e)) return true;
+			if(auto ce=cast(CallExp)e){
+				auto fd=calleeFd(ce);
+				return fd&&gateName(fd)=="P"&&!hasEffect(ce.arg);
+			}
+			if(auto we=cast(WithExp)e){
+				if(!rowwise(we.trans)||!rowwise(we.itrans)) return false;
+				auto b=cast(CompoundExp)we.bdy;
+				if(!b) return false;
+				foreach(x;b.s) if(!rowwise(x)&&!gate(x)) return false;
+				return true;
+			}
+			return false;
+		}
+		if(!shape()) return false;
+		string[] keys; bool[] live;
+		events(e,keys,live);
+		bool[string] first, last;
+		foreach(i,k;keys){ if(k !in first) first[k]=live[i]; last[k]=live[i]; }
+		foreach(k,f;first) if(f==last[k]) return false;
+		return true;
+	}
+	// The 0/1 column of a quantum condition: the qubit itself, or a column
+	// that is computed for it.
+	string condColumn(Expression cond){
+		lift(cond);
+		auto bit=cty(ty(cond),cond);
+		if(isColumn(cond)&&bit.kind==K.scalar&&bit.bits==1) return columnOf(cond);
+		auto m=format("qm%s",kernelCounter++);
+		masks~=m;
+		auto c=m~"s";
+		kernelBlock((){ kernelWrites[c]=true; line(c~".v[qi] = ("~expr(cond)~")!=0;"); });
+		flags(cond);
+		return c;
+	}
+	// A conditional under a quantum condition whose blocks do more than
+	// change variables in place: each runs on a state of its own (see the
+	// runtime, "States apart").
+	void apartIte(IteExp ie){
+		apartBlocks(ie.cond,(){
+			bstmt(ie.then); if(!failed) closeScope(ie.then.blscope_);
+			failed=false;
+		},ie.othw?(){
+			bstmt(ie.othw); if(!failed) closeScope(ie.othw.blscope_);
+			failed=false;
+		}:null);
+	}
+	// The two blocks of a quantum condition, each on a state of its own. A
+	// block can leave a variable in another column than it was in (a call
+	// gives back a column of its own): each block starts with the columns
+	// that the variables had before, and after both, the columns of the
+	// first block are those of the variables, the values that the second
+	// block left elsewhere having moved there.
+	bool[string][] rebinds; // per condition around: the names of columns that its blocks may give another column
+	int apartCounter;
+	void rebound(string key){ foreach(ref set;rebinds) set[key]=true; }
+	void apartBlocks(Expression cond,void delegate() then,void delegate() othw){
+		enforce(mask=="null","slq2d: internal error: a state apart inside a block that runs in place");
+		auto c=condColumn(cond);
+		immutable id=apartCounter++;
+		immutable atFork=lines.length;
+		line("qFork("~c~");");
+		apart++;
+		rebinds~=(bool[string]).init;
+		then();
+		immutable atOther=lines.length;
+		bool other=false;
+		if(othw){
+			line("qOther();");
+			othw();
+			other=lines.length>atOther+1;
+			if(!other) lines=lines[0..atOther];
+		}
+		apart--;
+		auto names=rebinds[$-1].keys.sort().release;
+		rebinds=rebinds[0..$-1];
+		if(!names.length){ line("qUnfork();"); return; }
+		// (The lines above have their places: what is put in is put into them.)
+		string before, between, pairs, first, second;
+		foreach(k;names){
+			auto was=format("s%s%s",id,k), one=format("u%s%s",id,k);
+			locals[was]="Col "~was~";"; locals[one]="Col "~one~";";
+			before~=format("%s = %s; ",was,k);
+			if(other){
+				between~=format(" %s = %s; %s = %s;",one,k,k,was);
+				pairs~=format("qPair(%s,%s); ",one,k);
+				first~=format(" %s = %s;",k,one);
+			}else{
+				pairs~=format("qPair(%s,%s); ",k,was);
+				second~=format(" %s = %s;",k,was);
+			}
+		}
+		lines[atFork]=lines[atFork][0..$-lines[atFork].stripLeft.length]~before~lines[atFork].stripLeft;
+		if(other) lines[atOther]~=between;
+		// qUnfork says whether the state of the second block alone is what stays.
+		line(pairs~(other?"if(!qUnfork()){"~first~" }":"if(qUnfork()){"~second~" }"));
+	}
 	// `x ·= c` on a column of residues with a classical factor: one pass with
 	// a multiplication that needs no division.
 	bool mulConst(Expression e,Expression lhs,Expression rhs){
@@ -1628,10 +1798,8 @@ final class Emitter{
 			}
 			if(tg.inst&&needsBranch(tg.inst)&&isQuantum(codOf(tg.inst))&&lt.word()&&cty(ty(ce),ce).word()&&retCTy(tg.inst,ce).word()){
 				auto code=bcall(ce,tg);
-				auto dst=columnOf(lhs);
-				line("{ auto r = "~code~"; qCopy("~dst~",r); }");
-				flags(ce.arg);
-				line(dst~".live=true;");
+				adopt(columnOf(lhs),code);
+				flagsDefine(lhs,ce.arg);
 				return;
 			}
 		}
@@ -1720,9 +1888,11 @@ final class Emitter{
 		if(t.kind==K.wide) t.param=null;
 		return t;
 	}
+	string[] passedColumns; // the columns that the call last translated hands over
 	string[] callArgs(CallExp ce,Target t,bool columns){
 		auto inst=t.inst;
 		string[] cargs;
+		passedColumns=null;
 		if(hasCtx(inst)) cargs~=expr(t.fun);
 		foreach(i,g;t.given) cargs~=exprAs(g,ctyIn(inst.env,inst.env.values[i].vtype,g));
 		if(t.packed){
@@ -1746,10 +1916,28 @@ final class Emitter{
 			bool skip;
 			auto ct=passed(paramCTy(inst,t.params[i],a,skip));
 			if(skip) continue;
-			if(columns&&isQuantum(rtIn(inst.env,t.params[i].vtype))) cargs~=columnOf(a);
+			if(columns&&isQuantum(rtIn(inst.env,t.params[i].vtype))){ cargs~=columnOf(a); passedColumns~=cargs[$-1]; }
 			else cargs~=exprAs(a,ct);
 		}
 		return cargs;
+	}
+	// A function that works on a superposition gives a quantum word back as a
+	// column that holds it, live: one of the columns that it was handed, if
+	// that is what it returns, else one that it made. So the rows are told
+	// apart by their live columns at every moment, and nothing is copied. The
+	// column becomes the column of `dst`; a variable whose column came back
+	// under another name gets a new one for what it holds next.
+	bool givesColumn(CTy t){ return t.word()||t.kind==K.mod; }
+	string own(string key){ return columns.get(key,"local").length?"true":key~" !is i"~key; }
+	string cameBack(string except){
+		string fix;
+		bool[string] seen;
+		foreach(a;passedColumns) if(a!=except&&a !in seen){ seen[a]=true; fix~=format(" if(r is %s) %s = qNew();",a,a); rebound(a); }
+		return fix;
+	}
+	void adopt(string dst,string code){
+		line(format("{ auto r = %s;%s qAdopt(%s,r,%s); }",code,cameBack(dst),dst,own(dst)));
+		rebound(dst);
 	}
 	string bcall(CallExp ce,Target t){
 		auto inst=t.inst;
@@ -1769,18 +1957,19 @@ final class Emitter{
 				if(!isColumn(a)||(id&&id.implicitDup)) materialise(a);
 			}
 		}
-		return inst.name~"("~(callArgs(ce,t,true)~mask).join(",")~")";
+		return inst.name~"("~callArgs(ce,t,true).join(",")~")";
 	}
 	void breturn(ReturnExp re){
 		Expression rhs=bare(re.e);
 		auto ce=cast(CallExp)rhs;
 		auto tg=ce?target(ce):Target.init;
 		// Each branch of a quantum condition would return for its own rows only.
-		if(mask!="qmask") unsupported(re,"return under a quantum condition");
+		if(mask!="null"||apart) unsupported(re,"return under a quantum condition");
 		if(tg.inst&&needsBranch(tg.inst)&&rhs is re.e){
 			auto cod=codOf(tg.inst);
 			if(isQuantum(cod)==retQuantum&&retQuantum&&!isFunTy(cod)&&retCTy(tg.inst,re).key()==curRet.key()){
-				line("{ auto r = "~bcall(ce,tg)~";");
+				auto code=bcall(ce,tg);
+				line("{ auto r = "~code~";"~(givesColumn(curRet)?cameBack(null):""));
 				flags(ce.arg);
 				line("return r; }");
 				return;
@@ -1793,6 +1982,30 @@ final class Emitter{
 			return;
 		}
 		if(!rowwise(re.e)) unsupported(re,"return on a superposition");
+		if(givesColumn(curRet)){
+			// A variable that is returned goes as the column that it is; any
+			// other value gets a column, which is live before what it was
+			// computed from ends.
+			string col=null;
+			if(curRet.word()&&cty(ty(re.e),re.e).key()==curRet.key()){
+				if(auto l=cast(void*)re.e in lifted){ if(l.column) col=l.code; }
+				else if(auto id=cast(Identifier)re.e){ if(isColumn(re.e)&&!(id.constLookup||id.implicitDup)) col=columnOf(re.e); }
+			}
+			if(!col){
+				col=tempColumn();
+				if(curRet.kind==K.mod) line(col~".n = "~modCode(curRet,re)~";");
+				kernelBlock((){
+					kernelWrites[col]=true;
+					auto v=exprAs(re.e,curRet);
+					line(curRet.kind==K.mod?format("%s.v[qi] = slqModRaw(%s,%s);",col,col,v):col~".v[qi] = "~v~";");
+				});
+				line(col~".live=true;");
+				flags(re.e);
+			}
+			// (The column is given away: its name gets another, for what is released at the end.)
+			line(format("{ auto r = %s; %s = qNew(); return r; }",col,col));
+			return;
+		}
 		auto rname=format("t%s",tmpCounter++);
 		locals[rname]=curRet.cname()~"[] "~rname~";";
 		line(rname~" = new "~curRet.cname()~"[qN];");
@@ -2411,6 +2624,7 @@ final class Emitter{
 				// The bit is moved out of the vector, not copied: rows must not
 				// stay distinguishable by a stale copy while a gate acts on it.
 				auto base=expr(ie.e), index=expr(ie.a);
+				writes(ie.e);
 				auto tmp=freshLocal(CTy(K.scalar,1,false));
 				line(format("%s = slqBit(%s,%s,%s);",tmp,base,index,tb.bits));
 				line(format("%s = %s;",base,wrap(tb,format("slqSetBit(%s,%s,0,%s)",base,index,tb.bits))));
@@ -2492,7 +2706,6 @@ final class Emitter{
 			void one(string item,CTy it,Expression xt){
 				auto args=cargs.dup;
 				if(!skip) args~=coerce(item,it,pt,vfe,xt&&xt!=elemTy);
-				if(inBranch) args~=mask;
 				line(arr~" ~= "~inst.name~"("~args.join(",")~");");
 			}
 			if(ct.kind==K.array){
@@ -2520,7 +2733,6 @@ final class Emitter{
 		bool skip;
 		auto pt=paramCTy(inst,fd.params[0],vfe,skip);
 		if(!skip) cargs~=coerce("Z("~i~")",z,pt,vfe,true);
-		if(inBranch) cargs~=mask;
 		line(arr~" ~= "~inst.name~"("~cargs.join(",")~");");
 		indent--; line("}");
 		return coerce(arr,arrT,t,vfe);
@@ -2776,6 +2988,7 @@ final class Emitter{
 			}
 			auto base=local(bid.meaning.getName,tb,false,isQuantum(ty(ie.e)));
 			if(kernel!is null&&base in enclosing) unsupported(lhs,"classical value written by a statement that runs once per branch");
+			writes(ie.e);
 			auto i=expr(ie.a);
 			line(format("%s = %s;",base,wrap(tb,format("slqSetBit(%s,%s,%s,%s)",base,i,vt.word()?value:coerce(value,vt,CTy(K.scalar,1,false),lhs),tb.bits))));
 			return;
@@ -2875,12 +3088,16 @@ final class Emitter{
 	// whether or not any basis state takes the branch, as in the simulator:
 	// here, ahead of the conditional.
 	bool[void*] performed;
-	void hoistAsserts(IteExp ie){
+	// False, and nothing done, if an assertion is on values that are defined
+	// under the condition: then the blocks have to run as they stand.
+	bool hoistAsserts(IteExp ie,bool perform=true){
+		if(perform&&!hoistAsserts(ie,false)) return false; // (first only looked at)
 		bool[string] local;
 		void defs(Expression e){
 			walk(e,(x){ if(auto de=cast(DefineExp)x) walk(de.e1,(y){ if(auto id=cast(Identifier)y) if(id.meaning) local[id.meaning.getName]=true; }); });
 		}
 		defs(ie.then); defs(ie.othw);
+		bool fine=true;
 		void visit(Expression e){
 			if(!e) return;
 			if(auto ce=cast(CompoundExp)e){ foreach(x;ce.s) visit(x); return; }
@@ -2895,11 +3112,13 @@ final class Emitter{
 				if(id.meaning.getName in local) dependent=true;
 			});
 			if(quantum) return;
-			if(dependent) unsupported(ae,"assertion under a quantum condition on values that are defined under it");
+			if(dependent){ fine=false; return; }
+			if(!perform) return;
 			sstmt(ae);
 			performed[cast(void*)ae]=true;
 		}
 		visit(ie.then); visit(ie.othw);
+		return fine;
 	}
 	// `x op= y` is `x = x op y` in the type that x has afterwards.
 	void opAssign(Expression e,ABinaryExp ce,string op){
@@ -3031,7 +3250,12 @@ final class Emitter{
 			}
 			indent++;
 			auto vt=fe.loopVar&&fe.loopVar.vtype?cty(fe.loopVar.vtype,e):z;
-			line(local(fe.var.name,vt,true)~" = "~coerce("Z("~i~")",z,vt,e,true)~";");
+			// (The variable of a loop inside a per-row statement is that statement's own,
+			// also where the function has a variable of that name.)
+			declaring=true;
+			auto counter=local(fe.var.name,vt,true);
+			declaring=false;
+			line(counter~" = "~coerce("Z("~i~")",z,vt,e,true)~";");
 			block(fe.bdy); indent--;
 			failed=false;
 			line("}");
@@ -3039,7 +3263,8 @@ final class Emitter{
 		}
 		if(auto ae=cast(AssertExp)e){
 			if(cast(void*)ae in performed) return;
-			line(format("slqAssert(%s,%s);",texpr(ae.e),dString(renderError("assertion failure",ae.loc))));
+			// (An assertion on classical values holds or fails whatever the basis state: see qRows.)
+			line(format("slqAssert(%s,%s%s);",texpr(ae.e),dString(renderError("assertion failure",ae.loc)),ty(ae.e)&&ty(ae.e).isClassical()?",true":""));
 			return;
 		}
 		if(auto we=cast(WhileExp)e){
@@ -3152,11 +3377,11 @@ final class Emitter{
 		scope(exit){ env=savedEnv; cur=savedCur; }
 		auto savedLocals=locals; auto savedLines=lines; auto savedIndent=indent; auto savedTmp=tmpCounter;
 		auto savedBranch=branch, savedColumns=columns, savedMask=mask, savedKernel=kernel, savedEnclosing=enclosing, savedRetQuantum=retQuantum, savedKernels=kernelCounter;
-		auto savedLifted=lifted, savedReplaced=replaced, savedPerformed=performed, savedMasks=masks;
-		masks=null;
-		scope(exit) masks=savedMasks;
+		auto savedLifted=lifted, savedReplaced=replaced, savedPerformed=performed, savedMasks=masks, savedApart=apart, savedRebinds=rebinds, savedApartCounter=apartCounter;
+		masks=null; apart=0; rebinds=null; apartCounter=0;
+		scope(exit){ masks=savedMasks; apart=savedApart; rebinds=savedRebinds; apartCounter=savedApartCounter; }
 		locals=null; lines=null; indent=1; tmpCounter=0; lifted=null; replaced=null; performed=null;
-		branch=needsBranch(inst); columns=null; mask=branch?"qmask":"null"; kernel=null; enclosing=null; kernelCounter=0;
+		branch=needsBranch(inst); columns=null; mask="null"; kernel=null; enclosing=null; kernelCounter=0;
 		auto savedNames=quantumNames, savedRowLocal=rowLocal, savedBorn=quantumBorn;
 		quantumNames=null; rowLocal=null; quantumBorn=null; holds=null;
 		scope(exit){ quantumNames=savedNames; rowLocal=savedRowLocal; quantumBorn=savedBorn; }
@@ -3214,7 +3439,6 @@ final class Emitter{
 			ps~=(t.kind==K.array&&p.isConst?"const("~t.elems[0].cname()~")[]":t.cname())~" "~key;
 		}
 		if(branch){
-			ps~="Col qmask";
 			void born(Expression x){
 				if(auto tpl=cast(TupleExp)x){ foreach(y;tpl.e) born(y); return; }
 				if(isColumn(x)) quantumBorn[(cast(Identifier)x).meaning.getName]=true;
@@ -3243,11 +3467,15 @@ final class Emitter{
 		failed=false;
 		stmt(bodyFd.body_);
 		failed=false;
-		auto sig=ret.cname()~(retQuantum?"[]":"")~" "~inst.name~"("~ps.join(", ")~")";
+		auto sig=(retQuantum?givesColumn(ret)?"Col":ret.cname()~"[]":ret.cname())~" "~inst.name~"("~ps.join(", ")~")";
 		auto b=sig~" {\n";
 		foreach(k;locals.keys.sort()) if(k !in isParam) b~="\t"~locals[k]~"\n";
 		string[] own;
-		foreach(k;columns.keys.sort()) if(columns[k].length){ b~="\tCol "~k~" = qNew();\n"; own~="qRelease("~k~");"; }
+		foreach(k;columns.keys.sort()){
+			if(columns[k].length){ b~="\tCol "~k~" = qNew();\n"; own~="qRelease("~k~");"; }
+			// The name of a column that was handed over can come to hold another column, which is this function's.
+			else{ b~="\tCol i"~k~" = "~k~";\n"; own~="if("~k~" !is i"~k~") qRelease("~k~");"; }
+		}
 		foreach(k;masks){ b~="\tCol "~k~", "~k~"s = qNew();\n"; own~="qRelease("~k~"s);"; }
 		if(own.length) b~="\tscope(exit){ "~own.join(" ")~" }\n";
 		b~=lines.join("\n")~"\n\tassert(0,\"slq: control reached the end of a function\");\n}\n";
@@ -3498,6 +3726,7 @@ void printf(A...)(const(char)* f,A a){
 // an error whose place in the source is known.
 class SlqError: Exception{
 	string rendered;
+	bool classical; // what failed has nothing to do with the basis state that it failed in
 	this(string msg,string rendered=null){ super(msg); this.rendered=rendered; }
 }
 noreturn slqFail(string msg){ throw new SlqError(msg); }
@@ -3507,7 +3736,12 @@ void slqBitWidth(long n,bool positive,string negative,string zero){
 	if(positive&&n==0) throw new SlqError("conversion from 𝔹 to fixed-width integer requires positive width",zero);
 }
 noreturn slqIndexFail(long i,size_t n){ throw new SlqError("index out of bounds"); }
-void slqAssert(long c,string rendered){ if(!c) throw new SlqError("assertion failure",rendered); }
+void slqAssert(long c,string rendered,bool classical=false){
+	if(c) return;
+	auto e=new SlqError("assertion failure",rendered);
+	e.classical=classical;
+	throw e;
+}
 
 // Options of the generated program; slq2d passes its own on.
 int slqMain(string[] args,void function()[] entries){
@@ -4203,6 +4437,7 @@ struct View{
 }
 final class Col{
 	size_t slot=size_t.max; // its place in a row, once it has values
+	Col into;               // while two states are joined: the column that holds, in the other state, what this one holds here
 	bool isLive;            // holds a variable: is among what tells rows apart
 	bool bit;               // has had a gate: is 0 or 1 in every row
 	Z n;                    // the modulus, for a column of residues
@@ -4405,6 +4640,9 @@ void qReset(){
 	foreach(c;qOwner) if(c !is null){ c.slot=size_t.max; c.isLive=false; }
 	qOwner=null; qKey=null; qPart=null; qFix=null; qConst=null; qDirty[]=false;
 	qScale=[Amp(1,0),Amp(1,0)]; qGhost=false; qLazy.on=false; qPaired=false;
+	// States that a failure left waiting.
+	foreach(ref f;qForks) qGive(f.other.buf,f.other.bytes);
+	qForks=null; qPhantom=false; qPoisoned=false;
 	qProfile(null);
 }
 // A second run that is not written yet may also be owed a product: its rows
@@ -4563,6 +4801,8 @@ void qTouch(Col c,Col mask){
 void qSetLive(Col c,bool on){
 	if(c.isLive==on) return;
 	if(on){
+		// (The rows have to be told apart without it, or its values would have to put them in order.)
+		qVerify("before a column holds a variable");
 		c.isLive=true;
 		if(c.slot==size_t.max&&c !is qPart){
 			qReal();
@@ -4572,6 +4812,7 @@ void qSetLive(Col c,bool on){
 			qChunks(qN,(lo,hi){ foreach(i;lo..hi) v[i]=0; });
 		}
 		qKey~=c;
+		qVerify("a column holds a variable");
 		return;
 	}
 	immutable part=c is qPart;
@@ -4584,6 +4825,7 @@ void qSetLive(Col c,bool on){
 	qKey=qKey[0..$-1]; qKey.assumeSafeAppend();
 	if(c is qFix) qFix=null;
 	else if(!last&&!part&&c !is qConst) qDirty[]=true;
+	qVerify("a column holds no variable",false);
 }
 // SLQ_THREADS sets the number of threads (default: one per CPU that the
 // process may run on). When loops are split, and into what, starts from
@@ -4636,6 +4878,7 @@ void qConfigure(){
 	if(auto e=getenv("SLQ_PARALLEL_ROWS")) qParallelRows=strtoul(e,null,10);
 	if(auto e=getenv("SLQ_BUCKET_ROWS")) qBucketRows=strtoul(e,null,10);
 	if(auto e=getenv("SLQ_PROFILE")) qProfiling=e[0]!='0'&&e[0]!=0;
+	if(auto e=getenv("SLQ_CHECK")){ qChecking=e[0]!='0'&&e[0]!=0; qTracing=e[0]=='2'; }
 	if(getenv("SLQ_STREAM")||getenv("SLQ_SORT")) qAuto=false;
 	if(auto e=getenv("SLQ_STREAM")){
 		immutable from=strtoul(e,null,10);
@@ -5815,8 +6058,10 @@ void qSortRuns(){
 // statement changed it.
 void qSettle(){
 	qReal();
+	qVerify("before the runs are put in order",false);
 	qSortRuns();
 	if(qFix !is null) qDeal(qFix,qKeySlots(qFix));
+	qVerify("the runs in order",false);
 }
 // Two runs that are in order, cut at the same places of the order into pieces
 // of about qBlock rows together: piece k is the rows b0[k]..b0[k+1] of the
@@ -5934,12 +6179,302 @@ void qSplitBy(Col c){
 	if(qPlaceless(qPart)&&qPart.isLive) qStore(qPart);
 	qDeal(c,qKeySlots(null));
 }
+// SLQ_CHECK=1, for work on this runtime: wherever rows have been rearranged,
+// the state is held against what is claimed of it. A run that is not marked
+// as out of order is in order and has no two rows alike, and the column that
+// tells the runs apart is 0 in the first and 1 in the second.
+__gshared bool qChecking, qTracing;
+void qVerify(string where,bool strict=true){
+	if(!qChecking) return;
+	immutable st=qStride, n=qN, n0=qN0;
+	if(qTracing){
+		// (SLQ_CHECK=2: and what the state is at each of these places.)
+		fprintf(stderr,"slq2d: %.*s: %llu rows, %llu in the first run, key",cast(int)where.length,where.ptr,cast(ulong)n,cast(ulong)n0);
+		foreach(c;qKey) fprintf(stderr," %lld%s",cast(long)c.slot,c is qPart?"(runs)".ptr:c is qFix?"(dealt by)".ptr:"".ptr);
+		if(qPart !is null&&!qPart.isLive) fprintf(stderr," runs by a column that is not live");
+		fprintf(stderr,", out of order %d %d%s%s%s\n",cast(int)qDirty[0],cast(int)qDirty[1],qGhost?", second run not written".ptr:"".ptr,qPhantom?", phantom".ptr:"".ptr,qForks.length?", apart".ptr:"".ptr);
+	}
+	if(qGhost||qLazy.on||qBuf is null) return;
+	import core.stdc.stdlib : abort;
+	void fail(string what,size_t row){
+		fprintf(stderr,"slq2d: SLQ_CHECK: %.*s: %.*s at row %llu of %llu (first run: %llu)\n",cast(int)where.length,where.ptr,cast(int)what.length,what.ptr,cast(ulong)row,cast(ulong)n,cast(ulong)n0);
+		foreach(i;0..n<64?n:64){
+			fprintf(stderr,"  %s%3llu:",i==n0?"-- ".ptr:"   ".ptr,cast(ulong)i);
+			foreach(k;0..qSlots) fprintf(stderr," %lld",qBuf[i*st+k]);
+			fprintf(stderr,"  (%g,%g)\n",qA[i].re,qA[i].im);
+		}
+		fprintf(stderr,"  key:");
+		foreach(c;qKey) fprintf(stderr," %lld%s",cast(long)c.slot,c is qPart?"(runs)".ptr:c is qFix?"(dealt by)".ptr:"".ptr);
+		fprintf(stderr,"  out of order: %d %d\n",cast(int)qDirty[0],cast(int)qDirty[1]);
+		abort();
+	}
+	foreach(c;qKey) if(c.slot==size_t.max&&c !is qPart) fail("a live column without a place",0);
+	foreach(s,c;qOwner) if(c !is null&&c.slot!=s) fail("a column that is not where it is said to be",s);
+	if(qPart !is null&&qPart.slot!=size_t.max) foreach(i;0..n) if((qBuf[i*st+qPart.slot]!=0)!=(i>=n0)) fail("the column that tells the runs apart does not",i);
+	size_t[] key;
+	foreach(c;qKey) if(c !is qPart&&c !is qFix) key~=c.slot;
+	foreach(r;0..2) if(!qDirty[r]){
+		immutable lo=r?n0:0, hi=r?n:n0;
+		foreach(i;lo..hi) if(i+1<hi){
+			immutable x=qCmp(qBuf+i*st,qBuf+(i+1)*st,key);
+			if(x>0) fail("a run that is said to be in order is not",i);
+			if(x==0&&strict&&!qPhantom) fail("two rows of a run are alike",i);
+		}
+	}
+}
+// ---- States apart ----
+// A block under a quantum condition that does more than change variables
+// where they are runs as the simulator runs it: on a state of its own, the
+// rows where the condition holds, while the other rows wait as another
+// state; the other block then runs on those; and the two are one state
+// again. So no statement inside sees a row that it is not for, a variable
+// can end in one block while the other still has it, and a function that is
+// called need not know that there is a condition.
+//
+// A state that waits is its rows and what the columns were in them: which
+// had a place, and which held a variable. After the blocks the two states
+// are the two runs of one, told apart by the condition; a condition that is
+// not a variable but a column made for it counts as one meanwhile.
+//
+// As in the simulator, a block whose condition holds in no row runs all the
+// same, for whatever else it does: on a row that is there for nothing else
+// and that goes when the block is over. What a statement would fail for on
+// such a row is no failure.
+struct QTab{
+	long* buf; size_t bytes;
+	size_t slots, stride, n, n0;
+	Col[] owner, key;
+	Col part, fix, same; long sameValue;
+	bool[2] dirty;
+	bool phantom, poisoned;
+}
+struct QFork{
+	QTab other;             // the state that waits
+	Col cond;
+	bool made;              // the condition was made a live column for this
+	bool swapped;           // the state that waits is the one of the rows where the condition holds
+	bool phantom, poisoned; // what the state was before it was taken apart
+}
+__gshared QFork[] qForks;
+__gshared bool qPhantom;  // the rows are there for nothing but that a block can run
+__gshared bool qPoisoned; // and a statement has failed on them: what they hold says nothing
+// Blocks for rows are kept when a state no longer needs them: the next does.
+struct QSpare{ long* p; size_t bytes; }
+__gshared QSpare[] qSpare;
+void qTake(ref long* p,ref size_t have,size_t bytes){
+	p=null; have=0;
+	if(qSpare.length){
+		// The smallest that is large enough, else the largest, which then grows.
+		size_t best=0;
+		foreach(i,b;qSpare){
+			immutable x=qSpare[best].bytes;
+			if(x>=bytes?(b.bytes>=bytes&&b.bytes<x):b.bytes>x) best=i;
+		}
+		p=qSpare[best].p; have=qSpare[best].bytes;
+		qSpare[best]=qSpare[$-1]; qSpare=qSpare[0..$-1]; qSpare.assumeSafeAppend();
+	}
+	qGrow(p,have,bytes);
+}
+void qGive(long* p,size_t bytes){ if(p !is null) qSpare~=QSpare(p,bytes); }
+// The state leaves: its columns have no place and hold nothing until a state comes.
+QTab qStow(){
+	qPlain();
+	QTab t;
+	t.buf=qBuf; t.bytes=qBytes; t.slots=qSlots; t.stride=qStride; t.n=qN; t.n0=qN0;
+	t.owner=qOwner; t.key=qKey; t.part=qPart; t.fix=qFix; t.same=qConst; t.sameValue=qConstValue; t.dirty=qDirty;
+	t.phantom=qPhantom; t.poisoned=qPoisoned;
+	foreach(c;qOwner) if(c !is null) c.slot=size_t.max;
+	foreach(c;qKey) c.isLive=false;
+	qBuf=null; qBytes=0; qOwner=null; qKey=null; qPart=null; qFix=null; qConst=null;
+	qSlots=0; qStride=2; qN=0; qN0=0; qDirty[]=false;
+	return t;
+}
+void qInstall(ref QTab t){
+	qBuf=t.buf; qBytes=t.bytes; qSlots=t.slots; qStride=t.stride; qN=t.n; qN0=t.n0;
+	qOwner=t.owner; qKey=t.key; qPart=t.part; qFix=t.fix; qConst=t.same; qConstValue=t.sameValue; qDirty=t.dirty;
+	qPhantom=t.phantom; qPoisoned=t.poisoned;
+	foreach(s,c;qOwner) if(c !is null) c.slot=s;
+	foreach(c;qKey) c.isLive=true;
+	qScale=[Amp(1,0),Amp(1,0)]; qGhost=false; qLazy.on=false; qPaired=false;
+}
+// The rows where the 0/1 column c is 1 are the state from here on; the
+// others wait. Each keeps its rows in the runs and the order that they had.
+void qFork(Col c){
+	auto outer=qCurrent;
+	qProfile("states apart");
+	qPlain();
+	QFork f;
+	f.cond=c; f.phantom=qPhantom; f.poisoned=qPoisoned;
+	if(!c.isLive){ qSetLive(c,true); f.made=true; }
+	immutable n=qN, n0=qN0, st=qStride, blocks=(n+qBlock-1)/qBlock;
+	auto m=qRead(c);
+	// Per block of rows: those for the first and the second run of the one state, and of the other.
+	auto at=new size_t[4*(blocks+1)];
+	qCount(n,0);
+	qBlocks(n,(b,lo,hi){
+		size_t[4] k;
+		foreach(i;lo..hi) k[(m[i]?0:2)+(i>=n0)]++;
+		at[4*(b+1)..4*(b+2)]=k[];
+	});
+	foreach(b;0..blocks) foreach(j;0..4) at[4*(b+1)+j]+=at[4*b+j];
+	immutable t0=at[4*blocks], t1=at[4*blocks+1], e0=at[4*blocks+2], e1=at[4*blocks+3];
+	long* tb, eb;
+	size_t tbytes, ebytes;
+	qTake(tb,tbytes,(t0+t1?t0+t1:1)*st*8);
+	qTake(eb,ebytes,(e0+e1?e0+e1:1)*st*8);
+	auto src=qBuf;
+	qCount(n,n);
+	qBlocks(n,(b,lo,hi){
+		long*[4] x=[tb+at[4*b]*st,tb+(t0+at[4*b+1])*st,eb+at[4*b+2]*st,eb+(e0+at[4*b+3])*st];
+		foreach(i;lo..hi){
+			immutable j=(m[i]?0:2)+(i>=n0);
+			qPut(x[j],src+i*st,st);
+			x[j]+=st;
+		}
+	});
+	QTab e;
+	e.buf=eb; e.bytes=ebytes; e.slots=qSlots; e.stride=st; e.n=e0+e1; e.n0=e0;
+	e.owner=qOwner.dup; e.key=qKey.dup; e.part=qPart; e.fix=qFix; e.same=qConst; e.sameValue=qConstValue; e.dirty=qDirty;
+	e.phantom=qPhantom; e.poisoned=qPoisoned;
+	size_t tn=t0+t1, tn0=t0;
+	bool phantom=qPhantom;
+	// A state without a row gets one that stands for nothing.
+	if(n&&!e.n){ qPut(eb,src,st); e.n=1; e.n0=n0?1:0; e.phantom=true; }
+	if(n&&!tn){ qPut(tb,src,st); tn=1; tn0=n0?1:0; phantom=true; }
+	qGive(qBuf,qBytes);
+	qBuf=tb; qBytes=tbytes; qN=tn; qN0=tn0; qPhantom=phantom;
+	f.other=e;
+	qForks~=f;
+	qVerify("a state apart");
+	qProfile(outer);
+}
+// The state that waited is the state now, and the other waits.
+void qOther(){
+	auto outer=qCurrent;
+	qProfile("states apart");
+	auto t=qStow();
+	auto e=qForks[$-1].other;
+	qForks[$-1].other=t; qForks[$-1].swapped=true;
+	qInstall(e);
+	qVerify("the other state");
+	qProfile(outer);
+}
+// The rows as one run in order: the second run if `second`, else the first,
+// with c, which is the same in all of them, as what tells the runs apart.
+void qOneRun(Col c,bool second){
+	qSettle();
+	if(qPart !is c){
+		if(qPlaceless(qPart)&&qPart.isLive) qStore(qPart);
+		if(qN0!=0&&qN0!=qN) qDeal(c,qKeySlots(null));
+		else{ qPlain(); qPart=c; }
+	}else qPlain();
+	qN0=second?0:qN;
+}
+// What a variable is held in after the block of the rows where the condition
+// holds, and after the other: if those are two columns, the values of the
+// second move into the first when the states are joined.
+__gshared Col[] qPairs;
+void qPair(Col to,Col from){
+	if(to is from||to is null||from is null) return;
+	from.into=to;
+	qPairs~=from;
+}
+// The two states are one again. True if what stays is the state of the other
+// rows alone: then the columns that it has its variables in are the ones.
+bool qUnfork(){
+	auto outer=qCurrent;
+	qProfile("states joined");
+	scope(exit){ foreach(x;qPairs) x.into=null; qPairs.length=0; qPairs.assumeSafeAppend(); }
+	auto f=qForks[$-1];
+	qForks=qForks[0..$-1]; qForks.assumeSafeAppend();
+	auto a=qStow();
+	auto t=f.swapped?f.other:a, e=f.swapped?a:f.other;
+	auto c=f.cond;
+	if(f.phantom||t.phantom||e.phantom){
+		// What ran on rows that stood for nothing is not kept; of two such
+		// states the first stays, as in the simulator.
+		immutable second=t.phantom&&!e.phantom;
+		if(second){ qGive(t.buf,t.bytes); qInstall(e); }
+		else{ qGive(e.buf,e.bytes); qInstall(t); }
+		qPhantom=f.phantom;
+		qPoisoned=f.phantom&&(f.poisoned||t.poisoned||e.poisoned);
+		if(f.made&&c.isLive) qSetLive(c,false);
+		qVerify("the state that stays");
+		qProfile(outer);
+		return second;
+	}
+	// Each as one run in order; then the layout of the one is that of both.
+	qInstall(e); qVerify("the one state before joining"); qOneRun(c,false); qVerify("the one state as a run"); e=qStow();
+	qInstall(t); qVerify("the other state before joining"); qOneRun(c,true); qVerify("the other state as a run");
+	static Col there(Col x){ return x.into !is null?x.into:x; }
+	foreach(x;e.key) if(!there(x).isLive) qSetLive(there(x),true);
+	immutable st=qStride, as=qSlots, est=e.stride, eas=e.slots, nt=qN, ne=e.n;
+	// From where in a row of the other state each place of a row gets its value.
+	auto from=new size_t[as];
+	from[]=size_t.max;
+	foreach(es,x;e.owner) if(x !is null&&x !is c&&there(x).slot!=size_t.max){
+		bool live=false;
+		foreach(y;e.key) if(y is x){ live=true; break; }
+		if(live) from[there(x).slot]=es;
+	}
+	// Its rows are in order if its live columns count in the same order.
+	bool ordered=true;
+	{
+		size_t i=0, j=0;
+		for(;;){
+			while(i<qKey.length&&qKey[i] is c) i++;
+			while(j<e.key.length&&e.key[j] is c) j++;
+			if(i==qKey.length||j==e.key.length){ ordered=i==qKey.length&&j==e.key.length; break; }
+			if(qKey[i] !is there(e.key[j])){ ordered=false; break; }
+			i++; j++;
+		}
+	}
+	long* nb;
+	size_t nbytes;
+	qTake(nb,nbytes,(ne+nt?ne+nt:1)*st*8);
+	auto eb=e.buf, tb=qBuf;
+	qCount(ne+nt,ne+nt);
+	qChunks(ne,(lo,hi){
+		foreach(i;lo..hi){
+			auto s=eb+i*est, d=nb+i*st;
+			foreach(k;0..as) d[k]=from[k]==size_t.max?0:s[from[k]];
+			d[as]=s[eas]; d[as+1]=s[eas+1];
+		}
+	});
+	qChunks(nt,(lo,hi){ foreach(i;lo..hi) qPut(nb+(ne+i)*st,tb+i*st,st); });
+	qGive(tb,qBytes); qGive(eb,e.bytes);
+	qBuf=nb; qBytes=nbytes; qN=ne+nt; qN0=ne;
+	qPart=c; qFix=null; qConst=null; qDirty=[!ordered,false];
+	qPhantom=false; qPoisoned=false;
+	qVerify("states joined");
+	if(f.made) qSetLive(c,false);
+	qVerify("states joined, without the column of the condition");
+	qProfile(outer);
+	return false;
+}
 // ---- Statements per row ----
 // The rows of a mask start here: at the second run if the mask is the column
 // that tells the runs apart, else at the first row.
 pragma(inline,true) size_t qFrom(Col mask){ return mask !is null&&mask is qPart?qN0:0; }
 // A per-row statement: `rows` handles the rows of a piece.
 void qRows(scope void delegate(size_t,size_t) rows,Col mask){
+	if(qPhantom){
+		// Rows that stand for nothing: what fails on them is no failure.
+		// (In a function of its own: with LDC 1.42 a `try` around a call of
+		// the function that it is in does not catch what that call throws.)
+		// A failure of something classical is one: the simulator meets it
+		// once, whatever the rows. (So far that is known of assertions.)
+		try qRowsOf(rows,mask);
+		catch(SlqError e){
+			qProfile(null);
+			if(e.classical) throw e;
+			qPoisoned=true;
+		}
+		return;
+	}
+	qRowsOf(rows,mask);
+}
+void qRowsOf(scope void delegate(size_t,size_t) rows,Col mask){
 	qProfile("statements per row");
 	qReal();
 	immutable lo=qFrom(mask), n=qN-lo;
@@ -5965,12 +6500,22 @@ void qFill(Col c,long v,Col mask){
 	auto m=qRead(mask);
 	qShare(n,n,(a,b){ foreach(i;lo+a..lo+b) if(m[i]) col[i]=v; });
 }
-void qCopy(Col dst,const(long)[] src){
-	qNeed(dst,null);
-	qWrites=false;
-	auto d=dst.v;
-	qCount(qN,qN);
-	qChunks(qN,(lo,hi){ foreach(i;lo..hi) d[i]=src[i]; });
+// The column that a function gave back is the column of a variable from here on.
+void qAdopt(ref Col var,Col r,bool own){
+	if(var is r) return;
+	if(own) qRelease(var);
+	var=r;
+}
+// The values of a column, row by row: what a program ends with.
+T[] qValues(T)(Col c){
+	qReal();
+	auto r=new T[qN];
+	auto v=qRead(c);
+	foreach(i;0..qN){
+		static if(is(T==Mod)){ r[i].n=c.n; r[i].v=Z(v[i]); }
+		else r[i]=v[i];
+	}
+	return r;
 }
 void qCopyCol(Col dst,Col src){
 	qNeed(dst,null);
@@ -6651,7 +7196,7 @@ long qFreshMeasure(long v,const double[8] m){
 void qCheckDistinct(){
 	import core.atomic : atomicLoad, atomicStore;
 	immutable n=qN;
-	if(n<2) return;
+	if(n<2||qPhantom) return;
 	qProfile("checks after forget");
 	qSettle();
 	immutable st=qStride, n0=qN0, n1=n-n0;
@@ -6686,31 +7231,42 @@ void qPrintState(T)(T[] vals,scope void delegate(T) show,scope bool delegate(T,T
 	auto order=new size_t[qN];
 	foreach(i,ref o;order) o=i;
 	order.sort!((a,b)=>less(vals[a],vals[b]));
-	static double argNorm(double a){ if(a<=-PI) a+=2*PI; else if(a>PI) a-=2*PI; return a; }
-	static bool argClose(double a,double b){ immutable d=argNorm(a-b); return fabs(d)<1e-6||fabs(d-2*PI)<1e-6; }
+	// The arithmetic of the simulator, to the last bit, as that decides whether
+	// an angle of nothing is printed as 0.0000000 or as -0.0000000: π with the
+	// precision of `real` beside angles that are doubles (so a negative real
+	// amplitude has the angle π as a double minus π: -1.2e-16), the functions
+	// of std.math, and amplitudes that have gone through a sum, in which a
+	// zero has no minus sign.
+	static import std.math;
+	alias pi=std.math.PI;
+	static double argNorm(double a){ if(a<=-pi) a+=2*pi; else if(a>pi) a-=2*pi; return a; }
+	static bool argClose(double a,double b){ immutable double d=argNorm(a-b); return std.math.abs(d)<1e-6||std.math.abs(d-2*pi)<1e-6; }
+	static double absOf(Amp a){ return std.math.hypot(0.0+a.re,0.0+a.im); }
+	static double argOf(Amp a){ return std.math.atan2(0.0+a.im,0.0+a.re); }
+	immutable double arg1=argNorm(0.0+pi);
 	bool anyArg=false;
 	double maxAbs=0;
 	foreach(i;order){
-		immutable a=sqrt(qA[i].re*qA[i].re+qA[i].im*qA[i].im);
+		immutable a=absOf(qA[i]);
 		if(a>maxAbs) maxAbs=a;
-		immutable th=atan2(qA[i].im,qA[i].re);
-		if(!(argClose(0.0,th)||argClose(PI,th))) anyArg=true;
+		immutable th=argOf(qA[i]);
+		if(!(argClose(0.0,th)||argClose(arg1,th))) anyArg=true;
 	}
 	double scale=1.0;
 	string suffix="";
 	immutable maxSq=maxAbs*maxAbs;
 	if(maxSq>0.0){
-		immutable ex=cast(int)floor(-log10(maxSq));
-		if(ex>0){ scale=pow(10.0,ex); suffix=format("e-%s",ex); }
+		immutable ex=cast(int)std.math.floor(-std.math.log10(maxSq));
+		if(ex>0){ scale=std.math.pow(10.0,ex); suffix=format("e-%s",ex); }
 	}
 	string[] c1,c2,c3;
 	foreach(k,i;order){
-		immutable r=sqrt(qA[i].re*qA[i].re+qA[i].im*qA[i].im);
-		double va=argNorm(atan2(qA[i].im,qA[i].re));
+		immutable double r=absOf(qA[i]);
+		double va=argNorm(argOf(qA[i]));
 		bool neg=false;
-		if(va>PI/2+1e-15){ neg=true; va-=PI; }
-		else if(va<=-PI/2+1e-15){ neg=true; va+=PI; }
-		if(!anyArg&&fabs(va)<1e-5) va=0;
+		if(va>pi/2+1e-15){ neg=true; va-=pi; }
+		else if(va<=-pi/2+1e-15){ neg=true; va+=pi; }
+		if(!anyArg&&std.math.abs(va)<1e-5) va=0;
 		c1~=(neg?"-":k==0?" ":"+")~format("√%.07f%s",(r*r)*scale,suffix);
 		c2~=anyArg?format("%.7f",va):"";
 		slqCapture=true; show(vals[i]); slqCapture=false;
@@ -7170,6 +7726,8 @@ int main(string[] args){
 	FunctionDef[string] byName;
 	void collect(Expression[] exprs){
 		foreach(e;exprs) if(auto fd=cast(FunctionDef)e) if(fd.name) byName[fd.name.name]=fd;
+		// (For work on slq2d itself: SLQ2D_SHOW=all prints every function as the frontend left it.)
+		if(environment.get("SLQ2D_SHOW","")=="all") foreach(e;exprs) if(auto fd=cast(FunctionDef)e) stderr.writeln("// ",fd.name?fd.name.name:"λ","\n",fd.toString());
 	}
 	auto mainId(Location loc){ auto id=new Identifier(Id.intern(cli.mainFunction)); id.loc=loc; return id; }
 	CompoundExp[] bodies;
@@ -7277,7 +7835,7 @@ int main(string[] args){
 			em.request(inst);
 			auto t=em.retCTy(inst,fd);
 			auto inBranch=em.needsBranch(inst);
-			auto call=inst.name~(inBranch?"(null)":"()");
+			auto call=inst.name~"()";
 			auto n=t.cname();
 			auto name=format("slqEntry%s",i);
 			names~="&"~name;
@@ -7288,7 +7846,7 @@ int main(string[] args){
 				// quantum component at all (an empty array of qubits).
 				auto plain=em.componentless(fd.ftype.cod,"r[0]");
 				program~=format("void %s(){ qReset(); %s[] r = %s; if(%s){ %s }else qPrintState!(%s)(r,(%s v){ %s },(%s a,%s b)=>%s); putchar('\\n'); }\n",
-					name,n,inBranch?call:"["~call~"]",plain,em.printer(fd.ftype.cod,"r[0]"),n,n,em.printer(printTypes[fd],"v",true),n,n,em.lessCode(fd.ftype.cod,"a","b"));
+					name,n,inBranch?em.givesColumn(t)?"qValues!("~n~")("~call~")":call:"["~call~"]",plain,em.printer(fd.ftype.cod,"r[0]"),n,n,em.printer(printTypes[fd],"v",true),n,n,em.lessCode(fd.ftype.cod,"a","b"));
 			}else program~=format("void %s(){ qReset(); %s r = %s; %s putchar('\\n'); }\n",name,n,call,em.printer(fd.ftype.cod,"r"));
 		}
 		foreach(fd;roots) em.request(top(fd));

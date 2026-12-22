@@ -1,0 +1,102 @@
+// What the blocks of a quantum condition do, each on the basis states of its
+// own: variables that end in one block while the other still has them, calls
+// into functions that apply gates, loops, conditions that hold nowhere.
+
+def bounce(x:𝔹){ y:=H(0:𝔹); y:=H(y); forget(y=0); return X(x); }
+def turn(x:𝔹){ return H(x); }
+def add(const c:𝔹,x:uint[3]){ if c { x+=3; } y:=H(0:𝔹); if y { x+=1; } return (x,y); }
+
+// A variable ends in one block while the other applies a gate first.
+def a1(){
+	c:=H(0:𝔹); x:=H(0:𝔹);
+	if c { y := x; } else { z:=H(0:𝔹); z:=H(z); forget(z=0); y := x; }
+	return (c,y);
+}
+def a2(){
+	c:=H(0:𝔹); x:=H(0:𝔹);
+	if c { y := H(x); } else { z:=H(0:𝔹); z:=H(z); forget(z=0); y := x; }
+	return (c,y);
+}
+// The result of a call replaces a variable where the condition holds, and nowhere else.
+def a3(){
+	c:=H(0:𝔹); x:=1:𝔹;
+	if c { x:=bounce(x); }
+	return (c,x);
+}
+// Conditions inside conditions, one of them computed, with calls and gates.
+def a4(){
+	a:=H(0:𝔹); b:=H(0:𝔹); x:=0:uint[3];
+	if a {
+		x+=1;
+		if b { (x,y):=add(a,x); if y { x-=1; } y:=H(y); forget(y=0); }
+		else { x+=2; }
+	} else {
+		if !b { t:=turn(0:𝔹); t:=turn(t); forget(t=0); x+=7; }
+	}
+	return (a,b,x);
+}
+// A loop under a condition.
+def a5(){
+	c:=H(0:𝔹); x:=vector(4,0:𝔹);
+	if c { for i in [0..4){ x[i]:=H(x[i]); } for i in [0..3){ if x[i] { x[i+1]:=X(x[i+1]); } } }
+	return (c,x);
+}
+// A condition that holds for no basis state, around what would fail there.
+def a6(){
+	x:=H(0:𝔹); n:=0:uint[3];
+	if x { n+=2; }
+	r:=0:uint[3];
+	if n==5 { q:=turn(0:𝔹); r+=4 div n; q:=turn(q); forget(q=0); }
+	return (x,n,r);
+}
+def a7(){
+	x:=0:𝔹; y:=H(0:𝔹);
+	if x { y:=turn(y); } else { y:=turn(y); y:=turn(y); }
+	return (x,y);
+}
+// Variables that the blocks make in different orders.
+def a8(){
+	c:=H(0:𝔹);
+	if c { p:=H(0:𝔹); q:=H(1:𝔹); } else { q:=H(0:𝔹); p:=H(0:𝔹); p:=X(p); }
+	return (c,p,q);
+}
+// A value with a gate in it, under a quantum condition.
+def a9(){
+	c:=H(0:𝔹); x:=1:𝔹;
+	y:=if c then H(x) else X(x);
+	return (c,y);
+}
+// Interference across the blocks: the condition is turned back afterwards.
+def a10(){
+	c:=H(0:𝔹); x:=0:𝔹;
+	if c { x:=turn(x); x:=turn(x); } else { x:=bounce(x); x:=X(x); }
+	c:=H(c);
+	return (c,x);
+}
+// Under two conditions, in a function that is itself called under one.
+def inner(const a:𝔹,x:𝔹){ if a { x:=turn(x); } else { x:=bounce(x); } return x; }
+def a11(){
+	a:=H(0:𝔹); b:=H(0:𝔹); x:=0:𝔹;
+	if b { x:=inner(a,x); } else { x:=inner(b,x); }
+	return (a,b,x);
+}
+// A classical value that one block turns quantum.
+def a12(){
+	c:=H(0:𝔹); x:=1:!𝔹;
+	if c { x:=turn(x); x:=turn(x); }
+	return (c,x);
+}
+// An assertion on what is defined under the condition.
+def a13(){
+	c:=H(0:𝔹);
+	if c { n:=3:!ℕ; t:=turn(0:𝔹); assert(n==3); t:=turn(t); forget(t=0); }
+	return c;
+}
+// A classical assertion in a function that is called per basis state, under a
+// condition that holds for none: it fails all the same, as in the simulator.
+def checked(const c:𝔹,i:!ℕ)qfree:𝔹{ assert(i<1); return dup(c); }
+def f1(){
+	a:=H(0:𝔹); q:=0:𝔹; d:=0:𝔹;
+	for i in [0..3){ if q { t:=checked(a,i); if t { d:=H(d); } forget(t); } }
+	return (a,q,d);
+}

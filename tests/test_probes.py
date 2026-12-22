@@ -261,8 +261,47 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual((ran.returncode, ran.stdout), (0, expected.stdout), ran.stderr)
 
     def test_superpositions_match_the_interpreter(self):
-        calls = [f"s{number}()" for number in range(1, 47)]
+        calls = [f"s{number}()" for number in range(1, 49)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["quantum.slq"], calls, "quantum")
+
+    def test_blocks_of_quantum_conditions_match_the_interpreter(self):
+        # Blocks that do more than change variables in place run on the basis
+        # states of their condition alone, as a state of their own: a variable
+        # ends in one block while the other applies gates, the result of a call
+        # replaces a variable where the condition holds, loops, conditions that
+        # hold nowhere around what would fail there, variables that the blocks
+        # make in different orders, values with gates in them.
+        # (a4 gives back a tuple with an integer from a function that applies
+        # gates, which is not supported yet.)
+        calls = [f"a{number}()" for number in range(1, 14) if number != 4]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["apart.slq"], calls, "apart")
+        # A classical assertion fails although no basis state gets there.
+        import subprocess
+        runs = [subprocess.run([tool, "--run=f1()", "apart.slq"], cwd=PROBES, text=True, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, timeout=300, check=False) for tool in (self.tools.silq, self.tools.slq2d)]
+        reference, ours = runs
+        self.assertIn("assertion failure", ours.stderr)
+        self.assertEqual((ours.returncode, ours.stdout), (reference.returncode, reference.stdout))
+        self.assertEqual(ours.stderr.splitlines()[:3], reference.stderr.splitlines()[:3])
+
+    def test_random_conditions_match_the_interpreter(self):
+        # Programs that tests/random_conditions.py makes up: conditions on
+        # qubits, on components and on an integer around gates, calls and
+        # loops. Each prints a whole state, which has to be the simulator's to
+        # the last character; and the runtime checks itself on the way
+        # (SLQ_CHECK: the rows are in the order that it takes them to be in).
+        import os
+        import subprocess
+        import random_conditions
+        for number in range(1, 13):
+            with self.subTest(program=number):
+                path = self.work / f"conditions{number}.slq"
+                path.write_text(random_conditions.program(number), encoding="utf-8")
+                reference = subprocess.run([self.tools.silq, "--run", str(path)], text=True, stdout=subprocess.PIPE,
+                                           stderr=subprocess.PIPE, timeout=300, check=False)
+                ours = subprocess.run([self.tools.slq2d, "--dflags=-O0", "--run", str(path)], text=True, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, timeout=300, check=False, env={**os.environ, "SLQ_CHECK": "1"})
+                self.assertEqual((ours.returncode, ours.stdout, ours.stderr), (reference.returncode, reference.stdout, reference.stderr))
 
     def test_parallel_paths_give_the_same_states(self):
         # Force every loop and every pairing onto the thread pool, with states
