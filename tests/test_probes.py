@@ -138,6 +138,7 @@ class ProbeTests(unittest.TestCase):
         for threads in (2, 5):
             with self.subTest(threads=threads, settings="none", pinned=True):
                 self.assertEqual(run(threads, SLQ_PARALLEL_ROWS="1", SLQ_PIN="1"), results)
+                self.assertEqual(run(threads, SLQ_PARALLEL_ROWS="1", SLQ_PIN="2"), results)
                 self.assertEqual(run(threads, SLQ_PARALLEL_ROWS="2000"), results)
         # The build that bench/order.py times: no bounds checks, no assertions,
         # the instructions of this processor. It must do what the checked one does.

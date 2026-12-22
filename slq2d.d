@@ -3179,7 +3179,7 @@ void qSetLive(Col c,bool on){
 // qblaze's rules: a state of up to 64 KiB is handled by one thread; a pass
 // that merges or copies is cut into pieces of at most 16 MiB, a statement per
 // row into pieces of the size of a core's share of its second-level cache.
-// Where qblaze has one piece per thread, there are four here, so that a
+// Where qblaze has one piece per thread, there are sixteen here, so that a
 // thread that is done can take some from one that is not (see Threads).
 // SLQ_PARALLEL_ROWS overrides the first with a number of rows, for tests. The
 // threads start only when a state gets that large, so a program without
@@ -3333,8 +3333,32 @@ bool qInLoop; // per thread: at work on a piece, from where no loop is shared ag
 // SLQ_PIN=1 ties every thread to a CPU of its own, spread evenly over the
 // cores that the process may use in the order of package, last-level cache
 // and core (one CPU per core before any second one). Not by default: two
-// programs that did so at once would sit on the same CPUs.
-__gshared int[] qPinTo;
+// programs that did so at once would sit on the same CPUs. (On 64 threads of
+// an EPYC 7702 it took a tenth off the time.) SLQ_PIN=2 leaves the choice to
+// the system: a thread stays on the CPU that it is on when it takes its
+// first piece, if no other thread of the pool has that core; one that has to
+// share a core tries again at the next loop, by when the system has usually
+// moved it.
+__gshared int[] qPinTo, qCoreOf;
+__gshared shared(ubyte)[] qCoreTaken, qCpuTaken;
+__gshared int qPinMode;
+shared int qCoresLeft, qStaying;
+bool qStays; // per thread
+void qPinHere(){
+	version(linux){
+		import core.sys.linux.sched : cpu_set_t, sched_setaffinity, sched_getcpu, CPU_SET;
+		import core.atomic : cas, atomicOp, atomicLoad;
+		immutable cpu=sched_getcpu();
+		if(cpu<0||cpu>=qCoreOf.length||qCoreOf[cpu]<0) return;
+		bool mine=cas(&qCoreTaken[qCoreOf[cpu]],cast(ubyte)0,cast(ubyte)1);
+		if(mine){ atomicOp!"-="(qCoresLeft,1); cas(&qCpuTaken[cpu],cast(ubyte)0,cast(ubyte)1); }
+		else if(atomicLoad(qCoresLeft)<=0) mine=cas(&qCpuTaken[cpu],cast(ubyte)0,cast(ubyte)1); // more threads than cores
+		if(!mine) return;
+		cpu_set_t one;
+		CPU_SET(cpu,&one);
+		if(sched_setaffinity(0,one.sizeof,&one)==0){ qStays=true; atomicOp!"+="(qStaying,1); }
+	}
+}
 void qPinPlan(){
 	version(linux){
 		import core.sys.linux.sched : cpu_set_t, sched_getaffinity, CPU_ISSET;
@@ -3365,6 +3389,21 @@ void qPinPlan(){
 			if(i&&cpus[i-1].node==c.node&&cpus[i-1].core==c.core) others~=c.id;
 			else firsts~=c.id;
 		}
+		if(qPinMode==2){
+			int most=0;
+			foreach(c;cpus) if(c.id>most) most=c.id;
+			qCoreOf=new int[most+1];
+			qCoreOf[]=-1;
+			int core=-1;
+			foreach(i,c;cpus){
+				if(!i||cpus[i-1].node!=c.node||cpus[i-1].core!=c.core) core++;
+				qCoreOf[c.id]=core;
+			}
+			qCoreTaken=new shared(ubyte)[core+1];
+			qCpuTaken=new shared(ubyte)[most+1];
+			qCoresLeft=core+1;
+			return;
+		}
 		auto all=firsts~others;
 		qPinTo=new int[qThreads];
 		foreach(t;0..qThreads) qPinTo[t]=qThreads<=firsts.length?firsts[t*firsts.length/qThreads]:all[t%all.length];
@@ -3388,7 +3427,11 @@ void qStartThreads(){
 	{
 		import core.stdc.stdlib : getenv;
 		auto e=getenv("SLQ_PIN");
-		if(e !is null&&e[0]!='0'&&e[0]!=0){ qPinPlan(); qPinSelf(0); }
+		if(e !is null&&e[0]!='0'&&e[0]!=0){
+			qPinMode=e[0]=='2'?2:1;
+			qPinPlan();
+			qPinSelf(0);
+		}
 	}
 	qSpinTicks=qThreads<=qCpus?MonoTime.ticksPerSecond/5000:0;
 	static void start(size_t me){
@@ -3449,6 +3492,7 @@ void qTake(size_t me){
 	import core.time : MonoTime;
 	immutable threads=qThreads, units=qJobUnits, pieces=qJobPieces;
 	auto part=qJob;
+	if(qPinMode==2&&!qStays) qPinHere();
 	void piece(size_t k){
 		immutable lo=units/pieces*k+(k<units%pieces?k:units%pieces), hi=units/pieces*(k+1)+(k+1<units%pieces?k+1:units%pieces);
 		immutable began=qTimed?MonoTime.currTime.ticks:0;
@@ -3571,6 +3615,7 @@ void qReport(){
 	if(qDecided) fprintf(stderr,"slq2d: side by side a thread got %.2f of what it gets alone: %s\n",qRatio,
 		qTight?"memory sets the pace, so rows go past the cache and products are dealt as they are made".ptr:"they set the pace themselves".ptr);
 	if(qPinTo.length) fprintf(stderr,"slq2d: threads tied to CPUs %d to %d\n",qPinTo[0],qPinTo[$-1]);
+	if(qPinMode==2){ import core.atomic : atomicLoad; fprintf(stderr,"slq2d: %d of %llu threads stayed on the CPU that they were on\n",atomicLoad(qStaying),cast(ulong)qThreads); }
 	// How often the state went through memory: a pass over all rows of the largest state counts once.
 	fprintf(stderr,"slq2d: rows read %llu, written %llu: %.1f and %.1f times the largest state; %.1f of the latter past the cache\n",qRowsRead,qRowsWritten,cast(double)qRowsRead/(qPeak?qPeak:1),cast(double)qRowsWritten/(qPeak?qPeak:1),cast(double)qRowsPast/(qPeak?qPeak:1));
 	version(linux){
@@ -3603,9 +3648,11 @@ size_t qPieces(size_t rows,size_t most){
 	}
 	immutable bytes=rows*qStride*8;
 	if(bytes<=qItemMin*thr) return bytes/qItemMin;
-	// Four pieces to a share at least, for a thread that is done to take some.
+	// Sixteen pieces to a share at least. What a thread that is done cannot
+	// take from the others is the piece that each of them is at: with four
+	// to a share, threads were at work 82 to 84% of the time on 32 and 64.
 	immutable each=(bytes+most*thr-1)/(most*thr);
-	return thr*(each<4?4:each);
+	return thr*(each<16?16:each);
 }
 // Calls part(lo, hi) for consecutive pieces of [0, units), which stand for
 // `rows` rows, on several threads if there are enough rows. Pieces never
