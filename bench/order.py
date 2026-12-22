@@ -73,6 +73,14 @@ def main():
             print(f"{bits} bits: N={n} A={a}  {order} rows, about {order * 50 / 2**30:.1f} GiB, "
                   f"{effort(n, order) / default:.1f} times the work of the default")
         return
+    # A build/slq2d that is older than its source is another version than this
+    # checkout: what it measures would be reported under the wrong one.
+    tool, source = Path(args.slq2d), HERE.parent / "slq2d.d"
+    if not tool.exists():
+        sys.exit(f"there is no {args.slq2d}: run `make` first")
+    if (source.exists() and tool.resolve().parent == (HERE.parent / "build").resolve()
+            and tool.stat().st_mtime < source.stat().st_mtime):
+        sys.exit(f"{args.slq2d} is older than slq2d.d: run `make` first")
     cpus = os.cpu_count() or 1
     if args.threads:
         threads = [int(t) for t in args.threads.split(",")]
