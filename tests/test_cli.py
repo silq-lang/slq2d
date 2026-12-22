@@ -71,6 +71,24 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(self.run_tool(self.tools.slq2d, f"--exe={binary}", "--root=second", "other.slq"), (0, "", ""))
         self.assertEqual(self.run_tool(str(binary)), (0, "1\n", ""))
 
+    def test_checks_stay_unless_given_up(self):
+        # A build is optimized either way; only --yolo drops the bounds checks
+        # and assertions, and says so in its name. The profile of a program
+        # names what it was built with.
+        def profile(*options):
+            binary = self.work / ("built" + "".join(options))
+            self.assertEqual(self.run_tool(self.tools.slq2d, *options, f"--exe={binary}", "--root=second", "other.slq"), (0, "", ""))
+            ran = subprocess.run([str(binary)], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+                                 check=False, env={**os.environ, "SLQ_PROFILE": "1"})
+            self.assertEqual((ran.returncode, ran.stdout), (0, "1\n"), ran.stderr)
+            return ran.stderr
+        self.assertRegex(profile(), r"sort, bounds checks\n")
+        self.assertRegex(profile("--yolo"), r"sort, no bounds checks\n")
+        self.assertRegex(profile("--dflags=-O0"), r"sort, bounds checks\n")
+        code, out, err = self.run_tool(self.tools.slq2d, "--fast", "--run", "other.slq")  # its name until it was renamed
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("unknown option --fast", err)
+
     def test_what_is_not_supported_is_refused(self):
         for arguments in (("--trace", "--run", "other.slq"), ("--summarize", "other.slq"), ("--fmt=compact", "--run", "other.slq")):
             with self.subTest(arguments=arguments):
