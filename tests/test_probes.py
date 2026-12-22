@@ -298,8 +298,48 @@ class ProbeTests(unittest.TestCase):
     def test_quantum_arrays_and_tuples_match_the_interpreter(self):
         # Variables of more than one column in functions that apply gates,
         # and what is classical about them (see the probe file).
-        calls = ["t1(3)"] + [f"t{i}()" for i in range(2, 19)] + ["t19(4)", "t20()"]
+        calls = ["t1(3)"] + [f"t{i}()" for i in range(2, 19)] + ["t19(4)", "t20()", "t21()", "t22()"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["trees.slq"], calls, "trees")
+
+    def test_values_share_no_storage(self):
+        # Where Silq duplicates a value the copies share nothing: slq2d
+        # copied an array, but not a tuple with an array inside, nor what a
+        # function captured; and each row of a statement in a function with
+        # gates used up the same classical array (see the probe file).
+        calls = [f"a{i}()" for i in range(1, 25)] + [f"k{i}()" for i in range(1, 7)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["storage.slq"], calls, "storage")
+
+    def test_union_types_are_opened(self):
+        # The witness of a union is known where the frontend makes a value
+        # one of the union and opens it in one definition, or it is what the
+        # lengths of the value say; one that neither gives is refused.
+        calls = ["u1()", "u2()", "u3()", "u4()", "u5(2)", "u6()", "u7()", "u8()", "u9(2)"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["unions.slq"], calls, "unions")
+        text = ("def qubits(a:!ℕ,b:!ℕ):⋃[n:!ℕ][m:!ℕ]. !𝔹^(n+m)⇒vector(a+b,false);\n"
+                "def sum(){ y:=qubits(1,2); return y; }\n")
+        (self.work / "sum.slq").write_text(text, encoding="utf-8")
+        with self.assertRaisesRegex(AssertionError, "unsupported.*union witnesses"):
+            differential.build(self.tools, self.work, self.work, "sum.slq", ["sum"], "reject-sum")
+
+    def test_division_and_subtraction_of_words(self):
+        # `div`, `%` and `sub` in machine words: a `uint[64]` beyond 2^63 was
+        # read with a sign, and `sub=` took the low bits of a number that did
+        # not fit the variable. A number that is written out divides in
+        # words as well, by a shift if it is a power of two.
+        calls = [f"d{i}()" for i in range(1, 13)] + ["s1()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["words.slq"], calls, "words")
+        for entry in ("f1", "f2", "f3"):
+            with self.subTest(entry=entry):
+                differential.compare_fault(self, self.tools, self.work, PROBES, "words.slq", entry, "words-" + entry,
+                                           "result of sub is negative")
+        import subprocess
+        emitted = subprocess.run([self.tools.slq2d, "--emit-d", "--main-function=d11", "words.slq"], cwd=PROBES, text=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300, check=False)
+        self.assertEqual(emitted.returncode, 0, emitted.stderr)
+        body = emitted.stdout[emitted.stdout.index(" slq_d11()"):]
+        self.assertIn(">>16)", body)
+        self.assertIn("&65535L)", body)
+        self.assertNotIn("slqFdiv(Z(", body)
 
     def test_variables_that_go_on_as_something_else(self):
         # A quantum variable that is assigned a classical value; tuples and
@@ -312,6 +352,26 @@ class ProbeTests(unittest.TestCase):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["updates.slq"], calls, "updates")
         differential.compare_fault(self, self.tools, self.work, PROBES, "updates.slq", "c18", "updates-fault",
                                    "slice upper bound exceeds array length")
+
+    def test_returns_under_quantum_conditions(self):
+        # What follows such a condition is translated inside each block that
+        # does not return: under classical conditions and loops in a block,
+        # with arrays and nothing as results, under conditions in
+        # conditions; and an assertion in what follows fails also where no
+        # basis state gets there (see the probe file).
+        calls = [f"e{i}()" for i in (1, 2, 3, 4, 5, 6, 8)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["returns.slq"], calls, "returns")
+        differential.compare_fault(self, self.tools, self.work, PROBES, "returns.slq", "e7", "returns-fault", "assertion failure")
+
+    def test_functions_that_hold_quantum_variables(self):
+        # In a function that works on a superposition a function that holds
+        # quantum variables is a variable of more than one column: made,
+        # called, called backwards, handed on, given back, forgotten as
+        # another, measured, and printed as a state (see the probe file).
+        # Comprehensions whose elements apply gates are calls of such
+        # functions, one per component.
+        calls = [f"h{i}()" for i in range(1, 15)] + ["v1(3)", "v1(0)", "v2()", "v3()", "v4()", "v5()", "v6()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["closures.slq"], calls, "closures")
 
     def test_the_type_without_values(self):
         # ⊥: expressions that fail or do not end. Where the program does not
@@ -410,10 +470,10 @@ class ProbeTests(unittest.TestCase):
         # What the branch mode cannot translate yet must be refused: each of
         # these was accepted and miscompiled at some point while it was written.
         cases = {
-            "early": ("def f(const x:𝔹){ y:=H(1:𝔹); if x { return y; } else { return X(y); } }\n"
+            "early": ("def f(const x:𝔹){ y:=H(1:𝔹); for i in 0..2 { if x { return y; } y:=X(y); } return y; }\n"
                       "def early(){ x:=H(0:𝔹); y:=f(x); return (x,y); }\n", "return under a quantum condition"),
-            "closure": ("def foo[a]qfree{ return (x:a)qfree{ return (b:!ℕ)qfree{ return (c:!ℕ)qfree⇒x; }; }; }\n"
-                        "def closure(){ x:=H(0:𝔹); f:=foo(x)(0); return H(f(0)); }\n", "function that holds a quantum variable"),
+            "held": ("def held(){ x:=H(0:𝔹); y:=H(0:𝔹); f:=()⇒x; g:=()⇒y; fs:=[f,g]; (a,b):=fs; return (a(),b()); }\n",
+                     "type"),
         }
         for entry, (text, reason) in cases.items():
             with self.subTest(entry=entry):

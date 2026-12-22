@@ -1,0 +1,22 @@
+// `div`, `%` and `sub` on integers of a fixed width. A `uint[64]` counts on
+// to 2^64-1, where a machine word that is read with a sign is negative.
+def d1(){ x:=9223372036854775810:!uint[64]; y:=2:!uint[64]; return (x div y, x % y, y div x, y % x, x sub y); }
+def d2(){ x:=9223372036854775810:!uint[64]; return (x div 2, x % 3, x div 65536, x % 65536, x div 1, x % 1); }
+def d3(){ x:=18446744073709551615:!uint[64]; return (x div 18446744073709551615, x div 4294967296, x % 4294967296, 18446744073709551616 div x, x div 36893488147419103232); }
+// A number that is written out takes part as it is, not as its low bits:
+// the quotient and the remainder are the exact ones, which the type of the
+// result wraps.
+def d4(){ x:=-7:!int[32]; return (x div 2, x % 2, x div 65536, x % 65536, x div -2, x % -2, x div 3, x % 3); }
+def d5(){ x:=-7:!int[32]; return (x div 4294967297, x % 4294967297, x div 4294967296, x % 4294967296, x div 4611686018427387904, x % 4611686018427387904); }
+def d6(){ x:=-128:!int[8]; return (x div -1, x % -1, x div 1, x div 255, x div 256, x div 257); }
+def d7(){ x:=7:!int[32]; return (100 div x, 100 % x, -100 div x, -100 % x, 4294967396 div x, 4294967396 % x); }
+def d8(){ x:=-9223372036854775808:!int[64]; return (x div -1, x div 1, x % -1, x div 2, x div -2, x div 9223372036854775807, x % 9223372036854775807); }
+def d9(){ x:=5:!uint[3]; y:=6:!uint[3]; return (x div y, y div x, x % y, y % x, x div 8, x div 9, 9 div x, 17 % y); }
+def d10(){ x:=-7:!int[32]; x div= 2; y:=-7:!int[32]; y%=4; z:=9223372036854775810:!uint[64]; z div= 4; w:=9223372036854775811:!uint[64]; w%=8; return (x,y,z,w); }
+def d11(){ c:=H(0:𝔹); a:=if c then (-70000:int[32]) else (70001:int[32]); y:=a div 65536; z:=a % 65536; w:=a div -65536; a div= 2; return (c,a,y,z,w); }
+def d12(){ c:=H(0:𝔹); x:=if c then (9223372036854775810:uint[64]) else (11:uint[64]); y:=x<(5:uint[64]); z:=x div (3:uint[64]); w:=x%(7:uint[64]); v:=x sub (5:uint[64]); return (x,y,z,w,v,c); }
+def s1(){ x:=200:!uint[8]; x sub= 44; y:=9223372036854775810:!uint[64]; y sub= 2:!uint[64]; return (x,y); }
+// These fail: the result of `sub` would be negative.
+def f1(){ x:=200:!uint[8]; x sub= 300; return x; }
+def f2(){ x:=2:!uint[64]; y:=9223372036854775810:!uint[64]; return x sub y; }
+def f3(){ x:=2:!uint[64]; y:=9223372036854775810:!uint[64]; x sub= y; return x; }

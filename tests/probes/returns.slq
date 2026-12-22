@@ -1,0 +1,47 @@
+// A `return` under a quantum condition, in functions that work on a
+// superposition: what follows the condition runs for the rows that did not
+// return.
+def f(const x:𝔹){ y:=H(1:𝔹); if x { return y; } else { return X(y); } }
+def e1(){ x:=H(0:𝔹); y:=f(x); return (x,y); }
+def g(const x:𝔹){ if x { return H(0:𝔹); } y:=H(1:𝔹); return y; }
+def e2(){ x:=H(0:𝔹); y:=g(x); return (x,H(y)); }
+// Under a classical condition inside, and after one.
+def h(const x:𝔹,const z:𝔹,n:!ℕ){
+	a:=H(0:𝔹);
+	if x { return a; }
+	if n>2 { if z { return X(a); } a:=H(a); }
+	b:=H(a);
+	return b;
+}
+def e3(){ x:=H(0:𝔹); z:=H(0:𝔹); r:=h(x,z,3); s:=h(x,z,1); return (x,z,r,s); }
+// A classical loop with a return in a block of the condition; arrays as results.
+def k(const x:𝔹,n:!ℕ){
+	a:=vector(2,0:𝔹);
+	if x {
+		for i in 0..n { a[0]:=H(a[0]); if i=1 { return a; } }
+		a[1]:=X(a[1]);
+	}
+	a[1]:=H(a[1]);
+	return a;
+}
+def e4(){ x:=H(0:𝔹); r:=k(x,1); s:=k(x,3); return (x,r,s); }
+// Conditions inside conditions.
+def m(const x:𝔹,const y:𝔹){
+	if x { if y { return H(1:𝔹); } return X(0:𝔹); }
+	if y { return H(0:𝔹); }
+	return 0:𝔹;
+}
+def e5(){ x:=H(0:𝔹); y:=H(0:𝔹); r:=m(x,y); return (x,y,r); }
+// What follows a return runs also where no basis state gets to it, as far
+// as it is classical: the assertion counts.
+def p(const x:𝔹,n:!ℕ){
+	y:=H(0:𝔹);
+	if x { return y; }
+	assert(n<1);
+	return X(y);
+}
+def e6(){ x:=X(0:𝔹); r:=p(x,0); return (x,H(r)); }
+def e7(){ x:=X(0:𝔹); r:=p(x,1); return (x,r); }
+// Nothing is given back.
+def q(const x:𝔹,const y:𝔹){ if x { return; } if y { phase(π); } }
+def e8(){ x:=H(0:𝔹); y:=H(0:𝔹); q(x,y); return (H(y),x); }

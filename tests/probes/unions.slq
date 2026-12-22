@@ -1,0 +1,43 @@
+// A value of `⋃[n:!ℕ]. τ` is a value of `τ` for some `n`, and a definition
+// opens it: what it defines has the type `τ` for a new constant. The witness
+// is not kept beside the value here; it is found where the value is opened.
+// Where a variable that a type mentions changes or ends, the frontend makes
+// what has the type a value of the union and opens it in one definition:
+// the witness is the variable.
+def u1(){ n:=32; x:=5:!int[n]; n=20; return (x as !ℤ,n); }
+def u2(){ n:=4; x:=0:int[n]; n+=2; y:=measure(x); return (y,n); }
+def u3(){ n:=3; f:=lambda()mfree⇒vector(n,0:𝔹); forget(n); return f():𝔹[]; }
+// Otherwise the lengths of the value say it: `n` for a `!ℕ^(n+1)`, a
+// `(!ℕ^n)^2`, a `𝔹 × 𝔹^(n sub 1)`.
+def lengths(k:!ℕ):⋃[n:!ℕ]. !ℕ^(n+1)⇒vector(k+1,k:!ℕ);
+def first[n:!ℕ](v:!ℕ^(n+1))⇒(n,v[0]);
+def u4(){ x:=lengths(3); return (x.length,first(x)); }
+def u5(k:!ℕ)⇒let { x:=lengths(k); } in (x.length,x~vector(x.length,0:!ℕ));
+def pairs(k:!ℕ):⋃[n:!ℕ]. (!ℕ^n)^2⇒vector(2,vector(k,k));
+def add[n:!ℕ](v:!ℕ^n,w:!ℕ^n){ r:=vector(n,0:!ℕ); for i in 0..n { r[i]=v[i]+w[i]; } return (n,r:!ℕ[]); }
+def u6(){ [r,s]:=pairs(2); return add(r,s); }
+def pop(xs:𝔹[])qfree{ (a,)~r:=xs; return (X(a),r); }
+def size[n:!ℕ](const v:𝔹^n)⇒n;
+def u7(){ xs:=[H(0:𝔹),1:𝔹,0:𝔹]:𝔹[]; (y,xs):=pop(xs); k:=size(xs); y:=H(y); return (y,xs,k); }
+def packed(c:!𝔹){
+	n:=2;
+	x:=vector(n,1:!ℕ);
+	if c {
+		y:=vector(n,0:!ℕ);
+		z:=(x,y):⋃[k:!ℕ]. (!ℕ^k)^2;
+		forget(x); forget(y);
+		n=4;
+		return (z,n);
+	}
+	return ((x,x):⋃[k:!ℕ]. (!ℕ^k)^2,n);
+}
+def u8()⇒(packed(true),packed(false));
+// The member of a union is the value as it is: an integer that was written
+// into a vector of reals stays one. (An array that is opened as a vector is
+// converted.)
+def u9(d:!ℕ){
+	coeffs:=vector(d+1,1:!ℝ);
+	coeffs[0]=2;
+	def g(c:!𝔹){ if c { return 0; } w:=move(d); return 1; }
+	return coeffs;
+}

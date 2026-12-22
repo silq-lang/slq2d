@@ -1,0 +1,128 @@
+// Functions that hold quantum variables, in functions that work on a
+// superposition: they are variables of more than one column there, laid
+// out like tuples of what they hold.
+
+// Made, called once, and what is left of them.
+def h1(){
+	x:=H(0:𝔹);
+	f:=()⇒x;
+	y:=f();
+	return H(y);
+}
+def h2(){
+	x:=H(0:𝔹);
+	y:=1:𝔹;
+	f:=(z:𝔹)⇒CNOT(x,z);
+	y:=f(y);
+	return (x,y);
+}
+// A function that only reads what it holds can be called again and again,
+// also backwards.
+def h3(){
+	x:=H(0:𝔹);
+	f:=(y:𝔹)⇒CNOT(x,y);
+	y:=f(0:𝔹);
+	z:=f(1:𝔹);
+	f(y):=y;
+	return (x,y,z);
+}
+// A function with gates in it that holds a qubit: its qubit is the column.
+def h4(){
+	x:=H(0:𝔹);
+	y:=dup(x);
+	f:=()⇒CNOT(x,H(y));
+	t:=f();
+	return (t,x);
+}
+def h5(){
+	x:=H(0:𝔹);
+	def g(){ if x { phase(π); } }
+	g();
+	return H(x);
+}
+def h6(){
+	x:=H(0:𝔹);
+	def g(i:!ℕ){
+		if i=0 { return; }
+		if x { phase(π); }
+		return g(i sub 1);
+	}
+	with{ k:=3; }do{ g(k); }
+	return H(x);
+}
+// Functions from functions, and functions that hold functions.
+def make[a]qfree{ return (x:a)qfree{ return (b:!ℕ)qfree{ return (c:!ℕ)qfree⇒x; }; }; }
+def h7(){ x:=H(0:𝔹); f:=make(x)(0); return H(f(0)); }
+def pair[a](x:a)(y:a)⇒()⇒(x,y);
+def h8(){
+	x:=H(0:𝔹);
+	r:=pair(x);
+	return r;
+}
+def h9(){
+	a:=H(0:𝔹); b:=dup(a);
+	c:=H(0:𝔹); d:=dup(c);
+	f0:=λ(const x:𝔹)qfree⇒x⊕c;
+	g0:=λ(const x:𝔹)qfree⇒x⊕d;
+	f:=λ(const x:𝔹)qfree⇒f0(x)⊕a;
+	g:=λ(const x:𝔹)qfree⇒g0(x)⊕b;
+	forget(g=f);
+	r:=f(0:𝔹);
+	forget(f);
+	r⊕=a; r⊕=c;
+	return (H(a),H(c),r);
+}
+// A function that is assigned holds the function that its name stood for.
+def h10(){
+	c:=H(0:𝔹);
+	f:=λ(const x:𝔹)qfree⇒dup(x);
+	f=λ(const x:𝔹)qfree⇒f(x)⊕c;
+	f=λ(const x:𝔹)qfree⇒f(x)⊕1;
+	y:=f(0:𝔹);
+	forget(f);
+	return (c,y);
+}
+// Handed to a function, as what holds it; and a function in a pattern.
+def apply(const f:𝔹→𝔹,x:𝔹)⇒f(x);
+def twice(const f:𝔹→𝔹,x:𝔹)⇒f(f(x));
+def h11(){
+	k:=H(0:𝔹);
+	f:=(y:𝔹)⇒CNOT(k,H(y));
+	a:=twice(f,0:𝔹);
+	b:=apply(f,1:𝔹);
+	forget(f);
+	return (a,b,k);
+}
+def h12(){
+	x:=H(0:𝔹);
+	a:=vector(3,x);
+	(a[0],f):=(0:𝔹,()⇒a[0]);
+	forget(a=(0,x,x));
+	forget(f()=x);
+	return H(x);
+}
+// Under conditions, quantum and classical.
+def h13(){
+	c:=H(0:𝔹);
+	x:=H(0:𝔹);
+	if c { z:=X(x); } else { z:=(λ()⇒H(H(x)))(); }
+	return (c,z);
+}
+// A function that was measured holds values.
+def h14(){
+	x:=X(0:𝔹);
+	y:=dup(x);
+	f:=()⇒CNOT(x,H(y));
+	t:=measure(f)();
+	return H(t);
+}
+
+// Comprehensions whose elements apply gates: the element is called once per
+// component, and what holds each result is a component of what holds the
+// array. Over a quantum value, each component is handed to the element.
+def v1(n:!ℕ){ x:=[H(0:𝔹) for i in 0..n]; return x; }
+def v2(){ xs:=[H(0:𝔹),X(0:𝔹),0:𝔹]; ys:=[H(x) for x in xs]; return ys; }
+def v3(){ k:=H(0:𝔹); ys:=[CNOT(k,H(0:𝔹)) for i in [0..2..5)]; return (k,ys); }
+def v4(){ x:=[H(0:𝔹) for i in 0..3] as uint[3]; x+=1; return x; }
+def v5(){ return ([i·i for i in (10..-3..0]],[i for i in [0..2..7)]); }
+def v6(){ xs:=vector(2,0:𝔹); ys:=[[H(t),X(0:𝔹)] for t in xs]; return ys; }

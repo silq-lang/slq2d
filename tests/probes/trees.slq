@@ -170,3 +170,31 @@ def eager(c:!𝔹,x0:𝔹)mfree{
 	return (x,z);
 }
 def t20(){ return (eager(true,0:𝔹),reverse(eager)(true,eager(true,0:𝔹)),reverse(eager)(false,eager(false,1:𝔹))); }
+// A statement that takes a component out of an array and makes something
+// else of it: what holds the result starts where the array has let go of the
+// component, so the rows that only the component told apart are in its
+// order and not in that of the result (here: the other way round where `c`
+// holds); the gate on `c` afterwards needs them in order.
+def popx(const c:𝔹,xs:𝔹[])qfree:𝔹×𝔹[]{ (a,)~r:=xs; if c { a:=X(a); } return (a,r); }
+def t21(){
+	c:=H(0:𝔹);
+	xs:=[H(0:𝔹)]:𝔹[];
+	e:=H(0:𝔹);
+	measure(e);
+	d:=dup(c); forget(d=c);
+	(y,xs):=popx(c,xs);
+	c:=H(c);
+	():=xs coerce 𝟙;
+	return (c,y);
+}
+// The same where the result is what was there: an array emptied one
+// component at a time, as the frontend undoes a comprehension.
+def t22(){
+	xs:=[H(0:𝔹),H(0:𝔹),H(0:𝔹)]:𝔹[];
+	for i in 0..3{
+		(a coerce 𝔹^1)~xs:=xs;
+		(b,):=a;
+		b:=H(b); forget(b=0);
+	}
+	():=xs coerce 𝟙;
+}

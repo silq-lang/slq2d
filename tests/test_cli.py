@@ -83,6 +83,17 @@ class CommandLineTests(unittest.TestCase):
         binary = self.work / "kept"
         self.assertEqual(self.run_tool(self.tools.slq2d, f"--exe={binary}", "--root=second", "other.slq"), (0, "", ""))
         self.assertEqual(self.run_tool(str(binary)), (0, "1\n", ""))
+        # Functions that are only translated, with nothing to run, are a
+        # module for another program: no `main` is written. A program that is
+        # built has one all the same, which runs nothing.
+        self.assertIn("\nint main(string[] args)", text)
+        code, module, _ = self.run_tool(self.tools.slq2d, "--emit-d", "--root=notmain", "nomain.slq")
+        self.assertEqual(code, 0)
+        self.assertIn("slq_notmain", module)
+        self.assertNotIn("\nint main(", module)
+        binary = self.work / "nothing"
+        self.assertEqual(self.run_tool(self.tools.slq2d, f"--exe={binary}", "--root=notmain", "nomain.slq"), (0, "", ""))
+        self.assertEqual(self.run_tool(str(binary)), (0, "", ""))
 
     def test_checks_stay_unless_given_up(self):
         # A build is optimized either way; only --yolo drops the bounds checks
@@ -108,7 +119,7 @@ class CommandLineTests(unittest.TestCase):
                 code, out, err = self.run_tool(self.tools.slq2d, *arguments)
                 self.assertEqual((code, out), (3, ""))
                 self.assertIn("is not supported", err)
-        # What slq2d cannot translate: a `return` under a quantum condition, in a function with gates.
+        # What slq2d cannot translate: a `return` under a quantum condition inside a loop, in a function with gates.
         code, out, err = self.run_tool(self.tools.slq2d, "--run=earlier()", "other.slq")
         self.assertEqual((code, out), (3, ""))
         self.assertIn("slq2d: unsupported", err)
