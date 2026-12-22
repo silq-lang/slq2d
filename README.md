@@ -68,7 +68,7 @@ A function that applies `H`, `Y`, `Z`, `phase`, `rotX`, `rotY` or `rotZ`, or tha
 In branch mode the state is a list of rows, each a basis state with a complex amplitude, and each quantum variable of the function is a column with one value per row. Classical variables stay ordinary D variables, since every row shares the classical control flow.
 
 - **A statement without gates** is emitted as a nested D function that loops over a range of rows: the code a lifted function gets, with quantum variables read from and written to their columns. A call of a lifted function is part of that code. Classical operands are computed once, ahead of the rows.
-- **A gate** on a bit pairs up the rows that agree on everything else, found by hashing the live columns, and applies its 2×2 matrix to each pair; a row without a partner gets one if the gate gives its other value an amplitude. Rows whose amplitude is at most 1e-15 in magnitude are dropped, the simulator's threshold. `Z`, `Y` and `rotZ` need no pairing, and `phase` multiplies amplitudes.
+- **A gate** on a bit pairs up the rows that agree on everything else and applies its 2×2 matrix to each pair; a row without a partner gets one if the gate gives its other value an amplitude. The rows are kept in order, so pairs are found by walking them (see [Large states](#large-states)). Rows whose amplitude is at most 1e-15 in magnitude are dropped, the simulator's threshold. `Z`, `Y` and `rotZ` need no pairing, and `phase` multiplies amplitudes.
 - **Effects inside expressions.** A gate, a measurement or a call into a superposition in the middle of an expression is performed first, in evaluation order, into a temporary of its own: `q += measure(H(bit))/(2·y)` is a gate, a measurement, and then a classical statement. What the expression reads before such an effect is taken first. A tuple defined from a tuple is defined component by component, so `(bit,y) := (H(0),2^k)` is a gate and a classical definition.
 - **A quantum condition** around gates is a mask column; gates and per-row statements inside it touch only its rows, and classical statements inside it run once, whatever the rows. A condition whose branches contain no gate is simply part of a per-row statement.
 - **A classical value that turns quantum** at the start of a loop becomes a column there. A quantum `ℤmod[n]` or `ℤstar[n]` is a column of residues with its modulus kept once (below 2^62); `x ·= c` with a classical `c` is one pass over the rows with a multiplication that needs no division.
@@ -80,25 +80,37 @@ Silq's own `test/shor_semiprime_kitaev.slq` (order finding with one control qubi
 
 ### Large states
 
-What follows matters once a state has millions of rows. `SLQ_PROFILE=1` makes a program print its largest state, where the time went, and how much of it lay outside the loops that the threads share.
+The way a superposition is stored and worked on is that of the simulator [qblaze](https://qblaze.org), with a variable where qblaze has a qubit. `SLQ_PROFILE=1` makes a program print its largest state, where the time went, how much of it lay outside the loops that the threads share, and how many rows all passes over the state read and wrote.
 
-- **Storage.** Rows live outside the garbage collector, the amplitudes side by side and each column in one block. A column gets its rows when it is first written, a state that shrinks keeps its memory for the next gate, and large blocks ask for huge pages. A large block that has to grow is copied into a new one by all threads, each touching first the part it will work on, rather than moved by the C library on one.
-- **Statements per row** are loops over consecutive pieces of the rows.
-- **A gate on a fresh qubit** (`H(0)`) pairs nothing: every row becomes two, by copying each column once.
+- **Rows.** A row is one record, its columns and then its amplitude, of 3, 4, 8, 16, … words; from 8 words on it is a number of cache lines. The rows are kept in two runs, each in the order of the live columns. After a gate on a qubit the runs are the rows where it is 0 and the rows where it is 1.
+- **A gate with pairing** is a merge. If the rows are not dealt out by the gate's qubit, they are first: the two runs are walked together in order and every row is written to the run of its value. Then the runs are walked together again, and rows that agree on everything else meet. Each of these steps is two passes, one that counts what every piece will write and one that writes, so that the pieces can be written at once by as many threads; nothing is looked up by its value and nothing is sorted.
+- **Statements per row** are loops over consecutive pieces of the rows. One that computes new values for a live column leaves the rows it touched out of order: the rows of the second run only, if it ran under `if bit { … }` for the qubit that the rows are dealt out by. They are sorted when the order is next needed. A statement that changes only one qubit is cheaper: the rows are dealt out by it beforehand, the statement leaves the order of everything else alone, and one merge deals them out by the new values.
+- **Sorting.** By default the rows of a run are dealt into buckets by the leading bits of their key, which a sample of the rows sizes, and each bucket is sorted in a cache: three passes that read and two that write, every one of them on all threads. `SLQ_SORT=quick` is the sort that qblaze has instead, the quicksort of Rust's standard library with the smaller side of each split handed to another thread; it works in place but makes a pass per level of splitting. Timings are below.
+- **Memory.** Rows live in two blocks straight from the system, the state and the block that the next rewrite of it fills, which then change places. A block begins and ends on a 2 MiB boundary and asks for huge pages, grows by being mapped anew (page tables move, rows do not), and is kept when the state shrinks.
+- **Threads.** One per CPU that the process may use (`--threads`, `SLQ_THREADS`). A state of up to 64 KiB is handled by one thread; a merge or a copy is cut into one piece per thread, or more so that none is beyond 16 MiB; a statement per row into pieces of a core's share of its second-level cache. Sums are taken over fixed blocks of 4,096 rows and rows move by counts over them, so a seed gives the same run on any number of threads, which the tests check with every loop forced onto the pool (`--parallel-rows`, `SLQ_PARALLEL_ROWS`).
+
+Beyond that, some work is not done at all:
+
+- **A gate on a fresh qubit** (`H(0)`) makes every row two, but the second run is not written: it is the first again with that qubit 1, until a statement changes it. `x ·= c` under `if bit { … }` then writes it out with the product in it.
+- **Factors.** The amplitudes of a run are to be read times a factor that is kept once per run. A phase on all rows, or under the qubit that the rows are dealt out by, a diagonal gate on that qubit and making the norm one again after a measurement change the factor and touch no row.
+- **A gate whose result is measured at once** (`measure(H(bit))`) is two passes: one that walks the pairs for the probabilities of the two outcomes, and one that writes, of what each pair or single row becomes, only the row of the outcome. The state never grows. If the second run was never written, nothing is read: the outcome follows from the two factors.
+- **`measure`** is three passes (the probabilities; what the outcome leaves; the rows that stay), and one pass and at most a copy for the qubit that the rows are dealt out by, whose two runs are the two outcomes.
 - **A qubit is its own mask**: `if bit { … }` needs no column for its rows unless it is nested in another quantum condition.
-- **A gate with pairing** is a hash join. The rows with the bit clear are entered into a table, a slot being claimed with one atomic exchange; the rows with the bit set then look their partners up, and whoever finds a pair updates its two amplitudes. For a large state every one of these accesses misses the cache, so both passes work on sixteen rows at a time and ask for the memory they will touch ahead of using it. The table has 4 bytes per slot (8 beyond 2^32 rows) and is at most half full.
-- **A gate whose result is measured at once** (`measure(H(bit))`) finds the pairs the same way, but each pair leaves one row and a row without partner stays one row, so the state never grows; a fresh qubit that is measured at once changes at most the phase of the state.
-- **Dropping rows** (after a measurement, or amplitudes that cancel) moves the rows behind the new end into the gaps before it and nothing else.
-- **Threads.** Above 4,096 rows (`--parallel-rows`, `SLQ_PARALLEL_ROWS`) all of this is split over a thread pool with one thread per CPU (`--threads`, `SLQ_THREADS`); only bookkeeping per block of 4,096 rows is left to one thread. Sums are taken over those fixed blocks and rows move by counts over them, so a seed gives the same run on any number of threads, which the tests check with every loop forced onto the pool.
 
-`bench/order.slq` is one run of the order finding of Shor's algorithm with a single control qubit, the kernel of Silq's own `test/shor_semiprime_kitaev.slq`: the residue ends up in a superposition of as many values as the order of the base, and each of the 2m+1 rounds is a fresh `H`, a multiplication and a phase under a quantum condition, and an `H` that is measured. `bench/order.py N A` builds it for a modulus and a base and prints time, peak memory and profile for each number of threads; `--list` names moduli up to an order of four billion. On the two-CPU virtual machine this was written on, for `N=24324623`, `A=39` (a state of up to 12.2 million rows, 51 rounds, most of them on 3 million rows that become 6 million in between):
+What qblaze does and slq2d does not do yet: qblaze collects the gates on a qubit and multiplies them into one before it touches the state, moves them past the gates they commute with, and applies a run of permutation gates to one cache-sized piece of the state after the other. Here every statement is applied when it is reached, and a pass over the rows per statement; a Silq statement is compiled code where qblaze applies a gate at a time, so there is less to fuse, but consecutive statements could share a pass and do not. qblaze's thread pool is its own; slq2d uses the one of D's standard library.
 
-| threads | time | peak memory | outside shared loops |
-|---:|---:|---:|---:|
-| 1 | 10.6 s | 0.53 GiB | 0.009 s |
-| 2 | 6.0 s | 0.51 GiB | 0.010 s |
+`bench/order.slq` is one run of the order finding of Shor's algorithm with a single control qubit, the kernel of Silq's own `test/shor_semiprime_kitaev.slq`: the residue ends up in a superposition of as many values as the order of the base, and each of the 2m+1 rounds is a fresh `H`, a multiplication and a phase under a quantum condition, and an `H` that is measured. Of these only the multiplication and the measured `H` touch rows: per round the rows of the first run are read once and those of the second written, the second run is sorted, and the two passes of the measured gate read both. `bench/order.py N A` builds it for a modulus and a base and prints time, peak memory and profile for each number of threads; `--sort bucket,quick,fused` does so for each way of sorting, and `--list` names moduli up to an order of four billion with the work each is. On the two-CPU virtual machine this was written on, for `N=24324623`, `A=39` (a state of up to 12.2 million rows of 32 bytes, 51 rounds, most of them on 3 million rows that are 6 million in between):
 
-(The fastest of three runs each; the times of equal runs differ by a tenth on this machine.) On one thread two thirds of the time is the hash join, which waits for memory. With a thousandth of the time outside the loops that threads share, nothing in the program itself stands in the way of many cores, but these two rows are all that has been measured: how it scales on a machine with many cores, where the memory rather than the processors may set the pace, is not known yet. `bench/order.py --list` says how much memory the larger moduli need (about 50 bytes per row of the largest state).
+| `SLQ_SORT` | threads | time | of which multiplying and sorting | peak memory | rows read | rows written |
+|---|---:|---:|---:|---:|---:|---:|
+| `bucket` (default) | 1 | 6.4 s | 3.9 s | 0.73 GiB | 66 × | 32 × |
+| | 2 | 3.5 s | 2.0 s | | | |
+| `quick` | 1 | 13.3 s | 10.8 s | 0.73 GiB | 146 × | 120 × |
+| | 2 | 7.3 s | 6.0 s | | | |
+| `fused` | 1 | 6.2 s | 3.8 s | 0.73 GiB | 58 × | 25 × |
+| | 2 | 3.1 s | 1.8 s | | | |
+
+(The fastest of three runs each, all in one session; the times of equal runs differ by a tenth on this machine, so `bucket` and `fused` cannot be told apart here. Rows read and written are those of all passes together, in units of the largest state.) The hash join that this replaced took 10.6 s and 6.0 s. `fused` is `bucket` with the multiplication dealing its products into the buckets of the sort itself: an eighth fewer rows read and a quarter fewer written, for computing every product twice. These rows are all that has been measured, on two CPUs: which of the three is best on many cores, where the memory rather than the processors sets the pace, is for such a machine to say, and `bench/order.py --sort bucket,quick,fused` asks it.
 
 ## Behaviour copied from the simulator
 
@@ -124,18 +136,18 @@ What follows matters once a state has millions of rows. `SLQ_PROFILE=1` makes a 
 make test
 ```
 
-`tests/test_probes.py` runs small programs through both the simulator and slq2d and requires the printed text to be identical: integers beyond 64 bits, rationals, reals, modular integers and their conversions; gates, measurements and calls inside expressions; 33 programs whose superposition is deterministic; cases that must fault on both sides; and programs that branch mode cannot translate, each of which it once accepted and got wrong, which must be refused. It runs the Shor example thirty times and expects a factor each time, and the order-finding benchmark with a fixed seed on one, two and five threads, expecting a multiple of the inverse of the order each time and the same outcomes on each number of threads. `tests/test_cli.py` gives both tools the same command lines and compares output, messages and exit status. The tests skip if a tool is missing. `tests/differential.py` is the harness and can be loaded by other projects.
+`tests/test_probes.py` runs small programs through both the simulator and slq2d and requires the printed text to be identical: integers beyond 64 bits, rationals, reals, modular integers and their conversions; gates, measurements and calls inside expressions; 40 programs whose superposition is deterministic; cases that must fault on both sides; and programs that branch mode cannot translate, each of which it once accepted and got wrong, which must be refused. It runs the Shor example thirty times and expects a factor each time, and the order-finding benchmark with a fixed seed on one, two and five threads, expecting a multiple of the inverse of the order each time and the same outcomes on each number of threads and with each way of sorting. `tests/test_cli.py` gives both tools the same command lines and compares output, messages and exit status. The tests skip if a tool is missing. `tests/differential.py` is the harness and can be loaded by other projects.
 
 `tests/survey.py` runs a whole directory of `.slq` files through both tools, each file with the options its `// args:` line asks for. On Silq's own `test/` directory at the pinned commit (4,044 files, of which 2,751 run something):
 
 | outcome | files |
 |---|---:|
-| same output and exit status | 819 |
+| same output and exit status | 886 |
 | … of which a failing program with the same message but no place | 45 |
 | different output or exit status | 2 |
 | the generated D does not compile, or runs too long | 0 |
-| random: both tools vary and overlap, or the simulator varies | 25 |
-| refused by slq2d | 1,905 |
+| random: both tools vary and overlap, or the simulator varies | 26 |
+| refused by slq2d | 1,837 |
 
 The two differences are `returnUnderQuantumControlNoDependency1.slq` and `zeroAmplitude3.slq`: each expects an assertion to fail in code that follows a `return` under a quantum condition (see [Where it differs](#where-it-differs)). Where the tools disagree, both are run six more times, and a program whose outputs vary is counted as random; a random program whose first runs happen to agree counts as the same, so these two counts move by a few between runs. What slq2d refuses is counted as refused whatever the program would print.
 

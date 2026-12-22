@@ -37,3 +37,14 @@ def s30(){ x:=H(0:𝔹); y:=H(0:𝔹); if x&&y { phase(π); } y:=H(y); if x { y:
 def s31(){ x:=H(0:𝔹); x:=rotZ(π,x); x:=H(x); return x; }
 def s32(){ return 5:uint[8]; }
 def s33(){ x:=1:𝔹; y:=2:int[4]; return (x,y); }
+// The qubit that the rows are dealt out by is measured: with its second run
+// written out (s34, s39) and without (s35).
+def s34(){ x:=H(0:𝔹); y:=dup(x); a:=measure(x); b:=measure(y); return a==b; }
+def s35(){ x:=H(0:𝔹); a:=measure(x); y:=H(0:𝔹); b:=measure(y); return (a⊕a,b⊕b); }
+// A statement changes one qubit: the one that the rows are dealt out by
+// (s37, s38), one of the second run only (s36), and another one (s40).
+def s36(){ x:=H(0:𝔹); y:=H(0:𝔹); if y { x:=X(x); } x:=H(x); y:=H(y); a:=measure(x); b:=measure(y); return (a,b); }
+def s37(){ x:=H(0:𝔹); y:=H(1:𝔹); if x { y:=X(y); } x:=H(x); y:=H(y); a:=measure(x); b:=measure(y); return (a,b); }
+def s38(){ x:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); } y:=H(1:𝔹); if x[0]⊕x[2] { y:=X(y); } y:=H(y); for i in 0..3 { x[i]:=H(x[i]); } return (measure(x),measure(y)); }
+def s39(){ x:=H(0:𝔹); y:=dup(x); z:=dup(x); a:=measure(y); b:=measure(x); c:=measure(z); return (a⊕b,a⊕c); }
+def s40(){ x:=H(0:𝔹); y:=H(0:𝔹); z:=H(0:𝔹); if y { x:=X(x); } w:=dup(x); if y { x:=X(x); } forget(w=x⊕y); x:=H(x); y:=H(y); z:=H(z); return (measure(x),measure(y),measure(z)); }

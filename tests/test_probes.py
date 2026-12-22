@@ -126,11 +126,12 @@ class ProbeTests(unittest.TestCase):
             self.assertLess(abs(multiple - round(multiple)), Fraction(order, 2**29), text)
         self.assertGreater(len(set(results)), 6)
         for threads in (2, 5):
-            with self.subTest(threads=threads):
-                self.assertEqual(run(threads, SLQ_PARALLEL_ROWS="1"), results)
+            for sort in ("bucket", "quick", "fused"):
+                with self.subTest(threads=threads, sort=sort):
+                    self.assertEqual(run(threads, SLQ_PARALLEL_ROWS="1", SLQ_SORT=sort), results)
 
     def test_superpositions_match_the_interpreter(self):
-        calls = [f"s{number}()" for number in range(1, 34)]
+        calls = [f"s{number}()" for number in range(1, 41)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["quantum.slq"], calls, "quantum")
 
     def test_parallel_paths_give_the_same_states(self):
@@ -138,7 +139,7 @@ class ProbeTests(unittest.TestCase):
         # of a handful of rows, and with a million rows at the default settings.
         import os
         import subprocess
-        calls = [f"s{number}()" for number in range(1, 34)]
+        calls = [f"s{number}()" for number in range(1, 41)]
         binary = differential.build_expressions(self.tools, self.work, PROBES, ["quantum.slq"], calls, "quantum-parallel")
         def run(**settings):
             ran = subprocess.run(
@@ -149,13 +150,14 @@ class ProbeTests(unittest.TestCase):
             return ran.stdout
         plain = run(SLQ_THREADS="1")
         for threads in ("2", "5"):
-            with self.subTest(threads=threads):
-                self.assertEqual(run(SLQ_THREADS=threads, SLQ_PARALLEL_ROWS="1"), plain)
+            for sort in ("bucket", "quick", "fused"):
+                with self.subTest(threads=threads, sort=sort):
+                    self.assertEqual(run(SLQ_THREADS=threads, SLQ_PARALLEL_ROWS="1", SLQ_SORT=sort), plain)
         large = differential.build(self.tools, self.work, PROBES, "large.slq", ["roundTrip", "ghz", "parity"], "large")
-        for threads in ("1", "3"):
-            with self.subTest(threads=threads, rows="2^20"):
+        for threads, sort in (("1", "bucket"), ("3", "bucket"), ("1", "quick"), ("3", "quick")):
+            with self.subTest(threads=threads, sort=sort, rows="2^20"):
                 ran = subprocess.run(
-                    [str(large)], env={**os.environ, "SLQ_THREADS": threads}, text=True,
+                    [str(large)], env={**os.environ, "SLQ_THREADS": threads, "SLQ_SORT": sort}, text=True,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600, check=False,
                 )
                 self.assertEqual((ran.returncode, ran.stdout), (0, "0\n0\n0\n"), ran.stderr)
