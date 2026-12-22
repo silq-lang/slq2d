@@ -177,6 +177,26 @@ class ProbeTests(unittest.TestCase):
                 )
                 self.assertEqual((ran.returncode, ran.stdout), (0, "0\n0\n0\n"), ran.stderr)
 
+    def test_a_fault_inside_a_shared_loop_ends_the_program(self):
+        # One row divides by zero in a statement per row. The piece that meets
+        # it runs on whichever thread; the error has to reach the thread that
+        # started the loop, and the program has to end as it does on one.
+        import os
+        import subprocess
+        source = self.work / "divide.slq"
+        source.write_text("def d(){ k:=0:uint[4]; k[0]:=H(k[0]); y:=5:uint[4]; z:=y div k; return (k,y,z); }\n")
+        binary = self.work / "divide"
+        built = subprocess.run([self.tools.slq2d, f"--exe={binary}", "--run=d()", str(source)], text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600, check=False)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        for threads in ("1", "2", "5"):
+            with self.subTest(threads=threads):
+                for _ in range(20):
+                    ran = subprocess.run([str(binary)], env={**os.environ, "SLQ_THREADS": threads, "SLQ_PARALLEL_ROWS": "1"},
+                                         text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
+                    self.assertEqual((ran.returncode, ran.stdout), (1, ""), ran.stderr)
+                    self.assertIn("division by zero", ran.stderr)
+
     def test_unsupported_superposition_code_is_rejected_not_miscompiled(self):
         # What the branch mode cannot translate yet must be refused: each of
         # these was accepted and miscompiled at some point while it was written.

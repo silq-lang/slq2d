@@ -14,7 +14,7 @@ how much work each is. `--sort` runs everything once per way of sorting rows:
 `bucket` is the default of slq2d, `quick` the sort that qblaze has, and
 `fused` the buckets with the multiplication dealing its products into them.
 `--stream` does the same for SLQ_STREAM, the size of state in MiB from which
-rows are written past the cache (0: never, the default).
+rows are written past the cache (0: never; `default`: leave it to slq2d).
 """
 import argparse, os, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -56,7 +56,7 @@ def main():
     parser.add_argument("--slq2d", default=str(HERE.parent / "build" / "slq2d"))
     parser.add_argument("--threads", default=None, help="comma-separated; default: powers of two up to the CPUs")
     parser.add_argument("--sort", default=None, help="comma-separated ways of sorting rows to compare: bucket, quick, fused")
-    parser.add_argument("--stream", default=None, help="comma-separated values of SLQ_STREAM to compare, such as 0,64")
+    parser.add_argument("--stream", default=None, help="comma-separated values of SLQ_STREAM to compare, such as default,0,64")
     parser.add_argument("--plain", action="store_true", help="build with slq2d's default flags instead of --fast")
     parser.add_argument("--runs", type=int, default=1, help="runs per number of threads; the fastest is reported")
     parser.add_argument("--list", action="store_true", help="print the instances and what they need")
@@ -90,6 +90,7 @@ def main():
         for settings in variants:
             if settings:
                 print("\n" + " ".join(f"{name}={value}" for name, value in settings.items()))
+            settings = {name: value for name, value in settings.items() if value != "default"}
             base = None
             for count in threads:
                 best = None

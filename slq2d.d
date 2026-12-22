@@ -2906,13 +2906,18 @@ pragma(inline,true) void qPut(long* d,const(long)* s,size_t st){
 // stores, where the compiler and the processor have them): a store through the
 // cache first reads the line that it is about to overwrite, which on many cores,
 // where memory sets the pace, is a third of the traffic of a copy. A row is put
-// together on the stack first and then written whole. SLQ_STREAM sets from how
-// many MiB of rows on this is done. It is off unless that is set: where the
-// caches hold much of a state, which rows written past them leave at once,
-// it costs time, and no machine with many cores has been asked yet.
+// together off the row's place first and then written whole. Two things are
+// written so. The sort deals its rows into buckets that another thread then
+// sorts: read from the cache of the thread that dealt them, they are slower to
+// get than from memory, unless both threads share the cache that holds them:
+// so a run that is larger than one last-level cache is dealt past the cache.
+// And with SLQ_STREAM=n, both that and the rows that a pass writes one after
+// the other go past the cache in a state of n MiB or more; the latter is off
+// unless asked for, as a thread mostly reads what it wrote itself, from its
+// own cache. SLQ_STREAM=0 turns both off.
 version(LDC) version(X86_64) version=QStreams;
 version(QStreams) import ldc.llvmasm : __asm;
-__gshared size_t qStreamFrom=0;
+__gshared size_t qStreamFrom=0, qDealFrom=size_t.max;
 __gshared ulong qRowsPast;
 pragma(inline,true) bool qPast(size_t rows){
 	version(QStreams){
@@ -2932,6 +2937,34 @@ pragma(inline,true) void qPutPast(long* d,const(long)* s,size_t st){
 	}else qPut(d,s,st);
 }
 pragma(inline,true) void qFence(){ version(QStreams) __asm("sfence","~{memory}"); }
+// Words that follow one another, written past the cache with nothing in between.
+pragma(inline,true) void qStreamWords(long* d,const(long)* s,size_t words){
+	version(QStreams){ foreach(k;0..words) __asm("movnti $1, ($0)","r,r,~{memory}",d+k,s[k]); }
+	else d[0..words]=s[0..words];
+}
+// Where a loop puts the rows that it writes one after the other. Past the
+// cache they are collected in a buffer of 4 KiB and written out in one go: a
+// streaming store whose cache line is not completed before the processor needs
+// the room for a load is written out as a fragment, and a loop that reads rows
+// as it writes them made most of its lines fragments (on one thread of an
+// EPYC 7702 it took more than twice as long as with ordinary stores).
+struct QOut{
+	long* at;        // where the next row belongs
+	size_t st, held; // words per row, and words in the buffer
+	bool past;
+	long[512] buffer=void;
+	pragma(inline,true) long* next(){ return past?buffer.ptr+held:at; }
+	pragma(inline,true) void put(){
+		if(!past){ at+=st; return; }
+		held+=st;
+		if(held+st>buffer.length) flush();
+	}
+	void flush(){
+		if(!held) return;
+		qStreamWords(at,buffer.ptr,held);
+		at+=held; held=0;
+	}
+}
 pragma(inline,true) void qCopyRow(long* d,const(long)* s,size_t st,bool past){
 	if(past) qPutPast(d,s,st);
 	else qPut(d,s,st);
@@ -3013,14 +3046,17 @@ void qReal(){
 	immutable st=qStride, n=qN0, slot=qPart.slot;
 	auto base=qBuf;
 	qCount(n,n);
-	immutable past=qPast(n);
+	immutable past=st<=64&&qPast(n);
 	qShare(n,n,(lo,hi){
+		QOut o;
+		o.at=base+(n+lo)*st; o.st=st; o.held=0; o.past=past;
 		foreach(i;lo..hi){
-			auto d=base+(n+i)*st;
-			if(slot==size_t.max){ qCopyRow(d,base+i*st,st,past); continue; }
+			auto d=o.next();
 			qPut(d,base+i*st,st);
-			d[slot]=1;
+			if(slot!=size_t.max) d[slot]=1;
+			o.put();
 		}
+		o.flush();
 	});
 	qDirty[1]=qDirty[0];
 }
@@ -3139,13 +3175,15 @@ void qSetLive(Col c,bool on){
 	else if(!last&&!part&&c !is qConst) qDirty[]=true;
 }
 // SLQ_THREADS sets the number of threads (default: one per CPU that the
-// process may run on). When loops are split, and into what, follows qblaze:
-// a state of up to 64 KiB is handled by one thread; a pass that merges or
-// copies is cut into one piece per thread, or more so that none is beyond
-// 16 MiB; a statement per row is cut into pieces of the size of a core's
-// share of its second-level cache. SLQ_PARALLEL_ROWS overrides the first with
-// a number of rows, for tests. The threads start only when a state gets that
-// large, so a program without superposition never pays for them.
+// process may run on). When loops are split, and into what, starts from
+// qblaze's rules: a state of up to 64 KiB is handled by one thread; a pass
+// that merges or copies is cut into pieces of at most 16 MiB, a statement per
+// row into pieces of the size of a core's share of its second-level cache.
+// Where qblaze has one piece per thread, there are four here, so that a
+// thread that is done can take some from one that is not (see Threads).
+// SLQ_PARALLEL_ROWS overrides the first with a number of rows, for tests. The
+// threads start only when a state gets that large, so a program without
+// superposition never pays for them.
 __gshared size_t qThreads=0, qWanted=0, qParallelRows=0;
 __gshared size_t qThreshold=64<<10, qItemMin=1<<10, qItemMax=16<<20, qChunk=256<<10;
 __gshared bool qConfigured, qProfiling, qBuckets, qFused;
@@ -3157,7 +3195,10 @@ void qConfigure(){
 	if(auto e=getenv("SLQ_THREADS")) qWanted=strtoul(e,null,10);
 	if(auto e=getenv("SLQ_PARALLEL_ROWS")) qParallelRows=strtoul(e,null,10);
 	if(auto e=getenv("SLQ_PROFILE")) qProfiling=e[0]!='0'&&e[0]!=0;
-	if(auto e=getenv("SLQ_STREAM")) qStreamFrom=strtoul(e,null,10)<<20;
+	if(auto e=getenv("SLQ_STREAM")){
+		immutable from=strtoul(e,null,10);
+		qStreamFrom=qDealFrom=from<<20;
+	}
 	// How rows are put in order: by dealing them into buckets first, or with
 	// SLQ_SORT=quick by the sort that qblaze has. SLQ_SORT=fused is the
 	// buckets again, with a statement that writes the second run dealing its
@@ -3167,8 +3208,9 @@ void qConfigure(){
 }
 // A core's share of its second-level cache, the smallest there is: what a
 // thread can work on without leaving that cache.
-size_t qCacheShare(){
-	size_t best=size_t.max;
+void qCaches(){
+	size_t share=size_t.max;
+	size_t[8] whole;
 	version(linux){
 		import std.file : dirEntries, SpanMode, readText;
 		import std.path : baseName;
@@ -3180,29 +3222,210 @@ size_t qCacheShare(){
 			if(!name.startsWith("cpu")||name.length<4||name[3]<'0'||name[3]>'9') continue;
 			try foreach(idx;dirEntries(cpu.name~"/cache",SpanMode.shallow)){
 				if(!baseName(idx.name).startsWith("index")) continue;
-				if(readText(idx.name~"/level").strip!="2") continue;
+				immutable level=readText(idx.name~"/level").strip.to!size_t;
 				auto type=readText(idx.name~"/type").strip;
-				if(type!="Data"&&type!="Unified") continue;
+				if(level<2||level>=whole.length||(type!="Data"&&type!="Unified")) continue;
 				auto size=readText(idx.name~"/size").strip;
 				size_t unit=1;
 				if(size.length&&(size[$-1]=='K'||size[$-1]=='M')){ unit=size[$-1]=='K'?1024:1024*1024; size=size[0..$-1]; }
+				immutable bytes=size.to!size_t*unit;
+				if(bytes&&(!whole[level]||bytes<whole[level])) whole[level]=bytes;
+				if(level!=2) continue;
 				size_t sharing=0;
 				foreach(part;readText(idx.name~"/shared_cpu_list").strip.splitter(',')){
 					auto ends=part.findSplit("-");
 					sharing+=ends[1].length?ends[2].to!size_t-ends[0].to!size_t+1:1;
 				}
-				immutable share=size.to!size_t*unit/(sharing?sharing:1);
-				if(share&&share<best) best=share;
+				if(bytes/(sharing?sharing:1)&&bytes/(sharing?sharing:1)<share) share=bytes/(sharing?sharing:1);
 			}catch(Exception){}
 		}catch(Exception){}
 	}
-	return best==size_t.max?256<<10:best;
+	qChunk=share==size_t.max?256<<10:share;
+	// The last cache before memory, one of them: what threads that share it can hand each other cheaply.
+	size_t last=32<<20;
+	foreach(bytes;whole) if(bytes) last=bytes;
+	if(qDealFrom==size_t.max) qDealFrom=last;
 }
 void qInit(){
-	import std.parallelism : defaultPoolThreads, taskPool;
-	if(qWanted>=1) defaultPoolThreads=cast(uint)(qWanted-1);
-	qThreads=taskPool.size+1;
-	if(qThreads>1) qChunk=qCacheShare();
+	import std.parallelism : totalCPUs;
+	qCpus=totalCPUs;
+	qThreads=qWanted>=1?qWanted:qCpus;
+	qCaches();
+	if(qThreads<=1){ qThreads=1; return; }
+	qStartThreads();
+}
+// ---- Threads ----
+// Loops over rows are shared out by a pool of the runtime's own. Every thread
+// has a number, and a loop is cut into as many shares as there are threads,
+// one behind the other: thread k works on share k of every loop. So a thread
+// mostly meets, in one pass, the rows that it wrote in the pass before: in
+// its own cache and, on a machine with several memory nodes, in memory near
+// it. When any thread could take any piece, most of what a pass read lay in
+// the cache of some other core, and on a machine with many caches that is
+// slower than reading it from memory. A share is cut into pieces; its thread
+// takes them from the front, and a thread that is done with its own takes
+// pieces off the back of the others, so no loop waits for a thread that is
+// late. Between loops the threads keep looking for the next one for a fifth
+// of a millisecond before they go to sleep, as the loops of a statement
+// follow each other faster than a sleeping thread wakes; not so when there
+// are more threads than CPUs.
+__gshared size_t qCpus;
+__gshared shared(ulong)[] qLots; // per thread, a cache line each: the pieces left of its share (first<<32 | end), and its time at work
+shared uint qLoop;               // odd while a loop is open; another value for every loop
+shared uint qInside;             // threads that are looking at the open loop
+shared uint qPending;            // its pieces that are not finished
+shared uint qAsleep;             // threads that sleep
+shared bool qFailed;
+__gshared Throwable qThrown;     // what a piece threw, for the thread that started the loop
+__gshared void delegate(size_t,size_t) qJob;
+__gshared size_t qJobUnits, qJobPieces;
+__gshared long qSpinTicks, qBusy, qOffered;
+// When the program ends, the threads have to be gone before the garbage
+// collector is: its last collection frees what belongs to threads that it
+// does not wait for, and such a thread crashes when it is next spoken to.
+import core.sys.posix.pthread : pthread_mutex_t, pthread_cond_t, pthread_mutex_init, pthread_cond_init, pthread_mutex_lock, pthread_mutex_unlock, pthread_cond_wait, pthread_cond_broadcast;
+import core.thread : Thread;
+__gshared pthread_mutex_t qWakeLock;
+__gshared pthread_cond_t qWake;
+__gshared Thread[] qWorkers;
+shared bool qOver;
+shared static ~this(){
+	import core.atomic : atomicStore;
+	if(!qWorkers.length) return;
+	atomicStore(qOver,true);
+	pthread_mutex_lock(&qWakeLock);
+	pthread_cond_broadcast(&qWake);
+	pthread_mutex_unlock(&qWakeLock);
+	foreach(thread;qWorkers) thread.join();
+}
+bool qInLoop; // per thread: at work on a piece, from where no loop is shared again
+void qStartThreads(){
+	import core.time : MonoTime;
+	import core.thread : Thread;
+	qLots=new shared(ulong)[(qThreads+1)*8];
+	pthread_mutex_init(&qWakeLock,null);
+	pthread_cond_init(&qWake,null);
+	qSpinTicks=qThreads<=qCpus?MonoTime.ticksPerSecond/5000:0;
+	static void start(size_t me){
+		auto thread=new Thread((){ qWorker(me); });
+		thread.isDaemon=true;
+		thread.start();
+		qWorkers~=thread;
+	}
+	foreach(me;1..qThreads) start(me);
+}
+void qWorker(size_t me){
+	import core.atomic : atomicLoad, atomicOp, pause;
+	import core.time : MonoTime;
+	uint last=0;
+	for(;;){
+		uint s;
+		long idle=0;
+		size_t spins=0;
+		bool sleepy=!qSpinTicks;
+		for(;;){
+			s=atomicLoad(qLoop);
+			if((s&1)&&s!=last) break;
+			if(atomicLoad(qOver)) return;
+			if(!sleepy){
+				pause();
+				if((++spins&127)==0){
+					immutable now=MonoTime.currTime.ticks;
+					if(!idle) idle=now;
+					else if(now-idle>qSpinTicks) sleepy=true;
+				}
+				continue;
+			}
+			pthread_mutex_lock(&qWakeLock);
+			atomicOp!"+="(qAsleep,1);
+			bool over=false;
+			for(;;){
+				s=atomicLoad(qLoop);
+				if((s&1)&&s!=last) break;
+				if(atomicLoad(qOver)){ over=true; break; }
+				pthread_cond_wait(&qWake,&qWakeLock);
+			}
+			atomicOp!"-="(qAsleep,1);
+			pthread_mutex_unlock(&qWakeLock);
+			if(over) return;
+			break;
+		}
+		last=s;
+		// Only while the loop is open is what describes it to be relied on.
+		atomicOp!"+="(qInside,1);
+		if(atomicLoad(qLoop)==s){ qInLoop=true; qTake(me); qInLoop=false; }
+		atomicOp!"-="(qInside,1);
+	}
+}
+// The pieces of the open loop that thread `me` gets to do.
+void qTake(size_t me){
+	import core.atomic : atomicLoad, atomicOp, cas;
+	import core.time : MonoTime;
+	immutable threads=qThreads, units=qJobUnits, pieces=qJobPieces;
+	auto part=qJob;
+	void piece(size_t k){
+		immutable lo=units/pieces*k+(k<units%pieces?k:units%pieces), hi=units/pieces*(k+1)+(k+1<units%pieces?k+1:units%pieces);
+		immutable began=qProfiling?MonoTime.currTime.ticks:0;
+		try{ if(lo<hi) part(lo,hi); }
+		catch(Throwable e){ if(cas(&qFailed,false,true)) qThrown=e; }
+		qFence();
+		if(began) atomicOp!"+="(qLots[me*8+1],cast(ulong)(MonoTime.currTime.ticks-began));
+		atomicOp!"-="(qPending,1);
+	}
+	auto mine=&qLots[me*8];
+	for(;;){
+		immutable r=atomicLoad(*mine);
+		immutable first=cast(uint)(r>>32), end=cast(uint)r;
+		if(first>=end) break;
+		if(cas(mine,r,(cast(ulong)(first+1)<<32)|end)) piece(first);
+	}
+	foreach(d;1..threads){
+		auto theirs=&qLots[(me+d)%threads*8];
+		for(;;){
+			immutable r=atomicLoad(*theirs);
+			immutable first=cast(uint)(r>>32), end=cast(uint)r;
+			if(first>=end) break;
+			if(cas(theirs,r,(cast(ulong)first<<32)|(end-1))) piece(end-1);
+		}
+	}
+}
+// Shares a loop of `pieces` pieces over [0, units) among the threads and
+// takes part in it.
+void qLoopOver(size_t units,size_t pieces,scope void delegate(size_t,size_t) part){
+	import core.atomic : atomicLoad, atomicStore, pause;
+	import core.thread : Thread;
+	import core.time : MonoTime;
+	immutable threads=qThreads;
+	if(pieces>uint.max/2) pieces=uint.max/2;
+	qJob=part; qJobUnits=units; qJobPieces=pieces;
+	foreach(t;0..threads) atomicStore(qLots[t*8],(cast(ulong)(pieces*t/threads)<<32)|(pieces*(t+1)/threads));
+	atomicStore(qPending,cast(uint)pieces);
+	immutable began=qProfiling?MonoTime.currTime.ticks:0;
+	immutable open=atomicLoad(qLoop)+1;
+	atomicStore(qLoop,open);
+	if(atomicLoad(qAsleep)){
+		pthread_mutex_lock(&qWakeLock);
+		pthread_cond_broadcast(&qWake);
+		pthread_mutex_unlock(&qWakeLock);
+	}
+	qInLoop=true;
+	qTake(0);
+	qInLoop=false;
+	// Until all pieces are done, and then until no thread looks at the loop any more.
+	for(size_t i=0;atomicLoad(qPending);i++){ if(qSpinTicks&&(i&4095)!=4095) pause(); else Thread.yield(); }
+	atomicStore(qLoop,open+1);
+	for(size_t i=0;atomicLoad(qInside);i++){ if(qSpinTicks&&(i&4095)!=4095) pause(); else Thread.yield(); }
+	qJob=null;
+	if(began){
+		qOffered+=(MonoTime.currTime.ticks-began)*threads;
+		foreach(t;0..threads){ qBusy+=cast(long)atomicLoad(qLots[t*8+1]); atomicStore(qLots[t*8+1],0UL); }
+	}
+	if(qThrown !is null){
+		auto e=qThrown;
+		qThrown=null;
+		atomicStore(qFailed,false);
+		throw e;
+	}
 }
 // SLQ_PROFILE=1 prints where the time went, and the largest state, at the end.
 __gshared string qCurrent;
@@ -3233,6 +3456,8 @@ void qReport(){
 	fprintf(stderr,"slq2d: largest state %llu rows of %llu bytes, %llu threads, %s sort, %s\n",cast(ulong)qPeak,cast(ulong)qStride*8,cast(ulong)(qThreads?qThreads:1),qFused?"fused".ptr:qBuckets?"bucket".ptr:"quick".ptr,checks.ptr);
 	// What is not a loop over rows runs on one thread whatever their number.
 	fprintf(stderr,"slq2d: %10.3f s  in all, of which %.3f s (%.2f%%) outside the loops that threads share\n",whole,whole-split,whole>0?100*(whole-split)/whole:0.0);
+	// Threads that wait, for a loop to reach them or for the last piece of one, are not at work.
+	if(qOffered) fprintf(stderr,"slq2d: threads at work %.0f%% of the time that the loops they share took\n",100.0*qBusy/qOffered);
 	// How often the state went through memory: a pass over all rows of the largest state counts once.
 	fprintf(stderr,"slq2d: rows read %llu, written %llu: %.1f and %.1f times the largest state; %.1f of the latter past the cache\n",qRowsRead,qRowsWritten,cast(double)qRowsRead/(qPeak?qPeak:1),cast(double)qRowsWritten/(qPeak?qPeak:1),cast(double)qRowsPast/(qPeak?qPeak:1));
 	version(linux){
@@ -3265,27 +3490,23 @@ size_t qPieces(size_t rows,size_t most){
 	}
 	immutable bytes=rows*qStride*8;
 	if(bytes<=qItemMin*thr) return bytes/qItemMin;
-	return thr*((bytes+most*thr-1)/(most*thr));
+	// Four pieces to a share at least, for a thread that is done to take some.
+	immutable each=(bytes+most*thr-1)/(most*thr);
+	return thr*(each<4?4:each);
 }
 // Calls part(lo, hi) for consecutive pieces of [0, units), which stand for
 // `rows` rows, on several threads if there are enough rows. Pieces never
-// overlap; a thread that is done with one takes the next.
+// overlap.
 void qShare(size_t units,size_t rows,scope void delegate(size_t,size_t) part,size_t most=0){
-	import std.parallelism : parallel;
-	import std.range : iota;
 	import core.time : MonoTime;
 	immutable wide=qWide(rows)&&units>=2;
 	// The profile counts a loop that more threads would share, however many there are.
 	immutable began=qProfiling&&wide?MonoTime.currTime.ticks:0;
 	scope(exit) if(began) qSplit+=MonoTime.currTime.ticks-began;
-	size_t pieces=wide?qPieces(rows,most?most:qItemMax):1;
+	size_t pieces=wide&&!qInLoop?qPieces(rows,most?most:qItemMax):1;
 	if(pieces>units) pieces=units;
 	if(pieces<=1){ part(0,units); qFence(); return; }
-	foreach(k;parallel(iota(pieces),1)){
-		immutable lo=units/pieces*k+(k<units%pieces?k:units%pieces), hi=units/pieces*(k+1)+(k+1<units%pieces?k+1:units%pieces);
-		if(lo<hi) part(lo,hi);
-		qFence();
-	}
+	qLoopOver(units,pieces,part);
 }
 void qChunks(size_t n,scope void delegate(size_t,size_t) part){ qShare(n,n,part); }
 // The same over fixed blocks of rows, each with its number: for sums and
@@ -3419,8 +3640,6 @@ void qQuick(bool one)(QStretch[] todo,const(size_t)[] key){
 	import core.sync.mutex : Mutex;
 	import core.sync.condition : Condition;
 	import core.atomic : atomicOp, atomicLoad;
-	import std.parallelism : parallel;
-	import std.range : iota;
 	import core.time : MonoTime;
 	immutable st=qStride;
 	QSort!one s;
@@ -3478,7 +3697,7 @@ void qQuick(bool one)(QStretch[] todo,const(size_t)[] key){
 		}
 	}
 	if(threads==1) work();
-	else foreach(thread;parallel(iota(threads),1)) work();
+	else qLoopOver(threads,threads,(lo,hi){ foreach(thread;lo..hi) work(); });
 	qCount(atomicLoad(moved),atomicLoad(moved));
 }
 // The usual way to put rows in order. They are first dealt into buckets by
@@ -3496,7 +3715,8 @@ void qQuick(bool one)(QStretch[] todo,const(size_t)[] key){
 // no pass of its own.
 struct QPair{ ulong k; size_t i; }
 QPair[] qPairsA, qPairsB; // per thread
-long[] qRowBuf; // per thread
+long[] qRowBuf, qHeld; // per thread
+ubyte[] qHeldRows;
 __gshared size_t[] qCounts;
 void qBucketInto(bool made,alias row)(size_t n,long* dst,const(size_t)[] key){
 	import std.algorithm : sort;
@@ -3590,6 +3810,18 @@ void qBucketInto(bool made,alias row)(size_t n,long* dst,const(size_t)[] key){
 	}
 	int digits=1;
 	while(digits<12&&(n>>(digits+9))) digits++;
+	// Dealt past the cache, the rows of a bucket are held back until they end
+	// on a cache line, `group` rows at most, and written out together. What a
+	// thread holds back for all buckets has to fit its share of the cache.
+	if(!qThreads) qInit();
+	version(QStreams) immutable dealt=qDealFrom&&n*st*8>=qDealFrom&&st<=64;
+	else enum dealt=false;
+	size_t group=8;
+	for(size_t x=st;group>1&&(x&1)==0;x>>=1) group>>=1;
+	if(dealt){
+		qRowsPast+=n;
+		while(digits>6&&(size_t(1)<<digits)*group*st*8>qChunk) digits--;
+	}
 	if(digits>total) digits=total;
 	immutable buckets=size_t(1)<<digits, down=total-digits;
 	// Whether the sort of a bucket can go by the bits below: one column, all of it.
@@ -3637,9 +3869,35 @@ void qBucketInto(bool made,alias row)(size_t n,long* dst,const(size_t)[] key){
 		long[64] space=void; auto buf=scratch(space);
 		foreach(pc;a..b){
 			auto c=counts[pc*buckets..(pc+1)*buckets];
-			foreach(i;n/pieces*pc+(pc<n%pieces?pc:n%pieces)..n/pieces*(pc+1)+(pc+1<n%pieces?pc+1:n%pieces)){
+			immutable from=n/pieces*pc+(pc<n%pieces?pc:n%pieces), to=n/pieces*(pc+1)+(pc+1<n%pieces?pc+1:n%pieces);
+			if(!dealt){
+				foreach(i;from..to){
+					auto r=row(i,buf);
+					qPut(tmp+c[lead(r)>>down]++*st,r,st);
+				}
+				continue;
+			}
+			if(qHeld.length<buckets*group*st) qHeld=new long[buckets*group*st];
+			if(qHeldRows.length<buckets) qHeldRows=new ubyte[buckets];
+			auto held=qHeld.ptr;
+			auto fill=qHeldRows.ptr;
+			fill[0..buckets]=0;
+			foreach(i;from..to){
 				auto r=row(i,buf);
-				qPut(tmp+c[lead(r)>>down]++*st,r,st);
+				immutable bk=lead(r)>>down;
+				size_t f=fill[bk];
+				qPut(held+(bk*group+f)*st,r,st);
+				f++;
+				immutable pos=++c[bk];
+				if((pos&(group-1))==0){
+					qStreamWords(tmp+(pos-f)*st,held+bk*group*st,f*st);
+					f=0;
+				}
+				fill[bk]=cast(ubyte)f;
+			}
+			foreach(bk;0..buckets) if(fill[bk]){
+				immutable f=fill[bk];
+				(tmp+(c[bk]-f)*st)[0..f*st]=(held+bk*group*st)[0..f*st];
 			}
 		}
 	});
@@ -3771,7 +4029,7 @@ void qDeal(Col c,const(size_t)[] key){
 	immutable bool[2] plain=[qUnit(f[0]),qUnit(f[1])];
 	auto r0=qBuf, r1=qBuf+n0*st;
 	auto p=qPlan(r0,n0,r1,n1,key);
-	immutable past=qPast(qN);
+	immutable past=false; // two runs are written at once: not past the cache
 	qRewrite(p,(k,w,o0,o1){
 		auto x0=*o0, x1=*o1;
 		void put(const(long)* row,int side){
@@ -3930,16 +4188,18 @@ void qMulConst(Col c,Mod k,Col mask){
 			return;
 		}
 		qCount(half,half);
-		immutable past=qPast(half)&&st<=64;
+		immutable past=st<=64&&qPast(half);
 		qShare(half,half,(a,b){
-			long[64] space=void;
+			QOut o;
+			o.at=base+(half+a)*st; o.st=st; o.held=0; o.past=past;
 			foreach(i;a..b){
-				auto from=base+i*st, to=base+(half+i)*st, t=past?space.ptr:to;
+				auto from=base+i*st, t=o.next();
 				qPut(t,from,st);
 				t[cs]=cast(long)slqMulShoup(cast(ulong)from[cs],f,fp,n);
 				if(ps!=size_t.max) t[ps]=1;
-				if(past) qPutPast(to,t,st);
+				o.put();
 			}
+			o.flush();
 		});
 		qGhost=false;
 		qDirty[1]=qDirty[0]||c.isLive;
@@ -4158,7 +4418,7 @@ void qGate(Col c,long tm,const double[8] m,Col mask){
 	auto key=qKeySlots(c);
 	auto r0=qBuf, r1=qBuf+n0*st;
 	auto p=qPlan(r0,n0,r1,n1,key);
-	immutable past=qPast(qN);
+	immutable past=false; // two runs are written at once: not past the cache
 	qRewrite(p,(k,w,o0,o1){
 		auto x0=*o0, x1=*o1;
 		void make(const(long)* row,long bit,double re,double im){
@@ -4345,16 +4605,22 @@ long qGateMeasure(Col c,long tm,const double[8] m,Col mask){
 	qRoom(total);
 	auto dst=qOld;
 	immutable q0=2*(2*o), q1=2*(2*o+1); // the row of the matrix that makes the outcome
-	immutable past=qPast(total);
+	immutable past=st<=64&&qPast(total);
 	qCount(n,total);
 	qShare(pieces,n,(lo,hi){
+		// The pieces of a thread follow one another, and so do their rows.
+		QOut o;
+		o.at=dst+at[lo]*st; o.st=st; o.held=0; o.past=past;
+		scope(exit) o.flush();
 		foreach(k;lo..hi){
-			auto x=dst+at[k]*st;
 			void make(const(long)* row,double re,double im){
 				if(!(re*re+im*im>1e-30)) return;
+				auto x=o.next();
+				qPut(x,row,st);
 				// The variable is gone: a column that it has is left at 0 for the next one.
-				qWrite(x,row,st,as,slot,0,re,im,past);
-				x+=st;
+				if(slot!=size_t.max) x[slot]=0;
+				(cast(double*)(x+as))[0]=re; (cast(double*)(x+as))[1]=im;
+				o.put();
 			}
 			qJoin!((side,row){
 				immutable ar=(cast(const(double)*)(row+as))[0], ai=(cast(const(double)*)(row+as))[1];
