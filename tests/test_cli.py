@@ -43,10 +43,23 @@ class CommandLineTests(unittest.TestCase):
             ("--run=second()+main()", "other.slq"),
             ("--run", "other.slq", "unit.slq"),       # one file at a time
             ("--run", "--repeat=3", "other.slq"),
+            # What became of an expression is not in the exit status, on either side.
+            ("--run=1+",), ("--run=nope",), ("--run-on=3", "unit.slq"), ("--run-on-each=[1+]", "sum.slq"),
+            ("--run=1", "missing.slq"),               # but a file that cannot be read is
         ]
         for arguments in cases:
             with self.subTest(arguments=arguments):
                 self.assertEqual(self.run_tool(self.tools.slq2d, *arguments), self.run_tool(self.tools.silq, *arguments))
+
+    def test_a_failed_expression_is_not_in_the_exit_status(self):
+        # As in the simulator, whose notes on the calls that led to an error
+        # slq2d does not print yet: the first line of the error is the same.
+        ours = self.run_tool(self.tools.slq2d, "--run=main()", "fails.slq")
+        reference = self.run_tool(self.tools.silq, "--run=main()", "fails.slq")
+        self.assertEqual(ours[:2], reference[:2])
+        self.assertEqual(ours[:2], (0, ""))
+        self.assertEqual(ours[2].splitlines()[0], reference[2].splitlines()[0])
+        self.assertEqual(self.run_tool(self.tools.slq2d, "--run", "fails.slq")[0], 1)
 
     def test_main_function_and_extra_expressions(self):
         self.assertEqual(self.run_tool(self.tools.slq2d, "--main-function=second", "other.slq"), (0, "2\n", ""))

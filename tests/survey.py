@@ -1,7 +1,10 @@
 """Drop-in survey: run every .slq file in a directory through the Silq
 interpreter and through slq2d with the options the file asks for.
 
-    python3 tests/survey.py SILQ SLQ2D DIRECTORY [RECORDS.jsonl] [JOBS]
+    python3 tests/survey.py SILQ SLQ2D DIRECTORY [RECORDS.jsonl] [JOBS] [FILE...]
+
+With FILEs, only those files of the directory are run (`-` stands for no
+records or for the default number of jobs).
 
 A Silq test names its options in a leading `// args: ...` comment. Files
 whose options run something (`--run`, `--run=`, `--run-on=`, `--run-on-each=`)
@@ -20,7 +23,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 silq, slq2d, directory = sys.argv[1:4]
-jobs = int(sys.argv[5]) if len(sys.argv) > 5 else os.cpu_count() or 1
+jobs = int(sys.argv[5]) if len(sys.argv) > 5 and sys.argv[5] != "-" else os.cpu_count() or 1
+only = set(sys.argv[6:])
 work = Path(tempfile.mkdtemp(prefix="slq2d-survey-"))
 MEMORY_CAP = 4 << 30
 RUNS = ("--run", "--run-on", "--run-on-each")
@@ -100,7 +104,7 @@ def survey(path):
     return record
 
 
-files = sorted(Path(directory).glob("*.slq"))
+files = sorted(path for path in Path(directory).glob("*.slq") if not only or path.name in only)
 with ThreadPoolExecutor(max_workers=jobs) as pool:
     records = list(pool.map(survey, files))
 if len(sys.argv) > 4 and sys.argv[4] != "-":

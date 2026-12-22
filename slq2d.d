@@ -6606,32 +6606,37 @@ int main(string[] args){
 	void fromExp(Expression exp){
 		bodies~=makeLambdaBody(exp,exp.loc); printed~=exp; locs~=exp.loc;
 	}
+	// What the exit status is after an expression could not be run, or failed
+	// when it ran: 0, as the simulator's, whose driver does not pass on what
+	// became of an expression (`--run=exp`, `--run-on`, `--run-on-each`), only
+	// whether the files could be read. The status after `--run file` is 1.
+	enum ofExpression=0;
 	if(cli.runExp.length){
 		auto exp=parseExpression(new Source(".cli",cli.runExp~"\0\0\0\0"),err);
-		if(err.nerrors||!exp) return 1;
-		fromExp(exp);
+		if(!exp) return ofExpression;
+		fromExp(exp); // (also if it did not parse: the simulator goes on to say what it is not)
 	}else if(cli.runOn.length){
 		auto arg=parseExpression(new Source(".cli",cli.runOn~"\0\0\0\0"),err);
-		if(err.nerrors||!arg) return 1;
+		if(!arg) return ofExpression;
 		auto ce=new CallExp(mainId(arg.loc),arg,false,false);
 		ce.loc=arg.loc;
 		fromExp(ce);
 	}else if(cli.runOnEach.length){
 		auto arg=parseExpression(new Source(".cli",cli.runOnEach~"\0\0\0\0"),err);
-		if(err.nerrors||!arg) return 1;
+		if(!arg) return ofExpression;
 		auto id=new Identifier(Id.s!"args");
 		id.loc=arg.loc;
 		auto def=new DefineExp(id,arg);
 		def.loc=arg.loc;
 		auto scaffolding=new Source("`--run-on-each=` scaffolding","{\nn := args.length;\nresults := ();\nfor i in 0..n {\n	(arg,) ~ args := args;\n	results ~= ("~cli.mainFunction~"(arg),);\n}\n() := args;\nreturn results;\n}\0\0\0\0");
 		auto body_=parseCompoundExp(scaffolding,err);
-		if(err.nerrors||!body_) return 1;
+		if(!body_) return ofExpression;
 		body_.s=def~body_.s;
 		bodies~=body_; printed~=null; locs~=arg.loc;
 	}
 	foreach(extra;cli.andRun){
 		auto exp=parseExpression(new Source(".cli",extra~"\0\0\0\0"),err);
-		if(err.nerrors||!exp) return 1;
+		if(err.nerrors||!exp) return ofExpression;
 		fromExp(exp);
 	}
 	if(bodies.length){
@@ -6647,7 +6652,7 @@ int main(string[] args){
 			auto toRun=new FunctionDef(new Identifier(Id.intern(i?text("`main",i):"`main")),[],true,null,body_);
 			toRun.loc=locs[i];
 			semantic([cast(Expression)toRun],sc);
-			if(err.nerrors) return 1;
+			if(err.nerrors) return ofExpression;
 			entries~=toRun;
 			// The interpreter prints a tuple by the type it was built with,
 			// which the type of the expression matches more often than the
@@ -6735,5 +6740,6 @@ int main(string[] args){
 	if(exe is null) return 4;
 	if(cli.exePath.length) return 0;
 	stdout.flush();
-	return wait(spawnProcess([exe]~cli.programArgs));
+	auto status=wait(spawnProcess([exe]~cli.programArgs));
+	return bodies.length&&status==1?ofExpression:status;
 }
