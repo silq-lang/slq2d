@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Time bench/order.slq on several numbers of threads.
 
-    bench/order.py [--slq2d build/slq2d] [--threads 1,2,4,...] [--sort bucket,fused,quick] [--stream 0,64] [--runs K] [N A]
+    bench/order.py [--slq2d build/slq2d] [--threads 1,2,4,...] [--sort ...] [--stream ...] [--env NAME=a,b] [--runs K] [N A]
 
 Builds the program once for the modulus N and the base A, with slq2d's
 `--fast` (-O3 -release -boundscheck=off -mcpu=native; `--plain` builds with
@@ -14,7 +14,9 @@ how much work each is. `--sort` runs everything once per way of sorting rows:
 `bucket` is the default of slq2d, `quick` the sort that qblaze has, and
 `fused` the buckets with the multiplication dealing its products into them.
 `--stream` does the same for SLQ_STREAM, the size of state in MiB from which
-rows are written past the cache (0: never; `default`: leave it to slq2d).
+rows are written past the cache (0: never; `default`: leave it to slq2d), and
+`--env NAME=a,b` for any other setting, such as SLQ_PIN=0,1. Left to itself,
+slq2d finds out whether memory sets the pace and then streams and fuses.
 """
 import argparse, os, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -57,6 +59,8 @@ def main():
     parser.add_argument("--threads", default=None, help="comma-separated; default: powers of two up to the CPUs")
     parser.add_argument("--sort", default=None, help="comma-separated ways of sorting rows to compare: bucket, quick, fused")
     parser.add_argument("--stream", default=None, help="comma-separated values of SLQ_STREAM to compare, such as default,0,64")
+    parser.add_argument("--env", action="append", default=[], metavar="NAME=a,b",
+                        help="another setting to compare values of (`default`: not set); may be given several times")
     parser.add_argument("--plain", action="store_true", help="build with slq2d's default flags instead of --fast")
     parser.add_argument("--runs", type=int, default=1, help="runs per number of threads; the fastest is reported")
     parser.add_argument("--list", action="store_true", help="print the instances and what they need")
@@ -84,7 +88,7 @@ def main():
         print(f"order finding modulo {args.modulus} with base {args.base}, built with "
               f"{'the default flags' if args.plain else '--fast'}, {cpus} CPUs", flush=True)
         variants = [{}]
-        for name, values in (("SLQ_SORT", args.sort), ("SLQ_STREAM", args.stream)):
+        for name, values in [("SLQ_SORT", args.sort), ("SLQ_STREAM", args.stream)] + [tuple(e.split("=", 1)) for e in args.env]:
             if values:
                 variants = [{**settings, name: value} for settings in variants for value in values.split(",")]
         for settings in variants:
