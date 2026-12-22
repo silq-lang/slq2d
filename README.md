@@ -80,9 +80,9 @@ Silq's own `test/shor_semiprime_kitaev.slq` (order finding with one control qubi
 
 ### Large states
 
-The way a superposition is stored and worked on is that of the simulator [qblaze](https://qblaze.org), with a variable where qblaze has a qubit. `SLQ_PROFILE=1` makes a program print its largest state, where the time went, how much of it lay outside the loops that the threads share, and how many rows all passes over the state read and wrote.
+The way a superposition is stored and worked on is that of the simulator [qblaze](https://qblaze.org), with a variable where qblaze has a qubit. `SLQ_PROFILE=1` makes a program print its largest state, where the time went, how much of it lay outside the loops that the threads share, how many rows all passes over the state read and wrote, and how much of its memory the system gave in huge pages.
 
-- **Rows.** A row is one record, its columns and then its amplitude, of 3, 4, 8, 16, … words; from 8 words on it is a number of cache lines. The rows are kept in two runs, each in the order of the live columns. After a gate on a qubit the runs are the rows where it is 0 and the rows where it is 1.
+- **Rows.** A row is one record, its columns and then its amplitude, of 3, 4, 8, 16, … words; from 8 words on it is a number of cache lines. The rows are kept in two runs, each in the order of the live columns. After a gate on a qubit the runs are the rows where it is 0 and the rows where it is 1. That qubit then needs no place in the rows, which are a word shorter for it: the run says what it is. It gets a place when a statement writes it or the rows are dealt out by another qubit.
 - **A gate with pairing** is a merge. If the rows are not dealt out by the gate's qubit, they are first: the two runs are walked together in order and every row is written to the run of its value. Then the runs are walked together again, and rows that agree on everything else meet. Each of these steps is two passes, one that counts what every piece will write and one that writes, so that the pieces can be written at once by as many threads; nothing is looked up by its value and nothing is sorted.
 - **Statements per row** are loops over consecutive pieces of the rows. One that computes new values for a live column leaves the rows it touched out of order: the rows of the second run only, if it ran under `if bit { … }` for the qubit that the rows are dealt out by. They are sorted when the order is next needed. A statement that changes only one qubit is cheaper: the rows are dealt out by it beforehand, the statement leaves the order of everything else alone, and one merge deals them out by the new values.
 - **Sorting.** By default the rows of a run are dealt into buckets by the leading bits of their key, which a sample of the rows sizes, and each bucket is sorted in a cache: three passes that read and two that write, every one of them on all threads. `SLQ_SORT=quick` is the sort that qblaze has instead, the quicksort of Rust's standard library with the smaller side of each split handed to another thread; it works in place but makes a pass per level of splitting. Timings are below.
@@ -95,22 +95,32 @@ Beyond that, some work is not done at all:
 - **Factors.** The amplitudes of a run are to be read times a factor that is kept once per run. A phase on all rows, or under the qubit that the rows are dealt out by, a diagonal gate on that qubit and making the norm one again after a measurement change the factor and touch no row.
 - **A gate whose result is measured at once** (`measure(H(bit))`) is two passes: one that walks the pairs for the probabilities of the two outcomes, and one that writes, of what each pair or single row becomes, only the row of the outcome. The state never grows. If the second run was never written, nothing is read: the outcome follows from the two factors.
 - **`measure`** is three passes (the probabilities; what the outcome leaves; the rows that stay), and one pass and at most a copy for the qubit that the rows are dealt out by, whose two runs are the two outcomes.
+- **Past the cache.** With `SLQ_STREAM=64`, rows that are written one after the other in a state of 64 MiB or more are put together on the stack and written with streaming stores. A store through the cache first reads the line that it overwrites, which is a third of the traffic of a copy where memory sets the pace; where the caches hold much of a state it only costs time, so it is off unless asked for.
 - **A qubit is its own mask**: `if bit { … }` needs no column for its rows unless it is nested in another quantum condition.
 
 What qblaze does and slq2d does not do yet: qblaze collects the gates on a qubit and multiplies them into one before it touches the state, moves them past the gates they commute with, and applies a run of permutation gates to one cache-sized piece of the state after the other. Here every statement is applied when it is reached, and a pass over the rows per statement; a Silq statement is compiled code where qblaze applies a gate at a time, so there is less to fuse, but consecutive statements could share a pass and do not. qblaze's thread pool is its own; slq2d uses the one of D's standard library.
 
-`bench/order.slq` is one run of the order finding of Shor's algorithm with a single control qubit, the kernel of Silq's own `test/shor_semiprime_kitaev.slq`: the residue ends up in a superposition of as many values as the order of the base, and each of the 2m+1 rounds is a fresh `H`, a multiplication and a phase under a quantum condition, and an `H` that is measured. Of these only the multiplication and the measured `H` touch rows: per round the rows of the first run are read once and those of the second written, the second run is sorted, and the two passes of the measured gate read both. `bench/order.py N A` builds it for a modulus and a base and prints time, peak memory and profile for each number of threads; `--sort bucket,quick,fused` does so for each way of sorting, and `--list` names moduli up to an order of four billion with the work each is. On the two-CPU virtual machine this was written on, for `N=24324623`, `A=39` (a state of up to 12.2 million rows of 32 bytes, 51 rounds, most of them on 3 million rows that are 6 million in between):
+`bench/order.slq` is one run of the order finding of Shor's algorithm with a single control qubit, the kernel of Silq's own `test/shor_semiprime_kitaev.slq`: the residue ends up in a superposition of as many values as the order of the base, and each of the 2m+1 rounds is a fresh `H`, a multiplication and a phase under a quantum condition, and an `H` that is measured. Of these only the multiplication and the measured `H` touch rows: per round the rows of the first run are read once and those of the second written, the second run is sorted, and the two passes of the measured gate read both. `bench/order.py N A` builds it for a modulus and a base and prints time, peak memory and profile for each number of threads; `--sort bucket,fused,quick` and `--stream 0,64` do so for each way of sorting and of writing, and `--list` names moduli up to an order of four billion with the work each is.
 
-| `SLQ_SORT` | threads | time | of which multiplying and sorting | peak memory | rows read | rows written |
-|---|---:|---:|---:|---:|---:|---:|
-| `bucket` (default) | 1 | 6.4 s | 3.9 s | 0.73 GiB | 66 × | 32 × |
-| | 2 | 3.5 s | 2.0 s | | | |
-| `quick` | 1 | 13.3 s | 10.8 s | 0.73 GiB | 146 × | 120 × |
-| | 2 | 7.3 s | 6.0 s | | | |
-| `fused` | 1 | 6.2 s | 3.8 s | 0.73 GiB | 58 × | 25 × |
-| | 2 | 3.1 s | 1.8 s | | | |
+On an AMD EPYC 7702 (64 cores in one socket), for `N=24324623`, `A=39` (a state of up to 12.2 million rows, 51 rounds, most of them on 3 million rows that are 6 million in between), the hash join that this replaced and the first version of this, whose rows had 32 bytes:
 
-(The fastest of three runs each, all in one session; the times of equal runs differ by a tenth on this machine, so `bucket` and `fused` cannot be told apart here. Rows read and written are those of all passes together, in units of the largest state.) The hash join that this replaced took 10.6 s and 6.0 s. `fused` is `bucket` with the multiplication dealing its products into the buckets of the sort itself: an eighth fewer rows read and a quarter fewer written, for computing every product twice. These rows are all that has been measured, on two CPUs: which of the three is best on many cores, where the memory rather than the processors sets the pace, is for such a machine to say, and `bench/order.py --sort bucket,quick,fused` asks it.
+| threads | 1 | 2 | 4 | 8 | 16 | 32 | 64 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| hash join | 9.63 s | 5.33 s | 2.71 s | 1.63 s | 1.19 s | 1.07 s | 1.13 s |
+| rows in order, `bucket` | 4.54 s | 2.55 s | 1.47 s | 1.26 s | 1.12 s | 1.03 s | 1.03 s |
+
+Twice as fast on one thread and no faster on 64. From eight threads on every pass moved 60 to 70 GB a second whatever their number, which is what the memory of that machine delivers, and at 64 threads a sixth of the time went to a step of the sort that one thread did. What counts there is how many bytes a round moves. Since those runs the control qubit has lost its place in the rows, which makes them 24 bytes and every pass a quarter lighter; the threads share that step of the sort; and rows can be written past the cache. None of this has been measured on many cores yet, and neither has `fused`, which moves fewer rows still: `bench/order.py --threads 1,2,4,8,16,32,64 --sort bucket,fused,quick --stream 0,64 24324623 39` asks all of it. (`quick` and `fused` took 1.93 s and 1.19 s on 64 threads in those runs, but under a defect that is fixed: the row that each thread keeps to itself lay next to its neighbour's, and the threads fought over the cache lines.)
+
+The two-CPU virtual machine this is written on says little about memory: its processor reports a third-level cache of 480 MiB, which holds the whole state. For the record, the fastest of three runs each, where equal runs differ by a tenth:
+
+| `SLQ_SORT` | 1 thread | 2 threads | rows read | rows written |
+|---|---:|---:|---:|---:|
+| `bucket` (default) | 5.6 s | 3.2 s | 66 × | 32 × |
+| `fused` | 5.5 s | 3.2 s | 58 × | 25 × |
+| `quick` | 13.0 s | 7.2 s | 142 × | 117 × |
+| `bucket`, `SLQ_STREAM=64` | 6.7 s | 3.7 s | 66 × | 32 ×, 24 of them past the cache |
+
+(Rows read and written are those of all passes together, in units of the largest state; the peak memory is 0.56 GiB.)
 
 ## Behaviour copied from the simulator
 

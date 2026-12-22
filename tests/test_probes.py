@@ -129,6 +129,10 @@ class ProbeTests(unittest.TestCase):
             for sort in ("bucket", "quick", "fused"):
                 with self.subTest(threads=threads, sort=sort):
                     self.assertEqual(run(threads, SLQ_PARALLEL_ROWS="1", SLQ_SORT=sort), results)
+        # Rows written past the cache, from a state of 1 MiB on.
+        for sort in ("bucket", "fused"):
+            with self.subTest(stream=1, sort=sort):
+                self.assertEqual(run(2, SLQ_STREAM="1", SLQ_SORT=sort), results)
 
     def test_superpositions_match_the_interpreter(self):
         calls = [f"s{number}()" for number in range(1, 41)]
@@ -154,10 +158,11 @@ class ProbeTests(unittest.TestCase):
                 with self.subTest(threads=threads, sort=sort):
                     self.assertEqual(run(SLQ_THREADS=threads, SLQ_PARALLEL_ROWS="1", SLQ_SORT=sort), plain)
         large = differential.build(self.tools, self.work, PROBES, "large.slq", ["roundTrip", "ghz", "parity"], "large")
-        for threads, sort in (("1", "bucket"), ("3", "bucket"), ("1", "quick"), ("3", "quick")):
-            with self.subTest(threads=threads, sort=sort, rows="2^20"):
+        for threads, sort, stream in (("1", "bucket", "0"), ("3", "bucket", "0"), ("1", "quick", "0"), ("3", "quick", "0"),
+                                      ("3", "bucket", "1")):
+            with self.subTest(threads=threads, sort=sort, stream=stream, rows="2^20"):
                 ran = subprocess.run(
-                    [str(large)], env={**os.environ, "SLQ_THREADS": threads, "SLQ_SORT": sort}, text=True,
+                    [str(large)], env={**os.environ, "SLQ_THREADS": threads, "SLQ_SORT": sort, "SLQ_STREAM": stream}, text=True,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600, check=False,
                 )
                 self.assertEqual((ran.returncode, ran.stdout), (0, "0\n0\n0\n"), ran.stderr)

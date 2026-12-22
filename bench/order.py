@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Time bench/order.slq on several numbers of threads.
 
-    bench/order.py [--slq2d build/slq2d] [--threads 1,2,4,...] [--sort bucket,quick] [--runs K] [N A]
+    bench/order.py [--slq2d build/slq2d] [--threads 1,2,4,...] [--sort bucket,fused,quick] [--stream 0,64] [--runs K] [N A]
 
 Builds the program once for the modulus N and the base A, then runs it with
 each number of threads and prints the wall time, the peak memory and where the
@@ -11,6 +11,8 @@ superposition has about two million rows; `--list` prints larger ones, with
 how much work each is. `--sort` runs everything once per way of sorting rows:
 `bucket` is the default of slq2d, `quick` the sort that qblaze has, and
 `fused` the buckets with the multiplication dealing its products into them.
+`--stream` does the same for SLQ_STREAM, the size of state in MiB from which
+rows are written past the cache (0: never, the default).
 """
 import argparse, os, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -19,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 # (bits of N, N, A, order of A modulo N). The state has as many rows as the
 # powers of A that the rounds so far can reach: it doubles per round until it
 # is the odd part of the order times a power of two, and takes up the rest of
-# the order in the last rounds. About 60 bytes per row at the peak: 32 for the
+# the order in the last rounds. About 50 bytes per row at the peak: 24 for the
 # row, and as much again for the block that a rewrite of the rows fills.
 INSTANCES = [
     (20, 355207, 28, 177008), (24, 8037221, 38, 2007888), (26, 24324623, 39, 12157380),
@@ -52,6 +54,7 @@ def main():
     parser.add_argument("--slq2d", default=str(HERE.parent / "build" / "slq2d"))
     parser.add_argument("--threads", default=None, help="comma-separated; default: powers of two up to the CPUs")
     parser.add_argument("--sort", default=None, help="comma-separated ways of sorting rows to compare: bucket, quick, fused")
+    parser.add_argument("--stream", default=None, help="comma-separated values of SLQ_STREAM to compare, such as 0,64")
     parser.add_argument("--runs", type=int, default=1, help="runs per number of threads; the fastest is reported")
     parser.add_argument("--list", action="store_true", help="print the instances and what they need")
     parser.add_argument("modulus", nargs="?", type=int, default=8037221)
@@ -60,7 +63,7 @@ def main():
     if args.list:
         default = effort(8037221, 2007888)
         for bits, n, a, order in INSTANCES:
-            print(f"{bits} bits: N={n} A={a}  {order} rows, about {order * 60 / 2**30:.1f} GiB, "
+            print(f"{bits} bits: N={n} A={a}  {order} rows, about {order * 50 / 2**30:.1f} GiB, "
                   f"{effort(n, order) / default:.1f} times the work of the default")
         return
     cpus = os.cpu_count() or 1
@@ -75,10 +78,13 @@ def main():
         if built.returncode:
             sys.exit(f"slq2d could not build the benchmark:\n{built.stderr}")
         print(f"order finding modulo {args.modulus} with base {args.base}, {cpus} CPUs", flush=True)
-        for sort in args.sort.split(",") if args.sort else [None]:
-            if sort:
-                print(f"\nSLQ_SORT={sort}")
-            settings = {"SLQ_SORT": sort} if sort else {}
+        variants = [{}]
+        for name, values in (("SLQ_SORT", args.sort), ("SLQ_STREAM", args.stream)):
+            if values:
+                variants = [{**settings, name: value} for settings in variants for value in values.split(",")]
+        for settings in variants:
+            if settings:
+                print("\n" + " ".join(f"{name}={value}" for name, value in settings.items()))
             base = None
             for count in threads:
                 best = None
