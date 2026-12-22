@@ -133,6 +133,16 @@ class ProbeTests(unittest.TestCase):
         for sort in ("bucket", "fused"):
             with self.subTest(stream=1, sort=sort):
                 self.assertEqual(run(2, SLQ_STREAM="1", SLQ_SORT=sort), results)
+        # The build that bench/order.py times: no bounds checks, no assertions,
+        # the instructions of this processor. It must do what the checked one does.
+        checked, binary = binary, self.work / "order-fast"
+        built = subprocess.run([self.tools.slq2d, "--fast", f"--exe={binary}", f"--run-on=({modulus},{base})", str(bench)],
+                               text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600, check=False)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        for sort in ("bucket", "quick", "fused"):
+            with self.subTest(build="fast", sort=sort):
+                self.assertEqual(run(1, SLQ_SORT=sort), results)
+                self.assertEqual(run(3, SLQ_PARALLEL_ROWS="1", SLQ_SORT=sort, SLQ_STREAM="1"), results)
 
     def test_superpositions_match_the_interpreter(self):
         calls = [f"s{number}()" for number in range(1, 41)]

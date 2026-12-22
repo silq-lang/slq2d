@@ -3228,7 +3228,9 @@ void qReport(){
 	auto keys=qSpent.keys;
 	keys.sort!((a,b)=>qSpent[a]>qSpent[b]);
 	immutable second=cast(double)MonoTime.ticksPerSecond, whole=(qStarted-qBegan)/second, split=qSplit/second;
-	fprintf(stderr,"slq2d: largest state %llu rows of %llu bytes, %llu threads, %s sort\n",cast(ulong)qPeak,cast(ulong)qStride*8,cast(ulong)(qThreads?qThreads:1),qFused?"fused".ptr:qBuckets?"bucket".ptr:"quick".ptr);
+	// Whether this was built to be fast (slq2d --fast) shows in its times.
+	version(D_NoBoundsChecks) enum checks="no bounds checks"; else enum checks="bounds checks";
+	fprintf(stderr,"slq2d: largest state %llu rows of %llu bytes, %llu threads, %s sort, %s\n",cast(ulong)qPeak,cast(ulong)qStride*8,cast(ulong)(qThreads?qThreads:1),qFused?"fused".ptr:qBuckets?"bucket".ptr:"quick".ptr,checks.ptr);
 	// What is not a loop over rows runs on one thread whatever their number.
 	fprintf(stderr,"slq2d: %10.3f s  in all, of which %.3f s (%.2f%%) outside the loops that threads share\n",whole,whole-split,whole>0?100*(whole-split)/whole:0.0);
 	// How often the state went through memory: a pass over all rows of the largest state counts once.

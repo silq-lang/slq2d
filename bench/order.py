@@ -3,7 +3,9 @@
 
     bench/order.py [--slq2d build/slq2d] [--threads 1,2,4,...] [--sort bucket,fused,quick] [--stream 0,64] [--runs K] [N A]
 
-Builds the program once for the modulus N and the base A, then runs it with
+Builds the program once for the modulus N and the base A, with slq2d's
+`--fast` (-O3 -release -boundscheck=off -mcpu=native; `--plain` builds with
+the default flags instead, which keep bounds checks), then runs it with
 each number of threads and prints the wall time, the peak memory and where the
 time went (the program's own SLQ_PROFILE report), so that the output can be
 pasted into a message as it is. Without N and A it takes a modulus whose
@@ -55,6 +57,7 @@ def main():
     parser.add_argument("--threads", default=None, help="comma-separated; default: powers of two up to the CPUs")
     parser.add_argument("--sort", default=None, help="comma-separated ways of sorting rows to compare: bucket, quick, fused")
     parser.add_argument("--stream", default=None, help="comma-separated values of SLQ_STREAM to compare, such as 0,64")
+    parser.add_argument("--plain", action="store_true", help="build with slq2d's default flags instead of --fast")
     parser.add_argument("--runs", type=int, default=1, help="runs per number of threads; the fastest is reported")
     parser.add_argument("--list", action="store_true", help="print the instances and what they need")
     parser.add_argument("modulus", nargs="?", type=int, default=8037221)
@@ -73,11 +76,13 @@ def main():
         threads = [t for t in (1, 2, 4, 8, 16, 32, 64, 128, 256) if t < cpus] + [cpus]
     with tempfile.TemporaryDirectory(prefix="slq2d-bench-") as work:
         binary = os.path.join(work, "order")
-        built = subprocess.run([args.slq2d, f"--exe={binary}", f"--run-on=({args.modulus},{args.base})",
+        mode = [] if args.plain else ["--fast"]
+        built = subprocess.run([args.slq2d, *mode, f"--exe={binary}", f"--run-on=({args.modulus},{args.base})",
                                 str(HERE / "order.slq")], text=True, stderr=subprocess.PIPE)
         if built.returncode:
             sys.exit(f"slq2d could not build the benchmark:\n{built.stderr}")
-        print(f"order finding modulo {args.modulus} with base {args.base}, {cpus} CPUs", flush=True)
+        print(f"order finding modulo {args.modulus} with base {args.base}, built with "
+              f"{'the default flags' if args.plain else '--fast'}, {cpus} CPUs", flush=True)
         variants = [{}]
         for name, values in (("SLQ_SORT", args.sort), ("SLQ_STREAM", args.stream)):
             if values:

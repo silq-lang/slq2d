@@ -100,9 +100,9 @@ Beyond that, some work is not done at all:
 
 What qblaze does and slq2d does not do yet: qblaze collects the gates on a qubit and multiplies them into one before it touches the state, moves them past the gates they commute with, and applies a run of permutation gates to one cache-sized piece of the state after the other. Here every statement is applied when it is reached, and a pass over the rows per statement; a Silq statement is compiled code where qblaze applies a gate at a time, so there is less to fuse, but consecutive statements could share a pass and do not. qblaze's thread pool is its own; slq2d uses the one of D's standard library.
 
-`bench/order.slq` is one run of the order finding of Shor's algorithm with a single control qubit, the kernel of Silq's own `test/shor_semiprime_kitaev.slq`: the residue ends up in a superposition of as many values as the order of the base, and each of the 2m+1 rounds is a fresh `H`, a multiplication and a phase under a quantum condition, and an `H` that is measured. Of these only the multiplication and the measured `H` touch rows: per round the rows of the first run are read once and those of the second written, the second run is sorted, and the two passes of the measured gate read both. `bench/order.py N A` builds it for a modulus and a base and prints time, peak memory and profile for each number of threads; `--sort bucket,fused,quick` and `--stream 0,64` do so for each way of sorting and of writing, and `--list` names moduli up to an order of four billion with the work each is.
+`bench/order.slq` is one run of the order finding of Shor's algorithm with a single control qubit, the kernel of Silq's own `test/shor_semiprime_kitaev.slq`: the residue ends up in a superposition of as many values as the order of the base, and each of the 2m+1 rounds is a fresh `H`, a multiplication and a phase under a quantum condition, and an `H` that is measured. Of these only the multiplication and the measured `H` touch rows: per round the rows of the first run are read once and those of the second written, the second run is sorted, and the two passes of the measured gate read both. `bench/order.py N A` builds it for a modulus and a base with `--fast` (`--plain`: with the default flags, which keep bounds checks) and prints time, peak memory and profile for each number of threads; `--sort bucket,fused,quick` and `--stream 0,64` do so for each way of sorting and of writing, and `--list` names moduli up to an order of four billion with the work each is.
 
-On an AMD EPYC 7702 (64 cores in one socket), for `N=24324623`, `A=39` (a state of up to 12.2 million rows, 51 rounds, most of them on 3 million rows that are 6 million in between), the hash join that this replaced and the first version of this, whose rows had 32 bytes:
+On an AMD EPYC 7702 (64 cores in one socket), for `N=24324623`, `A=39` (a state of up to 12.2 million rows, 51 rounds, most of them on 3 million rows that are 6 million in between), the hash join that this replaced and the first version of this, whose rows had 32 bytes, both built with the default flags:
 
 | threads | 1 | 2 | 4 | 8 | 16 | 32 | 64 |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -111,16 +111,17 @@ On an AMD EPYC 7702 (64 cores in one socket), for `N=24324623`, `A=39` (a state 
 
 Twice as fast on one thread and no faster on 64. From eight threads on every pass moved 60 to 70 GB a second whatever their number, which is what the memory of that machine delivers, and at 64 threads a sixth of the time went to a step of the sort that one thread did. What counts there is how many bytes a round moves. Since those runs the control qubit has lost its place in the rows, which makes them 24 bytes and every pass a quarter lighter; the threads share that step of the sort; and rows can be written past the cache. None of this has been measured on many cores yet, and neither has `fused`, which moves fewer rows still: `bench/order.py --threads 1,2,4,8,16,32,64 --sort bucket,fused,quick --stream 0,64 24324623 39` asks all of it. (`quick` and `fused` took 1.93 s and 1.19 s on 64 threads in those runs, but under a defect that is fixed: the row that each thread keeps to itself lay next to its neighbour's, and the threads fought over the cache lines.)
 
-The two-CPU virtual machine this is written on says little about memory: its processor reports a third-level cache of 480 MiB, which holds the whole state. For the record, the fastest of three runs each, where equal runs differ by a tenth:
+The two-CPU virtual machine this is written on says little about memory: its processor reports a third-level cache of 480 MiB, which holds the whole state. For the record, built with `--fast`, the fastest of three runs each, where equal runs differ by a tenth or more:
 
 | `SLQ_SORT` | 1 thread | 2 threads | rows read | rows written |
 |---|---:|---:|---:|---:|
-| `bucket` (default) | 5.6 s | 3.2 s | 66 × | 32 × |
-| `fused` | 5.5 s | 3.2 s | 58 × | 25 × |
-| `quick` | 13.0 s | 7.2 s | 142 × | 117 × |
-| `bucket`, `SLQ_STREAM=64` | 6.7 s | 3.7 s | 66 × | 32 ×, 24 of them past the cache |
+| `bucket` (default) | 5.0 s | 2.7 s | 66 × | 32 × |
+| `fused` | 5.3 s | 3.3 s | 58 × | 25 × |
+| `quick` | 12.1 s | 6.4 s | 142 × | 117 × |
+| `bucket`, `SLQ_STREAM=64` | 5.4 s | 3.3 s | 66 × | 32 ×, 24 of them past the cache |
+| `bucket`, default flags | 5.3 s | 3.0 s | 66 × | 32 × |
 
-(Rows read and written are those of all passes together, in units of the largest state; the peak memory is 0.56 GiB.)
+(Rows read and written are those of all passes together, in units of the largest state; the peak memory is 0.56 GiB.) What `--fast` gains here is within what equal runs differ by, except in the sort, which took 2.0 s on one thread in each of three runs against 2.4 s to 3.2 s with bounds checks.
 
 ## Behaviour copied from the simulator
 
