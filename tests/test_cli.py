@@ -95,9 +95,19 @@ class CommandLineTests(unittest.TestCase):
                 code, out, err = self.run_tool(self.tools.slq2d, *arguments)
                 self.assertEqual((code, out), (3, ""))
                 self.assertIn("is not supported", err)
-        code, out, err = self.run_tool(self.tools.slq2d, "--run=H", "other.slq")  # a function as a value
+        # A value that slq2d has no representation for: a quantum array from a function that works on a superposition.
+        code, out, err = self.run_tool(self.tools.slq2d, "--run=ghz(3)", "other.slq")
         self.assertEqual((code, out), (3, ""))
         self.assertIn("slq2d: unsupported", err)
+
+    def test_functions_are_values(self):
+        # A function that is printed is printed as the interpreter prints it:
+        # its definition and what it captured.
+        for expression in ("H", "second", "(x:𝔹)⇒H(x)", "adder(3)", "adder(3)(4)", "twice(adder(2))(5)"):
+            with self.subTest(expression=expression):
+                expected = self.run_tool(self.tools.silq, f"--run={expression}", "other.slq")
+                self.assertEqual(expected[0], 0, expected[2])
+                self.assertEqual(self.run_tool(self.tools.slq2d, f"--run={expression}", "other.slq"), expected)
 
 
 if __name__ == "__main__":

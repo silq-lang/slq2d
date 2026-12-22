@@ -199,6 +199,33 @@ class ProbeTests(unittest.TestCase):
                     self.assertEqual((ran.returncode, ran.stdout), (0, "1\n"), ran.stderr)
                     self.assertRegex(ran.stderr, r"measured gates were applied in the sort of the second run: \d\d with no pass after it")
 
+    def test_complex_numbers_match_the_interpreter(self):
+        calls = [f"k{number}()" for number in range(1, 7)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["complex.slq"], calls, "complex")
+
+    def test_function_values_match_the_interpreter(self):
+        calls = ["f1()", "f2()", "f3()", "f4()", "f5()", "pick(1)", "pick(0)", "f7()", "f8()", "f9()",
+                 "g1()", "g2()", "g3()", "g4()", "g5()", "g6()", "g7()", "q1()", "q2()", "q3()", "q5()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["functions.slq"], calls, "functions")
+
+    def test_gqsp(self):
+        # Silq's own tests of generalized quantum signal processing: complex
+        # polynomials through FFTs, functions that take and return functions,
+        # and a qubit at the end. They print complex numbers in full, so every
+        # operation has to round as the interpreter's does.
+        import subprocess
+        tests = Path(self.tools.silq).resolve().parent / "test"
+        for name in ("gqsp.slq", "gqsp_fast.slq"):
+            if not (tests / name).exists():
+                self.skipTest("no Silq test directory beside the interpreter")
+            with self.subTest(program=name):
+                expected = subprocess.run([self.tools.silq, "--run", name], cwd=tests, text=True, stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE, timeout=600, check=False)
+                self.assertEqual(expected.returncode, 0, expected.stderr)
+                ran = subprocess.run([self.tools.slq2d, "--run", name], cwd=tests, text=True, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, timeout=600, check=False)
+                self.assertEqual((ran.returncode, ran.stdout), (0, expected.stdout), ran.stderr)
+
     def test_superpositions_match_the_interpreter(self):
         calls = [f"s{number}()" for number in range(1, 47)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["quantum.slq"], calls, "quantum")

@@ -1,3 +1,7 @@
 def main(){ return 1; }
 def second(){ return 2; }
 def state(){ return H(0:𝔹); }
+def rep[a:type](n:!ℕ,x:a)⇒vector(n sub 1,x)~[x];
+def adder(k:!ℕ)⇒(x:!ℕ)⇒x+k;
+def twice(f:!ℕ!→!ℕ)⇒(x:!ℕ)⇒f(f(x));
+def ghz(n:!ℕ)⇒rep(n,H(0));

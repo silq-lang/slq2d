@@ -1,0 +1,31 @@
+// Functions as values: closures hold what they use as it was when they were made.
+def adder(k:!ℕ)⇒(x:!ℕ)⇒x+k;
+def twice(f:!ℕ!→!ℕ)⇒(x:!ℕ)⇒f(f(x));
+def compose[a:*,b:*,c:*](f:a!→b,g:b!→c)⇒(x:a)⇒g(f(x));
+def f1(){ g:=adder(3); return (g(4),twice(g)(1),twice(adder(2))(5)); }
+def f2(){ k:=5; def h(x:!ℕ)⇒x·k; a:=h(2); k=7; return (a,h(2),k); }
+def f3(){ return compose(adder(1),(x:!ℕ)⇒2·x)(5); }
+def f4(){ def fact(n:!ℕ):!ℕ{ if n=0 { return 1; } return n·fact(n sub 1); } return fact(10); }
+def f5(){ g:=adder(10); return g; }
+def pick(b:!𝔹)⇒if b then adder(1) else adder(2);
+def f7(){ return (hypot(3,4),hypot(1,2,2),hypot((6,8))); }
+def curry[d:!ℕ](a:!ℕ^d)(x:!ℕ):!ℕ{ r:=0; for i in 0..d { r=r·x+a[i]; } return r; }
+def f8(){ p:=curry[3](1,2,3); return (p(10),curry[2](4,5)(2)); }
+def three(a:!ℕ,b:!ℕ,c:!ℕ)⇒100·a+10·b+c;
+def f9(){ t:=(1,2,3); return three(t); }
+// Comprehensions over values, loops with a step, components of tuples.
+def g1(){ return [x^2 for x in (1,2,3)]~[y+1 for y in [10,20]]; }
+def g2(){ return [[u·v for v in (1,2)] for u in [3,4,5]]; }
+def g3(){ return [u+v for [u,v] in [[1,2],[3,4]]]; }
+def g4(){ r:=0; for i in (5..-2..0]{ r=10·r+i; } s:=0; for i in [0..3..10){ s+=i; } t:=0; for i in [9..-3..0){ t=10·t+i; } return (r,s,t); }
+def g5(){ u:=0; for i in (0..2..7]{ u=10·u+i; } v:=0; for i in (8..-2..0]{ v=10·v+i; } w:=0; for i in [1..4..2){ w=10·w+i; } return (u,v,w); }
+def g6(){ t:=(1,2,3); t[1]=7; i:=2; t[i]=9; t[0]+=5; return t; }
+def g7(){ t:=(1,2,3); t[1]=1/2; return t; }
+// Functions applied to a qubit, under a quantum condition, and gates that are undone.
+def app[a:qtype](const f: a→mfree a)(x:a)⇒f(x);
+def q1(){ x:=H(0:𝔹); x:=app((y:𝔹)⇒H(y))(x); return x; }
+def ctl[a:qtype](const f: a→mfree a)(const c:𝔹,x:a){ if c { x:=f(x); } return x; }
+def q2(){ c:=H(0:𝔹); x:=ctl((y:𝔹)⇒X(y))(c,0:𝔹); c:=H(c); return (c,x); }
+def q3(){ x:=H(0:𝔹); with x:=rotZ(1/3,x){ x:=rotY(π,x); } return x; }
+def q4(θ:!ℝ)(x:𝔹){ x:=rotZ(θ,x); x:=rotY(2·θ,x); return x; }
+def q5(){ return q4(1/7)(H(0:𝔹)); }

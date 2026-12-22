@@ -39,9 +39,9 @@ string shorten(string s){
 struct CTy{
 	// scalar: 𝔹 and (u)int[n] for a literal n of at most 64, in a long that is
 	// wrapped to the width after each operation; bits: 𝔹^n packed LSB-first in
-	// one word; big: ℕ and ℤ; wide: (u)int[n] for any other n; rat, real_ and
-	// mod: ℚ, ℝ, and ℤmod[n] or ℤstar[n]; array: elems[0] is the element.
-	enum Kind{ scalar, tuple, bits, array, big, wide, rat, real_, mod, fn }
+	// one word; big: ℕ and ℤ; wide: (u)int[n] for any other n; rat, real_, cplx
+	// and mod: ℚ, ℝ, ℂ, and ℤmod[n] or ℤstar[n]; array: elems[0] is the element.
+	enum Kind{ scalar, tuple, bits, array, big, wide, rat, real_, cplx, mod, fn }
 	Kind kind;
 	int bits;
 	bool signed;
@@ -58,6 +58,7 @@ struct CTy{
 			case Kind.big,Kind.wide: return "Z";
 			case Kind.rat: return "Q";
 			case Kind.real_: return "R";
+			case Kind.cplx: return "X";
 			case Kind.mod: return "Mod";
 			case Kind.array: return elems[0].cname()~"[]";
 			case Kind.tuple: return tupleName();
@@ -73,6 +74,7 @@ struct CTy{
 			case Kind.wide: return signed?"ws":"wu";
 			case Kind.rat: return "q";
 			case Kind.real_: return "r";
+			case Kind.cplx: return "x";
 			case Kind.mod: return "m";
 			case Kind.array: return "a"~elems[0].key();
 			case Kind.tuple: return tupleName();
@@ -96,8 +98,10 @@ final class Env{
 	bool hasTypes;
 	Expression[void*] resolved;    // types with the parameters replaced
 	this(Env parent,FunctionDef owner){ this.parent=parent; this.owner=owner; hasTypes=parent&&parent.hasTypes; }
+	// A variable inside a branch or a loop is a declaration of its own, split
+	// from the one around: it holds what that one holds unless it was bound anew.
 	Shape fnOf(Declaration d){
-		for(auto e=this;e;e=e.parent) if(auto p=d in e.fns) return *p;
+		for(;d;d=d.splitFrom) for(auto e=this;e;e=e.parent) if(auto p=d in e.fns) return *p;
 		return null;
 	}
 }
@@ -169,11 +173,13 @@ final class Emitter{
 		if(auto ta=cast(TypeAnnotationExp)e) return shapeOf(ta.e);
 		if(auto id=cast(Identifier)e){
 			if(!id.meaning) return null;
-			if(auto fd=cast(FunctionDef)id.meaning){
+			if(auto sh=env.fnOf(id.meaning)) return sh;
+			// The name of a function, also where a branch or a loop has its own declaration of it.
+			for(auto d=id.meaning;d;d=d.splitFrom) if(auto fd=cast(FunctionDef)d){
 				auto de=definingEnv(fd);
 				return de?shapeFor(fd,de):null;
 			}
-			return env.fnOf(id.meaning);
+			return null;
 		}
 		if(auto le=cast(LambdaExp)e) return le.fd?shapeFor(le.fd,env):null;
 		if(auto ce=cast(CallExp)e){
@@ -200,6 +206,7 @@ final class Emitter{
 		Expression fun;       // gives the closure
 		Expression[] args;
 		Parameter[] params;
+		Expression packed;    // one value that holds all arguments, instead of `args`
 	}
 	Target[string] targetMemo;
 	Target target(CallExp ce){
@@ -239,7 +246,9 @@ final class Emitter{
 			auto sfd=sid?cast(FunctionDef)sid.meaning:null;
 			if(sfd&&preludeBuiltin(sfd)){ t.fd=sfd; return t; }
 			auto inner=sfd?templateBody(sfd):null;
-			if(inner&&mergeable(sfd,inner)){
+			// Not with arguments that come as the components of one value.
+			static bool packed(FunctionDef fd,Expression arg){ return fd.isTuple&&fd.params.length!=1&&!cast(TupleExp)arg; }
+			if(inner&&mergeable(sfd,inner)&&!packed(sfd,sq.arg)&&!packed(inner,ce.arg)){
 				auto de=definingEnv(sfd);
 				if(!de) return t;
 				auto s=shapeFor(sfd,de);
@@ -254,8 +263,18 @@ final class Emitter{
 		if(!s) return t;
 		t.fd=s.fd; t.fun=f;
 		if(preludeBuiltin(s.fd)||gateName(s.fd)||!s.fd.body_) return t;
-		auto args=splitArgs(s.fd,ce.arg);
 		auto e=new Env(s.env,s.fd);
+		if(s.fd.isTuple&&s.fd.params.length!=1&&!cast(TupleExp)ce.arg){
+			// `f(t)` for a tuple `t`: its components are the arguments.
+			foreach(p;s.fd.params){
+				auto pt=rtIn(e,p.vtype);
+				if(pt&&(isTypeTy(pt)||isFunTy(pt))) unsupported(ce,"types or functions passed as the components of one value");
+			}
+			t.packed=ce.arg; t.params=s.fd.params;
+			t.inst=intern(format("%s|",s.id),s,false,()=>e);
+			return t;
+		}
+		auto args=splitArgs(s.fd,ce.arg);
 		string[] statics;
 		foreach(i,p;s.fd.params){
 			auto pt=rtIn(e,p.vtype);
@@ -404,6 +423,7 @@ final class Emitter{
 			case K.wide: return norm(t,bigLiteral(v),at);
 			case K.rat: return "Q("~bigLiteral(v)~")";
 			case K.real_: return "slqFloat(Q("~bigLiteral(v)~"))";
+			case K.cplx: return "slqComplex(X(R(Q("~bigLiteral(v)~"))))";
 			case K.mod: return coerce(bigLiteral(v),CTy(K.big),t,at);
 			case K.array,K.tuple,K.fn: break;
 		}
@@ -487,6 +507,7 @@ final class Emitter{
 			case NumericType.ℕt,NumericType.ℤt: return CTy(K.big,0,true);
 			case NumericType.ℚt: return CTy(K.rat);
 			case NumericType.ℝ: return CTy(K.real_);
+			case NumericType.ℂ: return CTy(K.cplx);
 			default: break;
 		}
 		if(auto vt=cast(VectorTy)t){
@@ -583,12 +604,33 @@ final class Emitter{
 			case K.big,K.wide: return "Z";
 			case K.rat: return "Q";
 			case K.real_: return "R";
+			case K.cplx: return "X";
 			case K.mod: return "M";
 			case K.array: return "A"~slotClass(t.elems[0]);
 			case K.tuple: return t.tupleName();
 		}
 	}
 	static string slotKey(string name,CTy t){ return "v_"~mangle(name)~"__"~slotClass(t); }
+	// An aggregate of real or complex numbers can hold values that are still
+	// exact, or not complex yet: the simulator converts an aggregate where its
+	// own type, the one it was made with, is not the type asked for, and
+	// leaves it alone where it is, whatever its components were given since.
+	// So a variable of such a type has a flag: whether its value has the type
+	// of the variable. A parameter does not say; it counts as not having it.
+	static bool kinded(CTy t){
+		static bool num(CTy e){ return e.kind==K.real_||e.kind==K.cplx; }
+		return (t.kind==K.array&&num(t.elems[0]))||(t.kind==K.tuple&&t.elems.any!(e=>num(e)));
+	}
+	string ownFlag(string name,CTy t){
+		auto k=slotKey(name,t)~"_k";
+		if(k !in locals) locals[k]="bool "~k~";";
+		return k;
+	}
+	static bool shapeDiffers(Expression a,Expression b){
+		static Expression bare(Expression t){ while(t) if(auto ct=cast(ClassicalTy)t) t=ct.inner; else break; return t; }
+		a=bare(a); b=bare(b);
+		return a&&b&&(cast(ArrayTy)a !is null)!=(cast(ArrayTy)b !is null);
+	}
 	string local(string name,CTy t,bool define,bool quantum=false){
 		if(quantum&&branch){
 			if(kernel is null) throw new Exception("slq2d: unsupported: quantum variable `"~name~"` used outside a per-branch statement");
@@ -609,6 +651,7 @@ final class Emitter{
 			}
 			return key;
 		}
+		if(define) holds[name]=t;
 		if(key !in locals){
 			if(key in rowLocal&&!define) throw new Exception("slq2d: unsupported: classical variable `"~name~"` defined by a statement that runs once per branch");
 			// A slot that is read but never written would be a conversion that went missing.
@@ -635,6 +678,7 @@ final class Emitter{
 		}
 		line(local(name,t,true,quantum)~" = "~value~";");
 	}
+	CTy[string] holds;         // per function: the representation that each classical variable was last given
 	bool[string] quantumNames; // per function: names that are quantum variables somewhere in it
 	bool[string] quantumBorn;  // per function: names defined as a quantum variable as a whole
 	bool[string] rowLocal;     // per function: classical variables of per-row statements
@@ -979,7 +1023,7 @@ final class Emitter{
 		auto code=bcall(ce,tg);
 		auto cod=codOf(tg.inst);
 		if(isQuantum(cod)){
-			if(!t.word()) unsupported(e,"quantum array, tuple or modular result of a function that works on a superposition");
+			if(!t.word()||!retCTy(tg.inst,ce).word()) unsupported(e,"quantum array, tuple or modular result of a function that works on a superposition");
 			auto tmp=tempColumn();
 			line("{ auto r = "~code~"; qCopy("~tmp~",r); }");
 			flags(ce.arg);
@@ -1227,6 +1271,25 @@ final class Emitter{
 			foreach(i;0..ltpl.e.length) bdefine(ltpl.e[i],rtpl.e[i],at);
 			return;
 		}
+		if(auto lce=cast(CallExp)unwrap(lhs)){
+			// `G(x) := e` for a gate: `x` is what the gate would turn into `e`.
+			auto lfd=calleeFd(lce);
+			auto g=lfd?gateName(lfd):null;
+			if(g&&g!="P"){
+				Expression pat=lce.arg;
+				if(g=="rX"||g=="rY"||g=="rZ"){
+					auto tpl=cast(TupleExp)lce.arg;
+					if(!tpl||tpl.e.length!=2) unsupported(at,"rotation arguments");
+					pat=tpl.e[1];
+				}
+				pat=unwrap(pat);
+				if(!isColumn(pat)) unsupported(at,"gate that is undone into something that is not a variable");
+				auto dst=columnOf(pat);
+				gate(dst,lce,at,rhs);
+				line(dst~".live=true;");
+				return;
+			}
+		}
 		auto ce=cast(CallExp)rhs;
 		auto tg=ce?target(ce):Target.init;
 		auto fd=tg.fd;
@@ -1240,7 +1303,7 @@ final class Emitter{
 				line(dst~".live=true;");
 				return;
 			}
-			if(tg.inst&&needsBranch(tg.inst)&&isQuantum(codOf(tg.inst))&&lt.word()&&cty(ty(ce),ce).word()){
+			if(tg.inst&&needsBranch(tg.inst)&&isQuantum(codOf(tg.inst))&&lt.word()&&cty(ty(ce),ce).word()&&retCTy(tg.inst,ce).word()){
 				auto code=bcall(ce,tg);
 				auto dst=columnOf(lhs);
 				line("{ auto r = "~code~"; qCopy("~dst~",r); }");
@@ -1275,15 +1338,19 @@ final class Emitter{
 	// Prepares the operand of a gate. With a destination the operand is
 	// brought there; without one a variable that the gate consumes is
 	// transformed where it is, and only another operand gets a column of its own.
-	GateOperand gateOperand(string dst,CallExp ce,Expression at){
+	// `undo`: the gate is to be undone on a value given apart, as in
+	// `G(x) := e`, which makes `x` what the gate would turn into `e`.
+	GateOperand gateOperand(string dst,CallExp ce,Expression at,Expression undo=null){
 		auto g=gateName(calleeFd(ce));
 		Expression operand=ce.arg; string matrix="q"~g;
 		if(g=="rX"||g=="rY"||g=="rZ"){
 			auto tpl=cast(TupleExp)ce.arg;
 			if(!tpl||tpl.e.length!=2) unsupported(at,"rotation arguments");
 			lift(tpl.e[0]);
-			matrix=format("qRot%s(%s)",g[1..$],realCode(tpl.e[0])); operand=tpl.e[1];
+			// A rotation is undone by the rotation the other way; the other gates undo themselves.
+			matrix=format("qRot%s(%s(%s))",g[1..$],undo?"-":"",realCode(tpl.e[0])); operand=tpl.e[1];
 		}
+		if(undo) operand=undo;
 		auto ot=cty(ty(operand),operand);
 		if(ot.kind!=K.scalar||ot.bits!=1) unsupported(at,"gate on a value that is not a single bit");
 		auto ice=cast(CallExp)bare(operand);
@@ -1310,8 +1377,8 @@ final class Emitter{
 		return GateOperand(dst,matrix,null);
 	}
 	// `G(operand)`: applies the gate and returns the column that holds the result.
-	string gate(string dst,CallExp ce,Expression at){
-		auto a=gateOperand(dst,ce,at);
+	string gate(string dst,CallExp ce,Expression at,Expression undo=null){
+		auto a=gateOperand(dst,ce,at,undo);
 		if(a.fresh.length){
 			if(a.col is null) a.col=tempColumn();
 			line(format("qFresh(%s,%s,%s,%s);",a.col,a.fresh,a.matrix,mask));
@@ -1326,6 +1393,23 @@ final class Emitter{
 		auto inst=t.inst;
 		string[] cargs;
 		if(hasCtx(inst)) cargs~=expr(t.fun);
+		if(t.packed){
+			auto pt=cty(ty(t.packed),t.packed);
+			auto tmp=freshLocal(pt);
+			line(tmp~" = "~expr(t.packed)~";");
+			if(pt.kind==K.array) line(format("slqCheckLength(%s,%s);",tmp,t.params.length));
+			foreach(i,p;t.params){
+				bool skip;
+				auto ct=paramCTy(inst,p,ce,skip);
+				if(skip) continue;
+				if(columns&&isQuantum(rtIn(inst.env,p.vtype))) unsupported(ce,"quantum arguments passed as the components of one value");
+				if(pt.kind==K.tuple&&pt.elems.length==t.params.length) cargs~=coerce(format("%s.f%s",tmp,i),pt.elems[i],ct,ce);
+				else if(pt.kind==K.array) cargs~=coerce(format("%s[%s]",tmp,i),pt.elems[0],ct,ce);
+				else if(pt.kind==K.bits&&pt.bits==t.params.length) cargs~=coerce(format("slqBit(%s,%s,%s)",tmp,i,pt.bits),CTy(K.scalar,1,false),ct,ce);
+				else unsupported(ce,"arguments passed as one value of this type");
+			}
+			return cargs;
+		}
 		foreach(i,a;t.args){
 			bool skip;
 			auto ct=paramCTy(inst,t.params[i],a,skip);
@@ -1341,6 +1425,7 @@ final class Emitter{
 		// The arguments in order: effects first, and a quantum argument that is
 		// not a variable becomes a column of its own.
 		if(hasCtx(inst)) lift(t.fun);
+		if(t.packed) lift(t.packed);
 		foreach(i,a;t.args){
 			auto pt=rtIn(inst.env,t.params[i].vtype);
 			if(isUnit(pt)) continue;
@@ -1386,6 +1471,7 @@ final class Emitter{
 			case K.scalar: return t.bits==64&&!t.signed?format("(cast(ulong)%s<cast(ulong)%s)",a,b):format("(%s<%s)",a,b);
 			case K.bits: return format("(slqRev(%s,%s)<slqRev(%s,%s))",a,t.bits,b,t.bits);
 			case K.big,K.wide,K.rat,K.real_,K.mod: return format("(%s<%s)",a,b);
+			case K.cplx: unsupported(type,"order of complex numbers"); assert(0);
 			case K.array: return format("slqLessArr(%s,%s)",a,b);
 			case K.fn: return "false";
 			case K.tuple: break;
@@ -1409,6 +1495,7 @@ final class Emitter{
 	string coerce(string code,CTy from,CTy to,Expression at,bool explicit=false){
 		if(from.key()==to.key()){
 			if(to.kind==K.real_) return explicit?"slqFloat("~code~")":code;
+			if(to.kind==K.cplx) return explicit?"slqComplex("~code~")":code;
 			if(to.kind==K.wide&&from.param !is to.param) return norm(to,code,at);
 			if(to.kind==K.mod&&explicit&&from.param !is to.param){
 				// Another way to write the modulus: it has to be the same number.
@@ -1426,7 +1513,7 @@ final class Emitter{
 				case K.big,K.wide: return "(cast(long)(("~code~")!=Z(0)))";
 				case K.mod: return "(cast(long)(("~code~").v!=Z(0)))";
 				case K.rat: return "(cast(long)(("~code~").num!=Z(0)))";
-				case K.real_: return "(cast(long)!("~code~").isZero())";
+				case K.real_,K.cplx: return "(cast(long)!("~code~").isZero())";
 				case K.tuple,K.array,K.fn: assert(0);
 			}
 		}
@@ -1435,6 +1522,9 @@ final class Emitter{
 		if(from.kind==K.scalar) z=from.bits==64&&!from.signed?"Z.fromU(cast(ulong)("~code~"))":"Z("~code~")";
 		else if(from.kind==K.big||from.kind==K.wide) z=code;
 		else if(from.kind==K.mod) z="("~code~").v";
+		// A complex number is converted like the real number that it has to be then.
+		if(from.kind==K.cplx&&to.kind!=K.cplx&&to.kind!=K.tuple&&to.kind!=K.array&&to.kind!=K.fn)
+			return coerce(format("slqRealPart(%s)",code),CTy(K.real_),to,at,explicit);
 		final switch(to.kind){
 			case K.scalar:
 				if(from.kind==K.scalar) return wrap(to,code);
@@ -1461,6 +1551,12 @@ final class Emitter{
 			case K.real_:
 				if(z) return (explicit?"slqFloat(Q(":"R(Q(")~z~"))";
 				if(from.kind==K.rat) return (explicit?"slqFloat(":"R(")~code~")";
+				break;
+			case K.cplx:
+				// What is not complex stays what it is until something asks for a complex number.
+				if(z) return (explicit?"slqComplex(X(R(Q(":"X(R(Q(")~z~(explicit?"))))":")))");
+				if(from.kind==K.rat) return (explicit?"slqComplex(X(R(":"X(R(")~code~(explicit?")))":"))");
+				if(from.kind==K.real_) return (explicit?"slqComplex(X(":"X(")~code~(explicit?"))":")");
 				break;
 			case K.mod:
 				if(z){ auto m=format("Mod(%s,%s)",modCode(to,at),z); return to.star?"slqUnit("~m~")":m; }
@@ -1526,7 +1622,7 @@ final class Emitter{
 			try{
 				auto f=cty(from,null),t=cty(to,null);
 				if((branch&&isQuantum(from))!=(branch&&isQuantum(to))) return true;
-				if(slotClass(f)!=slotClass(t)||t.kind==K.real_) return true;
+				if(slotClass(f)!=slotClass(t)||t.kind==K.real_||t.kind==K.cplx) return true;
 			}catch(Exception){}
 		}
 		return false;
@@ -1575,11 +1671,20 @@ final class Emitter{
 			if(slotClass(f)!=slotClass(t)) unsupported(at,"change of representation of the quantum variable `"~name~"`");
 			return;
 		}
-		if(slotClass(f)==slotClass(t)&&!(explicit&&t.kind==K.real_)) return;
+		if(slotClass(f)==slotClass(t)&&explicit&&kinded(t)&&kernel is null){
+			// The components are converted unless the value has this type already.
+			auto k=slotKey(name,t);
+			if(k !in locals&&k !in enclosing) return;
+			auto flag=ownFlag(name,t);
+			line(format("if (%s) { %s = slqOwnKinds(%s); %s = true; }",shapeDiffers(from,to)?"true":"!"~flag,k,k,flag));
+			return;
+		}
+		if(slotClass(f)==slotClass(t)&&!(explicit&&(t.kind==K.real_||t.kind==K.cplx))) return;
 		auto key=slotKey(name,f);
 		if(key !in locals&&key !in enclosing) return; // never held this representation here
 		auto src=local(name,f,false);
 		line(local(name,t,true)~" = "~coerce(src,f,t,at,explicit)~";");
+		if(kinded(t)&&kernel is null&&slotClass(f)!=slotClass(t)) line(ownFlag(name,t)~" = "~(explicit?"true":"false")~";");
 	}
 
 	// The representation in which two numbers are compared: the wider one.
@@ -1590,10 +1695,12 @@ final class Emitter{
 				case K.wide,K.big,K.mod: return 1;
 				case K.rat: return 2;
 				case K.real_: return 3;
+				case K.cplx: return 4;
 				case K.tuple,K.array,K.fn: unsupported(at,"arithmetic or comparison on an aggregate or a function"); assert(0);
 			}
 		}
 		auto ra=rank(a),rb=rank(b);
+		if(ra==4||rb==4) return CTy(K.cplx);
 		if(ra==3||rb==3) return CTy(K.real_);
 		if(ra==2||rb==2) return CTy(K.rat);
 		if(ra==1||rb==1) return CTy(K.big,0,true);
@@ -1655,7 +1762,7 @@ final class Emitter{
 			auto x=operand(a),y=operand(b);
 			return wrap(t,format("%s(%s,%s)",op,x,y));
 		}
-		if(t.kind==K.big||t.kind==K.rat||t.kind==K.real_||t.kind==K.mod){
+		if(t.kind==K.big||t.kind==K.rat||t.kind==K.real_||t.kind==K.cplx||t.kind==K.mod){
 			auto x=exprAs(a,t),y=exprAs(b,t);
 			return format("%s(%s,%s)",op,x,y);
 		}
@@ -1689,7 +1796,7 @@ final class Emitter{
 			auto x=expr(a),y=exprAs(b,z);
 			return format("(cast(long)((%s)!=0||(%s)==Z(0)))",x,y);
 		}
-		if((t.kind==K.big||t.kind==K.rat||t.kind==K.mod||t.kind==K.real_)&&intExp){
+		if((t.kind==K.big||t.kind==K.rat||t.kind==K.mod||t.kind==K.real_||t.kind==K.cplx)&&intExp){
 			auto x=exprAs(a,t),y=exprAs(b,z);
 			return format("slqPow(%s,%s)",x,y);
 		}
@@ -1750,14 +1857,24 @@ final class Emitter{
 				if(q[3]<0) den*=BigInt(q[2])^^(-q[3]); else num*=BigInt(q[2])^^q[3];
 				if(lt.kind==K.rat) return format("Q(%s,%s)",bigLiteral(num),bigLiteral(den));
 				if(lt.kind==K.real_) return format("slqFloat(Q(%s,%s))",bigLiteral(num),bigLiteral(den));
+				if(lt.kind==K.cplx) return format("slqComplex(X(R(Q(%s,%s))))",bigLiteral(num),bigLiteral(den));
 				if(num%den==0) return literal(num/den,lt,e);
+			}
+			if(auto v=le.asImaginaryRationalConstant()){
+				auto q=v.get();
+				if(lt.kind==K.cplx) return format("slqImaginary(%s,%s,%s,%s)",bigLiteral(BigInt(text(q[0]))),bigLiteral(BigInt(text(q[1]))),q[2],q[3]);
 			}
 			unsupported(e,"literal");
 		}
 		if(auto id=cast(Identifier)e){
 			if(!id.meaning&&(id.name=="π"||id.name=="pi")) return "slqPi()";
 			if(!id.meaning) unsupported(e,"unresolved identifier");
-			if(cast(FunctionDef)id.meaning) unsupported(e,"function used as a value");
+			if(auto fd=cast(FunctionDef)id.meaning){
+				// A function as a value: what it captured.
+				auto s=shapeOf(e);
+				if(!s) unsupported(e,"function that is used outside the function it is defined in");
+				return fnValue(fd,s,id.lazyCapture,e);
+			}
 			if(id.meaning.scope_&&cast(TopScope)id.meaning.scope_){
 				auto name=id.meaning.getName;
 				if(name !in globalInit) if(auto vd=cast(VarDecl)id.meaning) if(vd.initializer) globalInit[name]=vd.initializer;
@@ -1765,7 +1882,13 @@ final class Emitter{
 			}
 			return readLocal(id.meaning.getName,cty(ty(e),e),isQuantum(ty(e)));
 		}
+		if(auto le=cast(LambdaExp)e){
+			auto s=shapeOf(e);
+			if(!s) unsupported(e,"function without a definition");
+			return closureValue(s,e);
+		}
 		if(auto ta=cast(TypeAnnotationExp)e){
+			if(isFunTy(ty(e))) return expr(ta.e); // a function is the same function under another type
 			auto to_=cty(ty(e),e),from=cty(ty(ta.e),ta.e);
 			BigInt cv;
 			if(to_.kind==K.scalar&&to_.truth&&!(from.kind==K.scalar&&from.bits==1)) return coerce(expr(ta.e),from,to_,e,true);
@@ -1842,6 +1965,30 @@ final class Emitter{
 		if(auto x=cast(CatExp)e){
 			auto t=cty(ty(e),e),ta=cty(ty(x.e1),x.e1),tb=cty(ty(x.e2),x.e2);
 			if(t.kind==K.array){ auto a=exprAs(x.e1,t),b=exprAs(x.e2,t); return "("~a~"~"~b~")"; }
+			if(t.kind==K.tuple){
+				// The components of both, side by side: an array among the
+				// operands has to have the length that is left for it.
+				size_t count(CTy o){ return o.kind==K.tuple?o.elems.length:o.kind==K.bits?o.bits:size_t.max; }
+				auto na=count(ta),nb=count(tb);
+				if(na==size_t.max&&nb==size_t.max) unsupported(e,"concatenation");
+				if(na==size_t.max){ if(ta.kind!=K.array||nb>t.elems.length) unsupported(e,"concatenation"); na=t.elems.length-nb; }
+				if(nb==size_t.max){ if(tb.kind!=K.array||na>t.elems.length) unsupported(e,"concatenation"); nb=t.elems.length-na; }
+				if(na+nb!=t.elems.length) unsupported(e,"concatenation");
+				auto a=freshLocal(ta),b=freshLocal(tb);
+				line(a~" = "~expr(x.e1)~";");
+				line(b~" = "~expr(x.e2)~";");
+				string[] fields;
+				void take(string src,CTy o,size_t n,size_t at){
+					if(o.kind==K.array) line(format("slqCheckLength(%s,%s);",src,n));
+					foreach(k;0..n){
+						if(o.kind==K.tuple) fields~=coerce(format("%s.f%s",src,k),o.elems[k],t.elems[at+k],e);
+						else if(o.kind==K.bits) fields~=coerce(format("slqBit(%s,%s,%s)",src,k,o.bits),CTy(K.scalar,1,false),t.elems[at+k],e);
+						else fields~=coerce(format("%s[%s]",src,k),o.elems[0],t.elems[at+k],e);
+					}
+				}
+				take(a,ta,na,0); take(b,tb,nb,na);
+				return t.cname()~"("~fields.join(",")~")";
+			}
 			if(t.kind!=K.bits||ta.kind!=K.bits||tb.kind!=K.bits) unsupported(e,"concatenation");
 			enforce(ta.bits+tb.bits==t.bits,"concatenation width mismatch");
 			auto a=expr(x.e1),b=expr(x.e2);
@@ -1871,6 +2018,19 @@ final class Emitter{
 					auto tmp=freshLocal(tb);
 					line(tmp~" = "~expr(ie.e)~";");
 					return format("slqAt((&%s.f0)[0..%s],%s)",tmp,tb.elems.length,expr(ie.a));
+				}
+				if(tb.elems.length&&!isQuantum(ty(e))&&kernel is null){
+					// Components of several types: each as the type that the expression has.
+					auto rt_=cty(ty(e),e);
+					auto tmp=freshLocal(tb),res=freshLocal(rt_),i=format("t%s",tmpCounter++);
+					locals[i]="long "~i~";";
+					line(tmp~" = "~expr(ie.e)~";");
+					line(format("%s = (%s).toLong();",i,exprAs(ie.a,CTy(K.big,0,true))));
+					line(format("switch (%s) {",i)); indent++;
+					foreach(j,et;tb.elems) line(format("case %s: %s = %s; break;",j,res,coerce(format("%s.f%s",tmp,j),et,rt_,e)));
+					line("default: slqFail(\"index out of bounds\");");
+					indent--; line("}");
+					return res;
 				}
 				unsupported(e,"tuple index that is not a constant in range");
 			}
@@ -1926,7 +2086,9 @@ final class Emitter{
 		auto fd=vfe.fd;
 		if(!fd||!fd.ftype||fd.params.length!=1) unsupported(vfe,"comprehension");
 		auto r=vfe.fe.aggr.isRange();
-		if(!r||!r.left||!r.right||r.step) unsupported(vfe,"comprehension that is not over a plain range");
+		auto cnt=vfe.fe.aggr.isContainer();
+		if(r) cnt.e=null;
+		if(!cnt&&(!r||!r.left||!r.right||r.step)) unsupported(vfe,"comprehension that is not over a plain range or a value");
 		auto inst=instanceOf(fd);
 		auto inBranch=needsBranch(inst);
 		auto cod=codOf(inst);
@@ -1937,6 +2099,40 @@ final class Emitter{
 		auto arrT=CTy(K.array,0,false,[el]);
 		request(inst);
 		auto z=CTy(K.big,0,true);
+		if(cnt){
+			// Over the components of a value: each is handed to the element as
+			// it is, or converted if the element asks for another type.
+			auto ct=cty(ty(cnt.e),cnt.e);
+			if(ct.kind!=K.array&&ct.kind!=K.tuple&&ct.kind!=K.bits) unsupported(vfe,"comprehension over this value");
+			auto src=freshLocal(ct);
+			line(src~" = "~expr(cnt.e)~";");
+			auto arr=freshLocal(arrT);
+			string[] cargs;
+			if(hasCtx(inst)){
+				auto ctx=freshLocal(fnTy(inst.shape));
+				line(ctx~" = "~closureValue(inst.shape,vfe)~";");
+				cargs~=ctx;
+			}
+			line(arr~" = null;");
+			bool skip;
+			auto pt=paramCTy(inst,fd.params[0],vfe,skip);
+			auto elemTy=(cast(FunTy)fd.ftype).dom;
+			auto itemTypes=ty(cnt.e).isTupleTy();
+			void one(string item,CTy it,Expression xt){
+				auto args=cargs.dup;
+				if(!skip) args~=coerce(item,it,pt,vfe,xt&&xt!=elemTy);
+				if(inBranch) args~=mask;
+				line(arr~" ~= "~inst.name~"("~args.join(",")~");");
+			}
+			if(ct.kind==K.array){
+				auto k=format("t%s",tmpCounter++);
+				line(format("foreach (%s; 0..%s.length) {",k,src)); indent++;
+				one(format("%s[%s]",src,k),ct.elems[0],elementType(ty(cnt.e)));
+				indent--; line("}");
+			}else if(ct.kind==K.bits) foreach(k;0..ct.bits) one(format("slqBit(%s,%s,%s)",src,k,ct.bits),CTy(K.scalar,1,false),itemTypes?itemTypes[k]:elementType(ty(cnt.e)));
+			else foreach(k,et;ct.elems) one(format("%s.f%s",src,k),et,itemTypes?itemTypes[k]:elementType(ty(cnt.e)));
+			return coerce(arr,arrT,t,vfe);
+		}
 		auto lo=exprAs(r.left,z),hi=exprAs(r.right,z);
 		auto arr=freshLocal(arrT),i=format("t%s",tmpCounter++),n=format("t%s",tmpCounter++);
 		locals[i]="long "~i~";"; locals[n]="long "~n~";";
@@ -2012,6 +2208,25 @@ final class Emitter{
 		if(!tpl||tpl.e.length!=n) unsupported(ce,"arguments of a primitive");
 		return tpl.e;
 	}
+	// The arguments of a primitive that takes several, each as code of the
+	// type asked for: written out, or the components of one value.
+	string[] primValues(CallExp ce,Expression arg,CTy[] want){
+		string[] r;
+		if(auto tpl=cast(TupleExp)arg){
+			if(tpl.e.length!=want.length) unsupported(ce,"arguments of a primitive");
+			foreach(i,x;tpl.e) r~=exprAs(x,want[i]);
+			return r;
+		}
+		auto at=cty(ty(arg),arg);
+		auto tmp=freshLocal(at);
+		line(tmp~" = "~expr(arg)~";");
+		if(at.kind==K.tuple&&at.elems.length==want.length) foreach(i,w;want) r~=coerce(format("%s.f%s",tmp,i),at.elems[i],w,ce);
+		else if(at.kind==K.array){
+			line(format("slqCheckLength(%s,%s);",tmp,want.length));
+			foreach(i,w;want) r~=coerce(format("%s[%s]",tmp,i),at.elems[0],w,ce);
+		}else unsupported(ce,"arguments of a primitive");
+		return r;
+	}
 	string primitive(CallExp ce,string prim,Expression arg){
 		auto t=cty(ty(ce),ce);
 		auto z=CTy(K.big,0,true),real_=CTy(K.real_);
@@ -2041,16 +2256,29 @@ final class Emitter{
 				if(t.kind!=K.scalar||t.bits!=1) unsupported(ce,"X on a value that is not a single bit");
 				return "(("~expr(arg)~")^1)"; // a bit flip maps basis values to basis values
 			case "int.gcd":{
-				auto a=primArgs(ce,arg,2);
-				auto x=exprAs(a[0],z),y=exprAs(a[1],z);
-				return format("slqGcd(%s,%s)",x,y);
+				auto a=primValues(ce,arg,[z,z]);
+				return format("slqGcd(%s,%s)",a[0],a[1]);
 			}
 			case "real.floor": return "slqFloor("~exprAs(arg,real_)~")";
 			case "real.ceil": return "slqCeil("~exprAs(arg,real_)~")";
 			case "real.atan2","real.hypot2":{
-				auto a=primArgs(ce,arg,2);
-				auto x=exprAs(a[0],real_),y=exprAs(a[1],real_);
-				return format("slqReal2!\"%s\"(%s,%s)",prim=="real.atan2"?"atan2":"hypot",x,y);
+				auto a=primValues(ce,arg,[real_,real_]);
+				return format("slqReal2!\"%s\"(%s,%s)",prim=="real.atan2"?"atan2":"hypot",a[0],a[1]);
+			}
+			case "real.hypot3":{
+				auto a=primValues(ce,arg,[real_,real_,real_]);
+				return format("slqHypot3(%s,%s,%s)",a[0],a[1],a[2]);
+			}
+			case "complex.ctori":{
+				auto tmp=freshLocal(CTy(K.cplx));
+				line(tmp~" = slqComplex("~exprAs(arg,CTy(K.cplx))~");");
+				auto pair=CTy(K.tuple,0,false,[real_,real_]);
+				declareStruct(pair);
+				return coerce(format("%s(R.of(%s.re),R.of(%s.im))",pair.cname(),tmp,tmp),pair,t,ce);
+			}
+			case "complex.cfromri":{
+				auto a=primValues(ce,arg,[real_,real_]);
+				return coerce(format("X.of((%s).toDouble(),(%s).toDouble())",a[0],a[1]),CTy(K.cplx),t,ce);
 			}
 			case "rational.qtond":{
 				auto tmp=freshLocal(CTy(K.rat));
@@ -2060,9 +2288,8 @@ final class Emitter{
 				return coerce(format("%s(%s.num,%s.den)",pair.cname(),tmp,tmp),pair,t,ce);
 			}
 			case "rational.qfromnd":{
-				auto a=primArgs(ce,arg,2);
-				auto x=exprAs(a[0],z),y=exprAs(a[1],z);
-				return coerce(format("Q(%s,%s)",x,y),CTy(K.rat),t,ce);
+				auto a=primValues(ce,arg,[z,z]);
+				return coerce(format("Q(%s,%s)",a[0],a[1]),CTy(K.rat),t,ce);
 			}
 			case "print":{
 				auto v=freshLocal(cty(ty(arg),arg));
@@ -2133,6 +2360,41 @@ final class Emitter{
 				line(format("slqSet(%s,%s,%s);",arr,i,coerce(value,vt,tb.elems[0],lhs)));
 				return;
 			}
+			if(tb.kind==K.tuple&&!(branch&&isQuantum(ty(ie.e)))){
+				BigInt k;
+				// The component may get a type of its own: then the variable continues as another tuple.
+				CTy oldT=tb;
+				if(auto o=bid.meaning.getName in holds) if(o.kind==K.tuple&&o.elems.length==tb.elems.length) oldT=*o;
+				if(slotClass(oldT)!=slotClass(tb)){
+					auto src=local(bid.meaning.getName,oldT,false,false);
+					string[] fields;
+					if(constValue(ie.a,k)&&k>=0&&k<tb.elems.length){
+						foreach(j,et;tb.elems) fields~=j==k?coerce(value,vt,et,lhs):coerce(format("%s.f%s",src,j),oldT.elems[j],et,lhs);
+						auto built=tb.cname()~"("~fields.join(",")~")";
+						line(local(bid.meaning.getName,tb,true,false)~" = "~built~";");
+						return;
+					}
+					// At an index that is computed every component gets the new type first.
+					foreach(j,et;tb.elems) fields~=coerce(format("%s.f%s",src,j),oldT.elems[j],et,lhs);
+					auto all=tb.cname()~"("~fields.join(",")~")";
+					line(local(bid.meaning.getName,tb,true,false)~" = "~all~";");
+				}
+				auto base=local(bid.meaning.getName,tb,false,false);
+				if(kernel!is null&&base in enclosing) unsupported(lhs,"classical value written by a statement that runs once per branch");
+				if(constValue(ie.a,k)&&k>=0&&k<tb.elems.length){
+					line(format("%s.f%s = %s;",base,k,coerce(value,vt,tb.elems[cast(size_t)k.toLong()],lhs)));
+					return;
+				}
+				auto v=freshLocal(vt),i=format("t%s",tmpCounter++);
+				locals[i]="long "~i~";";
+				line(v~" = "~value~";");
+				line(format("%s = (%s).toLong();",i,exprAs(ie.a,CTy(K.big,0,true))));
+				line(format("switch (%s) {",i)); indent++;
+				foreach(j,et;tb.elems) line(format("case %s: %s.f%s = %s; break;",j,base,j,coerce(v,vt,et,lhs)));
+				line("default: slqFail(\"index out of bounds\");");
+				indent--; line("}");
+				return;
+			}
 			if(!tb.word()) unsupported(lhs,"component write into this type");
 			// `x[i]:=H(x[i])` on a classical vector makes the vector quantum:
 			// its other components would have to move into a column here.
@@ -2152,8 +2414,11 @@ final class Emitter{
 			if(q&&branch&&t.kind==K.mod){ writeLocal(name,t,q,coerce(value,vt,t,lhs)); return; }
 			// As in the interpreter, the value is stored as computed: within one
 			// representation it is not wrapped to the type on this node.
-			if(slotClass(vt)==slotClass(t)){ line(local(name,vt,true,q)~" = "~value~";"); return; }
+			// A value that is made here has the type it is made with.
+			void own(CTy st,bool has){ if(kernel is null&&!q&&kinded(st)) line(ownFlag(name,st)~" = "~(has?"true":"false")~";"); }
+			if(slotClass(vt)==slotClass(t)){ line(local(name,vt,true,q)~" = "~value~";"); own(vt,true); return; }
 			line(local(name,t,true,q)~" = "~coerce(value,vt,t,lhs)~";");
+			own(t,false);
 			return;
 		}
 		if(auto tpl=cast(TupleExp)lhs){
@@ -2182,7 +2447,8 @@ final class Emitter{
 	string openWitnesses(Expression at,VarDecl[] witnesses,Expression[] opened,string value,CTy vt){
 		if(!witnesses.length) return value;
 		auto tmp=freshLocal(vt);
-		line(tmp~" = "~value~";");
+		// An array becomes a vector of its length, which is another type: its components are converted.
+		line(tmp~" = "~(kinded(vt)?"slqOwnKinds("~value~")":value)~";");
 		foreach(i,w;witnesses){
 			Expression o=i<opened.length?opened[i]:null;
 			while(o) if(auto ct=cast(ClassicalTy)o) o=ct.inner; else break;
@@ -2264,13 +2530,14 @@ final class Emitter{
 			}
 		}else if(op=="slqPow"){
 			if(!tr.integral()&&t.kind!=K.real_) unsupported(e,"power with these types");
+			if(t.kind==K.cplx&&!tr.integral()) unsupported(e,"power with these types");
 			value=format("slqPow(%s,%s)",coerce(cur,old,t,e),coerce(rhs,tr,tr.integral()?z:t,e));
 			if(t.word()) unsupported(e,"power on a fixed-width integer");
 		}else if(t.kind==K.scalar){
 			value=wrap(t,format("%s(%s,%s)",op,old.word()?cur:coerce(cur,old,t,e),tr.word()?rhs:coerce(rhs,tr,t,e)));
 		}else if(t.kind==K.wide){
 			value=norm(t,format("%s(%s,%s)",op,coerce(cur,old,z,e),coerce(rhs,tr,z,e)),e);
-		}else if(t.kind==K.big||t.kind==K.rat||t.kind==K.real_||t.kind==K.mod){
+		}else if(t.kind==K.big||t.kind==K.rat||t.kind==K.real_||t.kind==K.cplx||t.kind==K.mod){
 			value=format("%s(%s,%s)",op,coerce(cur,old,t,e),coerce(rhs,tr,t,e));
 		}else unsupported(e,"compound assignment on this type");
 		writeLocal(name,t,q,value);
@@ -2313,6 +2580,10 @@ final class Emitter{
 		if(auto re=cast(ReturnExp)e){
 			// The simulator converts what is returned to the result type.
 			auto v=exprAs(re.e,curRet,true);
+			if(kinded(curRet)&&kernel is null) if(auto rid=cast(Identifier)bare(re.e)) if(rid.meaning&&!isQuantum(ty(re.e))){
+				auto st=cty(ty(re.e),re.e);
+				if(slotClass(st)==slotClass(curRet)) v=format("(%s ? %s : slqOwnKinds(%s))",ownFlag(rid.meaning.getName,st),v,v);
+			}
 			line("return "~v~";");
 			return;
 		}
@@ -2326,14 +2597,24 @@ final class Emitter{
 		}
 		if(auto fe=cast(ForExp)e){
 			auto r=fe.aggr.isRange();
-			if(!r||!r.left||!r.right||r.step||!fe.var) unsupported(e,"loop form");
+			if(!r||!r.left||!r.right||!fe.var) unsupported(e,"loop form");
 			auto z=CTy(K.big,0,true);
 			auto lo=coerce(texpr(r.left),cty(ty(r.left),r.left),z,e),hi=coerce(texpr(r.right),cty(ty(r.right),r.right),z,e);
 			auto i=format("t%s",tmpCounter++),n=format("t%s",tmpCounter++);
 			locals[i]="long "~i~";"; locals[n]="long "~n~";";
-			line(format("%s = (%s).toLong()%s; %s = (%s).toLong();",i,lo,r.leftExclusive?"+1":"",n,hi));
-			loopEntry(fe.bdy);
-			line(format("for (; %s %s %s; %s++) {",i,r.rightExclusive?"<":"<=",n,i));
+			if(r.step){
+				// A step: the simulator's rule for where such a range starts.
+				auto st=coerce(texpr(r.step),cty(ty(r.step),r.step),z,e),sv=format("t%s",tmpCounter++);
+				locals[sv]="long "~sv~";";
+				line(format("%s = (%s).toLong(); %s = (%s).toLong(); %s = (%s).toLong();",i,lo,n,hi,sv,st));
+				line(format("%s = slqRangeStart(%s,%s,%s,%s,%s);",i,i,n,sv,r.leftExclusive,r.rightExclusive));
+				loopEntry(fe.bdy);
+				line(format("for (; %s>=0 ? %s+%s<=%s : %s-%s>=%s; %s+=%s) {",sv,i,r.rightExclusive?1:0,n,i,r.rightExclusive?1:0,n,i,sv));
+			}else{
+				line(format("%s = (%s).toLong()%s; %s = (%s).toLong();",i,lo,r.leftExclusive?"+1":"",n,hi));
+				loopEntry(fe.bdy);
+				line(format("for (; %s %s %s; %s++) {",i,r.rightExclusive?"<":"<=",n,i));
+			}
 			indent++;
 			auto vt=fe.loopVar&&fe.loopVar.vtype?cty(fe.loopVar.vtype,e):z;
 			line(local(fe.var.name,vt,true)~" = "~coerce("Z("~i~")",z,vt,e,true)~";");
@@ -2417,7 +2698,18 @@ final class Emitter{
 		}
 		if(auto ce=cast(CommaExp)e){ stmt(ce.e1); stmt(ce.e2); return; }
 		if(auto ce=cast(CallExp)e){ line("cast(void)("~call(ce)~");"); return; }
-		if(cast(FunctionDef)e) return; // a nested function is emitted where it is called
+		if(auto fd=cast(FunctionDef)e){
+			// A function defined inside is emitted where it is called. What it
+			// uses from around it, it holds as that is here.
+			auto de=definingEnv(fd);
+			if(!de||!fd.body_) return;
+			auto s=shapeFor(fd,de);
+			if(fieldsOf(s).length){
+				auto t=fnTy(s);
+				line(local(fd.getName,t,true)~" = "~closureValue(s,e)~";");
+			}
+			return;
+		}
 		unsupported(e,"statement");
 	}
 
@@ -2439,7 +2731,7 @@ final class Emitter{
 		locals=null; lines=null; indent=1; tmpCounter=0; lifted=null; replaced=null; performed=null;
 		branch=needsBranch(inst); columns=null; mask=branch?"qmask":"null"; kernel=null; enclosing=null; kernelCounter=0;
 		auto savedNames=quantumNames, savedRowLocal=rowLocal, savedBorn=quantumBorn;
-		quantumNames=null; rowLocal=null; quantumBorn=null;
+		quantumNames=null; rowLocal=null; quantumBorn=null; holds=null;
 		scope(exit){ quantumNames=savedNames; rowLocal=savedRowLocal; quantumBorn=savedBorn; }
 		scope(exit){
 			locals=savedLocals; lines=savedLines; indent=savedIndent; tmpCounter=savedTmp; lifted=savedLifted; replaced=savedReplaced; performed=savedPerformed;
@@ -2481,6 +2773,7 @@ final class Emitter{
 			if(key in isParam) unsupported(fd,"template whose round parameter shadows a square parameter");
 			isParam[key]=true;
 			locals[key]="";
+			holds[p.getName]=t;
 			// `const` array parameters are const in D too, so a stray write is a compile error.
 			ps~=(t.kind==K.array&&p.isConst?"const("~t.elems[0].cname()~")[]":t.cname())~" "~key;
 		}
@@ -2495,6 +2788,21 @@ final class Emitter{
 				if(auto de=cast(DefineExp)sub) born(de.e1);
 				if(auto ae=cast(AssignExp)sub) born(ae.e1);
 			});
+		}
+		// The simulator computes the types that a function states for its
+		// parameters and its result when the function starts: a call in one
+		// of them runs, and can fail.
+		void typeEffects(Expression t){
+			if(!t) return;
+			if(auto ce=cast(CallExp)t) if(ce.type&&!isTypeTy(ty(ce))&&!isFunTy(ty(ce))){
+				auto tg=target(ce);
+				if(tg.inst&&tg.fd&&!inPrelude(tg.fd)){ line("cast(void)("~expr(ce)~");"); return; }
+			}
+			foreach(x;t.components) typeEffects(x);
+		}
+		if(!branch) foreach(pfd;inner?[fd,inner]:[fd]){
+			foreach(p;pfd.params) typeEffects(p.dtype);
+			typeEffects(pfd.rret);
 		}
 		stmt(bodyFd.body_);
 		auto sig=ret.cname()~(retQuantum?"[]":"")~" "~inst.name~"("~ps.join(", ")~")";
@@ -2603,7 +2911,7 @@ final class Emitter{
 		auto t=cty(type,type);
 		final switch(t.kind){
 			case K.scalar: return format("printf(\"%s\",%s);",t.bits==64&&!t.signed?"%llu":"%lld",v);
-			case K.big,K.wide,K.rat,K.real_: return "slqPut(("~v~").toString());";
+			case K.big,K.wide,K.rat,K.real_,K.cplx: return "slqPut(("~v~").toString());";
 			case K.mod: return "slqPut(("~v~").v.toString());";
 			case K.fn: unsupported(type,"printing a function that is part of a value"); assert(0);
 			case K.bits:
@@ -3083,11 +3391,11 @@ ret i64 %t`,ulong,ulong,ulong)(c,n);
 }
 // The shortest decimal text that reads back as the same double, as the
 // simulator prints a real: at least one digit after the point.
-string slqReal(double x){
+string slqReal(double x,bool pointed=true){
 	import core.stdc.stdlib : strtod;
 	if(x!=x) return "nan";
 	if(x-x!=0) return x<0?"-inf":"inf";
-	if(x==0) return 1/x<0?"-0.0":"0.0";
+	if(x==0) return (1/x<0?"-0":"0")~(pointed?".0":"");
 	char[64] buf;
 	foreach(p;1..23){
 		auto n=snprintf(buf.ptr,buf.length,"%.*g",p,x);
@@ -3105,7 +3413,7 @@ string slqReal(double x){
 			while(j<ex.length&&ex[j]=='0') j++;
 			auto cand=mant~(neg?"e-":"e")~(j<ex.length?ex[j..$]:"0");
 			if(strtod((cand~"\0").ptr,null)==x) s=cand;
-		}else if(!dotted){
+		}else if(!dotted&&pointed){
 			auto cand=s~".0";
 			if(strtod((cand~"\0").ptr,null)==x) s=cand;
 		}
@@ -3176,6 +3484,88 @@ struct R{
 	size_t toHash()const nothrow @trusted{ return flt?cast(size_t)f:q.toHash(); }
 	string toString()const{ return flt?slqReal(f):q.toString(); }
 }
+// A complex number, as the simulator has one. A value of type ℂ is what it was
+// made as, a complex number or something real that is still exact or a
+// float, until an operation with a complex number or a conversion makes it
+// complex; so `0` in a vector of complex numbers prints as `0`. The
+// arithmetic is that of std.complex on doubles, which the simulator uses.
+struct X{
+	R r;             // what it is while it is not complex
+	double re=0, im=0;
+	bool cx;
+	this(R r){ this.r=r; }
+	static X of(double re,double im){
+		X x;
+		x.re=re; x.im=im; x.cx=true;
+		return x;
+	}
+	auto c()const{ import std.complex : Complex; return cx?Complex!double(re,im):Complex!double(r.toDouble(),0); }
+	bool isZero()const{ return cx?re==0&&im==0:r.isZero(); }
+	bool opEquals(const X b)const{
+		if(!cx&&!b.cx) return r==b.r;
+		immutable x=c(), y=b.c();
+		return x.re==y.re&&x.im==y.im;
+	}
+	size_t toHash()const nothrow @trusted{ return cx?cast(size_t)re^(cast(size_t)im<<1):r.toHash(); }
+	string toString()const{
+		if(!cx) return r.toString();
+		// As util.float_.toStringRT prints a complex number: no real part that is zero, no `.0`.
+		immutable i=slqReal(im,false)~"i";
+		import std.math : signbit;
+		return re!=0?slqReal(re,false)~(signbit(im)?"":"+")~i:i;
+	}
+}
+// The components of an aggregate, each as what its type says it is.
+R slqOwnKind(R a){ return slqFloat(a); }
+X slqOwnKind(X a){ return slqComplex(a); }
+T[] slqOwnKinds(T)(const(T)[] a){
+	auto r=new T[a.length];
+	foreach(i,x;a) r[i]=slqOwnKind(x);
+	return r;
+}
+T slqOwnKinds(T)(T v) if(is(T==struct)){
+	foreach(ref f;v.tupleof){
+		static if(is(typeof(f)==R)||is(typeof(f)==X)) f=slqOwnKind(f);
+	}
+	return v;
+}
+// The complex number that a value is made by a conversion.
+X slqComplex(X a){ return a.cx?a:X.of(a.r.toDouble(),0); }
+// The real number that a complex one is, where one is asked for.
+R slqRealPart(X a){
+	if(!a.cx) return a.r;
+	if(a.im!=0) slqFail("cannot convert `"~a.toString()~"` to a real number");
+	return R.of(a.re);
+}
+// `num/den·base^exp·i`, computed as the simulator computes an imaginary literal.
+X slqImaginary(Z num,Z den,int base,int exp){ return X.of(0,cast(double)(num.toReal()/den.toReal()*(cast(double)base)^^exp)); }
+pragma(inline,true) X slqArithX(string op)(X a,X b){
+	if(!a.cx&&!b.cx) return X(mixin("slq"~op~"(a.r,b.r)"));
+	immutable x=a.c(), y=b.c();
+	static if(op=="Add") immutable z=x+y;
+	else static if(op=="Sub") immutable z=x-y;
+	else static if(op=="Mul") immutable z=x*y;
+	else immutable z=x/y;
+	return X.of(z.re,z.im);
+}
+X slqAdd(X a,X b){ return slqArithX!"Add"(a,b); }
+X slqSub(X a,X b){ return slqArithX!"Sub"(a,b); }
+X slqMul(X a,X b){ return slqArithX!"Mul"(a,b); }
+X slqDiv(X a,X b){ if(b.isZero()) slqFail("division by zero"); return slqArithX!"Div"(a,b); }
+X slqNeg(X a){ if(!a.cx) return X(slqNeg(a.r)); immutable z=-a.c(); return X.of(z.re,z.im); }
+X slqPow(X a,Z e){
+	import std.complex : Complex;
+	if(!a.cx) return X(slqPow(a.r,e));
+	// As the simulator takes a complex number to an integer power.
+	auto res=Complex!double(1), cur=a.c();
+	if(e<Z(0)){
+		if(a.isZero()) slqFail("division by zero");
+		cur=Complex!double(1)/cur;
+		e=slqNeg(e);
+	}
+	for(Z i=e;i!=Z(0);i=i.fdiv(Z(2)),cur*=cur) if(i.low()&1) res*=cur;
+	return X.of(res.re,res.im);
+}
 R slqPi(){ return R.of(PI); }
 R slqFloat(R a){ return a.flt?a:R.of(a.q.toDouble()); }
 R slqFloat(Q a){ return R.of(a.toDouble()); }
@@ -3222,6 +3612,22 @@ R slqReal1(string name)(R a){
 R slqReal2(string name)(R a,R b){
 	import std.math;
 	return R.of(mixin(name~"(a.toDouble(),b.toDouble())"));
+}
+// Where a range with a step starts, as the simulator has it: at the bound
+// that belongs to the range, or in the middle of a range with both bounds or
+// neither, moved up to the next value that the step reaches from the left
+// bound.
+long slqRangeStart(long lo,long hi,long step,bool leftExclusive,bool rightExclusive){
+	if(step==0) slqFail("division by zero");
+	immutable mid=leftExclusive==rightExclusive?(lo+hi)>>1:leftExclusive?hi:lo;
+	auto adj=(mid-lo)%step;
+	if(adj!=0&&((adj<0)!=(step<0))) adj+=step;
+	if(leftExclusive&&adj==0) adj=step;
+	return lo+adj;
+}
+R slqHypot3(R a,R b,R c){
+	import std.math : hypot;
+	return R.of(hypot(a.toDouble(),b.toDouble(),c.toDouble()));
 }
 bool slqLessArr(T)(const(T)[] a,const(T)[] b){
 	foreach(i;0..(a.length<b.length?a.length:b.length)) if(a[i]!=b[i]) return a[i]<b[i];
