@@ -321,6 +321,35 @@ class ProbeTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "unsupported.*union witnesses"):
             differential.build(self.tools, self.work, self.work, "sum.slq", ["sum"], "reject-sum")
 
+    def test_operands_parameters_and_merges_that_are_opened(self):
+        # A value of a union type, or an array, opened where it is used;
+        # the witnesses of a parameter and of the blocks of a condition; a
+        # loop variable beside a top-level variable of its name.
+        calls = ["o1()", "o2()", "o3(true)", "o3(false)", "o4()", "o5()", "o6()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["opened.slq"], calls, "opened")
+
+    def test_variables_that_hold_types(self):
+        calls = ["v1()", "v2()", "v3(true)", "v3(false)", "v4(true)", "v4(false)", "v5()", "v6()", "v7(0)", "v7(2)", "v8(3)",
+                 "v9()", "v10()", "v11()", "v12()", "v13()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["typevars.slq"], calls, "typevars")
+        # A type that is computed with a call is computed once, where the
+        # variable is defined: that is not translated.
+        text = ("def f(const x:𝔹)mfree:utype{ if x { phase(π); } return 𝟙; }\n"
+                "def called(){ x:=H(0:𝔹); ty:=f(x); x:=H(x); return x; }\n")
+        (self.work / "called.slq").write_text(text, encoding="utf-8")
+        with self.assertRaisesRegex(AssertionError, "unsupported.*type whose parts"):
+            differential.build(self.tools, self.work, self.work, "called.slq", ["called"], "reject-called")
+
+    def test_parameter_types_that_mention_parameters(self):
+        # `t1` was wrong: a width that a parameter names was read from a
+        # variable of the caller with the same name.
+        calls = ["t1()", "t2()", "t3()", "t4()", "t5()", "t6()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["params.slq"], calls, "params")
+
+    def test_arguments_that_are_the_components_of_a_quantum_value(self):
+        calls = [f"c{i}()" for i in range(1, 11)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["packed.slq"], calls, "packed")
+
     def test_division_and_subtraction_of_words(self):
         # `div`, `%` and `sub` in machine words: a `uint[64]` beyond 2^63 was
         # read with a sign, and `sub=` took the low bits of a number that did
@@ -373,15 +402,23 @@ class ProbeTests(unittest.TestCase):
         calls = [f"h{i}()" for i in range(1, 15)] + ["v1(3)", "v1(0)", "v2()", "v3()", "v4()", "v5()", "v6()"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["closures.slq"], calls, "closures")
 
+    def test_functions_inside_tuples_and_arrays(self):
+        # Each place of a tuple or an array holds one function, which the
+        # variable, the parameter or the result knows; a function that was
+        # called for the only time is printed without what the call used up.
+        calls = [f"p{i}()" for i in range(1, 7)] + ["p7(3)"] + [f"p{i}()" for i in range(8, 14)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["places.slq"], calls, "places")
+
     def test_the_type_without_values(self):
         # ⊥: expressions that fail or do not end. Where the program does not
         # get to them, they only have to be translated; where it does, the
         # error is the simulator's, with its place.
         calls = ["n1(false)", "n2(false,(1,0))", "n3(false,H(0:𝔹))", "n4(false)", "n5(false)", "n6()", "n7([])", "n8(false)",
-                 "n9(false)", "n10(true)", "n11(false)", "n12(true)"]
+                 "n9(false)", "n10(true)", "n11(false)", "n12(true)", "n13(true)", "n14(false)", "n15(true)", "n16(true)"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["never.slq"], calls, "never")
         import subprocess
-        for call in ["n1(true)", "n2(true,(1,0))", "n3(true,H(0:𝔹))", "n4(true)", "n5(true)", "n8(true)", "n9(true)", "n10(false)", "n11(true)", "n12(false)"]:
+        for call in ["n1(true)", "n2(true,(1,0))", "n3(true,H(0:𝔹))", "n4(true)", "n5(true)", "n8(true)", "n9(true)", "n10(false)", "n11(true)", "n12(false)",
+                     "n13(false)", "n14(true)", "n15(false)", "n16(false)"]:
             with self.subTest(call=call):
                 reference, ours = [subprocess.run([tool, f"--run={call}", "never.slq"], cwd=PROBES, text=True, stdout=subprocess.PIPE,
                                                   stderr=subprocess.PIPE, timeout=300, check=False) for tool in (self.tools.silq, self.tools.slq2d)]
@@ -472,7 +509,7 @@ class ProbeTests(unittest.TestCase):
         cases = {
             "early": ("def f(const x:𝔹){ y:=H(1:𝔹); for i in 0..2 { if x { return y; } y:=X(y); } return y; }\n"
                       "def early(){ x:=H(0:𝔹); y:=f(x); return (x,y); }\n", "return under a quantum condition"),
-            "held": ("def held(){ x:=H(0:𝔹); y:=H(0:𝔹); f:=()⇒x; g:=()⇒y; fs:=[f,g]; (a,b):=fs; return (a(),b()); }\n",
+            "held": ("def held(){ c:=measure(H(0:𝔹)); f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; h:=if c then f else g; return h(1); }\n",
                      "type"),
         }
         for entry, (text, reason) in cases.items():

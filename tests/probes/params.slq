@@ -1,0 +1,17 @@
+// A parameter in square brackets that the types of later parameters
+// mention: where an argument is converted to such a type, the name means
+// what was given for the parameter, not a variable of the caller of the same
+// name. (`t1` printed 0 for 200: the caller's `m` was taken for the width.)
+def h[m:!ℕ,n:!ℕ](xs:!uint[m][],i:!uint[n])⇒(xs[i],m,n);
+def t1(){ m:=2; n:=1; return h(vector(10,200:!uint[8]),3:!uint[10]); }
+def t2(){ return h(vector(10,200:!uint[8]),3:!uint[10]); }
+def g[n:!ℕ](x:!uint[n])⇒(x+1,n);
+def t3(){ n:=3; y:=200:!uint[8]; return (g(y),g[8](y)); }
+def k[n:!ℕ](x:!ℤmod[n])⇒(x+1,n);
+def t4(){ n:=3; y:=6:!ℤmod[7]; return k(y); }
+def w[n:!ℕ](x:uint[n])qfree{ x+=1; return (x,n); }
+def t5(){ n:=3; c:=H(0:𝔹); y:=if c then (200:uint[8]) else (100:uint[8]); (z,j):=w(y); return (z,j,c); }
+// In a function that calls itself the parameter of the call is the
+// parameter of the caller, with another value.
+def halves[n:!ℕ](xs:!uint[n][]):!ℕ{ if n≤1 { return xs.length; } return halves[n div 2]([((x as !ℕ)%2^(n div 2)) coerce !uint[n div 2] for x in xs]~[1 coerce !uint[n div 2]])+(xs[0] as !ℕ); }
+def t6()⇒halves[8]([200:!uint[8],100:!uint[8]]);

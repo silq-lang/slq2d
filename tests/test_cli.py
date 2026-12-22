@@ -15,6 +15,27 @@ import differential  # noqa: E402
 CLI = Path(__file__).resolve().parent / "probes" / "cli"
 
 
+def writable_bytes(path):
+    """How many bytes of a 64-bit ELF program are data that can be written
+    (the sections with contents that are loaded writable), or None for
+    another kind of file."""
+    import struct
+    data = Path(path).read_bytes()
+    if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+        return None
+    section_headers = struct.unpack_from("<Q", data, 0x28)[0]
+    entry_size, entries = struct.unpack_from("<HH", data, 0x3A)
+    total = 0
+    for index in range(entries):
+        at = section_headers + index * entry_size
+        kind = struct.unpack_from("<I", data, at + 4)[0]
+        flags = struct.unpack_from("<Q", data, at + 8)[0]
+        size = struct.unpack_from("<Q", data, at + 0x20)[0]
+        if kind == 1 and flags & 1 and flags & 2:  # PROGBITS, WRITE, ALLOC
+            total += size
+    return total
+
+
 class CommandLineTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -94,6 +115,25 @@ class CommandLineTests(unittest.TestCase):
         binary = self.work / "nothing"
         self.assertEqual(self.run_tool(self.tools.slq2d, f"--exe={binary}", "--root=notmain", "nomain.slq"), (0, "", ""))
         self.assertEqual(self.run_tool(str(binary)), (0, "", ""))
+
+    def test_tables_are_read_only_data(self):
+        # A table of numbers of the top level is data that nothing writes. If
+        # the D compiler put it where data can be written, the collector
+        # would scan all of it in every collection (LDC does that with an
+        # array initializer of a variable of a module, whatever its type, so
+        # the table is written as an expression of an immutable type).
+        count = 60000
+        numbers = ",".join(str((i * 2654435761) % 1000003) for i in range(count))
+        source = self.work / "table.slq"
+        source.write_text(f"table:=[{numbers}]:!uint[32][];\ndef main()⇒table[3]+table[{count - 1}];\n", encoding="utf-8")
+        reference = self.run_tool(self.tools.silq, "--run", str(source))
+        binary = self.work / "table"
+        self.assertEqual(self.run_tool(self.tools.slq2d, f"--exe={binary}", str(source)), (0, "", ""))
+        self.assertEqual(self.run_tool(str(binary)), reference)
+        writable = writable_bytes(binary)
+        if writable is None:
+            self.skipTest("the program is not a 64-bit ELF file: its sections are not looked at")
+        self.assertLess(writable, count * 8)
 
     def test_checks_stay_unless_given_up(self):
         # A build is optimized either way; only --yolo drops the bounds checks

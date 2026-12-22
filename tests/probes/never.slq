@@ -16,3 +16,10 @@ def n9(c:!𝔹){ x:=(0,1); if c { (x[2],x[1]):=(x[1],x[2]); } return x; }
 def n10(c:!𝔹){ z:=0:𝔹; if c { z:=H(z); } else { halt(); w:=vector(2,1:𝔹); z:=X(z); forget(w); } return z; }
 def n11(c:!𝔹){ x:=2; if c { x=(x coerce ⊥)+1; } return x; }
 def n12(c:!𝔹)⇒c || assert(false);
+// A block of a conditional value that cannot end: what follows the value is
+// reached through the other block. (It was left out, and a program that took
+// the other block ran off the end of its function.)
+def n13(c:!𝔹){ t:=(1,2); z:=(if c then 0 else (let { a:=t[5]; } in 0)); return z+1; }
+def n14(c:!𝔹){ t:=(1,2); z:=(if c then (let { a:=t[5]; } in 0) else 7); return z+1; }
+def n15(c:!𝔹){ t:=(1,2); z:=c||(let { a:=t[5]; } in true); return (z,3); }
+def n16(c:!𝔹){ t:=(1,2); x:=H(0:𝔹); z:=(if c then 0 else (let { a:=t[5]; } in 0)); x:=H(x); return (x,z+1); }

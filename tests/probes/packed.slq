@@ -1,0 +1,24 @@
+// A call whose arguments are the components of one quantum value: a pair
+// of qubits that a function gave back, a variable that holds two.
+def check(x:𝔹,y:𝔹)⇒measure(H(x),H(y));
+def pair(){ x:=H(0:𝔹); y:=H(0:𝔹); return (x,y); }
+def bell(){ x:=H(0:𝔹); y:=dup(x); return (x,y); }
+def both(x:𝔹,y:𝔹)mfree{ if x { y:=X(y); } return (x,y); }
+def c1()⇒check(pair());
+def c2(){ p:=bell(); (a,b):=both(p); a:=H(a); return (a,b); }
+def c3(){ p:=(H(0:𝔹),0:𝔹); q:=both(both(p)); return q; }
+def mixed(x:𝔹,n:!ℕ,ys:𝔹[])mfree{ if x { ys[n]:=X(ys[n]); } return (x,ys); }
+def c4(){ t:=(H(0:𝔹),1:!ℕ,[0:𝔹,0:𝔹]:𝔹[]); return mixed(t); }
+def three(x:𝔹,y:𝔹,z:𝔹)mfree{ if x&&y { z:=X(z); } return (x,y,z); }
+def c5(){ v:=vector(3,0:𝔹); v[0]:=H(v[0]); v[1]:=H(v[1]); return three(v); }
+def take(const x:𝔹,const y:𝔹)mfree{ z:=0:𝔹; if x&&y { z:=X(z); } return z; }
+def c6(){ p:=(H(0:𝔹),1:𝔹); z:=take(p); return (p,z); }
+// What is computed as a pair of qubits, for a parameter that is two qubits in one word.
+def swapped(q:𝔹^2)mfree{ (a,b):=q; return (b,a):𝔹^2; }
+def c7()⇒swapped(pair());
+def c8(){ x:=H(0:𝔹); return swapped(x,1:𝔹); }
+// What is classical in such a value is the same in every row.
+def gated(x:𝔹,n:!ℕ,ys:𝔹[]){ ys[n]:=H(ys[n]); if x { ys[n]:=X(ys[n]); } ys[n]:=H(ys[n]); return (x,ys); }
+def made(){ x:=H(0:𝔹); return (x,1:!ℕ,[0:𝔹,0:𝔹]:𝔹[]); }
+def c9()⇒gated(made());
+def c10(){ t:=made(); t[2][0]:=X(t[2][0]); return gated(t); }

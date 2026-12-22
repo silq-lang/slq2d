@@ -1,0 +1,24 @@
+// Functions inside tuples and arrays: each place holds one function, which
+// is known where the value is used: in a variable, in what a function is
+// given or gives back, in what is printed.
+def p1(){ x:=0; def foo():𝔹⇒x; return (foo,foo); }
+def p2(){ x:=3; def foo()⇒x+1; return (foo,foo()); }
+def mk(){ a:=3; f:=()⇒a+1; g:=(x:!ℕ)⇒x·a; return (f,2,g); }
+def p3(){ (f,n,g):=mk(); return f()+n+g(5); }
+def p4(){ t:=mk(); return (t[0](),t[1],t[2](2),t); }
+def app(t:(!ℕ!→!ℕ)×!ℕ)⇒t[0](t[1]);
+def p5(){ k:=10; return (app((λ(x:!ℕ)⇒x+k,4)),app((λ(x:!ℕ)⇒x·k,4))); }
+def p6(){ fs:=[λ()⇒i·2 for i in 0..4]; r:=0; for i in 0..4 { r+=fs[i](); } return (r,fs[2]()); }
+def p7(n:!ℕ){ fs:=vector(n,λ(x:!ℕ)⇒x+n); return fs[1](5)+fs[n sub 1](1); }
+pair:=(inc,dec);
+def inc(n:!ℕ):!ℤ⇒if n==0 then 1 else pair[1](n sub 1)+2;
+def dec(n:!ℕ):!ℤ⇒if n==0 then 0 else pair[0](n sub 1)-1;
+def p8()⇒(pair[0](3),pair[1](4));
+// In a function with gates.
+def p9(){ x:=H(0:𝔹); y:=H(0:𝔹); f:=()⇒x; g:=()⇒y; fs:=[f,g]; (a,b):=fs; return (a(),b()); }
+def p10(){ x:=H(0:𝔹); y:=dup(x); f:=()⇒x; g:=()⇒y; fs:=(f,g); (a,b):=fs; p:=a(); q:=b(); q:=CNOT(p,q); p:=H(p); return (p,q); }
+// After its only call a function no longer holds what the call used up; one
+// that is not measured is printed as a state.
+def p11(){ x:=1:𝔹; y:=dup(x); f:=()⇒CNOT(x,y); a:=f(); measure(a); return f; }
+def p12(){ x:=1:𝔹; y:=dup(x); f:=()⇒CNOT(x,y); a:=f(); return (measure(a),measure(f)); }
+def p13(){ x:=1:𝔹; y:=dup(x); f:=()⇒CNOT(x,y); return (measure(f),0); }

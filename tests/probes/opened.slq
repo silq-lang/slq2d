@@ -1,0 +1,26 @@
+// A value of a union type, or an array, that is used where a value of the
+// member is needed is opened where it is used: `lengths(3)[0]`, `q.length`
+// for an array `q` that is then passed as a vector of that length.
+i:=2;
+def lengths(k:!ℕ):⋃[n:!ℕ]. !ℕ^(n+1)⇒vector(k+1,k:!ℕ);
+def first[n:!ℕ](v:!ℕ^(n+1))⇒(n,v[0]);
+def o1()⇒(lengths(3)[0],lengths(2).length,first(lengths(4)));
+def count[n:!ℕ](const x:𝔹^n):!ℕ⇒n;
+def direct(const q:𝔹[])⇒count[q.length](q);
+def inBranch(const q:𝔹[],j:!ℕ){ if q.length=j { return count[j](q); } return 0; }
+def inFor(const q:𝔹[],j:!ℕ){ r:=0:!ℕ; for i in 0..2 { if q.length=j { r+=count[j](q); } } return r; }
+def o2(){ q:=vector(3,0:𝔹); r:=(direct(q),inBranch(q,3),inBranch(q,2),inFor(q,3)); forget(q=vector(3,0:𝔹)); return r; }
+def o3(b:!𝔹){ c:=1; v:=vector(c,0:!𝔹); k:=0; do{ k+=1; }while k<2 { c+=1; } if b { w:=v.length; c+=w; } return (c,v); }
+// A parameter of a union type is opened where the function starts.
+def kept(x:⋃[n:!ℕ]. !ℕ^(n+1)):⋃[m:!ℕ]. !ℕ^(m+1)⇒x;
+def head(x:⋃[n:!ℕ]. !ℕ^(n+1))⇒x[0];
+def o4()⇒(kept(lengths(2)):!ℕ[],head(lengths(5)),head(vector(2,7:!ℕ):⋃[n:!ℕ]. !ℕ^(n+1)));
+// Where the blocks of a condition leave a variable with lengths that only
+// they know, each block says what the length is.
+def add[n:!ℕ](v:!ℕ^n,w:!ℕ^n):!ℕ^n⇒[v[i]+w[i] for i in 0..n];
+def merged(c:!𝔹){ if c { x:=vector(2,1:!ℕ); y:=vector(2,2:!ℕ); } else { x:=vector(3,1:!ℕ); y:=vector(3,2:!ℕ); } return add(x,y):!ℕ[]; }
+def mergedLocal(c:!𝔹){ if c { n:=2; x:=vector(n,1:!ℕ); y:=vector(n,2:!ℕ); z:=vector(2,3:!ℕ); } else { x:=vector(3,1:!ℕ); y:=vector(3,2:!ℕ); z:=vector(3,3:!ℕ); } return add(add(x,y),z):!ℕ[]; }
+def widened(k:!ℕ,c:!𝔹,d:!𝔹){ x:=vector(1,0:!ℕ); if c { y:=lengths(k); x=y; } if d { m:=k+2; x=vector(m+1,1:!ℕ); } return x; }
+def o5()⇒(merged(true),merged(false),mergedLocal(true),mergedLocal(false),widened(1,true,true),widened(1,true,false),widened(1,false,false));
+// The variable of a loop beside a variable of the top level of the same name.
+def o6(){ r:=[]:!ℕ[]; for i in 0..3 { r~=[i]; } return (r,i); }
