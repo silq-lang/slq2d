@@ -1,0 +1,143 @@
+// Quantum arrays and tuples in functions that apply gates: a variable of
+// more than one column. Gates on components, values per row, calls that are
+// handed such a variable or give one back, blocks of quantum conditions,
+// layouts that change, and what is classical about such a variable.
+
+def t1(n:!ℕ){
+	x:=vector(n,0:𝔹);
+	for i in [0..n){ x[i]:=H(x[i]); }
+	for i in [0..n-1){ if x[i] { x[i+1]:=X(x[i+1]); } }
+	return x;
+}
+def pair(x:𝔹×uint[3]){
+	(a,b):=x;
+	b+=1;
+	return (H(a),b);
+}
+def t2(){ return pair(H(0:𝔹),5:uint[3]); }
+def mix(x:𝔹[],const y:𝔹[]){
+	x[0]⊕=y[0];
+	x[1]:=H(x[1]);
+	return x;
+}
+def t3(){
+	x:=[H(0:𝔹),0:𝔹]:𝔹[];
+	y:=[H(0:𝔹),1:𝔹]:𝔹[];
+	z:=mix(x,y);
+	return (z,y);
+}
+// An array that is taken apart and put together, backwards as well.
+def map[a,b](f: a!→mfree b)[n:!ℕ](x:a^n)mfree{
+	x:=x:a[];
+	y:=[]:b[];
+	for i in [0..n){
+		(h,)~x:=x;
+		y:=y~[f(h)];
+	}
+	[]:=x;
+	return y coerce b^n;
+}
+def t4(){
+	x:=0:uint[3];
+	x:=x as 𝔹^3;
+	mapH:=reverse(map(H)[3]);
+	return mapH(x);
+}
+// Components that change places: the arrays in the array are laid out anew.
+def t5(){
+	x:=[[H(0:𝔹),1:𝔹],[1:𝔹,0:𝔹,1:𝔹]];
+	(x[0],x[1]):=(x[1],x[0]);
+	assert(measure(x[0]==[true,false,true]));
+	return x;
+}
+// A value that a block of the frontend's defines and gives on.
+def t6(){
+	qs:=(H(0:𝔹),H(0:𝔹)) coerce 𝔹^2;
+	head:=dup(qs[0]);
+	tail:=dup((qs:𝔹[])[1..2]) coerce 𝔹^(2 sub 1);
+	ws:=dup([head]~(tail:𝔹[])) coerce 𝔹^2;
+	forget(qs=ws);
+	forget([head]~(tail:𝔹[])=ws:𝔹[]);
+	(a,b):=ws;
+	(a,b):=(H(a),H(b));
+	return (a,b);
+}
+// What is classical about a quantum variable: how long it is, a classical
+// component. The same in every row, so it is taken from the first.
+def grow(x:𝔹[]){
+	n:=x.length;
+	for i in 0..n{ x[i]:=H(x[i]); }
+	return x;
+}
+def longer(const x:𝔹[],k:!ℕ){
+	if x.length>k { return x.length+1; }
+	return 0;
+}
+def t7(){
+	x:=[H(0:𝔹),H(1:𝔹),0:𝔹];
+	y:=grow(x);
+	m:=longer(y,1);
+	(k,z):=(y.length+m,y);
+	assert(z.length=3);
+	return (z,m,k);
+}
+def both(x:𝔹,k:!ℕ){
+	x:=H(x);
+	return (x,k+5);
+}
+def t8(){
+	x:=H(0:𝔹);
+	n:=1;
+	(y,m):=both(x,n);
+	t:=(y,m+1,H(0:𝔹));
+	(u,v,w):=t;
+	r:=0:!ℕ;
+	a:=[]:𝔹[];
+	for i in 0..3{
+		r+=a.length;
+		a:=a~[H(0:𝔹)];
+	}
+	p:=(H(0:𝔹),7:!ℕ);
+	q:=p[1]+1;
+	return (u,v,w,m,r,a,p,q);
+}
+// A classical variable that a block of a quantum condition assigns is a
+// quantum variable after the condition; the other block starts with what it
+// was.
+def t9(){ x:=H(0:𝔹); if x { y:=0:!𝔹; } else { y:=1:!𝔹; } return (x,y); }
+def t10(){ x:=H(0:𝔹); y:=0:!𝔹; z:=3:!int[4]; if x { y=1:!𝔹; z+=2; } else { z-=1; } return (x,y,z); }
+def t11(){ x:=H(0:𝔹); w:=H(0:𝔹); y:=0:!𝔹; if x { y=1:!𝔹; if w { y=0:!𝔹; } } return (x,w,y); }
+def t12(){
+	x := H(0);
+	y := 0;
+	if x { y := X(y); }
+	forget(x=y);
+	return H(y);
+}
+// A component that is given a classical value, and one that is given a gate.
+def t13(){
+	x:=vector(3,0:𝔹);
+	x[0]=true;
+	x[0]=H(0:𝔹);
+	x[0]:=H(x[0]);
+	return x;
+}
+def t14(){
+	x:=(H(0),0);
+	with{
+		t:=x[0];
+	}do{
+		x[1]:=CNOT(t,x[1]);
+		t⊕=1;
+	}
+	return x;
+}
+// Arrays under a quantum condition, in a state apart.
+def turn(x:𝔹^2){ x[0]:=H(x[0]); return x; }
+def t15(){
+	c:=H(0:𝔹);
+	x:=(0:𝔹,1:𝔹);
+	y:=[1:𝔹,H(0:𝔹)]:𝔹[];
+	if c { x:=turn(x); y[0]:=H(y[0]); } else { y[1]:=X(y[1]); }
+	return (c,x,y);
+}

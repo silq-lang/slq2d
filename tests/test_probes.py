@@ -284,10 +284,28 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual((ours.returncode, ours.stdout), (reference.returncode, reference.stdout))
         self.assertEqual(ours.stderr.splitlines()[:3], reference.stderr.splitlines()[:3])
 
+    def test_integers_of_computed_width_in_superposition(self):
+        # `int[n]` and `uint[n]` for an `n` that only the running program
+        # knows, in functions that apply gates: a column each, read with their
+        # sign, up to 64 bits wide.
+        calls = ["w9()", "w2(4)", "w1(1:uint[3],6:uint[3])", "w7(5)", "w8(64)", "w8(1)"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["widths.slq"], calls, "widths")
+        import subprocess
+        ours = subprocess.run([self.tools.slq2d, "--run=w8(70)", "widths.slq"], cwd=PROBES, text=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=300, check=False)
+        self.assertIn("integer of more than 64 bits in a superposition", ours.stderr)
+
+    def test_quantum_arrays_and_tuples_match_the_interpreter(self):
+        # Variables of more than one column in functions that apply gates,
+        # and what is classical about them (see the probe file).
+        calls = ["t1(3)"] + [f"t{i}()" for i in range(2, 16)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["trees.slq"], calls, "trees")
+
     def test_random_conditions_match_the_interpreter(self):
         # Programs that tests/random_conditions.py makes up: conditions on
         # qubits, on components and on an integer around gates, calls and
-        # loops. Each prints a whole state, which has to be the simulator's to
+        # loops, with an array of qubits that grows and a pair among the
+        # variables. Each prints a whole state, which has to be the simulator's to
         # the last character; and the runtime checks itself on the way
         # (SLQ_CHECK: the rows are in the order that it takes them to be in).
         import os
@@ -301,6 +319,7 @@ class ProbeTests(unittest.TestCase):
                                            stderr=subprocess.PIPE, timeout=300, check=False)
                 ours = subprocess.run([self.tools.slq2d, "--dflags=-O0", "--run", str(path)], text=True, stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE, timeout=300, check=False, env={**os.environ, "SLQ_CHECK": "1"})
+                self.assertEqual(reference.returncode, 0, reference.stderr)
                 self.assertEqual((ours.returncode, ours.stdout, ours.stderr), (reference.returncode, reference.stdout, reference.stderr))
 
     def test_parallel_paths_give_the_same_states(self):
@@ -365,9 +384,8 @@ class ProbeTests(unittest.TestCase):
         cases = {
             "early": ("def f(const x:𝔹){ y:=H(1:𝔹); if x { return y; } else { return X(y); } }\n"
                       "def early(){ x:=H(0:𝔹); y:=f(x); return (x,y); }\n", "return under a quantum condition"),
-            "promote": ("def promote(){ x:=H(0:𝔹); if x { y:=0:!𝔹; } else { y:=1:!𝔹; } return (x,y); }\n",
-                        "that a quantum condition turns quantum"),
-            "array_": ("def array_(){ x:=array(2,0:𝔹); x[0]:=H(x[0]); return x; }\n", "quantum array"),
+            "closure": ("def foo[a]qfree{ return (x:a)qfree{ return (b:!ℕ)qfree{ return (c:!ℕ)qfree⇒x; }; }; }\n"
+                        "def closure(){ x:=H(0:𝔹); f:=foo(x)(0); return H(f(0)); }\n", "function that holds a quantum variable"),
         }
         for entry, (text, reason) in cases.items():
             with self.subTest(entry=entry):

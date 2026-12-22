@@ -108,10 +108,12 @@ class CommandLineTests(unittest.TestCase):
                 code, out, err = self.run_tool(self.tools.slq2d, *arguments)
                 self.assertEqual((code, out), (3, ""))
                 self.assertIn("is not supported", err)
-        # A value that slq2d has no representation for: a quantum array from a function that works on a superposition.
-        code, out, err = self.run_tool(self.tools.slq2d, "--run=ghz(3)", "other.slq")
+        # What slq2d cannot translate: a `return` under a quantum condition, in a function with gates.
+        code, out, err = self.run_tool(self.tools.slq2d, "--run=earlier()", "other.slq")
         self.assertEqual((code, out), (3, ""))
         self.assertIn("slq2d: unsupported", err)
+        # (A quantum array from a function with gates was such a case once.)
+        self.assertEqual(self.run_tool(self.tools.slq2d, "--run=ghz(3)", "other.slq"), self.run_tool(self.tools.silq, "--run=ghz(3)", "other.slq"))
 
     def test_functions_are_values(self):
         # A function that is printed is printed as the interpreter prints it:

@@ -5,12 +5,15 @@
 
 runs COUNT programs, numbered from FIRST, through the simulator and through
 slq2d and compares what they print, to the last character: every program ends
-with the state of four qubits, an integer and a vector of three qubits, so
-nothing is random. A program is a few statements, each of them a gate on a
-qubit or on a component of the vector, a call of a function that applies
-gates, an addition, a phase, or a conditional on a qubit, on two, on a
+with the state of four qubits, an integer, a vector of three qubits, an array
+of qubits and a pair of a qubit and an integer, so nothing is random. A
+program is a few statements, each of them a gate on a qubit or on a component,
+a call of a function that applies gates (to a qubit, to the array, to the
+pair), an addition, a phase, or a conditional on a qubit, on two, on a
 component or on the integer, whose blocks are more of the same; a variable
 that a condition reads is not changed under it, which is all that Silq asks.
+The array grows between the statements of the program, and how long it is is
+read as a number.
 
 `program(number)` gives the text of a program, for the tests.
 """
@@ -23,22 +26,52 @@ import tempfile
 HEAD = """def bounce(x:𝔹){ y:=H(0:𝔹); y:=H(y); forget(y=0); return X(x); }
 def turn(x:𝔹){ return H(x); }
 def both(const c:𝔹,x:𝔹){ if c { x:=H(x); } else { x:=bounce(x); } return x; }
+def flip(a:𝔹[]){ if a.length>1 { a[1]:=H(a[1]); } return a; }
+def twist(p:𝔹×uint[2]){ (b,n):=p; n+=1; if b { n+=1; } return (H(b),n); }
 """
 QUBITS = [f"q{index}" for index in range(4)]
 
 
-def statements(rng, depth, fixed, count):
-    return " ".join(statement(rng, depth, fixed) for _ in range(count))
+def statements(rng, depth, fixed, count, length):
+    return " ".join(statement(rng, depth, fixed, length) for _ in range(count))
 
 
-def statement(rng, depth, fixed):
-    """One statement; `fixed` are the variables that a condition around it reads."""
-    kinds = ["h", "x", "call", "both", "add", "add under", "temporary", "phase", "rotation", "component", "component under"]
+def statement(rng, depth, fixed, length, top=False):
+    """One statement; `fixed` are the variables that a condition around it
+    reads, `length` is how long the array is (in a list: a statement of the
+    program itself can make it longer)."""
+    kinds = ["h", "x", "call", "both", "add", "add under", "temporary", "phase", "rotation", "component", "component under",
+             "array", "array under", "pair", "pair call", "how long"]
     if depth > 0:
-        kinds += ["if", "if", "if integer", "if two", "if component", "loop", "value"]
+        kinds += ["if", "if", "if integer", "if two", "if component", "loop", "value", "if array", "if pair"]
+    if top:
+        kinds += ["array call", "longer"]
     kind = rng.choice(kinds)
     free = [name for name in QUBITS if name not in fixed]
     qubit = rng.choice(free) if free else None
+    if kind == "array" and "a" not in fixed:
+        index = rng.randrange(0, length[0])
+        return f"a[{index}]:={rng.choice(['H', 'X', 'turn', 'bounce'])}(a[{index}]);"
+    if kind == "array under" and "a" not in fixed:
+        index = rng.randrange(0, length[0])
+        return f"if {rng.choice(QUBITS)} {{ a[{index}]:={rng.choice(['H', 'X'])}(a[{index}]); }}"
+    if kind == "if array":
+        then = statements(rng, depth - 1, fixed | {"a"}, rng.randrange(1, 3), length)
+        return f"if a[{rng.randrange(0, length[0])}] {{ {then} }}"
+    if kind == "array call" and "a" not in fixed:
+        return "a:=flip(a);"
+    if kind == "longer" and "a" not in fixed and length[0] < 4:
+        length[0] += 1
+        return f"a:=a~[{rng.choice(['H(0:𝔹)', '1:𝔹'])}];"
+    if kind == "how long" and "x" not in fixed:
+        return "x+=a.length;"
+    if kind == "pair" and "p" not in fixed:
+        return f"p[0]:={rng.choice(['H', 'X', 'turn'])}(p[0]);"
+    if kind == "pair call" and "p" not in fixed:
+        return "p:=twist(p);"
+    if kind == "if pair":
+        then = statements(rng, depth - 1, fixed | {"p"}, rng.randrange(1, 3), length)
+        return f"if {rng.choice(['p[0]', 'p[1]==1', 'p[1]<2'])} {{ {then} }}"
     if kind == "h" and qubit:
         return f"{qubit}:=H({qubit});"
     if kind == "x" and qubit:
@@ -57,7 +90,7 @@ def statement(rng, depth, fixed):
         index = rng.randrange(0, 3)
         return f"if {rng.choice(QUBITS)} {{ v[{index}]:={rng.choice(['H', 'X'])}(v[{index}]); }}"
     if kind == "if component":
-        then = statements(rng, depth - 1, fixed | {"v"}, rng.randrange(1, 3))
+        then = statements(rng, depth - 1, fixed | {"v"}, rng.randrange(1, 3), length)
         return f"if v[{rng.randrange(0, 3)}] {{ {then} }}"
     if kind == "add" and "x" not in fixed:
         return f"x+={rng.randrange(1, 8)};"
@@ -72,20 +105,20 @@ def statement(rng, depth, fixed):
     if kind == "if":
         control = rng.choice(QUBITS)
         inside = fixed | {control}
-        then = statements(rng, depth - 1, inside, rng.randrange(1, 4))
+        then = statements(rng, depth - 1, inside, rng.randrange(1, 4), length)
         if rng.random() < 0.6:
-            return f"if {control} {{ {then} }} else {{ {statements(rng, depth - 1, inside, rng.randrange(0, 3))} }}"
+            return f"if {control} {{ {then} }} else {{ {statements(rng, depth - 1, inside, rng.randrange(0, 3), length)} }}"
         return f"if {control} {{ {then} }}"
     if kind == "if integer" and "x" not in fixed:
-        then = statements(rng, depth - 1, fixed | {"x"}, rng.randrange(1, 3))
+        then = statements(rng, depth - 1, fixed | {"x"}, rng.randrange(1, 3), length)
         return f"if x{rng.choice(['==', '<', '!='])}{rng.randrange(0, 8)} {{ {then} }}"
     if kind == "if two":
         first, second = rng.sample(QUBITS, 2)
-        then = statements(rng, depth - 1, fixed | {first, second}, rng.randrange(1, 3))
+        then = statements(rng, depth - 1, fixed | {first, second}, rng.randrange(1, 3), length)
         return f"if {first}{rng.choice(['&&', '||', '⊕'])}{second} {{ {then} }}"
     if kind == "loop":
         control = rng.choice(QUBITS)
-        body = statements(rng, 0, fixed | {control}, rng.randrange(1, 3))
+        body = statements(rng, 0, fixed | {control}, rng.randrange(1, 3), length)
         return f"if {control} {{ for i{depth} in [0..{rng.randrange(1, 4)}) {{ {body} }} }}"
     if kind == "value" and qubit:
         control = rng.choice([name for name in QUBITS if name != qubit])
@@ -99,8 +132,11 @@ def program(number):
     lines += [f"\t{name}:={rng.choice(['H(0:𝔹)', 'H(0:𝔹)', '0:𝔹', '1:𝔹'])};" for name in QUBITS]
     lines.append(f"\tx:={rng.randrange(0, 8)}:uint[3];")
     lines.append("\tv:=vector(3,0:𝔹);")
-    lines += ["\t" + statement(rng, 3, frozenset()) for _ in range(rng.randrange(3, 8))]
-    lines += ["\treturn (" + ",".join(QUBITS) + ",x,v);", "}"]
+    lines.append(f"\ta:=[{rng.choice(['H(0:𝔹)', '0:𝔹'])},{rng.choice(['0:𝔹', '1:𝔹'])}]:𝔹[];")
+    lines.append(f"\tp:=({rng.choice(['H(0:𝔹)', '1:𝔹'])},{rng.randrange(0, 4)}:uint[2]);")
+    length = [2]
+    lines += ["\t" + statement(rng, 3, frozenset(), length, True) for _ in range(rng.randrange(3, 8))]
+    lines += ["\treturn (" + ",".join(QUBITS) + ",x,v,a,p);", "}"]
     return "\n".join(lines) + "\n"
 
 

@@ -1,0 +1,11 @@
+// Quantum integers of a width that is computed, in functions that apply
+// gates: arithmetic, gates on single bits, the sign, a call that hands one
+// on, and the widest that a superposition can hold.
+
+def w1[n:!ℕ](x:uint[n],const y:uint[n]){ x+=y; x[0]:=H(x[0]); return x; }
+def w2(n:!ℕ){ x:=0:int[n]; for i in [0..n){ x[i]:=H(x[i]); } x-=1; x[n sub 1]:=H(x[n sub 1]); return x; }
+def w4[n:!ℕ](const a:int[n],b:int[n]){ if a<0 { b-=a; } else { b+=a; } c:=H(0:𝔹); if c { b-=2·a; } if c { b+=2·a; } c:=H(c); forget(c=0); return b; }
+def w5(n:!ℕ){ a:=H(0:𝔹); x:=3:int[n]; if a { x-=5; } y:=w4(x,dup(x)); return (a,measure(x),measure(y)); }
+def w7(n:!ℕ){ x:=0:uint[n]; for i in [0..n){ x[i]:=H(x[i]); } y:=dup(x); forget(y=x); for i in [0..n){ x[i]:=H(x[i]); } return measure(x); }
+def w8(n:!ℕ){ x:=0:uint[n]; x[n sub 1]:=H(x[n sub 1]); return x; }
+def w9(){ a:=w1(5:uint[7],3:uint[7]); b:=w2(3); return (a,b); }
