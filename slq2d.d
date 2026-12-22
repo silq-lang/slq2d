@@ -6237,6 +6237,7 @@ of FILE is run.
                       -mcpu=native. A program that would have failed one of
                       them does something undefined instead.
 --no-cache            build the program even if the same one was built before
+--clear-cache         remove every build from the cache first (see below)
 --threads=n           threads for large superpositions (default: one per CPU)
 --parallel-rows=n     state size from which threads are used (default: 4096)
 
@@ -6244,6 +6245,15 @@ of FILE is run.
 --inference-limit=n   use at most n iterations for inferring fixed points
 --error-json[=file]   print diagnostics in json format
 --help                display this help and exit
+
+Builds are kept in $SLQ2D_CACHE (default: $XDG_CACHE_HOME/slq2d, else
+~/.cache/slq2d), named by a hash of what they were built from: the D program
+that the Silq files were translated to, the flags and the compiler. The files
+are read and translated on every run, so a build is found there only if they
+still mean the same program. A build makes room: programs that were not run
+for 30 days go, and all but the 200 that were run last; so does what every
+program of one slq2d, compiler and set of flags shares, 30 days after the last
+program was built with it, and all but the 4 used last.
 
 Recognized file extensions: *.slq
 `;
@@ -6282,7 +6292,7 @@ struct Cli{
 	string mainFunction="main";
 	bool emit; string emitPath;
 	string exePath, dc, dflags="-O3 -mcpu=native", library, jsonOut;
-	bool noCache;
+	bool noCache, clearCache;
 }
 
 // What code built for "this processor" depends on, for the names in the
@@ -6308,45 +6318,163 @@ string hostProcessor(string dc){
 	}catch(Exception){}
 	return found;
 }
+// Where builds are kept. A variable that is set but empty counts as not set.
+string cacheDirectory(){
+	import std.file: tempDir;
+	import std.path: buildPath;
+	import std.process: environment;
+	static string env(string name){ auto v=environment.get(name,""); return v.length?v:null; }
+	if(auto d=env("SLQ2D_CACHE")) return d;
+	if(auto d=env("XDG_CACHE_HOME")) return buildPath(d,"slq2d");
+	auto home=env("HOME");
+	return buildPath(home?home:tempDir(),".cache","slq2d");
+}
+// What slq2d keeps in its cache, told by the name: a program under the hash
+// of what it was built from, the runtime of generated programs in a directory
+// `rt-` and the hash of what that was built from, and while one of them is
+// built, files and a directory with the number of the process after the hash.
+// Nothing else in that directory is ever touched, whatever $SLQ2D_CACHE names.
+enum Kept{ no, program, runtime, unfinished }
+Kept keptAs(string name,bool isDir){
+	static bool hash(string s){ return s.length==40&&s.all!(c=>(c>='0'&&c<='9')||(c>='A'&&c<='F')); }
+	static bool number(string s){ return s.length&&s.all!(c=>c>='0'&&c<='9'); }
+	if(isDir){
+		if(!name.startsWith("rt-")) return Kept.no;
+		auto rest=name[3..$];
+		if(hash(rest)) return Kept.runtime;
+		return rest.length>41&&hash(rest[0..40])&&rest[40]=='.'&&number(rest[41..$])?Kept.unfinished:Kept.no;
+	}
+	if(hash(name)) return Kept.program;
+	if(name.length>41&&hash(name[0..40])&&name[40]=='.'){
+		auto rest=name[41..$];
+		foreach(ext;[".tmp.o",".tmp",".d",".o"]) if(rest.endsWith(ext)) return number(rest[0..$-ext.length])?Kept.unfinished:Kept.no;
+	}
+	return Kept.no;
+}
+struct CacheEntry{
+	string path;
+	Kept kind;
+	import std.datetime.systime: SysTime;
+	SysTime used; // a program: when it was run last; a runtime: when a program was built with it last
+	ulong bytes;
+}
+// What is in the cache. A symbolic link is not followed and not listed.
+CacheEntry[] cacheEntries(string base){
+	import std.file, std.path: baseName;
+	CacheEntry[] r;
+	try{
+		if(!exists(base)||!isDir(base)) return r;
+		foreach(e;dirEntries(base,SpanMode.shallow,false)){
+			try{
+				if(e.isSymlink) continue;
+				auto kind=keptAs(baseName(e.name),e.isDir);
+				if(kind==Kept.no) continue;
+				ulong bytes=0;
+				if(e.isDir){ foreach(f;dirEntries(e.name,SpanMode.shallow,false)) if(!f.isSymlink&&f.isFile) bytes+=f.size; }
+				else bytes=e.size;
+				r~=CacheEntry(e.name,kind,e.timeLastModified,bytes);
+			}catch(Exception){} // gone meanwhile: another slq2d is cleaning too
+		}
+	}catch(Exception){}
+	return r;
+}
+bool discardEntry(ref CacheEntry e){
+	import std.file;
+	try{
+		if(e.kind==Kept.program||!isDir(e.path)) remove(e.path);
+		else rmdirRecurse(e.path);
+		return true;
+	}catch(Exception){ return false; }
+}
+// How much is kept: see the usage text.
+enum cachePrograms=200, cacheRuntimes=4;
+// Makes room in the cache, for `adding` more programs: called when something
+// is built, so the cache of somebody who only runs what is there stays as it is.
+void cleanCache(string base,size_t adding){
+	import std.datetime: days, hours;
+	import std.datetime.systime: Clock;
+	auto now=Clock.currTime();
+	auto entries=cacheEntries(base);
+	// Newest first. A program or a runtime that another slq2d is using right now
+	// was marked as used when that began, so it is among the first.
+	entries.sort!((a,b)=>a.used>b.used);
+	size_t programs, runtimes;
+	foreach(ref e;entries){
+		auto age=now-e.used;
+		final switch(e.kind){
+			case Kept.no: break;
+			case Kept.program: if(++programs+adding>cachePrograms||age>30.days) discardEntry(e); break;
+			// Never one that a build may be reading: the runtime takes a few seconds to build.
+			case Kept.runtime: if((++runtimes>cacheRuntimes||age>30.days)&&age>1.hours) discardEntry(e); break;
+			// What a build left behind when it was interrupted; a build in progress is younger.
+			case Kept.unfinished: if(age>1.hours) discardEntry(e); break;
+		}
+	}
+}
+// `--clear-cache`: every build goes, and it is said from where.
+void clearCache(){
+	auto base=cacheDirectory();
+	size_t programs, runtimes; ulong bytes;
+	foreach(ref e;cacheEntries(base)) if(discardEntry(e)){
+		bytes+=e.bytes;
+		if(e.kind==Kept.program) programs++;
+		else if(e.kind==Kept.runtime) runtimes++;
+	}
+	string size=bytes>=1<<20?format("%.1f MiB",bytes/1048576.0):bytes>=1<<10?format("%.1f KiB",bytes/1024.0):text(bytes," bytes");
+	stderr.writefln("slq2d: removed %s program%s and %s runtime%s (%s) from %s",programs,programs==1?"":"s",runtimes,runtimes==1?"":"s",size,base);
+}
+// What tells a compiler from the one that was at the same path before: an
+// object that its predecessor built is not handed to an upgraded compiler,
+// and a program that the predecessor built is not run for one it would build.
+string compilerIdentity(string dc){
+	import std.file, std.path, std.process;
+	auto path=dc;
+	try{
+		if(baseName(dc)==dc){ // found through PATH, as the system will find it
+			string[] names=[dc];
+			version(Windows) if(!dc.endsWith(".exe")) names~=dc~".exe";
+			search: foreach(dir;environment.get("PATH","").split(pathSeparator)) foreach(n;names){
+				auto p=buildPath(dir,n);
+				if(exists(p)&&isFile(p)){ path=p; break search; }
+			}
+		}
+		auto e=DirEntry(path);
+		return text(absolutePath(path),"\0",e.size,"\0",e.timeLastModified.stdTime);
+	}catch(Exception){ return path; }
+}
 // Builds `source` with the D compiler unless the same program was built
 // before, and returns the path of the executable (null after an error).
 string buildProgram(string source,ref Cli cli){
 	import std.file, std.path, std.process, std.digest.sha: sha1Of, toHexString;
 	import std.datetime.systime: Clock;
 	static void discard(string f){ try{ if(exists(f)) remove(f); }catch(Exception){} }
+	static void used(string f){ try setTimes(f,Clock.currTime(),Clock.currTime()); catch(Exception){} }
 	auto dc=cli.dc.length?cli.dc:environment.get("DC","");
 	if(!dc.length) dc=defaultCompiler; // also for a DC that is set but empty
 	// Run from the cache: link the D runtime dynamically, which is quicker
 	// and keeps the cache small. A program built to keep is self-contained.
 	auto flags=cli.dflags.split~(cli.exePath.length?[]:["--link-defaultlib-shared"]);
 	// Part of what names a build in the cache.
-	auto built=flags.join(" ");
+	auto built=flags.join(" ")~"\0"~compilerIdentity(dc);
 	if(flags.canFind!(f=>f.endsWith("=native"))) built~="\0"~hostProcessor(dc);
+	auto cache=cacheDirectory();
+	try mkdirRecurse(cache);
+	catch(Exception){ stderr.writeln("slq2d: cannot create the cache directory ",cache); return null; }
 	string exe;
 	if(cli.exePath.length) exe=absolutePath(cli.exePath);
 	else{
-		auto base=environment.get("SLQ2D_CACHE",buildPath(environment.get("XDG_CACHE_HOME",buildPath(environment.get("HOME",tempDir()),".cache")),"slq2d"));
-		mkdirRecurse(base);
 		// The same program built against another runtime is another program.
 		auto key=toHexString(sha1Of(source~"\0"~runtime~"\0"~dc~"\0"~built)).idup;
-		exe=buildPath(base,key);
+		exe=buildPath(cache,key);
 		if(!cli.noCache&&exists(exe)){
-			try setTimes(exe,Clock.currTime(),Clock.currTime()); catch(Exception){}
+			used(exe);
 			return exe;
 		}
-		// Keep the cache bounded: drop the programs used longest ago.
-		try{
-			auto old=dirEntries(base,SpanMode.shallow).filter!(e=>e.isFile&&e.name.extension.empty).array;
-			if(old.length>=256){
-				old.sort!((a,b)=>a.timeLastModified<b.timeLastModified);
-				foreach(e;old[0..$-200]) discard(e.name);
-			}
-		}catch(Exception){}
 	}
 	// The runtime is compiled once per compiler and flags and kept beside the programs.
-	auto cache=environment.get("SLQ2D_CACHE",buildPath(environment.get("XDG_CACHE_HOME",buildPath(environment.get("HOME",tempDir()),".cache")),"slq2d"));
 	auto rtSource="// Generated by slq2d; do not edit.\nmodule slqrt;\n"~runtime;
 	auto rtDir=buildPath(cache,"rt-"~toHexString(sha1Of(rtSource~"\0"~dc~"\0"~built)).idup);
+	used(rtDir); // before it is looked at: no other slq2d removes it now
 	if(!exists(buildPath(rtDir,"slqrt.o"))){
 		auto tmp=rtDir~"."~text(thisProcessID);
 		mkdirRecurse(tmp);
@@ -6362,7 +6490,9 @@ string buildProgram(string source,ref Cli cli){
 		// Another slq2d may have built it meanwhile: either copy will do.
 		try rename(tmp,rtDir); catch(Exception){}
 		if(!exists(buildPath(rtDir,"slqrt.o"))){ stderr.writeln("slq2d: cannot write to the cache directory ",cache); return null; }
+		used(rtDir);
 	}
+	cleanCache(cache,cli.exePath.length?0:1);
 	auto stem=exe~"."~text(thisProcessID);
 	auto dFile=stem~".d";
 	std.file.write(dFile,"// Generated by slq2d; do not edit.\nmodule slqmain;\nimport slqrt;\n"~source);
@@ -6390,7 +6520,12 @@ int main(string[] args){
 		return 1;
 	}
 	int r=OptParser()
-		.add!("help")((){ stdout.write(usage); return -1; })
+		.add!("help")((){
+			auto dc=environment.get("DC","");
+			stdout.write(usage);
+			stdout.writefln("\nHere builds are kept in %s\nand the D compiler is %s",cacheDirectory(),dc.length?dc:defaultCompiler);
+			return -1;
+		})
 		.addOptional!("run")((string arg){
 			if(arg.length){ cli.runExp=arg; cli.runOn=cli.runOnEach=null; }
 			return 0;
@@ -6415,6 +6550,7 @@ int main(string[] args){
 		.add!("dflags")((string arg){ cli.dflags=arg; return 0; })
 		.add!("yolo")((){ cli.dflags="-O3 -release -boundscheck=off -mcpu=native"; return 0; })
 		.add!("no-cache")((){ cli.noCache=true; return 0; })
+		.add!("clear-cache")((){ cli.clearCache=true; return 0; })
 		.add!("library")((string arg){ cli.library=arg; return 0; })
 		.add!("inference-limit")((string v){ astopt.inferenceLimit=to!int(v); return 0; })
 		.add!("unsafe-capture-const")((bool v){ astopt.allowUnsafeCaptureConst=v; return 0; })
@@ -6437,6 +6573,11 @@ int main(string[] args){
 		.parse(args);
 	if(r) return r<0?0:unsupportedOption?3:1;
 	auto files=args[1..$];
+	if(cli.clearCache){
+		clearCache();
+		// That may be all that was asked for.
+		if(!files.length&&!cli.runExp.length&&!cli.runOn.length&&!cli.runOnEach.length&&!cli.andRun.length) return 0;
+	}
 	astopt.importPath~=cli.library.length?cli.library:environment.get("SILQ_LIBRARY",defaultLibrary);
 	ErrorHandler err;
 	if(!cli.jsonOut.length) err=new VerboseErrorHandler();
