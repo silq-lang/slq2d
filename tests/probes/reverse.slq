@@ -1,0 +1,69 @@
+// Calls that run backwards: `f(c,y) := x`, `reverse(f)`, and what the frontend
+// makes of the end of a `with` block. Every function here is run through the
+// simulator and through slq2d, which have to print the same.
+
+def h(x:𝔹)mfree ⇒ H(x);
+def cx(const c:𝔹,x:𝔹)qfree ⇒ CNOT(c,x);
+def pair(a:𝔹,b:𝔹)mfree ⇒ (H(a),b);
+def add[n:!ℕ](const c:uint[n],x:uint[n])qfree{ x+=c; return x; }
+def keep[n:!ℕ](x:uint[n])mfree ⇒ x;
+def swapped(a:𝔹,b:𝔹)mfree ⇒ (b,a);
+def bits(k:!ℕ)mfree:!𝔹[] ⇒ vector(k,0:!𝔹);
+
+// A function on the left of a definition.
+def r1(){ x:=H(0:𝔹); h(y):=x; return y; }
+def r2(){ (a,b):=(1:𝔹,0:𝔹); w:=pair(a,b); pair(c,d):=w; return (c,d); }
+def r3(){ c:=H(0:𝔹); x:=cx(c,0:𝔹); cx(c,y):=x; return (H(c),y); }
+def r4(){ c:=2:uint[3]; add(c,y):=5:uint[3]; return (c,y); }
+def r5(){ swapped(u,v):=(0:𝔹,1:𝔹); return (u,v); }
+// `reverse`, of a function, of its reversal, and of a function that holds something.
+def r6() ⇒ reverse(h)(H(1:𝔹));
+def r7(){ g:=reverse(reverse(h)); return H(g(1:𝔹)); }
+def r8(){ k:=3; def turn(x:𝔹)mfree ⇒ rotY(k·π/7,x); x:=turn(0:𝔹); turn(y):=x; return y; }
+def r9(){ n:=1; r:=reverse(keep[n])(1:uint[n]); return measure(r) as !ℤ; }
+def r10(){ x:=reverse(add[4])(3:uint[4],1:uint[4]); return x; }
+def r11(){ m:=2; f:=[n:!ℕ]⇒reverse(keep[n]); return f[m+1](5:uint[m+1]); }
+// The value of a call on the left is forgotten as what the call gives: here it is that.
+def u1(){ x:=H(0:𝔹); y:=dup(x); dup(x):=y; return H(x); }
+def u2(){ x:=H(0:𝔹); with { w:=dup(x); } do { x:=X(x); x:=X(x); } return H(x); }
+def u3(){ x:=H(1:𝔹); y:=dup(x); z:=dup(x); forget(X(y)=X(z)); return H(x); }
+def u4(){ x:=H(0:𝔹); forget(H(x)=0); return 7; }
+def u5(){ xs:=vector(2,0:𝔹); y:=H(0:𝔹); with { for i in 0..2 { xs[i]:=CNOT(y,xs[i]); } } do { xs[1]:=H(xs[1]); } return (xs,y); }
+// And here it is not: an error where the simulator has one.
+def e1(){ x:=H(0:𝔹); with { w:=dup(x); } do { x:=H(x); } return x; }
+def e2(){ x:=H(0:𝔹); y:=reverse(dup[𝔹])(0:𝔹,x); return y; }
+def e3(){ w:=bits(2); reverse(bits)(3,w); return w; }
+// A function that cannot be reversed: the frontend says why when the program gets there.
+def early(x:𝔹)mfree{ if true { return H(x); } return x; }
+def e4(){ print(1); y:=reverse(early)(0:𝔹); return measure(y); }
+def e5(c:!𝔹){ print(2); x:=0:𝔹; if c { early(y):=x; x:=y; } return measure(x); }
+
+// A type that is given to a function can mention values of the caller.
+def same[τ](x:τ){ n:=5; y:=x coerce τ; return (y,n); }
+def inside[τ](x:τ){ def inner(z:τ){ w:=z coerce τ; return w; } return inner(x); }
+def both[τ](x:τ) ⇒ same[τ](inside[τ](x));
+def t1(){ n:=70; return same[!uint[n]](3:!uint[n]); }
+def t2(){ m:=3; return inside[!int[m+1]](5:!int[m+1]); }
+def t3(){ n:=70; m:=3; return both[!uint[n+m]](7:!uint[n+m]); }
+def t4(){ k:=2; return both[!𝔹^k]((1,0):!𝔹^k); }
+
+// A classical vector that gets a quantum component is a quantum variable from there on.
+def turn(x:!𝔹^2,i:!ℕ){ x[i]:=H(x[i]); return x; }
+def v1(){ x:=vector(2,1:!𝔹); x:=turn(x,1); x[0]:=H(x[0]); x[1]:=H(x[1]); x[0]:=H(x[0]); return x; }
+def v2(){ x:=vector(3,0:!𝔹); x[1]:=H(x[1]); if x[1] { x[2]:=X(x[2]); } return x; }
+
+// A tuple is printed as a vector if its components have the same type, and
+// lengths that are computed count as the numbers they are where the simulator
+// prints by the type of the value: in `print`, and for a result whose type
+// depends on a value of its function.
+def lengths(){ n:=3; xs:=vector(n,0:!𝔹); ys:=vector(3,1:!𝔹):!𝔹^n; return (xs,ys); }
+def p1(){
+	n:=3; xs:=vector(n,0:!𝔹); ys:=vector(3,1:!𝔹):!𝔹^n;
+	print((xs,ys));
+	m:=2; zs:=vector(m,1:!𝔹);
+	print((xs,zs));
+	print((zs,vector(m+0,0:!𝔹),vector(n-1,0:!𝔹)));
+	a:=vector(1,0:!𝔹) coerce !𝔹^(let { b:=1; } in b);
+	print((a,vector(m-1,1:!𝔹)));
+	return ((xs,ys),lengths(),(xs,zs),(lengths(),1));
+}

@@ -208,6 +208,40 @@ class ProbeTests(unittest.TestCase):
                  "g1()", "g2()", "g3()", "g4()", "g5()", "g6()", "g7()", "q1()", "q2()", "q3()", "q5()"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["functions.slq"], calls, "functions")
 
+    def test_reversed_calls_match_the_interpreter(self):
+        # Functions run backwards (`f(x) := y`, `reverse(f)`, the end of a
+        # `with` block), what is forgotten as a value, types that are given to a
+        # function and mention values of the caller, classical vectors that get
+        # a quantum component, and tuples printed by lengths that are computed.
+        calls = ["r1()", "r2()", "r3()", "r5()", "r6()", "r7()", "r8()"] + [f"u{number}()" for number in range(1, 6)] + ["v1()", "v2()", "e5(0:!𝔹)"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["reverse.slq"], calls, "reverse")
+        # (Integers of a width that is computed, which a function that works on
+        # a superposition cannot hold yet: in a program without gates.)
+        calls = ["r4()", "r9()", "r10()", "r11()"] + [f"t{number}()" for number in range(1, 5)] + ["p1()", "lengths()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["reverse.slq"], calls, "reverse-classical")
+
+    def test_what_cannot_be_undone_fails_like_the_interpreter(self):
+        # A value that is not what it is forgotten as, and a function that the
+        # frontend cannot reverse: the same output before the error and the same
+        # first line of the error, which for the latter is what the frontend
+        # says, when the program gets there and not before. (The exit status is
+        # 0 on both sides: the simulator does not report what became of an
+        # expression that it was given to run.)
+        import subprocess
+        expected_errors = {
+            "e1()": "bad forget", "e2()": "bad forget", "e3()": "bad forget",
+            "e4()": "reversing early returns not supported yet", "e5(1:!𝔹)": "reversing early returns not supported yet",
+        }
+        for call, message in expected_errors.items():
+            with self.subTest(call=call):
+                runs = [subprocess.run([tool, f"--run={call}", "reverse.slq"], cwd=PROBES, text=True, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, timeout=300, check=False) for tool in (self.tools.silq, self.tools.slq2d)]
+                reference, ours = runs
+                self.assertIn(message, ours.stderr)
+                self.assertEqual((ours.returncode, ours.stdout), (reference.returncode, reference.stdout))
+                if call != "e3()":  # (the simulator has a message of its own for arrays of different lengths)
+                    self.assertEqual(ours.stderr.splitlines()[0], reference.stderr.splitlines()[0])
+
     def test_gqsp(self):
         # Silq's own tests of generalized quantum signal processing: complex
         # polynomials through FFTs, functions that take and return functions,
@@ -294,10 +328,7 @@ class ProbeTests(unittest.TestCase):
                       "def early(){ x:=H(0:𝔹); y:=f(x); return (x,y); }\n", "return under a quantum condition"),
             "promote": ("def promote(){ x:=H(0:𝔹); if x { y:=0:!𝔹; } else { y:=1:!𝔹; } return (x,y); }\n",
                         "that a quantum condition turns quantum"),
-            "retype": ("def g(x:!𝔹^2,i:!ℕ){ x[i]:=H(x[i]); return x; }\n"
-                       "def retype(){ x:=vector(2,0); x:=g(x,0); return x; }\n", "component write turns quantum"),
             "array_": ("def array_(){ x:=array(2,0:𝔹); x[0]:=H(x[0]); return x; }\n", "quantum array"),
-            "undo": ("def undo(){ x:=H(0:𝔹); with { w:=dup(x); } do { x:=H(x); } return x; }\n", "assignment target"),
         }
         for entry, (text, reason) in cases.items():
             with self.subTest(entry=entry):
