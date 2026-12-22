@@ -51,6 +51,7 @@ struct CTy{
 	Expression param; // wide: the width, mod: the modulus; expressions of the program
 	bool star;        // mod: only the units
 	bool truth;       // scalar: 𝔹 rather than uint[1], so that a conversion to it asks whether a number is not zero
+	bool never;       // tuple kind, no components: the type ⊥, which has no value; what has it fails when it is computed
 	int fn=-1;        // fn: the number of the shape of the closure; its value is what the closure captured
 	string cname()const{
 		final switch(kind){
@@ -65,7 +66,7 @@ struct CTy{
 			case Kind.tuple: return tupleName();
 		}
 	}
-	string tupleName()const{ return "T_"~elems.map!(e=>e.key()).join("_")~"_E"; }
+	string tupleName()const{ return never?"Never":"T_"~elems.map!(e=>e.key()).join("_")~"_E"; }
 	string key()const{
 		final switch(kind){
 			case Kind.fn: return "f"~to!string(fn);
@@ -182,6 +183,9 @@ final class Emitter{
 	Shape[] shapeList;
 	Inst[string] instTable;
 	static bool isFunTy(Expression t){ return cast(ProductTy)t !is null; }
+	// (⊥ is a subtype of every type, of the type of types too: it is no type for that.)
+	static bool isTypeTy(Expression t){ return t&&!cast(BottomTy)unclassical(t)&&ast.type.isTypeTy(t); }
+	static bool isType(Expression e){ return e&&e.type&&isTypeTy(e.type); }
 	Shape shapeFor(FunctionDef fd,Env e){
 		auto key=format("%s|%s",cast(void*)fd,cast(void*)e);
 		if(auto p=key in shapeTable) return *p;
@@ -212,6 +216,8 @@ final class Emitter{
 				auto de=definingEnv(fd);
 				return de?shapeFor(fd,de):null;
 			}
+			// A top-level variable is the function that it was defined as.
+			if(id.meaning.scope_&&cast(TopScope)id.meaning.scope_) if(auto init=id.getInitializer()) if(init !is e) return shapeOf(init);
 			return null;
 		}
 		if(auto le=cast(LambdaExp)e) return le.fd?shapeFor(le.fd,env):null;
@@ -676,7 +682,7 @@ final class Emitter{
 		string[] vals;
 		foreach(f;fieldsOf(s)){
 			if(auto g=cast(FunctionDef)f.d){ vals~=fnValue(g,shapeList[f.t.fn],false,at); continue; }
-			auto q=isQuantum(rt(typeForDecl(f.d)));
+			auto q=f.t.kind==K.fn?f.q:isQuantum(rt(typeForDecl(f.d)));
 			if(branch&&q) unsupported(at,"function that holds a quantum variable, in a function that works on a superposition");
 			vals~=readLocal(f.d.getName,f.t,q);
 		}
@@ -741,45 +747,62 @@ final class Emitter{
 		if(auto um=cast(UMinusExp)e){ if(!constValue(um.e,v)) return false; v=-v; return true; }
 		return false;
 	}
+	// A top-level variable stands for its value. A table of numbers is a
+	// table of the program; anything else is computed where the variable is
+	// used, as in the simulator, from the value that the frontend has for it.
+	bool[string] globalBusy;
 	string global(string name,CTy t,Expression at){
 		auto sym="g_"~mangle(name);
 		if(name in globalDone) return sym;
-		auto pinit=name in globalInit;
-		if(!pinit) unsupported(at,"top-level variable without a table initializer");
-		if(t.kind!=K.array&&t.kind!=K.tuple){
-			BigInt v;
-			if(!constValue(*pinit,v)) unsupported(at,"top-level constant that is not a literal");
-			return t.kind==K.scalar?wrap(t,intLiteral(v,t)):literal(v,t,at);
-		}
-		if(t.kind!=K.array) unsupported(at,"non-array top-level variable");
-		Expression init=*pinit;
-		while(auto ta=cast(TypeAnnotationExp)init) init=ta.e;
-		auto ve=cast(VectorExp)init;
-		if(!ve) unsupported(at,"top-level initializer that is not an array literal");
-		auto el=t.elems[0];
-		if(!el.word()&&el.kind!=K.big) unsupported(at,"top-level table of this element type");
-		auto d=appender!string;
-		d.put("immutable "~el.cname()~"[] "~sym~" = [");
-		foreach(i,x;ve.e){
-			BigInt v;
-			if(!constValue(x,v)) unsupported(x,"non-constant table entry");
-			if(i) d.put(",");
-			if(i%16==0) d.put("\n\t");
-			if(el.word()) d.put(intLiteral(v,el));
-			else{
-				if(v<-(BigInt(1)<<62)||v>=(BigInt(1)<<62)) unsupported(x,"table entry beyond 62 bits");
-				d.put(bigLiteral(v));
+		if(auto pinit=name in globalInit) if(t.kind==K.array&&(t.elems[0].word()||t.elems[0].kind==K.big)){
+			Expression init=*pinit;
+			while(auto ta=cast(TypeAnnotationExp)init) init=ta.e;
+			auto el=t.elems[0];
+			bool table=false;
+			if(auto ve=cast(VectorExp)init){
+				table=true;
+				foreach(x;ve.e){
+					BigInt v;
+					if(!constValue(x,v)||(!el.word()&&(v<-(BigInt(1)<<62)||v>=(BigInt(1)<<62)))){ table=false; break; }
+				}
+			}
+			if(table){
+				auto ve=cast(VectorExp)init;
+				auto d=appender!string;
+				d.put("immutable "~el.cname()~"[] "~sym~" = [");
+				foreach(i,x;ve.e){
+					BigInt v;
+					constValue(x,v);
+					if(i) d.put(",");
+					if(i%16==0) d.put("\n\t");
+					if(el.word()) d.put(intLiteral(v,el));
+					else d.put(bigLiteral(v));
+				}
+				d.put("\n];");
+				globalDecls~=d[];
+				globalDone[name]=true;
+				return sym;
 			}
 		}
-		d.put("\n];");
-		globalDecls~=d[];
-		globalDone[name]=true;
-		return sym;
+		auto id=cast(Identifier)at;
+		auto init=id?id.getInitializer():null;
+		if(!init) unsupported(at,"top-level variable without a value that its uses stand for");
+		if(t.kind!=K.array&&t.kind!=K.tuple&&t.kind!=K.fn){
+			BigInt v;
+			if(constValue(init,v)) return t.kind==K.scalar?wrap(t,intLiteral(v,t)):literal(v,t,at);
+		}
+		if(name in globalBusy) unsupported(at,"top-level variable whose value mentions the variable");
+		globalBusy[name]=true;
+		scope(exit) globalBusy.remove(name);
+		return coerce(expr(init),cty(ty(init),init),t,at);
 	}
 
 	CTy cty(Expression t,Expression at){
 		if(t is null) unsupported(at,"expression that the frontend left without a type");
 		if(auto ct=cast(ClassicalTy)t) return cty(ct.inner,at);
+		// Nothing has the type ⊥: an expression of that type fails, or does
+		// not end, when it is computed.
+		if(cast(BottomTy)t){ auto r=CTy(K.tuple); r.never=true; return r; }
 		// A value of a union type is a value of the member it was made as.
 		if(auto ut=cast(UnionTy)t) return cty(ut.cod,at);
 		// A function: what it captured, laid out by its shape, which the
@@ -832,7 +855,7 @@ final class Emitter{
 	}
 	void declareStruct(CTy t){
 		auto n=t.tupleName();
-		if(n in structSeen) return;
+		if(t.never||n in structSeen) return;
 		structSeen[n]=true;
 		auto s="struct "~n~" {";
 		foreach(i,e;t.elems) s~=" "~e.cname()~" f"~to!string(i)~";";
@@ -931,6 +954,12 @@ final class Emitter{
 		return a&&b&&(cast(ArrayTy)a !is null)!=(cast(ArrayTy)b !is null);
 	}
 	string local(string name,CTy t,bool define,bool quantum=false){
+		// (A function is a classical value here, whatever its type says: one
+		// that holds a quantum variable is not translated yet.)
+		if(t.kind==K.fn){
+			if(branch&&holdsQuantum(shapeList[t.fn])) throw new Exception("slq2d: unsupported function that holds a quantum variable, in a function that works on a superposition");
+			quantum=false;
+		}
 		if(quantum&&branch){
 			if(kernel is null) throw new Exception("slq2d: unsupported: quantum variable `"~name~"` used outside a per-branch statement");
 			if(define) kernelNowClassical.remove(name);
@@ -981,12 +1010,23 @@ final class Emitter{
 	// Reading and writing a variable. A quantum ℤmod[n] is a column of residues
 	// whose modulus is kept once, with the column.
 	string readLocal(string name,CTy t,bool quantum){
+		if(t.kind==K.fn) quantum=false;
 		// A variable that the per-row statement has given a classical value
 		// is that value from there on, whatever the type of the read says.
 		if(quantum&&branch&&kernel!is null) if(auto key=name in kernelNowClassical) return coerce(*key,kernelClassical[*key].t,t,null);
 		if(quantum&&branch&&(t.kind==K.mod||t.kind==K.wide)){
 			if(kernel is null) throw new Exception("slq2d: unsupported: quantum variable `"~name~"` used outside a per-branch statement");
 			return colRead(column(name,t),t);
+		}
+		// A read can have another type than the variable (a tuple that is
+		// sliced at a bound that is computed is read as a vector): the
+		// value is converted where it is read.
+		if(!(quantum&&branch)){
+			auto key=slotKey(name,t);
+			if(key !in locals&&(kernel is null||key !in enclosing)) if(auto h=name in holds) if(slotClass(*h)!=slotClass(t)){
+				auto held=slotKey(name,*h);
+				if(held in locals||(kernel!is null&&held in enclosing)) return coerce(held,*h,t,null);
+			}
 		}
 		return local(name,t,false,quantum);
 	}
@@ -1028,6 +1068,7 @@ final class Emitter{
 	ClassicalDef[string] kernelClassical; // the classical variables that the per-row statement being emitted defines
 	string[string] kernelNowClassical;    // those among them that are what their names stand for at this point: name -> what holds the value
 	bool kernelProbes;         // the statement being emitted takes something from the first row
+	bool kernelAnyRow;         // … which is the same in every row of the state, also outside the rows of a quantum condition
 	CTy[string] holds;         // per function: the representation that each classical variable was last given
 	bool[string] quantumNames; // per function: names that are quantum variables somewhere in it
 	bool[string] quantumBorn;  // per function: names defined as a quantum variable as a whole
@@ -1218,9 +1259,12 @@ final class Emitter{
 		immutable q=branch&&isQuantum(ty(e));
 		auto key=local(id.meaning.getName,t,false,q);
 		if(q) treeWrite(key);
-		else if(kernel!is null&&key in enclosing) unsupported(e,"classical value written by a statement that runs once per branch");
+		else if(outer(key)) unsupported(e,"classical value written by a statement that runs once per branch");
 		return key;
 	}
+	// A classical variable of the function, in a per-row statement that has
+	// not made it its own (see `kernelClassical`): it can only be read there.
+	bool outer(string key){ return kernel!is null&&key in enclosing&&key !in locals; }
 	// A per-row statement changes part of what a column holds: the runtime has
 	// to know that the column is written, as its rows may not stay in order.
 	void writes(Expression base){
@@ -1243,7 +1287,7 @@ final class Emitter{
 	// more than one column (an array, a tuple).
 	bool isQVar(Expression e){
 		auto id=cast(Identifier)e;
-		if(!id||!id.meaning||cast(FunctionDef)id.meaning||!isQuantum(ty(e))) return false;
+		if(!id||!id.meaning||cast(FunctionDef)id.meaning||!isQuantum(ty(e))||isFunTy(ty(e))) return false;
 		return !(id.meaning.scope_&&cast(TopScope)id.meaning.scope_);
 	}
 	bool isColumn(Expression e){
@@ -1260,6 +1304,7 @@ final class Emitter{
 	// that statement, read from the columns at the start of a row and written
 	// back at its end.
 	string[string] trees;    // per function: what holds such a variable -> its D type
+	bool[string] treeDefined; // those that have been given a variable as a whole
 	bool[string] lent;       // those that the function was handed to read only
 	bool[string] treeKeys;   // every name that `events` has seen for such a variable
 	string qrep(CTy t){
@@ -1298,6 +1343,7 @@ final class Emitter{
 	string tempTree(CTy t){
 		auto key=format("qa%s",kernelCounter++);
 		trees[key]=qrep(t);
+		treeDefined[key]=true;
 		return key;
 	}
 	string treeOf(Expression e){
@@ -1308,7 +1354,7 @@ final class Emitter{
 	}
 	// What a per-row statement does with such a variable: reads it, defines
 	// it as a whole, writes a component of it.
-	static struct TreeUse{ string var; CTy t; bool read, defined, written; }
+	static struct TreeUse{ string var; CTy t; bool read, defined, written, gone; }
 	TreeUse[string] kernelTrees; // the value in the statement -> what it is of
 	string[string] kernelTreeTurns; // what holds a variable that may still be a classical one -> that variable
 	string treeLocal(string var,string key,CTy t,bool define){
@@ -1321,12 +1367,166 @@ final class Emitter{
 			locals[key]=t.cname()~" "~key~"; "~t.cname()~" b"~key~"; bool w"~key~", o"~key~";";
 		}
 		auto u=key in kernelTrees;
+		// What holds a variable is there once the variable was defined as a
+		// whole, or handed over, in this layout. A variable that continues
+		// in another layout (a component of a tuple that is given a value
+		// of another type) would have to be moved there first.
+		if(define) treeDefined[var]=true;
+		else if(var !in treeDefined&&var !in kernelTreeTurns) throw new Exception("slq2d: unsupported change of the layout of a quantum variable by a component that is written");
 		if(define){
-			u.defined=true; u.written=true;
+			u.defined=true; u.written=true; u.gone=false;
 			// (Its own value from here on: not the one that the row started with.)
 			line(format("w%s = true; o%s = false;",key,key));
 		}else if(!u.defined) u.read=true;
 		return key;
+	}
+	// A component that is written back can give its variable another type:
+	// `(𝔹^2) × (!𝔹^1)` whose components change places is a `(𝔹^2)^2` and
+	// then a `(!𝔹^1) × (𝔹^2)`; a tuple of classical vectors of which one
+	// gets a qubit appended is an array of arrays of qubits. In a function
+	// that works on a superposition the variable is held in the layout of
+	// the new type from there on, and its value moves there in the statement
+	// that writes the component, row by row. Where the indices down to the
+	// component are constants, the component itself does not move: its new
+	// type may be one that its old value cannot be converted to, and it is
+	// written next anyway. (The type before is the one that the frontend
+	// gives the variable where the statement took the component out, or
+	// where it wrote the component before.)
+	Expression[void*] priorType; // the variable in a component that is written back -> its type before that
+	void notePrior(WithExp we){
+		Expression[string] cur;
+		static Identifier baseOf(Expression x){
+			if(!cast(IndexExp)x&&!cast(SliceExp)x) return null;
+			for(;;){
+				if(auto ie=cast(IndexExp)x) x=ie.e;
+				else if(auto se=cast(SliceExp)x) x=se.e;
+				else break;
+			}
+			auto id=cast(Identifier)x;
+			return id&&id.meaning&&!cast(FunctionDef)id.meaning?id:null;
+		}
+		void taken(Expression x){
+			if(auto ce=cast(CompoundExp)x){ foreach(y;ce.s) taken(y); return; }
+			if(auto de=cast(DefineExp)x) if(auto b=baseOf(de.e2)) if(b.meaning.getName !in cur&&b.type) cur[b.meaning.getName]=ty(b);
+		}
+		void back(Expression x){
+			if(auto ce=cast(CompoundExp)x){ foreach(y;ce.s) back(y); return; }
+			Expression lhs;
+			if(auto de=cast(DefineExp)x) lhs=de.e1;
+			else if(auto ae=cast(AssignExp)x) lhs=ae.e1;
+			if(auto b=baseOf(lhs)) if(b.type){
+				if(auto was=b.meaning.getName in cur) priorType[cast(void*)b]=*was;
+				cur[b.meaning.getName]=ty(b);
+			}
+		}
+		taken(we.trans);
+		back(we.itrans);
+	}
+	// (`path`: from the variable down, the components that the statement is
+	// about to write, as ranges of constant indices; `whole`: down to them.)
+	string relayout(string code,CTy f,CTy t,long[2][] path,bool whole,Expression at){
+		if(f.key()==t.key()) return code;
+		if(!path.length) return whole?"("~t.cname()~").init":coerce(code,f,t,at);
+		// (An array whose components all get another type: that type is one that each of them converts to.)
+		if(f.kind==K.array&&t.kind==K.array) return coerce(code,f,t,at);
+		immutable aggregates=(f.kind==K.tuple||f.kind==K.array||f.kind==K.bits)&&(t.kind==K.tuple||t.kind==K.array||t.kind==K.bits);
+		immutable n=t.kind==K.tuple?t.elems.length:t.kind==K.bits?t.bits:f.kind==K.tuple?f.elems.length:f.kind==K.bits?f.bits:size_t.max;
+		if(!aggregates||n==size_t.max||path[0][1]>n||(f.kind==K.tuple&&f.elems.length!=n)||(f.kind==K.bits&&f.bits!=n))
+			unsupported(at,"change of the layout of a variable by a component that is written");
+		string[] parts;
+		foreach(j;0..n){
+			auto fj=f.kind==K.tuple?f.elems[j]:f.kind==K.bits?CTy(K.scalar,1,false):f.elems[0];
+			auto tj=t.kind==K.tuple?t.elems[j]:t.kind==K.bits?CTy(K.scalar,1,false):t.elems[0];
+			auto cj=f.kind==K.tuple?format("%s.f%s",code,j):f.kind==K.bits?format("slqBit(%s,%s,%s)",code,j,f.bits):format("%s[%s]",code,j);
+			if(j<path[0][0]||j>=path[0][1]) parts~=coerce(cj,fj,tj,at);
+			else if(path.length==1) parts~=whole?"("~tj.cname()~").init":coerce(cj,fj,tj,at);
+			else parts~=relayout(cj,fj,tj,path[1..$],whole,at);
+		}
+		if(t.kind==K.bits){
+			string[] bits;
+			foreach(j,c;parts) bits~=format("(cast(long)((cast(ulong)(%s)&1)<<%s))",c,j);
+			return bits.length?"("~bits.join("|")~")":"0L";
+		}
+		return t.kind==K.tuple?t.cname()~"("~parts.join(",")~")":"["~parts.join(",")~"]";
+	}
+	void relaid(Expression lhs){
+		Expression[] chain;
+		Expression x=lhs;
+		for(;;){
+			if(auto ie=cast(IndexExp)x){ chain~=x; x=ie.e; }
+			else if(auto se=cast(SliceExp)x){ chain~=x; x=se.e; }
+			else break;
+		}
+		auto base=cast(Identifier)x;
+		if(!base||!base.meaning) return;
+		auto prior=cast(void*)base in priorType;
+		if(!prior) return;
+		auto name=base.meaning.getName;
+		auto t=cty(ty(base),base), f=cty(*prior,base);
+		immutable fq=branch&&isQuantum(*prior), tq=branch&&isQuantum(ty(base));
+		long[2][] path;
+		bool whole=true;
+		foreach_reverse(i,c;chain){
+			BigInt k, k2;
+			if(auto ie=cast(IndexExp)c){
+				if(constValue(ie.a,k)&&k>=0&&k<int.max){ path~=[k.toLong(),k.toLong()+1]; continue; }
+			}else if(auto se=cast(SliceExp)c){
+				if(i==0&&constValue(se.l,k)&&constValue(se.r,k2)&&k>=0&&k<=k2&&k2<int.max){ path~=[k.toLong(),k2.toLong()]; continue; }
+			}
+			whole=false;
+			break;
+		}
+		if(!fq&&!tq){
+			// A classical variable, or any variable of a function that runs
+			// once per basis state: it moves to where a value of the new
+			// type is kept, if that is somewhere else.
+			if(slotClass(f)==slotClass(t)) return;
+			auto fk=slotKey(name,f);
+			if(fk !in locals&&fk !in enclosing) return;
+			auto v=relayout(local(name,f,false),f,t,path,whole,lhs);
+			line(local(name,t,true)~" = "~v~";");
+			return;
+		}
+		if(fq&&!tq&&columnar(f)){
+			// A vector of qubits whose last qubit got a classical value is a
+			// classical vector again: the same in every row, and no column.
+			if(columnar(t)&&t.kind!=K.mod&&t.kind!=K.wide&&f.kind!=K.mod&&f.kind!=K.wide){
+				if(kernel is null){ kernelBlock((){ relaid(lhs); }); return; }
+				if(mask!="null") unsupported(lhs,"quantum variable that is classical again under a quantum condition");
+				auto col=column(name,f);
+				auto was=readLocal(name,f,true);
+				line(local(name,t,true,false)~" = "~coerce(was,f,t,lhs)~";");
+				kernelAfter~=col~".live=false;";
+			}
+			return;
+		}
+		// (What is a column before or after is not such a variable.)
+		if((tq&&columnar(t))||(fq&&columnar(f))) return;
+		if(fq==tq&&slotClass(f)==slotClass(t)) return;
+		if(kernel is null){
+			// (A statement on classical values alone: the rows are asked what the variable held.)
+			if(fq&&!tq) kernelBlock((){ relaid(lhs); });
+			return;
+		}
+		auto var=tq?tree(name,t):null, key=slotKey(name,t);
+		string old;
+		if(fq){
+			auto ovar=tree(name,f), okey=slotKey(name,f);
+			if(ovar in lent) unsupported(lhs,"change of the layout of a quantum variable that is only lent");
+			if(mask!="null") unsupported(lhs,"change of the layout of a quantum variable under a quantum condition");
+			old=treeLocal(ovar,okey,f,false);
+			kernelTrees[okey].gone=true;
+		}else{
+			// A classical variable: what it holds is the same in every row.
+			old=slotKey(name,f);
+			if(!(old in enclosing&&enclosing[old].length)) return;
+			if(mask!="null") unsupported(lhs,"change of the layout of a variable under a quantum condition");
+		}
+		auto v=relayout(old,f,t,path,whole,lhs);
+		// With every component classical, the variable is a classical one
+		// again: what it holds is the same in every row.
+		if(!tq){ line(local(name,t,true,false)~" = "~v~";"); return; }
+		line(treeLocal(var,key,t,true)~" = "~v~";");
 	}
 	// A component of the value is about to be written where it lies: the
 	// value must not share its storage with anything else then.
@@ -1369,6 +1569,8 @@ final class Emitter{
 		if(auto vfe=cast(VectorForExp)x) return vfe.fd&&needsBranch(instanceOf(vfe.fd))?4:0;
 		auto ce=cast(CallExp)x;
 		if(!ce) return 0;
+		// (A gate, a measurement or a call that is handed what cannot be never happens.)
+		if(ce.arg&&ce.arg.type&&cast(BottomTy)unclassical(ty(ce.arg))) return 0;
 		auto t=target(ce);
 		if(!t.fd) return 0;
 		if(gateName(t.fd)) return 1;
@@ -1376,9 +1578,13 @@ final class Emitter{
 		return t.inst&&needsBranch(t.inst)?3:0;
 	}
 	bool hasEffect(Expression e){ return any(e,x=>effectOf(x)!=0); }
+	// What has to be done before the expression can be computed row by row:
+	// an effect, or a `forget` in the middle of it, which is a statement.
+	bool unlifted(Expression e){ return any(e,x=>effectOf(x)!=0||(cast(ForgetExp)x&&cast(void*)x !in lifted)); }
 	// A gate, measurement, forget or return of its own, as opposed to through a call.
 	bool direct(Expression e){
 		bool bad(Expression x){
+			if(cast(void*)x in lifted) return false;
 			if(cast(ForgetExp)x||cast(ReturnExp)x) return true;
 			auto k=effectOf(x);
 			return k==1||k==2;
@@ -1387,7 +1593,7 @@ final class Emitter{
 	}
 	// No gate, measurement, forget or return inside: can run row by row.
 	bool rowwise(Expression e){
-		return !any(e,x=>cast(ForgetExp)x||cast(ReturnExp)x||effectOf(x)!=0);
+		return !any(e,x=>cast(void*)x !in lifted&&(cast(ForgetExp)x||cast(ReturnExp)x||effectOf(x)!=0));
 	}
 	string freshLocal(CTy t){
 		auto tmp=format("t%s",tmpCounter++);
@@ -1398,7 +1604,14 @@ final class Emitter{
 	// can be computed row by row, or once if nothing in it is quantum.
 	void lift(Expression e){
 		if(!branch||kernel!is null||e is null) return;
-		if(cast(void*)e in lifted||!hasEffect(e)) return;
+		if(cast(void*)e in lifted||!unlifted(e)) return;
+		if(auto fe=cast(ForgetExp)e){
+			// `forget` where a value is asked for: it is done, and gives `()`.
+			bstmt(fe);
+			auto ft=cty(ty(e),e);
+			lifted[cast(void*)e]=Lifted(ft.cname()~"()",false,ft);
+			return;
+		}
 		if(auto ie=cast(IteExp)e){ liftIte(ie); return; }
 		if(cast(AndThenExp)e||cast(OrElseExp)e){
 			auto x=cast(ABinaryExp)e;
@@ -1409,10 +1622,10 @@ final class Emitter{
 				lift(x.e1);
 				auto t=CTy(K.scalar,1,false);
 				auto tmp=freshLocal(t);
-				line(tmp~" = ("~expr(x.e1)~")!=0;");
+				line(tmp~" = ("~truth(expr(x.e1),x.e1)~")!=0;");
 				line("if ("~(and?"":"!")~tmp~") {"); indent++;
 				lift(x.e2);
-				line(tmp~" = ("~expr(x.e2)~")!=0;"); indent--;
+				line(tmp~" = ("~truth(expr(x.e2),x.e2)~")!=0;"); indent--;
 				line("}");
 				lifted[cast(void*)e]=Lifted(tmp,false,t);
 				return;
@@ -1421,6 +1634,7 @@ final class Emitter{
 		if(auto le=cast(LetExp)e){
 			// The statements of the block as they stand, then its value:
 			// a variable of the block is taken as the column that it is.
+			if(le.s.blscope_) foreach(d;le.s.blscope_.forgottenVarsOnEntry) if(auto fkey=declColumn(d)){ line(ended(fkey)); line("qCheckDistinct();"); }
 			foreach(x;le.s.s){ stmt(x); if(failed) return; }
 			auto t=cty(ty(e),e);
 			auto key=cast(void*)e;
@@ -1439,6 +1653,8 @@ final class Emitter{
 				materialise(le.e);
 				lifted[key]=lifted[cast(void*)le.e];
 			}
+			// What the block forgets when it ends, after its value was taken.
+			if(le.s.blscope_) foreach(d;le.s.blscope_.forgottenVars) if(auto fkey=declColumn(d)){ line(ended(fkey)); line("qCheckDistinct();"); }
 			if(le.s.blscope_) closeScope(le.s.blscope_);
 			return;
 		}
@@ -1449,9 +1665,9 @@ final class Emitter{
 		Expression[] kids;
 		foreach(x;e.components) kids~=x;
 		size_t last=0;
-		foreach(i,k;kids) if(hasEffect(k)) last=i+1;
+		foreach(i,k;kids) if(unlifted(k)) last=i+1;
 		foreach(i,k;kids[0..last]){
-			if(hasEffect(k)) lift(k);
+			if(unlifted(k)) lift(k);
 			else if(i+1<last&&mentionsQuantum(k)) materialise(k);
 		}
 	}
@@ -1605,7 +1821,7 @@ final class Emitter{
 			lifted[cast(void*)ie]=Lifted(dst,q,t);
 			return;
 		}
-		line("if ("~expr(ie.cond)~") {"); indent++;
+		line("if ("~truth(expr(ie.cond),ie.cond)~") {"); indent++;
 		branchInto(ie.then); indent--;
 		line("} else {"); indent++;
 		branchInto(ie.othw); indent--;
@@ -1633,6 +1849,7 @@ final class Emitter{
 	// function that the runtime calls for pieces of the state; rows outside the
 	// current mask are skipped. Variables it introduces are its own.
 	bool[string] kernelWrites; // the columns that the per-row statement being emitted writes
+	string[] kernelAfter;      // what else is to be done once its rows have run
 	string[string] kernelTurns; // and those that may still be classical variables before it: column -> the variable
 	// `once`: the statement is only for what it computes from the first row,
 	// which is the same in every row (a value of a classical type).
@@ -1640,11 +1857,11 @@ final class Emitter{
 		enforce(kernel is null,"slq2d: nested per-row statement");
 		auto name=format("k%s",kernelCounter++);
 		auto outerLocals=locals, outerLines=lines, outerEnclosing=enclosing;
-		locals=null; lines=null; enclosing=outerLocals; kernel="qi"; indent+=2; kernelWrites=null; kernelTurns=null; kernelTrees=null; kernelTreeTurns=null; kernelClassical=null; kernelNowClassical=null; kernelProbes=false;
+		locals=null; lines=null; enclosing=outerLocals; kernel="qi"; indent+=2; kernelWrites=null; kernelTurns=null; kernelTrees=null; kernelTreeTurns=null; kernelClassical=null; kernelNowClassical=null; kernelProbes=false; kernelAnyRow=false; kernelAfter=null;
 		scope(failure){ kernel=null; }
 		emitBody();
-		auto inner=locals, bodyLines=lines, used=kernelTrees, classical=kernelClassical;
-		bool probes=kernelProbes;
+		auto inner=locals, bodyLines=lines, used=kernelTrees, classical=kernelClassical, afterwards=kernelAfter;
+		bool probes=kernelProbes, anyRow=kernelAnyRow;
 		locals=outerLocals; lines=outerLines; enclosing=outerEnclosing; kernel=null; indent-=2; kernelTrees=null; kernelClassical=null;
 		foreach(var;kernelTreeTurns.keys.sort()){
 			line(format("if(qUnset(%s)){ %s = qOf!(%s)(%s); }",var,var,trees[var],kernelTreeTurns[var]));
@@ -1663,7 +1880,20 @@ final class Emitter{
 		foreach(key;used.keys.sort()){
 			auto u=used[key];
 			if(u.read) start~=format("qGather(b%s,%s,qi); %s = b%s; o%s = true;",key,u.var,key,key,key);
+			// What the statement defines can have the name of a classical
+			// variable of the function, which the statement may read before
+			// (`x := x ~ [H(0)]`): its own variable starts as that one.
+			else if(u.defined&&key in locals){
+				auto was="oq"~key;
+				locals[was]=u.t.cname()~" "~was~";";
+				before~=was~" = "~key~";";
+				start~=format("%s = %s; o%s = false;",key,was,key);
+			}
 			if(u.defined) start~=format("w%s = false;",key);
+			// The variable went on in another layout (see `relaid`): what
+			// held it before the statement goes, and a layout that it only
+			// passed through was never held by anything.
+			if(u.gone){ if(u.read&&!once) after~=ended(u.var); continue; }
 			if(once||!u.written) continue;
 			// A component that is written can change how the value is laid
 			// out (an array of another length in an array of arrays, a
@@ -1707,16 +1937,17 @@ final class Emitter{
 		line("void "~name~"(size_t qlo,size_t qhi){");
 		foreach(k;inner.keys.sort()) if(inner[k].length) line("\t"~inner[k]);
 		line("\tforeach(qi;qlo..qhi){");
-		if(mask!="null") line("\t\tif(!"~mask~".v[qi]) continue;");
+		if(mask!="null") line("\t\tif("~(anyRow?"!qProbing&&":"")~"!"~mask~".v[qi]) continue;");
 		foreach(l;start) line("\t\t"~l);
 		lines~=bodyLines;
 		foreach(l;finish) line("\t\t"~l);
 		line("\t}");
 		line("}");
-		if(once||shaped.length||probes) line("qProbe(&"~name~");");
+		if(once||shaped.length||probes) line("qProbe(&"~name~(anyRow||mask=="null"?"":","~mask)~");");
 		foreach(l;shaped) line(l);
 		if(!once) line("qRows(&"~name~","~mask~");");
 		foreach(l;after) line(l);
+		foreach(l;afterwards) line(l);
 	}
 	// A value of a classical type that is computed from quantum variables
 	// (how long an array is, a classical component) is the same in every
@@ -1734,7 +1965,7 @@ final class Emitter{
 		bool plain=false;
 		if(auto fe=cast(FieldExp)e) plain=cast(Identifier)fe.e !is null;
 		kernelBlock((){
-			kernelProbes=true;
+			kernelProbes=true; kernelAnyRow=true;
 			auto v=expr(e);
 			line("if(qProbing) "~tmp~" = slqDup("~v~");");
 		},plain);
@@ -1775,16 +2006,56 @@ final class Emitter{
 		if(auto l=cast(void*)e in lifted){ temporary(l,false); return; }
 		if(auto ls=loweredReverse(e)){ foreach(x;ls) events(x,keys,live); return; }
 		if(auto we=cast(WithExp)e){ events(we.trans,keys,live); events(we.bdy,keys,live); events(we.itrans,keys,live); return; }
+		// A block that gives a value: its statements, the value, and then
+		// what the block forgets when it ends. (The frontend lists only the
+		// statements of the block as its components, not the block.)
+		if(auto le=cast(LetExp)e) if(!le.isForward(true)){
+			if(le.s.blscope_) foreach(d;le.s.blscope_.forgottenVarsOnEntry) if(auto key=declColumn(d)){ keys~=key; live~=false; }
+			foreach(x;le.s.s) events(x,keys,live);
+			events(le.e,keys,live);
+			if(le.s.blscope_) foreach(d;le.s.blscope_.forgottenVars) if(auto key=declColumn(d)){ keys~=key; live~=false; }
+			return;
+		}
 		if(auto ce=cast(CompoundExp)e) if(ce.blscope_) foreach(d;ce.blscope_.forgottenVarsOnEntry) if(auto key=declColumn(d)){ keys~=key; live~=false; }
 		if(auto de=cast(DefineExp)e){ events(de.e2,keys,live); note(de.e1,true); return; }
-		if(auto ae=cast(AssignExp)e){ events(ae.e2,keys,live); note(ae.e1,true); return; }
+		if(auto ae=cast(AssignExp)e){
+			events(ae.e2,keys,live);
+			// A quantum variable that is assigned a classical value is a
+			// classical variable from there on, and one that is assigned a
+			// value of another layout is held by something else: what held
+			// it goes. (Rows that only differed in it are one row then, as
+			// in the simulator, which assigns without a check.)
+			void target(Expression x){
+				x=bare(x);
+				if(auto tpl=cast(TupleExp)x){ foreach(y;tpl.e) target(y); return; }
+				auto id=cast(Identifier)x;
+				Expression nt=null;
+				if(id&&id.meaning) foreach(r;ae.replacements) if(r.previous is id.meaning) if(auto nd=cast(VarDecl)r.new_) if(nd.vtype) nt=rt(nd.vtype);
+				if(!nt||!(isColumn(x)||isTree(x))){ note(x,true); return; }
+				auto name=id.meaning.getName;
+				auto was=isColumn(x)?columnOf(x):treeKey(name,cty(ty(x),x));
+				string now=null;
+				if(isQuantum(nt)&&!isFunTy(nt)){
+					auto t=cty(nt,x);
+					now=columnar(t)?column(name,t):treeKey(name,t);
+				}
+				if(now==was){ note(x,true); return; }
+				if(!isColumn(x)) treeKeys[was]=true;
+				keys~=was; live~=false;
+				if(now){
+					if(now.startsWith("qv_")) treeKeys[now]=true;
+					keys~=now; live~=true;
+				}
+			}
+			target(ae.e1);
+			return;
+		}
 		// What is forgotten goes, and so does what was consumed to make it or
 		// the value that it is forgotten as (`y` and `z` in `forget(X(y)=X(z))`).
 		if(auto fe=cast(ForgetExp)e){ events(fe.var,keys,live); events(fe.val,keys,live); note(fe.var,false); return; }
 		if(auto id=cast(Identifier)e){ if(isQVar(e)&&!(id.constLookup||id.implicitDup)) note(e,false); return; }
-		static foreach(name;["AddAssignExp","SubAssignExp","MulAssignExp","IDivAssignExp","ModAssignExp","BitAndAssignExp","BitOrAssignExp","BitXorAssignExp","CatAssignExp"]){
-			if(auto ce=mixin("cast("~name~")e")){ events(ce.e2,keys,live); return; }
-		}
+		// (An update leaves its variable where it is.)
+		if(auto aa=cast(AAssignExp)e){ events(aa.e2,keys,live); return; }
 		foreach(x;e.components) events(x,keys,live);
 		if(auto ce=cast(CompoundExp)e) if(ce.blscope_) foreach(d;ce.blscope_.forgottenVars) if(auto key=declColumn(d)){ keys~=key; live~=false; }
 	}
@@ -1852,6 +2123,7 @@ final class Emitter{
 	}
 	void bstmt(Expression e){
 		if(standsFor(e)) return;
+		if(neverUpdate(e)) return;
 		if(auto ce=cast(CompoundExp)e){ bcompound(ce); return; }
 		if(auto ce=cast(CommaExp)e){ bstmt(ce.e1); bstmt(ce.e2); return; }
 		if(auto fe=cast(ForgetExp)e){
@@ -1908,6 +2180,7 @@ final class Emitter{
 			return;
 		}
 		if(auto we=cast(WithExp)e){
+			notePrior(we);
 			if(rowwise(e)&&mentionsQuantum(e)){ kernelBlock((){ sstmt(e); }); flags(e); return; }
 			bstmt(we.trans);
 			if(!failed) bstmt(we.bdy);
@@ -1915,7 +2188,7 @@ final class Emitter{
 			return;
 		}
 		if(auto de=cast(DefineExp)e){
-			if(de.isSwap) unsupported(e,"swap");
+			if(de.isSwap){ bswap(de); return; }
 			if(!de.witnesses.length){ bdefine(de.e1,de.e2,e); return; }
 			// An array that is defined as a vector of its length, which is a
 			// variable from here on: the variable is held as any other, and
@@ -2071,7 +2344,10 @@ final class Emitter{
 	// block left elsewhere having moved there.
 	bool[string][] rebinds; // per condition around: the names of columns that its blocks may give another column
 	int apartCounter;
-	void rebound(string key){ foreach(ref set;rebinds) set[key]=true; }
+	void rebound(string key){
+		if(key in trees) treeDefined[key]=true;
+		foreach(ref set;rebinds) set[key]=true;
+	}
 	void apartBlocks(Expression cond,void delegate() then,void delegate() othw,Expression firstBlock=null){
 		enforce(mask=="null","slq2d: internal error: a state apart inside a block that runs in place");
 		auto c=condColumn(cond);
@@ -2308,7 +2584,7 @@ final class Emitter{
 			bool skip;
 			auto ct=passed(paramCTy(inst,t.params[i],a,skip));
 			if(skip) continue;
-			if(columns&&isQuantum(rtIn(inst.env,t.params[i].vtype))){
+			if(columns&&isQuantum(rtIn(inst.env,t.params[i].vtype))&&ct.kind!=K.fn){
 				if(columnar(ct)){ cargs~=columnOf(a); passedColumns~=cargs[$-1]; }
 				else{
 					// What holds the variable is handed over: to be read, or for good.
@@ -2468,6 +2744,18 @@ final class Emitter{
 	// `explicit` conversion (an annotation, a return, a join of branches)
 	// turns an exact number of type ℝ into a float.
 	string coerce(string code,CTy from,CTy to,Expression at,bool explicit=false){
+		// What has the type ⊥ never gets as far as being converted; and no
+		// value can be converted to it, which the simulator says when it tries.
+		if(from.never) return to.never?code:format("slqNever!(%s)(%s)",to.cname(),code);
+		if(empty(from)&&from.key()!=to.key()) return format("slqNever!(%s)(slqNeverOf(null,%s))",to.cname(),code);
+		if(to.never){
+			string what=null;
+			if(auto ta=cast(TypeAnnotationExp)at) if(ta.e&&ta.e.type) what=ta.e.type.toString();
+			// (The simulator names the type of the value: an integer is a `!ℤ` to it.)
+			if(what=="!ℕ") what="!ℤ";
+			auto message="cannot convert `"~(what?what:"a value")~"` to `⊥`";
+			return format("slqNoValue(%s,%s,%s)",code,dString(message),dString(at?renderError(message,at.loc):"error: "~message~"\n"));
+		}
 		if(from.key()==to.key()){
 			if(to.kind==K.real_) return explicit?"slqFloat("~code~")":code;
 			if(to.kind==K.cplx) return explicit?"slqComplex("~code~")":code;
@@ -2561,6 +2849,17 @@ final class Emitter{
 			foreach(i,x;items(src)) line(format("%s.f%s = %s;",dst,i,coerce(x,item(i),to.elems[i],at,explicit)));
 			return dst;
 		}
+		// Bits that are side by side in a tuple, as the bits of one word.
+		if(to.kind==K.bits&&from.kind==K.tuple&&from.elems.length==to.bits){
+			auto src=fresh(from);
+			line(src~" = "~code~";");
+			string[] parts;
+			// (Each as a truth value: a number that is converted is 1 if it is not zero.)
+			auto bit=CTy(K.scalar,1,false);
+			bit.truth=true;
+			foreach(i,x;from.elems) parts~=format("(cast(long)((cast(ulong)(%s)&1)<<%s))",coerce(format("%s.f%s",src,i),x,bit,at,explicit),i);
+			return parts.length?"("~parts.join("|")~")":"0L";
+		}
 		// A vector whose length is a parameter is an array inside its function but
 		// has a fixed length at a call with a literal argument: check and repack.
 		if(from.kind==K.array&&to.kind==K.bits&&from.elems[0].word()) return format("slqArrToBits(%s,%s)",code,to.bits);
@@ -2631,6 +2930,15 @@ final class Emitter{
 			// A classical value becomes a quantum variable: the same in every row.
 			if(kernel!is null) unsupported(at,"classical variable `"~name~"` that turns quantum inside a per-row statement");
 			if(slotKey(name,f) !in locals) return;
+			if(!columnar(t)){
+				// (An array or a tuple: what holds it gets columns with the value in every row.)
+				auto var=tree(name,t);
+				auto held=local(name,f,false);
+				line(format("qRebind(%s,qOf!(%s)(%s));",var,trees[var],coerce(held,f,t,at)));
+				rebound(var);
+				quantumBorn[name]=true;
+				return;
+			}
 			auto col=column(name,t);
 			auto src=local(name,f,false);
 			quantumBorn[name]=true;
@@ -2642,6 +2950,28 @@ final class Emitter{
 			}else if(t.kind==K.wide) line(format("qFill(%s,slqWideRaw(%s,%s),%s);",col,coerce(src,f,t,at),t.signed,mask));
 			else line(format("qFill(%s,%s,%s);",col,coerce(src,f,t,at),mask));
 			line(col~".live=true;");
+			return;
+		}
+		if(fq&&tq){
+			if(slotClass(f)==slotClass(t)&&columnar(f)==columnar(t)) return;
+			// A quantum variable that goes on in another layout (a vector of
+			// qubits that a loop takes apart is an array of qubits in the
+			// loop): its value moves there row by row.
+			if(kernel!is null) unsupported(at,"change of representation of the quantum variable `"~name~"` inside a per-row statement");
+			if(mask!="null") unsupported(at,"change of representation of the quantum variable `"~name~"` under a quantum condition");
+			immutable fc=columnar(f), tc=columnar(t);
+			auto was=fc?"q_"~mangle(name):treeKey(name,f);
+			if(fc?was !in columns:was !in treeDefined) return; // never held this representation here
+			if(!fc&&was in lent) unsupported(at,"change of representation of a quantum variable that is only lent");
+			kernelBlock((){
+				auto src=readLocal(name,f,true);
+				auto v=coerce(src,f,t,at,explicit);
+				if(!fc) kernelTrees[slotKey(name,f)].gone=true;
+				writeLocal(name,t,true,v);
+			});
+			quantumBorn[name]=true;
+			if(fc&&!tc) line(was~".live=false;");
+			if(tc){ auto col=column(name,t); if(t.kind==K.mod) line(col~".n = "~modCode(t,at)~";"); line(col~".live=true;"); }
 			return;
 		}
 		if(fq||tq){
@@ -2784,6 +3114,82 @@ final class Emitter{
 		unsupported(e,"power with these types");
 		assert(0);
 	}
+	// The representation in which two values are put in order: one that
+	// both convert to, component by component where they have as many, as
+	// arrays where they do not (a tuple against a vector of another length).
+	CTy ordered(CTy a,CTy b,Expression at){
+		static bool agg(CTy t){ return t.kind==K.tuple||t.kind==K.array||t.kind==K.bits; }
+		if(!agg(a)&&!agg(b)){
+			if(a.kind==K.fn||b.kind==K.fn||a.kind==K.cplx||b.kind==K.cplx||a.kind==K.mod||b.kind==K.mod) unsupported(at,"ordering comparison of these values");
+			auto m=meet(a,b,at);
+			return m.word()||m.kind==K.wide?CTy(K.big,0,true):m;
+		}
+		if(!agg(a)||!agg(b)) unsupported(at,"ordering comparison of an aggregate and a number");
+		static CTy[] items(CTy t){
+			if(t.kind==K.array) return [t.elems[0]];
+			if(t.kind==K.tuple) return t.elems.dup;
+			CTy[] r;
+			foreach(i;0..t.bits) r~=CTy(K.scalar,1,false);
+			return r;
+		}
+		auto ia=items(a), ib=items(b);
+		if(a.kind!=K.array&&b.kind!=K.array&&ia.length==ib.length&&(a.kind==K.tuple||b.kind==K.tuple)){
+			auto r=CTy(K.tuple);
+			foreach(i;0..ia.length) r.elems~=ordered(ia[i],ib[i],at);
+			declareStruct(r);
+			return r;
+		}
+		auto e=CTy(K.big,0,true);
+		bool have=false;
+		foreach(x;ia~ib){ e=have?ordered(e,x,at):ordered(x,x,at); have=true; }
+		auto r=CTy(K.array);
+		r.elems=[e];
+		return r;
+	}
+	// Two values side by side as a value of the type `t`, which is a tuple
+	// or a vector of bits: an array among them has to have the length that
+	// is left for it.
+	string concat(string ca,CTy ta,string cb,CTy tb,CTy t,Expression e){
+		if(t.kind==K.array) return "("~coerce(ca,ta,t,e)~"~"~coerce(cb,tb,t,e)~")";
+		static size_t count(CTy o){ return o.kind==K.tuple?o.elems.length:o.kind==K.bits?o.bits:size_t.max; }
+		immutable n=t.kind==K.tuple?t.elems.length:t.kind==K.bits?t.bits:size_t.max;
+		auto na=count(ta),nb=count(tb);
+		if(n==size_t.max) unsupported(e,"concatenation");
+		if(na==size_t.max&&nb==size_t.max){
+			// Two arrays: side by side they have to be as long as the type says.
+			if(ta.kind!=K.array||tb.kind!=K.array||ta.elems[0].key()!=tb.elems[0].key()) unsupported(e,"concatenation");
+			return coerce("("~ca~"~"~cb~")",ta,t,e);
+		}
+		if(na==size_t.max){ if(ta.kind!=K.array||nb>n) unsupported(e,"concatenation"); na=n-nb; }
+		if(nb==size_t.max){ if(tb.kind!=K.array||na>n) unsupported(e,"concatenation"); nb=n-na; }
+		if(na+nb!=n) unsupported(e,"concatenation");
+		auto a=freshLocal(ta),b=freshLocal(tb);
+		line(a~" = "~ca~";");
+		line(b~" = "~cb~";");
+		if(t.kind==K.tuple){
+			string[] fields;
+			void take(string src,CTy o,size_t m,size_t at){
+				if(o.kind==K.array) line(format("slqCheckLength(%s,%s);",src,m));
+				foreach(k;0..m){
+					if(o.kind==K.tuple) fields~=coerce(format("%s.f%s",src,k),o.elems[k],t.elems[at+k],e);
+					else if(o.kind==K.bits) fields~=coerce(format("slqBit(%s,%s,%s)",src,k,o.bits),CTy(K.scalar,1,false),t.elems[at+k],e);
+					else fields~=coerce(format("%s[%s]",src,k),o.elems[0],t.elems[at+k],e);
+				}
+			}
+			take(a,ta,na,0); take(b,tb,nb,na);
+			return t.cname()~"("~fields.join(",")~")";
+		}
+		// Bits: those of the first below those of the second.
+		string word(string src,CTy o,size_t m){
+			if(o.kind==K.bits) return src;
+			if(o.kind==K.array&&!o.elems[0].word()) unsupported(e,"concatenation");
+			return m?coerce(src,o,CTy(K.bits,cast(int)m,false),e):"0L";
+		}
+		auto wa=word(a,ta,na), wb=word(b,tb,nb);
+		if(!nb) return wrap(t,wa);
+		if(!na) return wrap(t,wb);
+		return wrap(t,format("slqOr(%s,cast(long)(cast(ulong)(%s)<<%s))",wa,wb,na));
+	}
 	string cmp(string op,Expression a,Expression b){
 		auto ta=cty(ty(a),a),tb=cty(ty(b),b);
 		if(ta.kind==K.scalar&&tb.kind==K.scalar){
@@ -2792,7 +3198,14 @@ final class Emitter{
 			if(ua&&ub){ auto x=expr(a),y=expr(b); return format("(cast(long)(cast(ulong)(%s)%scast(ulong)(%s)))",x,op,y); }
 			if(!ua&&!ub){ auto x=expr(a),y=expr(b); return format("(cast(long)((%s)%s(%s)))",x,op,y); }
 		}
-		if(ta.kind==K.tuple||ta.kind==K.array||tb.kind==K.tuple||tb.kind==K.array||ta.kind==K.bits||tb.kind==K.bits) unsupported(a,"ordering comparison of aggregates");
+		if(ta.kind==K.tuple||ta.kind==K.array||tb.kind==K.tuple||tb.kind==K.array||ta.kind==K.bits||tb.kind==K.bits){
+			// Tuples, vectors and arrays are in order as their first
+			// components that differ are, and a shorter one that the longer
+			// one starts with comes first.
+			auto m=ordered(ta,tb,a);
+			auto x=exprAs(a,m), y=exprAs(b,m);
+			return format("(cast(long)(slqOrd(%s,%s)%s0))",x,y,op);
+		}
 		auto m=meet(ta,tb,a);
 		if(m.word()) m=CTy(K.big,0,true);
 		auto x=exprAs(a,m),y=exprAs(b,m);
@@ -2819,6 +3232,45 @@ final class Emitter{
 		if(auto vt=cast(VectorTy)type) return vt.next;
 		return null;
 	}
+	// Whether an expression has the type ⊥, or a type without values of its
+	// own accord (a tuple with a component of the type ⊥).
+	bool never(Expression e){
+		if(!e||!e.type||cast(Type)e) return false;
+		// (Asked first: ⊥ is a subtype of everything, of the type of types too.)
+		if(cast(BottomTy)unclassical(ty(e))) return true;
+		if(isTypeTy(ty(e))||isFunTy(ty(e))) return false;
+		try return empty(cty(ty(e),e)); catch(Exception) return false;
+	}
+	static bool empty(CTy t){ return t.kind==K.tuple&&(t.never||t.elems.any!(x=>empty(x))); }
+	// The same of a type: nothing is ever printed by it.
+	static bool valueless(Expression t){
+		t=unclassical(t);
+		if(!t) return false;
+		if(cast(BottomTy)t) return true;
+		if(cast(ArrayTy)t||cast(ProductTy)t) return false;
+		if(auto vt=cast(VectorTy)t) return false;
+		if(auto tt=t.isTupleTy()) return iota(tt.length).any!(i=>valueless(tt[i]));
+		return false;
+	}
+	// An operator, an index or the like with an operand of such a type: the
+	// operand fails, or does not end, before there is anything to compute.
+	bool neverOperand(Expression e){
+		// (Not `&&` and `||`: their right operand is computed only if it is asked for.)
+		if(cast(DefineExp)e||cast(AAssignExp)e||cast(AndThenExp)e||cast(OrElseExp)e) return false;
+		if(!(cast(ABinaryExp)e||cast(AUnaryExp)e||cast(IndexExp)e||cast(SliceExp)e||cast(FieldExp)e)) return false;
+		foreach(x;e.components) if(never(x)) return true;
+		return false;
+	}
+	// An expression of the type ⊥ that is an operator, an index or the like:
+	// its operands in order, one of which fails or does not end; an index
+	// that the types know to be out of range fails as such.
+	string neverExpr(Expression e){
+		if(cast(CallExp)e||cast(Identifier)e||cast(TypeAnnotationExp)e||cast(LetExp)e||cast(IteExp)e||cast(AssertExp)e||cast(CompoundExp)e||cast(LiteralExp)e||cast(LambdaExp)e) return null;
+		string[] parts;
+		foreach(x;e.components) if(x.type&&!cast(Type)x&&(never(x)||!isTypeTy(ty(x)))) parts~=expr(x);
+		immutable index=cast(IndexExp)e||cast(SliceExp)e;
+		return format("slqNeverOf(%s%s)",index?dString(renderError("index out of bounds",e.loc)):"null",parts.map!(x=>","~x).join);
+	}
 	string expr1(Expression e){
 		if(auto l=cast(void*)e in lifted){
 			if(l.tree){
@@ -2830,6 +3282,14 @@ final class Emitter{
 			return colRead(l.code,l.t);
 		}
 		if(onceable(e)) return onceValue(e);
+		if(e.type&&cast(BottomTy)unclassical(ty(e))) if(auto r=neverExpr(e)) return r;
+		if(neverOperand(e)) return format("slqNever!(%s)(%s)",cty(ty(e),e).cname(),neverExpr(e));
+		// A call that is handed what cannot be is never made.
+		if(auto ce=cast(CallExp)e) if(!ce.isSquare&&ce.arg&&ce.arg.type&&cast(BottomTy)unclassical(ty(ce.arg))&&e.type&&(never(e)||!isTypeTy(ty(e))&&!isFunTy(ty(e)))){
+			auto rt_=cty(ty(e),e);
+			auto arg=expr(ce.arg);
+			return rt_.never?arg:format("slqNever!(%s)(%s)",rt_.cname(),arg);
+		}
 		if(auto le=cast(LiteralExp)e){
 			auto lt=cty(ty(e),e);
 			if(auto v=le.asIntegerConstant()) return literal(BigInt(text(v.get())),lt,e);
@@ -2941,6 +3401,21 @@ final class Emitter{
 			return "slqNeg("~exprAs(x.e,t)~")";
 		}
 		if(auto x=cast(UNotExp)e) return "(cast(long)!("~expr(x.e)~"))";
+		if(auto x=cast(XorExp)e) return binop(e,"slqXor",x.e1,x.e2);
+		if(auto x=cast(UPlusExp)e) return exprAs(x.e,cty(ty(e),e));
+		if(auto x=cast(UBitNotExp)e){
+			// Every bit the other way: of a word in its width, of an integer `-x-1`.
+			auto t=cty(ty(e),e);
+			if(t.kind==K.scalar) return wrap(t,"(~("~exprAs(x.e,t)~"))");
+			if(t.kind==K.wide) return norm(t,"slqBitNot("~exprAs(x.e,CTy(K.big,0,true))~")",e);
+			if(t.kind==K.big) return "slqBitNot("~exprAs(x.e,t)~")";
+			unsupported(e,"bitwise not on this type");
+		}
+		if(auto fe=cast(ForgetExp)e){
+			// `forget` where a value is asked for: it is done, and gives `()`.
+			stmt(fe);
+			return cty(ty(e),e).cname()~"()";
+		}
 		if(auto x=cast(LtExp)e) return cmp("<",x.e1,x.e2);
 		if(auto x=cast(LeExp)e) return cmp("<=",x.e1,x.e2);
 		if(auto x=cast(GtExp)e) return cmp(">",x.e1,x.e2);
@@ -2969,58 +3444,84 @@ final class Emitter{
 		if(cast(AndThenExp)e||cast(OrElseExp)e){
 			auto x=cast(ABinaryExp)e;
 			bool and=cast(AndThenExp)e!is null;
-			if(isQuantum(ty(x.e1))){ auto a=expr(x.e1),b=expr(x.e2); return format("(cast(long)(((%s)!=0)%s((%s)!=0)))",a,and?"&":"|",b); }
+			if(isQuantum(ty(x.e1))){ auto a=truth(expr(x.e1),x.e1),b=truth(expr(x.e2),x.e2); return format("(cast(long)(((%s)!=0)%s((%s)!=0)))",a,and?"&":"|",b); }
 			auto tmp=freshLocal(CTy(K.scalar,1,false));
-			line(tmp~" = ("~expr(x.e1)~")!=0;");
+			line(tmp~" = ("~truth(expr(x.e1),x.e1)~")!=0;");
 			line("if ("~(and?"":"!")~tmp~") {"); indent++;
-			line(tmp~" = ("~expr(x.e2)~")!=0;"); indent--;
+			line(tmp~" = ("~truth(expr(x.e2),x.e2)~")!=0;"); indent--;
 			line("}");
 			return tmp;
 		}
 		if(auto x=cast(CatExp)e){
 			auto t=cty(ty(e),e),ta=cty(ty(x.e1),x.e1),tb=cty(ty(x.e2),x.e2);
 			if(t.kind==K.array){ auto a=exprAs(x.e1,t),b=exprAs(x.e2,t); return "("~a~"~"~b~")"; }
-			if(t.kind==K.tuple){
-				// The components of both, side by side: an array among the
-				// operands has to have the length that is left for it.
-				size_t count(CTy o){ return o.kind==K.tuple?o.elems.length:o.kind==K.bits?o.bits:size_t.max; }
-				auto na=count(ta),nb=count(tb);
-				if(na==size_t.max&&nb==size_t.max) unsupported(e,"concatenation");
-				if(na==size_t.max){ if(ta.kind!=K.array||nb>t.elems.length) unsupported(e,"concatenation"); na=t.elems.length-nb; }
-				if(nb==size_t.max){ if(tb.kind!=K.array||na>t.elems.length) unsupported(e,"concatenation"); nb=t.elems.length-na; }
-				if(na+nb!=t.elems.length) unsupported(e,"concatenation");
-				auto a=freshLocal(ta),b=freshLocal(tb);
-				line(a~" = "~expr(x.e1)~";");
-				line(b~" = "~expr(x.e2)~";");
-				string[] fields;
-				void take(string src,CTy o,size_t n,size_t at){
-					if(o.kind==K.array) line(format("slqCheckLength(%s,%s);",src,n));
-					foreach(k;0..n){
-						if(o.kind==K.tuple) fields~=coerce(format("%s.f%s",src,k),o.elems[k],t.elems[at+k],e);
-						else if(o.kind==K.bits) fields~=coerce(format("slqBit(%s,%s,%s)",src,k,o.bits),CTy(K.scalar,1,false),t.elems[at+k],e);
-						else fields~=coerce(format("%s[%s]",src,k),o.elems[0],t.elems[at+k],e);
-					}
-				}
-				take(a,ta,na,0); take(b,tb,nb,na);
-				return t.cname()~"("~fields.join(",")~")";
-			}
-			if(t.kind!=K.bits||ta.kind!=K.bits||tb.kind!=K.bits) unsupported(e,"concatenation");
-			enforce(ta.bits+tb.bits==t.bits,"concatenation width mismatch");
-			auto a=expr(x.e1),b=expr(x.e2);
-			return wrap(t,format("slqOr(%s,cast(long)(cast(ulong)(%s)<<%s))",a,b,ta.bits));
+			auto a=expr(x.e1), b=expr(x.e2);
+			return concat(a,ta,b,tb,t,e);
 		}
 		if(auto se=cast(SliceExp)e){
 			auto t=cty(ty(e),e),tb=cty(ty(se.e),se.e);
+			if(branch&&kernel!is null&&isQuantum(ty(se.e))&&!(se.constLookup||se.implicitDup)){
+				// Components that are used up are taken out of the value,
+				// as one component is (see below): zeros stay behind.
+				auto z=CTy(K.big,0,true);
+				immutable uniform=tb.kind==K.tuple&&tb.elems.length&&tb.elems.all!(x=>x.key()==tb.elems[0].key());
+				if(tb.kind==K.array||uniform){
+					auto pl=place(se.e);
+					if(!pl) unsupported(e,"slice of a quantum value that is taken out");
+					auto arr=CTy(K.array);
+					arr.elems=[tb.elems[0]];
+					auto p=format("t%sp",tmpCounter++), v=format("t%sv",tmpCounter++), tmp=freshLocal(arr);
+					line(format("auto %s = &%s;",p,pl));
+					auto l=exprAs(se.l,z), r=exprAs(se.r,z);
+					line(format("auto %s = slqSlice(%s,%s,%s);",v,tb.kind==K.array?"*"~p:format("(&(*%s).f0)[0..%s]",p,tb.elems.length),l,r));
+					line(format("%s = slqDup(%s); slqZeroOut(%s);",tmp,v,v));
+					return coerce(tmp,arr,t,e);
+				}
+				auto bid=cast(Identifier)se.e;
+				if(tb.word()&&t.kind==K.bits&&bid&&bid.meaning&&isColumn(se.e)){
+					auto name=bid.meaning.getName;
+					auto l=exprAs(se.l,z), r=exprAs(se.r,z);
+					auto tmp=freshLocal(t);
+					auto base=local(name,tb,false,true);
+					writes(se.e);
+					line(format("%s = slqBitsOf(%s,%s,%s,%s);",tmp,base,l,r,tb.bits));
+					line(format("%s = %s;",base,wrap(tb,format("slqSetBits(%s,%s,%s,0L,%s)",base,l,r,tb.bits))));
+					return tmp;
+				}
+				unsupported(e,"slice of a quantum value that is taken out");
+			}
 			if(tb.kind==K.array){
 				auto a=expr(se.e),l=exprAs(se.l,CTy(K.big,0,true)),r=exprAs(se.r,CTy(K.big,0,true));
 				return coerce(format("slqSlice(%s,%s,%s)",a,l,r),tb,t,e);
 			}
-			if(t.kind!=K.bits||tb.kind!=K.bits) unsupported(e,"slice");
-			auto lo=cast(LiteralExp)se.l;
-			if(!lo||!lo.asIntegerConstant()) unsupported(e,"slice with non-literal bound");
-			auto l=lo.asIntegerConstant().get().toLong();
-			enforce(0<=l&&l+t.bits<=tb.bits,"slice out of range");
-			return wrap(t,format("cast(long)(cast(ulong)(%s)>>%s)",expr(se.e),l));
+			BigInt lc, rc;
+			immutable lk=constValue(se.l,lc), rk=constValue(se.r,rc);
+			if(t.kind==K.bits&&tb.kind==K.bits&&lk&&lc>=0&&lc+t.bits<=tb.bits&&(!rk||rc==lc+t.bits)&&lc<64)
+				return wrap(t,format("cast(long)(cast(ulong)(%s)>>%s)",expr(se.e),lc));
+			if(tb.kind==K.tuple&&lk&&rk&&lc>=0&&lc<=rc&&rc<=tb.elems.length){
+				// Components that are side by side, as they are.
+				auto src=freshLocal(tb);
+				line(src~" = "~expr(se.e)~";");
+				auto pt=CTy(K.tuple);
+				pt.elems=tb.elems[cast(size_t)lc.toLong()..cast(size_t)rc.toLong()].dup;
+				declareStruct(pt);
+				string[] fields;
+				foreach(k;cast(size_t)lc.toLong()..cast(size_t)rc.toLong()) fields~=format("%s.f%s",src,k);
+				return coerce(pt.cname()~"("~fields.join(",")~")",pt,t,e);
+			}
+			// Otherwise as an array: bits, or components of one type.
+			auto arr=CTy(K.array);
+			if(tb.kind==K.bits) arr.elems=[CTy(K.scalar,1,false)];
+			else if(tb.kind==K.tuple&&tb.elems.length&&tb.elems.all!(x=>x.key()==tb.elems[0].key())) arr.elems=[tb.elems[0]];
+			// (Components of several types: each as the type of the components of the result.)
+			else if(tb.kind==K.tuple&&t.kind==K.array) arr.elems=[t.elems[0]];
+			else if(tb.kind==K.tuple&&t.kind==K.tuple&&t.elems.length&&t.elems.all!(x=>x.key()==t.elems[0].key())) arr.elems=[t.elems[0]];
+			else if(tb.kind==K.tuple&&t.kind==K.bits) arr.elems=[CTy(K.scalar,1,false)];
+			else if(tb.kind==K.tuple&&t.kind==K.tuple&&!t.elems.length) arr.elems=[tb.elems.length?tb.elems[0]:CTy(K.big,0,true)];
+			else unsupported(e,"slice");
+			auto whole=coerce(expr(se.e),tb,arr,e);
+			auto l=exprAs(se.l,CTy(K.big,0,true)),r=exprAs(se.r,CTy(K.big,0,true));
+			return coerce(format("slqSlice(%s,%s,%s)",whole,l,r),arr,t,e);
 		}
 		if(auto ie=cast(IndexExp)e){
 			auto tb=cty(ty(ie.e),ie.e);
@@ -3055,7 +3556,13 @@ final class Emitter{
 					line(tmp~" = "~expr(ie.e)~";");
 					line(format("%s = (%s).toLong();",i,exprAs(ie.a,CTy(K.big,0,true))));
 					line(format("switch (%s) {",i)); indent++;
-					foreach(j,et;tb.elems) line(format("case %s: %s = %s; break;",j,res,coerce(format("%s.f%s",tmp,j),et,rt_,e)));
+					// (What a conversion needs before it gives its value belongs to its case.)
+					foreach(j,et;tb.elems){
+						line(format("case %s: {",j)); indent++;
+						auto cv=coerce(format("%s.f%s",tmp,j),et,rt_,e);
+						line(format("%s = %s; break;",res,cv));
+						indent--; line("}");
+					}
 					line("default: slqFail(\"index out of bounds\");");
 					indent--; line("}");
 					return res;
@@ -3066,9 +3573,19 @@ final class Emitter{
 				if(branch&&kernel!is null&&isQuantum(ty(ie.e))&&!(ie.constLookup||ie.implicitDup)){
 					// (Moved out, as from a vector of bits below.)
 					auto bid=cast(Identifier)ie.e;
-					if(!bid||!bid.meaning||!isColumn(ie.e)) unsupported(e,"component of a quantum integer that is not a variable");
-					auto name=bid.meaning.getName;
 					auto index=freshLocal(CTy(K.big,0,true)), tmp=freshLocal(CTy(K.scalar,1,false));
+					if(!bid||!bid.meaning||!isColumn(ie.e)){
+						// The integer is a component itself: the bit is taken out where it lies.
+						auto pl=cast(IndexExp)ie.e?place(ie.e):null;
+						if(!pl) unsupported(e,"component of a quantum integer that is not a variable");
+						auto p=format("t%sp",tmpCounter++);
+						line(format("auto %s = &%s;",p,pl));
+						line(format("%s = %s;",index,exprAs(ie.a,CTy(K.big,0,true))));
+						line(format("%s = slqBitZ(*%s,%s,%s);",tmp,p,index,widthCode(tb,e)));
+						line(format("*%s = slqSetBitZ(*%s,%s,0,%s,%s);",p,p,index,widthCode(tb,e),tb.signed));
+						return tmp;
+					}
+					auto name=bid.meaning.getName;
 					line(format("%s = %s;",index,exprAs(ie.a,CTy(K.big,0,true))));
 					line(format("%s = slqBitZ(%s,%s,%s);",tmp,readLocal(name,tb,true),index,widthCode(tb,e)));
 					writeLocal(name,tb,true,format("slqSetBitZ(%s,%s,0,%s,%s)",readLocal(name,tb,true),index,widthCode(tb,e),tb.signed));
@@ -3081,8 +3598,16 @@ final class Emitter{
 			if(branch&&kernel!is null&&isQuantum(ty(ie.e))&&!(ie.constLookup||ie.implicitDup)){
 				// The bit is moved out of the vector, not copied: rows must not
 				// stay distinguishable by a stale copy while a gate acts on it.
-				auto base=expr(ie.e), index=expr(ie.a);
-				writes(ie.e);
+				string base;
+				if(cast(IndexExp)ie.e){
+					// (A vector that is a component itself: where it lies.)
+					auto pl=place(ie.e);
+					if(!pl) unsupported(e,"bit that is taken out of a component at an index that is computed");
+					auto p=format("t%sp",tmpCounter++);
+					line(format("auto %s = &%s;",p,pl));
+					base="(*"~p~")";
+				}else{ base=expr(ie.e); writes(ie.e); }
+				auto index=expr(ie.a);
 				auto tmp=freshLocal(CTy(K.scalar,1,false));
 				line(format("%s = slqBit(%s,%s,%s);",tmp,base,index,tb.bits));
 				line(format("%s = %s;",base,wrap(tb,format("slqSetBit(%s,%s,0,%s)",base,index,tb.bits))));
@@ -3095,7 +3620,7 @@ final class Emitter{
 		if(auto ie=cast(IteExp)e){
 			auto t=cty(ty(e),e);
 			auto tmp=freshLocal(t);
-			line("if ("~expr(ie.cond)~") {"); indent++;
+			line("if ("~truth(expr(ie.cond),ie.cond)~") {"); indent++;
 			line(tmp~" = "~blockValue(ie.then,t)~";"); closeScope(ie.then.blscope_); indent--;
 			line("} else {"); indent++;
 			line(tmp~" = "~blockValue(ie.othw,t)~";"); closeScope(ie.othw.blscope_); indent--;
@@ -3120,9 +3645,21 @@ final class Emitter{
 			if(le.s.blscope_) closeScope(le.s.blscope_);
 			return r;
 		}
+		if(auto ae=cast(AssertExp)e){
+			// An assertion as a value: `()` if it holds; one that the types
+			// know to fail has the type ⊥. (Where the value is asked for, not
+			// before: `true || assert(false)` is true.)
+			if(cast(void*)ae in performed) return cty(ty(e),e).cname()~"()";
+			return format("slqAssertAs!(%s)(%s,%s%s)",cty(ty(e),e).cname(),truth(expr(ae.e),ae.e),dString(renderError("assertion failure",ae.loc)),ty(ae.e)&&ty(ae.e).isClassical()?",true":"");
+		}
 		if(auto fe=cast(FieldExp)e){
-			if(fe.f.name!="length"||cty(ty(fe.e),fe.e).kind!=K.array) unsupported(e,"field access");
-			return "Z(cast(long)("~expr(fe.e)~").length)";
+			if(fe.f.name!="length") unsupported(e,"field access");
+			auto ft=cty(ty(fe.e),fe.e);
+			if(ft.kind==K.array) return "Z(cast(long)("~expr(fe.e)~").length)";
+			// A tuple or a vector of bits has as many components as its
+			// type says, once the value is there (which can fail).
+			if(ft.kind!=K.tuple&&ft.kind!=K.bits) unsupported(e,"field access");
+			return format("slqCount(%s,%sL)",expr(fe.e),ft.kind==K.tuple?ft.elems.length:ft.bits);
 		}
 		if(auto vfe=cast(VectorForExp)e) return comprehension(vfe);
 		if(auto ce=cast(CallExp)e) return call(ce);
@@ -3208,7 +3745,32 @@ final class Emitter{
 		return coerce(arr,arrT,t,vfe);
 	}
 
+	// `__dummy(τ)`: the value of τ that is all zeros, as the simulator makes
+	// it: of bits, integers of a width, residues, and vectors and tuples of
+	// those.
+	string dummyOf(Expression type,Expression at){
+		type=unclassical(type);
+		auto t=cty(type,at);
+		if(t.never) unsupported(at,"`__dummy` of the type ⊥");
+		if(t.word()) return "0L";
+		if(t.kind==K.wide) return "Z(0)";
+		if(t.kind==K.mod) return format("slqDummyMod(%s,%s)",modCode(t,at),t.star);
+		if(t.kind==K.array) if(auto vt=cast(VectorTy)type) return format("slqFill(%s,%s)",exprAs(vt.num,CTy(K.big,0,true)),dummyOf(vt.next,at));
+		if(t.kind==K.tuple) if(auto tt=type.isTupleTy()) if(tt.length==t.elems.length){
+			string[] fields;
+			foreach(i;0..tt.length) fields~=dummyOf(tt[i],at);
+			return t.cname()~"("~fields.join(",")~")";
+		}
+		unsupported(at,"`__dummy` of this type");
+		assert(0);
+	}
 	string call(CallExp ce){
+		// What the frontend knows by name and no declaration.
+		switch(isBuiltInCall(ce)){
+			case BuiltIn.dummy: return dummyOf(ty(ce),ce);
+			case BuiltIn.show,BuiltIn.query: return cty(ty(ce),ce).cname()~"()";
+			default: break;
+		}
 		auto t=target(ce);
 		if(!t.fd){
 			auto f=unwrap(ce.e);
@@ -3380,6 +3942,22 @@ final class Emitter{
 		return null;
 	}
 	void assign(Expression lhs,string value,CTy vt,bool define){
+		if(vt.never&&(cast(TupleExp)lhs||cast(CatExp)lhs)){
+			// A pattern that is given what cannot be: nothing is taken apart.
+			// (What follows does not run; its variables are there for it.)
+			auto tmp=freshLocal(vt);
+			line(tmp~" = "~value~";");
+			void rest(Expression x){
+				if(auto tpl=cast(TupleExp)x){ foreach(y;tpl.e) rest(y); return; }
+				if(auto ce=cast(CatExp)x){ rest(ce.e1); rest(ce.e2); return; }
+				if(auto ta=cast(TypeAnnotationExp)x){ rest(ta.e); return; }
+				if(cast(WildcardExp)x) return;
+				auto t=cty(ty(x),x);
+				assign(x,coerce(tmp,vt,t,lhs),t,define);
+			}
+			rest(lhs);
+			return;
+		}
 		if(auto ta=cast(TypeAnnotationExp)lhs){
 			// The value is converted to the type of the pattern.
 			auto it=cty(ty(ta.e),ta.e);
@@ -3388,6 +3966,36 @@ final class Emitter{
 		}
 		if(auto ce=cast(CatExp)lhs){
 			// `h ~ t := v` splits an array where the types of the parts say.
+			// A vector of bits is split as the array of its bits, and so is a
+			// tuple whose components have one type; any other tuple where
+			// the types of the parts say how many components each takes.
+			if(vt.kind==K.bits||(vt.kind==K.tuple&&vt.elems.length&&vt.elems.all!(x=>x.key()==vt.elems[0].key()))){
+				auto at=CTy(K.array,0,false,[vt.kind==K.bits?CTy(K.scalar,1,false):vt.elems[0]]);
+				assign(lhs,coerce(value,vt,at,lhs),at,define);
+				return;
+			}
+			if(vt.kind==K.tuple){
+				auto p1=cty(ty(ce.e1),ce.e1), p2=cty(ty(ce.e2),ce.e2);
+				static long count(CTy t){ return t.kind==K.bits?t.bits:t.kind==K.tuple?cast(long)t.elems.length:-1; }
+				long n=vt.elems.length, n1=count(p1), n2=count(p2);
+				if(n1<0&&n2>=0) n1=n-n2;
+				if(n1<0||n1>n||(n2>=0&&n1+n2!=n)) unsupported(lhs,"split of a tuple without known lengths");
+				auto src=freshLocal(vt);
+				line(src~" = "~value~";");
+				string part(size_t lo,size_t hi,out CTy pt){
+					pt=CTy(K.tuple);
+					pt.elems=vt.elems[lo..hi].dup;
+					declareStruct(pt);
+					string[] fields;
+					foreach(i;lo..hi) fields~=format("%s.f%s",src,i);
+					return pt.cname()~"("~fields.join(",")~")";
+				}
+				CTy t1,t2;
+				auto v1=part(0,cast(size_t)n1,t1), v2=part(cast(size_t)n1,cast(size_t)n,t2);
+				assign(unwrap(ce.e1),coerce(v1,t1,p1,lhs,true),p1,define);
+				assign(unwrap(ce.e2),coerce(v2,t2,p2,lhs,true),p2,define);
+				return;
+			}
 			if(vt.kind!=K.array) unsupported(lhs,"split of a value that is not an array");
 			auto src=freshLocal(vt);
 			line(src~" = "~value~";");
@@ -3401,7 +4009,68 @@ final class Emitter{
 			assign(unwrap(ce.e2),coerce(src~"["~mid~"..$]",vt,t2,lhs,true),t2,define);
 			return;
 		}
+		if(auto se=cast(SliceExp)lhs){
+			relaid(lhs);
+			// Components side by side get the components of the value.
+			auto tb=cty(ty(se.e),se.e);
+			auto z=CTy(K.big,0,true);
+			auto bid=cast(Identifier)se.e;
+			immutable qbase=branch&&isQuantum(ty(se.e));
+			if(tb.kind==K.array||tb.kind==K.tuple){
+				auto pl=place(se.e);
+				if(!pl) unsupported(lhs,"assignment target");
+				auto p=format("t%sp",tmpCounter++);
+				line(format("auto %s = &%s;",p,pl));
+				immutable uniform=tb.kind==K.tuple&&tb.elems.length&&tb.elems.all!(x=>x.key()==tb.elems[0].key());
+				if(tb.kind==K.array||uniform){
+					auto arr=CTy(K.array);
+					arr.elems=[tb.elems[0]];
+					auto l=exprAs(se.l,z), r=exprAs(se.r,z);
+					auto view=tb.kind==K.array?"*"~p:format("(&(*%s).f0)[0..%s]",p,tb.elems.length);
+					line(format("slqSetSlice(%s,%s,%s,%s);",view,l,r,coerce(value,vt,arr,lhs)));
+					return;
+				}
+				BigInt lc, rc;
+				if(!constValue(se.l,lc)||!constValue(se.r,rc)||lc<0||lc>rc||rc>tb.elems.length) unsupported(lhs,"assignment target");
+				immutable lo=cast(size_t)lc.toLong(), hi=cast(size_t)rc.toLong();
+				auto pt=CTy(K.tuple);
+				pt.elems=tb.elems[lo..hi].dup;
+				declareStruct(pt);
+				auto src=freshLocal(pt);
+				line(src~" = "~coerce(value,vt,pt,lhs)~";");
+				foreach(k;lo..hi) line(format("(*%s).f%s = %s.f%s;",p,k,src,k-lo));
+				return;
+			}
+			if(!tb.word()) unsupported(lhs,"assignment target");
+			// Bits of a word.
+			auto l=exprAs(se.l,z), r=exprAs(se.r,z);
+			string bits;
+			if(vt.word()) bits=value;
+			else if(vt.kind==K.array&&vt.elems[0].word()) bits=format("slqArrToBits(%s,cast(int)slqWidth(%s,%s))",value,l,r);
+			else if(vt.kind==K.tuple&&vt.elems.length<=64) bits=coerce(value,vt,CTy(K.bits,cast(int)vt.elems.length,false),lhs);
+			else unsupported(lhs,"assignment target");
+			if(!bid||!bid.meaning){
+				auto pl=place(se.e);
+				if(!pl) unsupported(lhs,"assignment target");
+				auto p=format("t%sp",tmpCounter++);
+				line(format("auto %s = &%s;",p,pl));
+				line(format("*%s = %s;",p,wrap(tb,format("slqSetBits(*%s,%s,%s,%s,%s)",p,l,r,bits,tb.bits))));
+				return;
+			}
+			auto name=bid.meaning.getName;
+			if(qbase){
+				auto ckey=slotKey(name,tb);
+				if(kernel!is null&&ckey in enclosing){ kernelTurns[column(name,tb)]=ckey; quantumBorn[name]=true; }
+				else if(name !in quantumBorn) unsupported(lhs,"classical vector that a component write turns quantum");
+			}
+			auto base=local(name,tb,false,isQuantum(ty(se.e)));
+			if(outer(base)) unsupported(lhs,"classical value written by a statement that runs once per branch");
+			writes(se.e);
+			line(format("%s = %s;",base,wrap(tb,format("slqSetBits(%s,%s,%s,%s,%s)",base,l,r,bits,tb.bits))));
+			return;
+		}
 		if(auto ie=cast(IndexExp)lhs){
+			relaid(lhs);
 			// Write-back of one component: the base keeps its name across versions.
 			auto bid=cast(Identifier)ie.e;
 			auto tb=cty(ty(ie.e),ie.e);
@@ -3416,13 +4085,15 @@ final class Emitter{
 				if(tb.kind==K.array) line(format("slqSet(*%s,%s,%s);",p,expr(ie.a),coerce(value,vt,tb.elems[0],lhs)));
 				else if(tb.kind==K.tuple&&constValue(ie.a,k)&&k>=0&&k<tb.elems.length) line(format("(*%s).f%s = %s;",p,k,coerce(value,vt,tb.elems[cast(size_t)k.toLong()],lhs)));
 				else if(tb.kind==K.tuple&&tb.elems.length&&tb.elems.all!(x=>x.key()==tb.elems[0].key())) line(format("slqSet((&(*%s).f0)[0..%s],%s,%s);",p,tb.elems.length,expr(ie.a),coerce(value,vt,tb.elems[0],lhs)));
+				else if(tb.word()) line(format("*%s = %s;",p,wrap(tb,format("slqSetBit(*%s,%s,%s,%s)",p,expr(ie.a),vt.word()?value:coerce(value,vt,CTy(K.scalar,1,false),lhs),tb.bits))));
+				else if(tb.kind==K.wide) line(format("*%s = slqSetBitZ(*%s,%s,%s,%s,%s);",p,p,expr(ie.a),vt.word()?value:coerce(value,vt,CTy(K.scalar,1,false),lhs),widthCode(tb,lhs),tb.signed));
 				else unsupported(lhs,"component write target");
 				return;
 			}
 			if(tb.kind==K.array){
 				auto arr=local(bid.meaning.getName,tb,false,isQuantum(ty(ie.e)));
 				if(arr in kernelTrees) treeWrite(arr);
-				else if(kernel!is null&&arr in enclosing) unsupported(lhs,"classical array written by a statement that runs once per branch");
+				else if(outer(arr)) unsupported(lhs,"classical array written by a statement that runs once per branch");
 				auto i=expr(ie.a);
 				line(format("slqSet(%s,%s,%s);",arr,i,coerce(value,vt,tb.elems[0],lhs)));
 				return;
@@ -3447,7 +4118,7 @@ final class Emitter{
 					line(local(bid.meaning.getName,tb,true,false)~" = "~all~";");
 				}
 				auto base=local(bid.meaning.getName,tb,false,false);
-				if(kernel!is null&&base in enclosing) unsupported(lhs,"classical value written by a statement that runs once per branch");
+				if(outer(base)) unsupported(lhs,"classical value written by a statement that runs once per branch");
 				if(constValue(ie.a,k)&&k>=0&&k<tb.elems.length){
 					line(format("%s.f%s = %s;",base,k,coerce(value,vt,tb.elems[cast(size_t)k.toLong()],lhs)));
 					return;
@@ -3457,7 +4128,12 @@ final class Emitter{
 				line(v~" = "~value~";");
 				line(format("%s = (%s).toLong();",i,exprAs(ie.a,CTy(K.big,0,true))));
 				line(format("switch (%s) {",i)); indent++;
-				foreach(j,et;tb.elems) line(format("case %s: %s.f%s = %s; break;",j,base,j,coerce(v,vt,et,lhs)));
+				foreach(j,et;tb.elems){
+					line(format("case %s: {",j)); indent++;
+					auto cv=coerce(v,vt,et,lhs);
+					line(format("%s.f%s = %s; break;",base,j,cv));
+					indent--; line("}");
+				}
 				line("default: slqFail(\"index out of bounds\");");
 				indent--; line("}");
 				return;
@@ -3466,7 +4142,7 @@ final class Emitter{
 				// One bit of an integer of a width that is computed.
 				auto name=bid.meaning.getName;
 				immutable q=isQuantum(ty(ie.e));
-				if(kernel!is null&&!(q&&branch)&&slotKey(name,tb) in enclosing) unsupported(lhs,"classical value written by a statement that runs once per branch");
+				if(!(q&&branch)&&outer(slotKey(name,tb))) unsupported(lhs,"classical value written by a statement that runs once per branch");
 				auto bit=vt.word()?value:coerce(value,vt,CTy(K.scalar,1,false),lhs);
 				writeLocal(name,tb,q,format("slqSetBitZ(%s,%s,%s,%s,%s)",readLocal(name,tb,q),expr(ie.a),bit,widthCode(tb,lhs),tb.signed));
 				return;
@@ -3480,7 +4156,7 @@ final class Emitter{
 				else if(bid.meaning.getName !in quantumBorn) unsupported(lhs,"classical vector that a component write turns quantum");
 			}
 			auto base=local(bid.meaning.getName,tb,false,isQuantum(ty(ie.e)));
-			if(kernel!is null&&base in enclosing) unsupported(lhs,"classical value written by a statement that runs once per branch");
+			if(outer(base)) unsupported(lhs,"classical value written by a statement that runs once per branch");
 			writes(ie.e);
 			auto i=expr(ie.a);
 			line(format("%s = %s;",base,wrap(tb,format("slqSetBit(%s,%s,%s,%s)",base,i,vt.word()?value:coerce(value,vt,CTy(K.scalar,1,false),lhs),tb.bits))));
@@ -3533,7 +4209,7 @@ final class Emitter{
 		foreach(i,w;witnesses){
 			Expression o=i<opened.length?opened[i]:null;
 			while(o) if(auto ct=cast(ClassicalTy)o) o=ct.inner; else break;
-			if(vt.kind!=K.array||!cast(ArrayTy)o) unsupported(at,"union witnesses");
+			if(vt.kind!=K.array||!cast(ArrayTy)o) unsupported(at,"union witnesses ("~(o?o.toString():"?")~")");
 			line(local(w.getName,CTy(K.big,0,true),true)~" = Z(cast(long)"~tmp~".length);");
 		}
 		return tmp;
@@ -3560,11 +4236,19 @@ final class Emitter{
 		failed=false;
 		foreach(s;ss){
 			stmt(s);
+			// A definition, an update or a call of the type ⊥ does not end:
+			// the types of what follows are those of code that never runs.
+			// Nor does a `return` go on to what follows it.
+			if(!failed&&s.type&&cast(BottomTy)unclassical(s.type)&&(cast(DefineExp)s||cast(AAssignExp)s||cast(CallExp)s||cast(AssertExp)s||cast(ReturnExp)s)) failed=true;
 			if(failed) break;
 		}
 	}
 	// A value at the top level of a statement: effects inside it come first.
 	string texpr(Expression e){ lift(e); return expr(e); }
+	// A condition as a truth value. (One of the type ⊥ fails before it is asked.)
+	string truth(string code,Expression e){
+		return e&&e.type&&cty(ty(e),e).never?"slqNever!(long)("~code~")":code;
+	}
 	// The statements of a branch or a loop body, then the conversions at its end.
 	void block(CompoundExp c){
 		if(!c) return;
@@ -3625,7 +4309,7 @@ final class Emitter{
 		auto t=cty(newType,ce.e1),old=cty(ty(ce.e1),ce.e1),tr=cty(ty(ce.e2),ce.e2);
 		auto name=id.meaning.getName;
 		bool q=isQuantum(newType);
-		if(!q&&kernel!is null&&slotKey(name,old) in enclosing) unsupported(e,"classical variable updated by a statement that runs once per branch");
+		if(!q&&outer(slotKey(name,old))) unsupported(e,"classical variable updated by a statement that runs once per branch");
 		auto cur=readLocal(name,old,isQuantum(ty(ce.e1)));
 		auto rhs=texpr(ce.e2);
 		auto z=CTy(K.big,0,true);
@@ -3651,15 +4335,130 @@ final class Emitter{
 		}else unsupported(e,"compound assignment on this type");
 		writeLocal(name,t,q,value);
 	}
+	void logicAssign(Expression e,ABinaryExp ce,string op,int when){
+		immutable choice=when&&ty(ce.e1).isClassical();
+		if(!choice&&cast(Identifier)ce.e1){ opAssign(e,ce,op); return; }
+		auto ta=cty(ty(ce.e1),ce.e1), tb=cty(ty(ce.e2),ce.e2);
+		if(!ta.word()||!tb.word()) unsupported(e,"assignment of a truth value to this type");
+		if(choice&&branch&&(kernel!is null||mentionsQuantum(e)||hasEffect(ce.e2)))
+			unsupported(e,"assignment that evaluates its right side only if needed, on a superposition");
+		auto cur=freshLocal(ta);
+		line(cur~" = "~expr(ce.e1)~";");
+		auto aa=cast(AAssignExp)ce;
+		auto saved=replaced;
+		replaced=null;
+		if(aa) foreach(r;aa.replacements) replaced[r.previous]=r.new_;
+		scope(exit) replaced=saved;
+		if(!choice){ assign(ce.e1,format("%s(%s,%s)",op,cur,expr(ce.e2)),ta,true); return; }
+		line("if ("~(when==1?"!":"")~"("~cur~" != 0)) {"); indent++;
+		assign(ce.e1,texpr(ce.e2),tb,true);
+		indent--; line("}");
+	}
+	// `(a,b) := (b,a)` for two components: they change places, row by row if
+	// an index or what they are components of is quantum. As in the
+	// simulator, the two that are read are the ones on the right.
+	Expression[2] swapped(DefineExp de){
+		auto l=cast(TupleExp)unwrap(de.e1), r=cast(TupleExp)unwrap(de.e2);
+		if(!l||!r||l.e.length!=2||r.e.length!=2) unsupported(de,"swap");
+		Expression[2] x=[unwrap(r.e[0]),unwrap(r.e[1])];
+		foreach(y;x) if(!cast(IndexExp)y) unsupported(de,"swap of what is not a component");
+		if(cty(ty(x[0]),x[0]).key()!=cty(ty(x[1]),x[1]).key()) unsupported(de,"swap of components of different types");
+		return x;
+	}
+	void swapStmt(DefineExp de){
+		auto x=swapped(de);
+		auto a=cast(IndexExp)x[0], b=cast(IndexExp)x[1];
+		auto ta=cty(ty(a.e),a.e), tb=cty(ty(b.e),b.e);
+		// Two bits of one word, or of one integer of a width that is computed.
+		static bool same(Expression p,Expression q){
+			auto i=cast(Identifier)p, j=cast(Identifier)q;
+			return i&&j&&i.meaning&&i.meaning is j.meaning;
+		}
+		if((ta.word()||ta.kind==K.wide)&&ta.key()==tb.key()){
+			auto id=cast(Identifier)a.e;
+			if(!same(a.e,b.e)||!id) unsupported(de,"swap of bits of two values");
+			immutable q=isQuantum(ty(a.e));
+			auto name=id.meaning.getName;
+			if(!(q&&branch)&&outer(slotKey(name,ta))) unsupported(de,"classical value written by a statement that runs once per branch");
+			// (A classical vector whose components change places by quantum
+			// indices is a quantum variable from here on, as with a component
+			// that is given a quantum value.)
+			if(branch&&q){
+				auto ckey=slotKey(name,ta);
+				if(kernel!is null&&ckey in enclosing&&ta.kind!=K.wide){ kernelTurns[column(name,ta)]=ckey; quantumBorn[name]=true; }
+				else if(name !in quantumBorn) unsupported(de,"classical value that a swap turns quantum");
+			}
+			auto i=expr(a.a), j=expr(b.a);
+			if(ta.kind==K.wide){
+				writeLocal(name,ta,q,format("slqSwapBitsZ(%s,%s,%s,%s,%s)",readLocal(name,ta,q),i,j,widthCode(ta,de),ta.signed));
+				return;
+			}
+			auto base=local(name,ta,false,q);
+			writes(a.e);
+			line(format("%s = slqSwapBits(%s,%s,%s,%s);",base,base,i,j,ta.bits));
+			return;
+		}
+		auto pa=place(a), pb=place(b);
+		if(!pa||!pb) unsupported(de,"swap of these components");
+		line(format("slqSwap(%s,%s);",pa,pb));
+	}
+	void bswap(DefineExp de){
+		auto x=swapped(de);
+		lift(de.e2);
+		if(!mentionsQuantum(de)){ swapStmt(de); return; }
+		if(!rowwise(de)) unsupported(de,"swap on a superposition");
+		auto a=cast(IndexExp)x[0], b=cast(IndexExp)x[1];
+		// Two components of one array at places that are the same in every
+		// row: what holds them changes places, and no row is touched.
+		auto ia=cast(Identifier)a.e, ib=cast(Identifier)b.e;
+		if(ia&&ib&&ia.meaning&&ia.meaning is ib.meaning&&isTree(a.e)&&cty(ty(a.e),a.e).kind==K.array&&!mentionsQuantum(a.a)&&!mentionsQuantum(b.a)){
+			auto t=cty(ty(a.e),a.e);
+			auto var=treeOf(a.e);
+			turned(var,ia.meaning.getName,t);
+			auto i=freshLocal(CTy(K.big,0,true)), j=freshLocal(CTy(K.big,0,true));
+			line(i~" = "~exprAs(a.a,CTy(K.big,0,true))~"; "~j~" = "~exprAs(b.a,CTy(K.big,0,true))~";");
+			line(format("slqSwap(slqRef(%s,%s),slqRef(%s,%s));",var,i,var,j));
+			flags(de);
+			return;
+		}
+		hoistClassical(de.e2);
+		kernelBlock((){ swapStmt(de); });
+		flags(de);
+	}
+	// A classical array or tuple that is a quantum variable from here on,
+	// with what it held in every row, if nothing holds it as one yet.
+	void turned(string var,string name,CTy t){
+		auto key=slotKey(name,t);
+		if(key !in locals||!locals[key].length) return;
+		line(format("if(qUnset(%s)){ %s = qOf!(%s)(%s); }",var,var,trees[var],key));
+		rebound(var);
+	}
+	// An update whose value, or whose variable, has the type ⊥: the value is
+	// computed, which fails; there is nothing to update.
+	bool neverUpdate(Expression e){
+		auto aa=cast(AAssignExp)e;
+		if(!aa||cast(AssignExp)e&&!never(aa.e1)) return false;
+		if(!never(aa.e2)&&!never(aa.e1)) return false;
+		if(aa.e2.type&&(never(aa.e2)||!isTypeTy(ty(aa.e2)))) line("cast(void)("~texpr(aa.e2)~");");
+		// (What follows does not run; the variable is there for it, as what it would be.)
+		if(auto id=cast(Identifier)aa.e1) if(id.meaning){
+			Expression newType=ty(aa.e1);
+			foreach(r;aa.replacements) if(r.previous is id.meaning) if(auto nd=cast(VarDecl)r.new_) if(nd.vtype) newType=rt(nd.vtype);
+			auto t=cty(newType,aa.e1);
+			if(!(t.kind==K.tuple&&!t.elems.length)) writeLocal(id.meaning.getName,t,isQuantum(newType),t.cname()~".init");
+		}
+		return true;
+	}
 	void sstmt(Expression e){
 		if(standsFor(e)) return;
+		if(neverUpdate(e)) return;
 		if(auto ce=cast(CompoundExp)e){
 			statements(ce.s);
 			if(ce.blscope_&&!failed) closeScope(ce.blscope_,true);
 			return;
 		}
 		if(auto de=cast(DefineExp)e){
-			if(de.isSwap) unsupported(e,"swap");
+			if(de.isSwap){ swapStmt(de); return; }
 			auto v=openWitnesses(e,de.witnesses,de.opened,texpr(de.e2),cty(ty(de.e2),de.e2));
 			assign(de.e1,v,cty(ty(de.e2),de.e2),true);
 			return;
@@ -3678,7 +4477,16 @@ final class Emitter{
 		                     ["BitAndAssignExp","slqAnd"],["BitOrAssignExp","slqOr"],["BitXorAssignExp","slqXor"]]){
 			if(auto ce=mixin("cast("~pair[0]~")e")){ opAssign(e,ce,pair[1]); return; }
 		}
+		// `∨←`, `⊻←`, `∧←`, and `||←` and `&&←` on a quantum variable: the
+		// operator on the two values. On a classical variable `||←` and `&&←`
+		// evaluate the right side only where the left one does not decide,
+		// and then the variable gets that value.
+		static foreach(triple;[["OrElseAssignExp","slqOr","1"],["AndThenAssignExp","slqAnd","2"],["OrAssignExp","slqOr","0"],
+		                       ["XorAssignExp","slqXor","0"],["AndAssignExp","slqAnd","0"]]){
+			if(auto ce=mixin("cast("~triple[0]~")e")){ logicAssign(e,ce,triple[1],mixin(triple[2])); return; }
+		}
 		if(auto we=cast(WithExp)e){
+			notePrior(we);
 			stmt(we.trans);
 			if(!failed) stmt(we.bdy);
 			if(!failed) stmt(we.itrans);
@@ -3711,7 +4519,7 @@ final class Emitter{
 		}
 		if(auto ie=cast(IteExp)e){
 			if(isQuantum(ty(ie.cond))) hoistAsserts(ie);
-			line("if ("~texpr(ie.cond)~") {"); indent++;
+			line("if ("~truth(texpr(ie.cond),ie.cond)~") {"); indent++;
 			block(ie.then); indent--;
 			auto both=failed;
 			failed=false;
@@ -3757,14 +4565,14 @@ final class Emitter{
 		if(auto ae=cast(AssertExp)e){
 			if(cast(void*)ae in performed) return;
 			// (An assertion on classical values holds or fails whatever the basis state: see qRows.)
-			line(format("slqAssert(%s,%s%s);",texpr(ae.e),dString(renderError("assertion failure",ae.loc)),ty(ae.e)&&ty(ae.e).isClassical()?",true":""));
+			line(format("slqAssert(%s,%s%s);",truth(texpr(ae.e),ae.e),dString(renderError("assertion failure",ae.loc)),ty(ae.e)&&ty(ae.e).isClassical()?",true":""));
 			return;
 		}
 		if(auto we=cast(WhileExp)e){
 			// The condition is re-evaluated each time round, statements included.
 			loopEntry(we.bdy);
 			line("for (;;) {"); indent++;
-			line("if (!("~texpr(we.cond)~")) break;");
+			line("if (!("~truth(texpr(we.cond),we.cond)~")) break;");
 			block(we.bdy); indent--;
 			failed=false;
 			line("}");
@@ -3796,7 +4604,7 @@ final class Emitter{
 				line("}");
 				return;
 			}
-			line("if (!("~texpr(dw.cond)~")) {"); indent++;
+			line("if (!("~truth(texpr(dw.cond),dw.cond)~")) {"); indent++;
 			if(dw.exitScope){
 				forget(dw.exitScope.forgottenVarsOnEntry);
 				forget(dw.exitScope.forgottenVars);
@@ -3830,9 +4638,26 @@ final class Emitter{
 			Expression newType=ty(ce.e1);
 			foreach(r;ce.replacements) if(r.previous is id.meaning) if(auto nd=cast(VarDecl)r.new_) if(nd.vtype) newType=nd.vtype;
 			auto t=cty(newType,ce.e1),old=cty(ty(ce.e1),ce.e1);
-			if(t.kind!=K.array) unsupported(e,"concatenating assignment");
 			auto name=id.meaning.getName;
+			if(t.kind!=K.array){
+				// A tuple or a vector of bits: the variable is the longer value from here on.
+				if(t.kind!=K.tuple&&t.kind!=K.bits) unsupported(e,"concatenating assignment");
+				immutable q0=isQuantum(ty(ce.e1)), q1=isQuantum(newType);
+				if(!q1&&outer(slotKey(name,old))) unsupported(e,"classical variable updated by a statement that runs once per branch");
+				auto cur=readLocal(name,old,q0);
+				auto more=texpr(ce.e2);
+				writeLocal(name,t,q1,concat(cur,old,more,cty(ty(ce.e2),ce.e2),t,e));
+				return;
+			}
 			auto rhs=coerce(texpr(ce.e2),cty(ty(ce.e2),ce.e2),t,e);
+			if(branch&&(isQuantum(newType)||isQuantum(ty(ce.e1)))){
+				// A quantum array, row by row: the longer array is what the
+				// variable is from here on, in columns of its own.
+				auto longer=freshLocal(t);
+				line(longer~" = "~coerce(readLocal(name,old,isQuantum(ty(ce.e1))),old,t,e)~" ~ "~rhs~";");
+				line(local(name,t,true,isQuantum(newType))~" = "~longer~";");
+				return;
+			}
 			if(slotClass(old)==slotClass(t)){ line(local(name,t,false)~" ~= "~rhs~";"); return; }
 			auto cur=coerce(local(name,old,false),old,t,e);
 			line(local(name,t,true)~" = "~cur~" ~ "~rhs~";");
@@ -3887,9 +4712,9 @@ final class Emitter{
 		scope(exit){ masks=savedMasks; apart=savedApart; rebinds=savedRebinds; apartCounter=savedApartCounter; }
 		locals=null; lines=null; indent=1; tmpCounter=0; lifted=null; replaced=null; performed=null;
 		branch=needsBranch(inst); columns=null; mask="null"; kernel=null; enclosing=null; kernelCounter=0;
-		auto savedNames=quantumNames, savedRowLocal=rowLocal, savedBorn=quantumBorn, savedTrees=trees, savedLent=lent, savedTreeKeys=treeKeys;
-		quantumNames=null; rowLocal=null; quantumBorn=null; holds=null; trees=null; lent=null; treeKeys=null;
-		scope(exit){ quantumNames=savedNames; rowLocal=savedRowLocal; quantumBorn=savedBorn; trees=savedTrees; lent=savedLent; treeKeys=savedTreeKeys; }
+		auto savedNames=quantumNames, savedRowLocal=rowLocal, savedBorn=quantumBorn, savedTrees=trees, savedLent=lent, savedTreeKeys=treeKeys, savedTreeDefined=treeDefined;
+		quantumNames=null; rowLocal=null; quantumBorn=null; holds=null; trees=null; lent=null; treeKeys=null; treeDefined=null;
+		scope(exit){ quantumNames=savedNames; rowLocal=savedRowLocal; quantumBorn=savedBorn; trees=savedTrees; lent=savedLent; treeKeys=savedTreeKeys; treeDefined=savedTreeDefined; }
 		scope(exit){
 			locals=savedLocals; lines=savedLines; indent=savedIndent; tmpCounter=savedTmp; lifted=savedLifted; replaced=savedReplaced; performed=savedPerformed;
 			branch=savedBranch; columns=savedColumns; mask=savedMask; kernel=savedKernel; enclosing=savedEnclosing; retQuantum=savedRetQuantum; kernelCounter=savedKernels;
@@ -3910,7 +4735,8 @@ final class Emitter{
 			ps~=format("C%s ctx",inst.shape.id);
 			foreach(i,f;fieldsOf(inst.shape)){
 				auto g=cast(FunctionDef)f.d;
-				if(branch&&!g&&isQuantum(rt(typeForDecl(f.d)))) unsupported(fd,"function that holds a quantum variable and works on a superposition");
+				// (A function that it holds counts by what that one holds, not by its type.)
+				if(branch&&!g&&f.q) unsupported(fd,"function that holds a quantum variable and works on a superposition");
 				line(format("%s = ctx.f%s;",local(f.d.getName,f.t,true),i));
 			}
 		}
@@ -3933,7 +4759,7 @@ final class Emitter{
 				if(!columnar(t)){
 					// What holds the variable: the caller's still if it is only read here.
 					auto qkey=tree(p.getName,t);
-					handed[qkey]=true;
+					handed[qkey]=true; treeDefined[qkey]=true;
 					if(p.isConst) lent[qkey]=true;
 					ps~=trees[qkey]~" "~qkey;
 					continue;
@@ -4123,6 +4949,7 @@ final class Emitter{
 				return format("putchar('['); foreach(%s,%s;%s){ if(%s) putchar(','); %s } putchar(']');",i,x,v,i,printer(et,x,exact,closed));
 			case K.tuple: break;
 		}
+		if(t.never) return "assert(0,\"slq: a value of the type ⊥\");";
 		auto tt=type.isTupleTy();
 		enforce(tt&&tt.length==t.elems.length,"slq2d: cannot print a value of type "~type.toString());
 		bool uniform=cast(VectorTy)type!is null;
@@ -4249,12 +5076,22 @@ class SlqError: Exception{
 	this(string msg,string rendered=null){ super(msg); this.rendered=rendered; }
 }
 noreturn slqFail(string msg){ throw new SlqError(msg); }
+// The type ⊥ has no value. What is computed as one fails on the way, or
+// here: an index that the types know to be out of range, a conversion to ⊥.
+struct Never{ int opCmp(const Never o)const{ return 0; } }
+T slqNever(T)(Never v){ assert(0,"slq: a value of the type ⊥"); }
+Never slqNeverOf(A...)(string rendered,A a){
+	if(rendered !is null) slqFailAt("index out of bounds",rendered);
+	assert(0,"slq: a value of the type ⊥");
+}
+Never slqNoValue(V)(V v,string msg,string rendered){ throw new SlqError(msg,rendered); }
 noreturn slqFailAt(string msg,string rendered){ throw new SlqError(msg,rendered); }
 void slqBitWidth(long n,bool positive,string negative,string zero){
 	if(n<0) throw new SlqError("fixed-with integer width is negative",negative);
 	if(positive&&n==0) throw new SlqError("conversion from 𝔹 to fixed-width integer requires positive width",zero);
 }
 noreturn slqIndexFail(long i,size_t n){ throw new SlqError("index out of bounds"); }
+T slqAssertAs(T)(long c,string rendered,bool classical=false){ slqAssert(c,rendered,classical); return T.init; }
 void slqAssert(long c,string rendered,bool classical=false){
 	if(c) return;
 	auto e=new SlqError("assertion failure",rendered);
@@ -4293,6 +5130,20 @@ int slqMain(string[] args,void function()[] entries){
 	qReport();
 	return errors?1:0;
 }
+Z slqCount(T)(T v,long n){ return Z(n); }
+// Which of two values of one type comes first: -1, 0 or 1.
+int slqOrd(T)(T a,T b){
+	static if(is(T==E[],E)){
+		foreach(i;0..(a.length<b.length?a.length:b.length)) if(auto c=slqOrd(a[i],b[i])) return c;
+		return a.length<b.length?-1:a.length>b.length;
+	}else static if(__traits(hasMember,T,"opCmp")){
+		auto c=a.opCmp(b);
+		return c<0?-1:c>0;
+	}else static if(is(T==struct)){
+		foreach(i,_;a.tupleof) if(auto c=slqOrd(a.tupleof[i],b.tupleof[i])) return c;
+		return 0;
+	}else return a<b?-1:a>b;
+}
 pragma(inline,true){
 	long slqAdd(long a,long b){ return cast(long)(cast(ulong)a+cast(ulong)b); }
 	long slqSub(long a,long b){ return cast(long)(cast(ulong)a-cast(ulong)b); }
@@ -4330,6 +5181,28 @@ ref T slqRef(T,I)(T[] a,I index){
 }
 // A value that was taken out of a quantum variable leaves zeros behind, in
 // the same layout.
+void slqSwap(T)(ref T a,ref T b){ auto t=a; a=b; b=t; }
+Mod slqDummyMod(Z n,bool star){
+	if(star&&n==Z(0)) slqFail("argument of `ℤstar` cannot be `0`");
+	return Mod(n,Z(0));
+}
+Z slqBitNot(Z a){ return -a-Z(1); }
+long slqSwapBits(I,J)(long v,I index,J jndex,long n){
+	immutable i=slqIdx(index), j=slqIdx(jndex);
+	if(i<0||i>=n) slqIndexFail(i,cast(size_t)n);
+	if(j<0||j>=n) slqIndexFail(j,cast(size_t)n);
+	immutable a=(cast(ulong)v>>i)&1, b=(cast(ulong)v>>j)&1;
+	if(a==b) return v;
+	return cast(long)(cast(ulong)v^(1UL<<i)^(1UL<<j));
+}
+Z slqSwapBitsZ(I,J)(Z v,I index,J jndex,long n,bool signed){
+	immutable i=slqIdx(index), j=slqIdx(jndex);
+	if(i<0||i>=n) slqIndexFail(i,cast(size_t)n);
+	if(j<0||j>=n) slqIndexFail(j,cast(size_t)n);
+	immutable a=slqBitZ(v,i,n), b=slqBitZ(v,j,n);
+	if(a==b) return v;
+	return slqSetBitZ(slqSetBitZ(v,i,b,n,signed),j,a,n,signed);
+}
 void slqZeroOut(T)(ref T v){
 	static if(is(T==long)) v=0;
 	else static if(is(T==Z)) v=Z(0);
@@ -4337,10 +5210,38 @@ void slqZeroOut(T)(ref T v){
 	else static if(is(T==E[],E)){ foreach(ref x;v) slqZeroOut(x); }
 	else static if(is(T==struct)&&!is(T==Q)&&!is(T==R)&&!is(T==X)){ foreach(ref x;v.tupleof) slqZeroOut(x); }
 }
+// Components side by side are replaced by the components of a value.
+void slqSetSlice(T)(T[] a,Z lo,Z hi,T[] v){
+	immutable l=slqIdx(lo), r=slqIdx(hi);
+	if(l<0||l>r||r>a.length) slqFail("slice out of bounds");
+	if(v.length!=r-l) slqFail("length mismatch in slice assignment");
+	auto src=v.dup;
+	foreach(k,ref x;a[cast(size_t)l..cast(size_t)r]) x=src[k];
+}
+long slqWidth(Z lo,Z hi){ return slqIdx(hi)-slqIdx(lo); }
+void slqSliceCheck(long l,long r,size_t n){
+	if(r>cast(long)n) slqFail("slice upper bound exceeds array length");
+	if(l>r) slqFail("slice lower bound exceeds slice upper bound");
+	if(l<0) slqFail("slice lower bound is negative");
+}
+long slqBitsOf(long w,Z lo,Z hi,long n){
+	immutable l=slqIdx(lo), r=slqIdx(hi);
+	slqSliceCheck(l,r,cast(size_t)n);
+	immutable m=r-l;
+	if(m==0) return 0;
+	return m>=64?w:cast(long)((cast(ulong)w>>l)&((1UL<<m)-1));
+}
+long slqSetBits(long w,Z lo,Z hi,long v,long n){
+	immutable l=slqIdx(lo), r=slqIdx(hi);
+	if(l<0||l>r||r>n) slqFail("slice out of bounds");
+	immutable m=r-l;
+	if(m==0) return w;
+	immutable mask=m>=64?ulong.max:((1UL<<m)-1);
+	return cast(long)((cast(ulong)w&~(mask<<l))|((cast(ulong)v&mask)<<l));
+}
 T[] slqSlice(T)(T[] a,Z lo,Z hi){
 	immutable l=slqIdx(lo), r=slqIdx(hi);
-	if(l<0) slqFail("slice lower bound is negative");
-	if(l>r||r>a.length) slqFail("slice out of bounds");
+	slqSliceCheck(l,r,a.length);
 	return a[cast(size_t)l..cast(size_t)r];
 }
 // Where `h ~ t := a` splits an array of n elements; -1 for a part of unknown length.
@@ -7205,13 +8106,20 @@ V[] qRowValues(V,R)(R q){
 // instead (the statement asks qProbing), and whatever else it writes goes to
 // the copy, which is no row.
 __gshared bool qProbing;
-void qProbe(scope void delegate(size_t,size_t) rows){
+void qProbe(scope void delegate(size_t,size_t) rows,Col mask=null){
 	qReal();
 	if(!qN) return;
+	// (Under a quantum condition: the first of its rows; if it has none, nothing is tried.)
+	size_t src=0;
+	if(mask !is null){
+		auto m=qRead(mask);
+		while(src<qN&&!m[src]) src++;
+		if(src==qN) return;
+	}
 	qGrow(qBuf,qBytes,(qN+1)*qStride*8);
-	qPut(qBuf+qN*qStride,qBuf,qStride);
+	qPut(qBuf+qN*qStride,qBuf+src*qStride,qStride);
 	immutable saved=qRunBit;
-	qRunBit=qN0==0;
+	qRunBit=src>=qN0;
 	qProbing=true;
 	scope(exit){ qProbing=false; qRunBit=saved; }
 	if(qPhantom){
@@ -8577,7 +9485,7 @@ int main(string[] args){
 			Expression last=fd.body_&&fd.body_.s.length?fd.body_.s[$-1]:null;
 			while(auto ce=cast(CompoundExp)last) last=ce.s.length?ce.s[$-1]:null;
 			auto re=cast(ReturnExp)last;
-			printTypes[fd]=re&&re.e&&re.e.type&&!cast(CallExp)re.e?re.e.type:fd.ftype.cod;
+			printTypes[fd]=re&&re.e&&re.e.type&&!cast(CallExp)re.e&&!Emitter.valueless(re.e.type)?re.e.type:fd.ftype.cod;
 		}
 	}
 	foreach(name;cli.roots){

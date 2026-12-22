@@ -1,0 +1,18 @@
+// The type ⊥: expressions that fail or do not end when they are computed,
+// in code that the program does not get to, and in code that it does.
+
+def stop()⇒(1,)[1];
+def halt():⊥{ assert(false); }
+def n1(c:!𝔹){ if c { [x,y]:=stop(); return x+y; } return 0; }
+def n2(c:!𝔹,x:!𝔹^2){ if c { return (1,)[2]==x; } return x==(1,0); }
+def n3(c:!𝔹,q:𝔹){ if c { r:=q coerce ⊥; } else { r:=q; } return r; }
+def n4(c:!𝔹){ k:=vector(2,0:𝔹); if c { for i in 0..2 { k[i]⊕=(0:𝔹,)[1]; } } return k; }
+def n5(c:!𝔹){ k:=1:!ℕ; if c { for i in 0..2 { k+=(i,)[1]; } } if c { k=(k,)[1]; } return k; }
+def len[a:type](x:a[])lifted⇒x.length;
+def n6()⇒len(([]:⊥[])~[])+1;
+def n7(ys:!⊥[]){ return ys==ys; }
+def n8(c:!𝔹){ x:=H(0:𝔹); if c { y:=measure(x)+halt(); return (H(0:𝔹),y:𝔹); } return (x,1:𝔹); }
+def n9(c:!𝔹){ x:=(0,1); if c { (x[2],x[1]):=(x[1],x[2]); } return x; }
+def n10(c:!𝔹){ z:=0:𝔹; if c { z:=H(z); } else { halt(); w:=vector(2,1:𝔹); z:=X(z); forget(w); } return z; }
+def n11(c:!𝔹){ x:=2; if c { x=(x coerce ⊥)+1; } return x; }
+def n12(c:!𝔹)⇒c || assert(false);

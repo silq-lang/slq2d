@@ -298,8 +298,36 @@ class ProbeTests(unittest.TestCase):
     def test_quantum_arrays_and_tuples_match_the_interpreter(self):
         # Variables of more than one column in functions that apply gates,
         # and what is classical about them (see the probe file).
-        calls = ["t1(3)"] + [f"t{i}()" for i in range(2, 16)]
+        calls = ["t1(3)"] + [f"t{i}()" for i in range(2, 19)] + ["t19(4)", "t20()"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["trees.slq"], calls, "trees")
+
+    def test_variables_that_go_on_as_something_else(self):
+        # A quantum variable that is assigned a classical value; tuples and
+        # vectors whose components get other types; arrays that grow; slices
+        # that are replaced; operators that assign; tuples in order;
+        # top-level values (see the probe file). Three of these were wrong
+        # before they were probes: c1, c2 and c7.
+        calls = [f"c{i}()" for i in range(1, 6)] + ["c6(0)", "c6(1)", "c6(2)"] + [f"c{i}()" for i in range(7, 14)] + \
+                ["c14(1)", "c15()", "c16(3)", "c16(2)", "c17()", "c19()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["updates.slq"], calls, "updates")
+        differential.compare_fault(self, self.tools, self.work, PROBES, "updates.slq", "c18", "updates-fault",
+                                   "slice upper bound exceeds array length")
+
+    def test_the_type_without_values(self):
+        # ⊥: expressions that fail or do not end. Where the program does not
+        # get to them, they only have to be translated; where it does, the
+        # error is the simulator's, with its place.
+        calls = ["n1(false)", "n2(false,(1,0))", "n3(false,H(0:𝔹))", "n4(false)", "n5(false)", "n6()", "n7([])", "n8(false)",
+                 "n9(false)", "n10(true)", "n11(false)", "n12(true)"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["never.slq"], calls, "never")
+        import subprocess
+        for call in ["n1(true)", "n2(true,(1,0))", "n3(true,H(0:𝔹))", "n4(true)", "n5(true)", "n8(true)", "n9(true)", "n10(false)", "n11(true)", "n12(false)"]:
+            with self.subTest(call=call):
+                reference, ours = [subprocess.run([tool, f"--run={call}", "never.slq"], cwd=PROBES, text=True, stdout=subprocess.PIPE,
+                                                  stderr=subprocess.PIPE, timeout=300, check=False) for tool in (self.tools.silq, self.tools.slq2d)]
+                self.assertIn("error", reference.stderr)
+                self.assertEqual((ours.returncode, ours.stdout), (reference.returncode, reference.stdout))
+                self.assertEqual(ours.stderr.splitlines()[:3], reference.stderr.splitlines()[:3])
 
     def test_random_conditions_match_the_interpreter(self):
         # Programs that tests/random_conditions.py makes up: conditions on

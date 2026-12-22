@@ -141,3 +141,32 @@ def t15(){
 	if c { x:=turn(x); y[0]:=H(y[0]); } else { y[1]:=X(y[1]); }
 	return (c,x,y);
 }
+// A classical component of a variable that is quantum elsewhere, read under
+// a quantum condition: the same in every row, also in those of the other block.
+def t16(){
+	t:=(λ()⇒(vector(2,0:𝔹),1:𝔹))();
+	t[0][1]:=H(t[0][1]);
+	if t[0][1]{ t[1]:=Z(t[1]); t[0][0]:=X(t[0][0]); }
+	if t[0][1]{ t[0][0]:=X(t[0][0]); }
+	t[0][1]:=H(t[0][1]);
+	return t;
+}
+def t17(){ a:=[H(0:𝔹),1:𝔹,0:𝔹]:𝔹[]; c:=H(0:𝔹); if c { phase(π/a.length); } c:=H(c); return (c,a); }
+// Components that change places: bits of a vector by quantum indices, and
+// the qubits of an array, which only trade what holds them.
+def t18(){ x:=(0,1); i:=H(0),j:=H(0); (x[i],x[j]):=(x[j],x[i]); return (x,i,j); }
+def t19(n:!ℕ){
+	x:=vector(n,0:𝔹);
+	x[0]:=H(x[0]); x[1]:=X(x[1]);
+	for k in [0..n div 2){ (x[k],x[n-k-1]):=(x[n-k-1],x[k]); }
+	return x;
+}
+// A variable that is forgotten where it is last used, inside the value of a
+// definition; and the same backwards, where a block of the frontend's makes
+// a variable for the value and forgets it after.
+def eager(c:!𝔹,x0:𝔹)mfree{
+	if c { x:=H(x0); y:=dup(x); } else { x:=X(H(x0)); y:=!x; }
+	z:=dup(y);
+	return (x,z);
+}
+def t20(){ return (eager(true,0:𝔹),reverse(eager)(true,eager(true,0:𝔹)),reverse(eager)(false,eager(false,1:𝔹))); }

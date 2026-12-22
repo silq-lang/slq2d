@@ -11,8 +11,9 @@ whose options run something (`--run`, `--run=`, `--run-on=`, `--run-on-each=`)
 are run through both tools from inside the directory, with exactly those
 options, and the standard output and exit status are compared. Where the two
 tools disagree they are both run several more times: a file whose output
-varies measures something random and is counted apart. (A random program
-whose first runs happen to agree counts as the same.)
+varies measures something random. It is counted as random if some output of
+slq2d is one of the interpreter's, and apart if none is after thirty runs of
+each. (A random program whose first runs happen to agree counts as the same.)
 
 Prints how many files slq2d refuses (and why), and for the rest whether it
 prints what the interpreter prints. Each child runs in its own process group
@@ -94,12 +95,22 @@ def survey(path):
         record.update(kind="identical" if same_error else "same output, different error", message=first[:200])
     else:
         # A difference may only mean that the program measures something
-        # random: both sides run some more. Any variation in the interpreter,
-        # or outputs of slq2d that vary and meet the interpreter's, say so.
+        # random: both sides run some more. A program whose outputs vary is
+        # random if some output of slq2d is one of the interpreter's; if none
+        # is after many more runs, that is counted apart, to be looked at (a
+        # program with very many outcomes ends up there, and so does one
+        # that slq2d gets wrong).
         reference = {(code, out)} | {run([silq, *args, path.name], 30)[:2] for _ in range(6)}
         ours = {(got_code, got)} | {run([slq2d, *args, path.name], 300)[:2] for _ in range(6)}
-        if len(reference) > 1 or (len(ours) > 1 and reference & ours):
-            return {"file": path.name, "kind": "random"}
+        if len(reference) > 1 or len(ours) > 1:
+            if not reference & ours:
+                reference |= {run([silq, *args, path.name], 30)[:2] for _ in range(24)}
+                ours |= {run([slq2d, *args, path.name], 300)[:2] for _ in range(24)}
+            if reference & ours:
+                return {"file": path.name, "kind": "random"}
+            record.update(kind="random, no common output", message=got_err[:300],
+                          outcomes=[len(reference), len(ours)])
+            return record
         record.update(kind="differs", message=got_err[:300])
     return record
 
@@ -119,6 +130,6 @@ print("top reasons for refusing:")
 for reason, count in collections.Counter(r["reason"] for r in records if r["kind"] == "refused").most_common(20):
     print(f"  {count:5d}  {reason}")
 for record in records:
-    if record["kind"] in ("differs", "same output, different error", "generated D does not compile", "slq2d timeout"):
+    if record["kind"] in ("differs", "random, no common output", "same output, different error", "generated D does not compile", "slq2d timeout"):
         print(f"{record['kind'].upper()} {record['file']} {' '.join(record.get('args', []))}: "
               f"silq={record['silq']!r} slq2d={record['slq2d']!r} {record.get('message', '')[:160]!r}")
