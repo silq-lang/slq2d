@@ -1,0 +1,39 @@
+// What a program prints on a superposition: once wherever the statement runs,
+// not once per basis state; and in a block whose condition holds nowhere too.
+def f(x:𝔹){ print(1); return X(x); }
+def g(const x:𝔹)lifted:𝔹{ print(5); return ¬x; }
+def h(const x:𝔹)lifted:𝔹{ print(6); return x; }
+def r1(){ x:=H(0:𝔹); x:=f(x); return x; }
+def r2(){ x:=H(0:𝔹); y:=H(0:𝔹); if x { print(7); } return (x,y); }
+def r3(){ x:=H(0:𝔹); y:=H(0:𝔹); if x { y:=X(y); print(7); } return (x,y); }
+def r4(){ x:=(H(0:𝔹),H(0:𝔹)); for i in [0..2){ if x[i] { print(i); } } return x; }
+def r5(){ x:=H(0:𝔹); y:=g(x); return (x,y); }
+def r6(){ x:=H(0:𝔹); y:=g(x)⊕g(x); return (x,y); }
+def r7(){ x:=H(0:𝔹); y:=H(0:𝔹); if x { if y { print(8); } else { print(9); } } return (x,y); }
+def rec(const x:𝔹,k:!ℕ)lifted:𝔹{ if k==0 { print(k); return x; } print(k); return rec(x,k-1); }
+def r8(){ x:=H(0:𝔹); y:=rec(x,2); return (x,y); }
+def r9(){ x:=H(0:𝔹); y:=0:𝔹; if x && y { print(1); } return (x,y); }
+def r10(){ x:=0:𝔹; y:=H(0:𝔹); if x { print(1); } return (x,y); }
+def r11(){ x:=1:𝔹; y:=H(0:𝔹); if x { print(3); } else { print(4); } return (x,y); }
+def e1(){ x:=H(0:𝔹); y:=H(0:𝔹); z:=if x then g(y) else h(y); return (x,y,z); }
+def e2(){ x:=H(0:𝔹); y:=H(0:𝔹); z:=x && g(y); return (x,y,z); }
+def e3(){ x:=0:𝔹; y:=H(0:𝔹); z:=x && g(y); return (x,y,z); }
+def e4(){ x:=H(0:𝔹); y:=H(0:𝔹); z:=x || g(y); return (x,y,z); }
+def e5(){ x:=H(0:𝔹); y:=g(x); forget(y=g(x)); return x; }
+def k(x:𝔹){ print(5); return X(x); }
+def e6(){ x:=H(0:𝔹); y:=k(x); k(x):=y; return x; }
+def e7(){ x:=(H(0:𝔹),3:!ℕ); print(x[1]); return x; }
+def e8(){ x:=vector(2,0:𝔹); x[0]:=H(x[0]); y:=[g(x[i]) for i in 0..2]; return (x,y); }
+def e9(){ def f(const x:𝔹)lifted⇒g(x); x:=H(0:𝔹); y:=f(x); return (x,y); }
+def e10(b:!𝔹){ x:=H(0:𝔹); f:=if b then g else h; y:=f(x); return (x,y); }
+def two()lifted:!int[4]{ print(3); return 2:!int[4]; }
+def e11(){ x:=H(0:𝔹); y:=0:int[4]; if x { y+=two(); } return (x,y); }
+// `exit` ends the program wherever a block runs.
+def x1(){ x:=H(0:𝔹); print(2); if x { exit(); } return x; }
+def x2(){ x:=0:𝔹; y:=H(0:𝔹); if x { exit(); } return (x,y); }
+// The right side of `&&` and `||` after a classical left side that may decide.
+def p(const x:𝔹)lifted:𝔹{ print(77); return dup(x); }
+def o1(c:!𝔹){ x:=H(0:𝔹); y:=(c||p(x)); return (x,y); }
+def o2(c:!𝔹){ x:=H(0:𝔹); y:=(c&&p(x)); return (x,y); }
+def o3(c:!𝔹,d:!𝔹){ x:=H(0:𝔹); z:=H(0:𝔹); if z { y:=(c&&(d||p(x))); } else { y:=(d||(c&&p(x))); } return (x,y,z); }
+def o4(c:!𝔹){ x:=H(0:𝔹); if (c||p(x)) { phase(1); } return x; }

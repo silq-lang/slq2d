@@ -1,0 +1,51 @@
+// Functions inside the tuples and arrays that generic functions return,
+// and inside what a pattern with `~` takes apart.
+def mk(k:!ℕ){ def send(m:!ℕ)⇒m+k; def receive(m:!ℕ)⇒m·k; return (send,receive); }
+def fill[τ](n:!ℕ,f:𝟙!→τ):τ^n⇒if n==0 then ()coerce τ^n else fill(n sub 1,f)~(f(),);
+def one[τ](f:𝟙!→τ):τ^1⇒(f(),);
+def two[τ](f:𝟙!→τ):τ^2⇒(f(),)~(f(),);
+def rec[τ](n:!ℕ,f:𝟙!→τ):τ[]⇒if n==0 then []:τ[] else rec(n sub 1,f)~[f()];
+
+def g1(){ φ:=[mk(1),mk(2)]; [(send,receive)]~φ:=φ; return send(5); }
+def g2(){ φ:=(mk(1),mk(2)):((!ℕ!→!ℕ)×(!ℕ!→!ℕ))[]; [(send,receive)]~φ:=φ; [(s2,r2)]:=φ; return (send(5),r2(5)); }
+def g3(){ φ:=fill(2,()⇒mk(3)); (a,b):=φ[0]; return a(5); }
+def g4(n:!ℕ){ φ:=fill(n,()⇒mk(3)):((!ℕ!→!ℕ)×(!ℕ!→!ℕ))[]; [(send,receive)]~φ:=φ; return send(5); }
+def g5(n:!ℕ){ φ:=fill(n,()⇒mk(3)); for i in (n-1..-1..0]{ (φ[i][1],φ[i+1][1]):=(φ[i+1][1],φ[i][1]); } ψ:=φ:((!ℕ!→!ℕ)×(!ℕ!→!ℕ))[]; [(send,receive)]~ψ:=ψ; return (send(5),receive(5)); }
+
+def h1(){ φ:=one(()⇒mk(3)); (a,b):=φ[0]; return a(5); }
+def h2(){ φ:=two(()⇒mk(3)); (a,b):=φ[1]; return b(5); }
+def h3(){ φ:=rec(2,()⇒mk(3)); (a,b):=φ[1]; return b(5); }
+def h4(){ φ:=one(()⇒mk(3)); return φ[0][0](5); }
+
+// A pattern with `~` on a tuple: each part holds the functions at its own places.
+def p1(){ def f(x:!ℕ)⇒x+1; def g(x:!ℕ)⇒x·2; t:=(f,g); (a,)~r:=t; (b,):=r; return (a(5),b(5)); }
+def p2(){ def f(x:!ℕ)⇒x+1; def g(x:!ℕ)⇒x·2; def h(x:!ℕ)⇒x^2; t:=(f,g,h); (a,b)~(c,):=t; return (a(5),b(5),c(5)); }
+def p3(){ def f(x:!ℕ)⇒x+1; def g(x:!ℕ)⇒x·2; def h(x:!ℕ)⇒x^2; t:=(f,g,h); r~(c,):=t; (a,b):=r; return (a(5),b(5),c(5)); }
+def p4(){ def f(x:!ℕ)⇒x+1; def g(x:!ℕ)⇒x·2; t:=(f,g)~(g,f); return (t[0](5),t[1](5),t[2](5),t[3](5)); }
+
+// Functions that hold qubits: a qubit sent through two teleporters in turn arrives as it was.
+def tele(){
+	a:=H(0:𝔹); b:=dup(a);
+	def send(m:𝔹){ if m { a:=X(a); } return measure(a,H(m)); }
+	def recv(bits:!𝔹^2){ if bits[0]{ b:=X(b); } if bits[1]{ b:=Z(b); } return b; }
+	return (send,recv);
+}
+def q1(v:!𝔹){
+	φ:=fill(2,tele):((𝔹 moved→!𝔹^2)×(!𝔹^2 moved→𝔹))[];
+	[(s,r)]~φ:=φ;
+	q:=r(s(v:𝔹));
+	[(s,r)]:=φ;
+	return measure(r(s(q)));
+}
+// The receiving ends moved one place on: the first is not used, the last sender is not used.
+def q2(v:!𝔹){
+	φ:=fill(2,tele);
+	(φ[0][1],φ[1][1]):=(φ[1][1],φ[0][1]);
+	ψ:=φ:((𝔹 moved→!𝔹^2)×(!𝔹^2 moved→𝔹))[];
+	[(s,r)]~ψ:=ψ;
+	bits:=s(v:𝔹);
+	[(s2,r2)]:=ψ;
+	q:=r2(bits);
+	bits2:=s2(q);
+	return measure(r(bits2));
+}

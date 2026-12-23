@@ -1,0 +1,26 @@
+// The order of the terms of a state whose values have arrays in them, and
+// which brackets a pair of a classical and a quantum value gets.
+def o1(){ h:=H(0:𝔹); x:=[(h,1:!ℕ)]; return x; }
+def o2(){ x:=[(0:𝔹,0:𝔹)]:(𝔹^2)[]; x[0][0]:=H(x[0][0]); x[0][1]:=H(x[0][1]); return x; }
+def o3(){ x:=[1:uint[64]]; x[0][63]:=H(x[0][63]); return x; }
+def o4(){ x:=[[0:𝔹,0:𝔹],[0:𝔹,0:𝔹]]:𝔹[][]; x[0][0]:=H(x[0][0]); x[1][1]:=H(x[1][1]); return x; }
+def o5(){ x:=[(0:int[4],0:𝔹)]; h:=H(0:𝔹); if h { x[0][0]-=3; } x[0][1]:=H(x[0][1]); return (x,h); }
+def o6(n:!ℕ){ x:=vector(n,(0:𝔹,1/2,0:𝔹)); x[1][2]:=H(x[1][2]); x[0][0]:=H(x[0][0]); return x; }
+def o7(){ x:=[[(0:𝔹,2:!ℤ)],[(0:𝔹,-2:!ℤ)]]; x[1][0][0]:=H(x[1][0][0]); return x; }
+def o8(){ x:=[(0:𝔹,0:𝔹,0:𝔹)]; for i in 0..3 { x[0][i]:=H(x[0][i]); } return x; }
+def b1(){ v:=(1:!𝔹,1:𝔹); h:=H(0:𝔹); return (v,h); }
+def b2(){ v:=[(1:!𝔹,1:𝔹)]:(!𝔹×𝔹)[]; h:=H(0:𝔹); return (v,h); }
+def b3(){ v:=[(1:!𝔹,H(0:𝔹))]; return v; }
+def b4(){ v:=([(0:!𝔹)]:(!𝔹)[],[(0:𝔹),(0:𝔹)]:(𝔹)[]); h:=H(0:𝔹); return (v,h); }
+def b5(){ v:=(([(0:!𝔹),(1:!𝔹)]:(!𝔹)^2),((0:𝔹),(0:𝔹))); w:=[0:uint[4],13:uint[4]]:uint[4][]; h:=H(0:𝔹); return (w,v,h); }
+def b6(){ v:=(3:!int[4],2:!ℤ,1:int[4]); h:=H(0:𝔹); return ([v],h,[1]:!ℕ[]); }
+// Values that are the same in every term, whatever their order: complex numbers, types, nothing.
+def i1(){ x:=H(0:𝔹); return ([0.5+1i,2],x,1i); }
+def i2(){ x:=H(0:𝔹); y:=[1i,2,0.5]; z:=0:𝔹; if x { z:=X(z); } return (y,x,sqrt(2),z); }
+def i3(){ x:=H(0:𝔹); c:=1i; f:=λ()⇒(x,c); return f; }
+def i4(){ x:=H(0:𝔹); t:=!ℂ; return (x,t,1i:t); }
+def i5(){ x:=H(0); if x{ t:=[]:⊥[]; }else{ t:=[]:⊥[]; } return (x,t); }
+// What a `const` parameter that is an array is forgotten as.
+def id[n:!ℕ](const x:𝔹^n)mfree⇒x;
+n:=3;
+def i6(){ a:=vector(n,0:𝔹); a[1]:=H(a[1]); b:=dup(a); id(b):=a; return b; }

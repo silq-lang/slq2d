@@ -20,17 +20,25 @@ ldmd_cmd = $(if $(findstring /,$(LDMD)),$(abspath $(LDMD)),$(LDMD))
 all: $(OUT)
 
 # The pinned frontend: check the submodule out with its own submodules and let
-# Silq's script fetch the D compiler it names. Nothing is done to a checkout
-# given through SILQ_SRC.
+# Silq's script fetch the D compiler it names (another version may be there
+# from before). Nothing is done to a checkout given through SILQ_SRC, and one
+# that is at another commit than the pinned one is only mentioned.
 frontend:
 	@if [ "$(SILQ_SRC)" = silq ]; then \
 		test -f silq/ast/semantic_.d || git submodule update --init --recursive silq; \
-		ls silq/ldc2-*/bin/ldmd2 >/dev/null 2>&1 || (cd silq && ./dependencies-release.sh); \
+		case "$$(git submodule status silq 2>/dev/null)" in \
+			+*) echo "note: silq/ is not at the commit that slq2d pins; \`git submodule update --init --recursive\` moves it there" >&2;; \
+		esac; \
+		ls silq/ldc2-$$(cat silq/version-ldc.txt)*/bin/ldmd2 >/dev/null 2>&1 || (cd silq && ./dependencies-release.sh); \
 	fi
 
-# The interpreter of the same checkout, for the differential tests.
+# The interpreter of the same checkout, for the differential tests. That of the
+# submodule is built again when its sources are newer (as after an update).
 interpreter: frontend
-	@test -x "$(SILQ_SRC)/silq" || (cd "$(SILQ_SRC)" && ./build-release.sh)
+	@if [ ! -x "$(SILQ_SRC)/silq" ] || { [ "$(SILQ_SRC)" = silq ] && \
+		[ -n "$$(find -H silq silq/ast silq/util -maxdepth 1 -name '*.d' -newer silq/silq | head -n 1)" ]; }; then \
+		cd "$(SILQ_SRC)" && ./build-release.sh; \
+	fi
 
 # The root modules listed before ast/ and util/ are the set this was found to
 # build with; it has not been minimised.

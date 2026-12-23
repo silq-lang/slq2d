@@ -1,1 +1,2 @@
 def notmain(){ return 1; }
+def tenth(n:!ℕ){ return 10 div n; }

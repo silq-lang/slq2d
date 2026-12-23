@@ -6,6 +6,7 @@ Reusable from other projects: load this file and call `find_tools()` once.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import unittest
@@ -119,11 +120,63 @@ def compare_expressions(case: unittest.TestCase, tools: Tools, work: Path, cwd: 
     case.assertEqual(rest, "")
 
 
+SUBSCRIPTS = "₀₁₂₃₄₅₆₇₈₉"
+
+
+def renumbered(output: str) -> str:
+    """The output with the references of every `dump` in it numbered by where
+    they first appear among its variables, and the terms of its state in the
+    order of the values that these have. Two dumps that are alike but for the
+    numbers become the same text."""
+    lines, done = output.split("\n"), []
+    while lines:
+        if lines[0] != "/────────":
+            done.append(lines.pop(0))
+            continue
+        end = lines.index("────────/")
+        block, lines = lines[:end], lines[end + 1:]
+        middle = block.index("VARIABLES")
+        variables, terms = block[middle + 1:], [line for line in block[2:middle] if line]
+        numbers: dict[str, int] = {}
+        for old in re.findall(r"ref\((\d+)\)", "\n".join(variables)):
+            numbers.setdefault(old, len(numbers))
+        rows = []
+        for term in terms:
+            amplitude, kets = term.lstrip("+ ").split("·", 1) if len(terms) > 1 else term.split("·", 1)
+            row = []
+            for ket in [] if kets == "|⟩" else kets.split("⊗"):
+                value, old = re.fullmatch(rf"\|(.*)⟩([{SUBSCRIPTS}]+)", ket).groups()
+                old = "".join(str(SUBSCRIPTS.index(digit)) for digit in old)
+                row.append((numbers.setdefault(old, len(numbers)), value))
+            rows.append((sorted(row), amplitude))
+        done += ["DUMP"] + [f"{amplitude} {row}" for row, amplitude in sorted(rows)]
+        done += [re.sub(r"ref\((\d+)\)", lambda found: f"ref({numbers[found[1]]})", line) for line in variables]
+    return "\n".join(done)
+
+
+def compare_dumps(case: unittest.TestCase, tools: Tools, work: Path, cwd: Path,
+                  sources: list[str], expressions: list[str], tag: str) -> None:
+    """Like `compare_expressions`, up to the numbers of the references in what
+    `dump` prints: slq2d's are its own."""
+    ran = run_binary(build_expressions(tools, work, cwd, sources, expressions, tag))
+    case.assertEqual(ran.returncode, 0, f"emitted D failed: {ran.stderr}")
+    rest = renumbered(ran.stdout)
+    for expression in expressions:
+        with case.subTest(expression=expression):
+            reference = renumbered(interpret_expression(tools, cwd, sources, expression))
+            case.assertNotIn("error", reference, f"interpreter failed on {expression}")
+            case.assertIn("DUMP", reference)
+            case.assertEqual(rest[:len(reference)], reference)
+        rest = rest[len(reference):]
+    case.assertEqual(rest, "")
+
+
 def compare_failures(case: unittest.TestCase, tools: Tools, cwd: Path, source: str,
-                     calls: list[tuple[str, str]]) -> None:
+                     calls: list[tuple[str, str]], options: tuple[str, ...] = (), places: bool = True) -> None:
     """Assert that each call fails on both sides with the message (what the
     first line with `error: ` says), with the same exit status and the same
-    output before it."""
+    output before it; and in the same place, in the same calls, unless
+    `places` is false."""
     def said(ran: subprocess.CompletedProcess) -> str | None:
         for line in ran.stderr.splitlines():
             if "error: " in line:
@@ -131,11 +184,14 @@ def compare_failures(case: unittest.TestCase, tools: Tools, cwd: Path, source: s
         return None
     for call, message in calls:
         with case.subTest(call=call):
-            reference, ours = [subprocess.run([tool, f"--run={call}", source], cwd=cwd, text=True, stdout=subprocess.PIPE,
+            reference, ours = [subprocess.run([tool, *options, f"--run={call}", source], cwd=cwd, text=True, stdout=subprocess.PIPE,
                                               stderr=subprocess.PIPE, timeout=300, check=False) for tool in (tools.silq, tools.slq2d)]
             case.assertEqual(said(reference), message)
             case.assertEqual(said(ours), message)
             case.assertEqual((ours.returncode, ours.stdout), (reference.returncode, reference.stdout))
+            if places:
+                # (Each tool names its own copy of the library.)
+                case.assertEqual(*[re.sub(r"\S*/library/", "library/", ran.stderr) for ran in (ours, reference)])
 
 
 def compare_fault(case: unittest.TestCase, tools: Tools, work: Path, cwd: Path,

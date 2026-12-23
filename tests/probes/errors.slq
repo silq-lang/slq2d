@@ -1,0 +1,47 @@
+// What fails is told with its place and with the calls that it happened in.
+def g(x:!ℕ[],i:!ℕ):!ℕ{ return x[i]; }
+def h(x:!ℕ[]):!ℕ{
+	y:=g(x,1);
+	return y+g(x,7);
+}
+def e1(){ return h([1,2]); }
+def e2(n:!ℕ){ x:=5; return x div n; }
+def e3(n:!ℕ){ return (3 sub n)+1; }
+def e4(n:!ℕ){ x:=vector(3,0:𝔹); h:=H(0:𝔹); y:=dup(x[n]); return (x,y,h); }
+def e5(n:!ℤ){ return n coerce !ℕ; }
+def e6(n:!ℕ){ x:=[1,2,3]:!ℕ[]; x[n]=4; return x; }
+def e7(n:!ℕ){ x:=[1,2,3]:!ℕ[]; return [x[i] for i in 0..n]; }
+def e8(n:!ℤ){ return 2/n; }
+def e9(n:!ℕ){ assert(n==0); return n; }
+def e10(n:!ℕ){ x:=[1,2,3]:!ℕ[]; return x[n..5]; }
+def k(const x:𝔹,n:!ℕ)lifted:𝔹{ y:=vector(2,x); return y[n]; }
+def e11(n:!ℕ){ x:=H(0:𝔹); y:=k(x,n); return (x,y); }
+def e12(){ x:=(vector(2,0:𝔹):𝔹[],1:𝔹); forget(x=(vector(3,0:𝔹),1:𝔹)); return 1; }
+def e13(){ x:=H(0:𝔹); print(2); if x { exit(); } return x; }
+// Functions that call themselves, several calls in one statement, a function that was handed over.
+def f(n:!ℕ):!ℕ{ if n==0 { return 1 div n; } return 1+f(n sub 1); }
+def r1(){ return f(4); }
+def q(n:!ℕ,x:𝔹):𝔹{ if n==0 { assert(false); } return X(q(n sub 1,x)); }
+def r2(){ x:=H(0:𝔹); return q(3,x); }
+def d(x:!ℕ):!ℕ{ return 6 div x; }
+def r3(){ return d(3)+d(2)+d(0); }
+def r4(){ return d(d(d(6)sub 1)); }
+def r5(){ x:=[1,2]:!ℕ[]; f:=(i:!ℕ)⇒x[i]; return f(1)+f(5); }
+def r6(){ x:=H(0:𝔹); y:=d(1); if x { z:=d(0); } return x; }
+def r7(n:!ℕ){ for i in 0..n { print(i); r:=d(2 sub i); } return 1; }
+def m(xs:!ℕ[],f:!ℕ!→!ℕ):!ℕ[]{ r:=[]:!ℕ[]; for i in 0..xs.length { r~=[f(xs[i])]; } return r; }
+def r8(){ return m([1,2,0],d); }
+// Deeper than the stack that a process starts with.
+def deep(n:!ℕ):!ℕ{ if n==0 { return 0; } return 1+deep(n sub 1); }
+def deepq(n:!ℕ,x:𝔹):𝔹{ if n==0 { return x; } return X(deepq(n sub 1,x)); }
+def s1(){ return deep(60000); }
+def s2(){ x:=H(0:𝔹); return deepq(5001,x); }
+// Blocks whose quantum condition holds in no basis state: what fails for a
+// basis state is no failure there, what fails on classical values is one.
+def g1(){ v:=0:𝔹; n:=1; if v { print(n sub 4); } return v; }
+def g2(){ q:=H(0:𝔹); v:=0:𝔹; x:=[1,2,3]; if v { y:=x[5]; print(y); } return (q,v); }
+def g3(){ q:=H(0:𝔹); v:=0:𝔹; u:=[0:𝔹,1:𝔹]:𝔹[]; if v { [c]:=dup(u); forget(c=u[0]); } return (q,v,u); }
+def g4(){ q:=H(0:𝔹); v:=0:𝔹; u:=(0:uint[4],7:!ℕ); if v { w:=H(0:𝔹); print(u[1] div 0); forget(w=0); } return (q,v,u); }
+def n1(){ q:=H(0:𝔹); v:=0:𝔹; u:=0:uint[4]; w:=0:uint[4]; if v { w+=3 div u; } return (q,v,u,w); }
+def n2(){ q:=H(0:𝔹); v:=0:𝔹; u:=[0:𝔹,1:𝔹]; i:=3:uint[2]; w:=0:𝔹; if v { x:=H(0:𝔹); y:=u[i]; print(2); forget(y=u[i]); forget(x=0); } return (q,v,u,w,i); }
+def n3(){ q:=H(0:𝔹); v:=0:𝔹; u:=1:uint[4]; if v { x:=u; forget(x=5); u:=1:uint[4]; } return (q,v,u); }

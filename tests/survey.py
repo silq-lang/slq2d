@@ -9,7 +9,9 @@ records or for the default number of jobs).
 A Silq test names its options in a leading `// args: ...` comment. Files
 whose options run something (`--run`, `--run=`, `--run-on=`, `--run-on-each=`)
 are run through both tools from inside the directory, with exactly those
-options, and the standard output and exit status are compared. Where the two
+options, and the standard output and exit status are compared; the state that
+`dump` prints up to the numbers in it, which are slq2d's own. Of a program that
+fails, everything it says about that is compared as well. Where the two
 tools disagree they are both run several more times: a file whose output
 varies measures something random. It is counted as random if some output of
 slq2d is one of the interpreter's, and apart if none is after thirty runs of
@@ -19,14 +21,18 @@ Prints how many files slq2d refuses (and why), and for the rest whether it
 prints what the interpreter prints. Each child runs in its own process group
 with a memory cap, so a runaway is recorded instead of disturbing the rest.
 """
-import collections, json, os, re, shlex, signal, subprocess, sys, tempfile
+import atexit, collections, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from differential import renumbered
+
 silq, slq2d, directory = sys.argv[1:4]
+silq, slq2d = [os.path.abspath(tool) if "/" in tool else tool for tool in (silq, slq2d)] # (they run in the directory)
 jobs = int(sys.argv[5]) if len(sys.argv) > 5 and sys.argv[5] != "-" else os.cpu_count() or 1
 only = set(sys.argv[6:])
 work = Path(tempfile.mkdtemp(prefix="slq2d-survey-"))
+atexit.register(shutil.rmtree, work, ignore_errors=True)
 MEMORY_CAP = 4 << 30
 RUNS = ("--run", "--run-on", "--run-on-each")
 
@@ -69,6 +75,16 @@ def options(path):
     return found if any(o.split("=")[0] in RUNS for o in found) else None
 
 
+def printed(ran):
+    code, out, _ = ran
+    return code, renumbered(out) if "QUANTUM STATE" in out else out
+
+
+def said(err):
+    # (Each tool names its own copy of the library.)
+    return re.sub(r"\S*/library/", "library/", err)
+
+
 def survey(path):
     args = options(path)
     if args is None:
@@ -89,10 +105,9 @@ def survey(path):
         record.update(kind="generated D does not compile", message=got_err[:400])
     elif got_code is None:
         record.update(kind="slq2d timeout")
-    elif (got_code, got) == (code, out):
-        # Same output and status; for a failing program also the same first error line.
-        same_error = code == 0 or (err.strip().splitlines() or [""])[0] == first
-        record.update(kind="identical" if same_error else "same output, different error", message=first[:200])
+    elif printed((got_code, got, "")) == printed((code, out, "")):
+        # (A failed `--run=exp` has the exit status 0, too: what counts is that something was said.)
+        record.update(kind="identical" if said(got_err) == said(err) else "same output, different error", message=first[:200])
     else:
         # A difference may only mean that the program measures something
         # random: both sides run some more. A program whose outputs vary is
@@ -100,12 +115,12 @@ def survey(path):
         # is after many more runs, that is counted apart, to be looked at (a
         # program with very many outcomes ends up there, and so does one
         # that slq2d gets wrong).
-        reference = {(code, out)} | {run([silq, *args, path.name], 30)[:2] for _ in range(6)}
-        ours = {(got_code, got)} | {run([slq2d, *args, path.name], 300)[:2] for _ in range(6)}
+        reference = {printed((code, out, ""))} | {printed(run([silq, *args, path.name], 30)) for _ in range(6)}
+        ours = {printed((got_code, got, ""))} | {printed(run([slq2d, *args, path.name], 300)) for _ in range(6)}
         if len(reference) > 1 or len(ours) > 1:
             if not reference & ours:
-                reference |= {run([silq, *args, path.name], 30)[:2] for _ in range(24)}
-                ours |= {run([slq2d, *args, path.name], 300)[:2] for _ in range(24)}
+                reference |= {printed(run([silq, *args, path.name], 30)) for _ in range(24)}
+                ours |= {printed(run([slq2d, *args, path.name], 300)) for _ in range(24)}
             if reference & ours:
                 return {"file": path.name, "kind": "random"}
             record.update(kind="random, no common output", message=got_err[:300],

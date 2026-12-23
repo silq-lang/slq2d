@@ -113,6 +113,20 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("slq_notmain", module)
         self.assertNotIn("\nint main(", module)
+        # What such a program can rely on: the functions, and all that is
+        # told of an error, as text.
+        (self.work / "slqmain.d").write_text(self.run_tool(self.tools.slq2d, "--emit-d", "--root=tenth", "nomain.slq")[1], encoding="utf-8")
+        (self.work / "around.d").write_text("""import slqmain, std.stdio;
+void main(){
+    write(slq_tenth(Z(2)).toString());
+    try slq_tenth(Z(0));
+    catch(SlqError e) write("|", e.msg, "|", e.rendered);
+}
+""", encoding="utf-8")
+        compiler = self.run_tool(self.tools.slq2d, "--help")[1].rsplit("the D compiler is ", 1)[1].strip()
+        subprocess.run([compiler, "-of=around", "around.d", "slqmain.d"], cwd=self.work, check=True)
+        self.assertEqual(self.run_tool(str(self.work / "around")),
+                         (0, "5|division by zero|nomain.slq:2:24: error: division by zero\ndef tenth(n:!ℕ){ return 10 div n; }\n                        ^───────\n", ""))
         binary = self.work / "nothing"
         self.assertEqual(self.run_tool(self.tools.slq2d, f"--exe={binary}", "--root=notmain", "nomain.slq"), (0, "", ""))
         self.assertEqual(self.run_tool(str(binary)), (0, "", ""))

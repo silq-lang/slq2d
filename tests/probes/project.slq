@@ -1,0 +1,17 @@
+// `--project-forget`: `forget(x=v)` keeps the basis states where that is so.
+def a1(){ x:=1:𝔹; forget(x=0); return 5; }
+def a2(){ x:=rotY(2.5,0:𝔹); forget(x=0); y:=H(0:𝔹); return y; }
+def a3(){ x:=rotY(2.5,0:𝔹); forget(x=1); return 7:!ℕ; }
+def a4(){ x:=H(0:𝔹); if x { y:=H(0:𝔹); forget(y=0); } return x; }
+def a5(){ x:=H(0:𝔹); y:=H(0:𝔹); if x { z:=dup(y); forget(z=1); } return (x,y); }
+def a6(){ x:=0:𝔹; y:=H(0:𝔹); if x { z:=dup(y); forget(z=1); } return (x,y); }
+def a7(){ x:=vector(2,0:𝔹); x[0]:=H(x[0]); forget(x=vector(2,0:𝔹)); return 1; }
+def a8(){ x:=rotY(2.5,0:𝔹); y:=H(0:𝔹); forget(x=0); z:=measure(y); return (z⊕z,1); }
+def f(x:𝔹)qfree{ y:=dup(x); forget(y=0:𝔹); return x; }
+def b1(){ x:=H(0:𝔹); x:=f(x); return x; }
+def b2(){ x:=H(0:𝔹); y:=H(0:𝔹); if x { y:=f(y); } return (x,y); }
+def b3(){ x:=vector(3,0:𝔹); for i in 0..3 { x[i]:=H(x[i]); } y:=x[0]⊕x[1]; forget(y=0); return x; }
+def g(const x:𝔹){ return dup(x); }
+def b4(){ x:=H(0:𝔹); y:=H(0:𝔹); g(x):=y; return x; }
+def b5(){ x:=H(0:𝔹); if x { a:=1:𝔹; forget(a=0); } else { a:=1:𝔹; forget(a=0); } return x; }
+def b6(){ x:=0:int[4]; h:=H(0:𝔹); if h { x+=3; } forget(x=3); h:=H(h); return h; }
