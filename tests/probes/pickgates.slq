@@ -8,3 +8,8 @@ def applyP(p:!ℕ)(x:𝔹)⇒[I,X,Y,Z][p](x);
 def g4(p:!ℕ){ x:=H(0:𝔹); x:=applyP(p)(x); return H(x); }
 def g5(c:!𝔹){ x:=H(0:𝔹); f:=if c then H else X; return f(x); }
 def g7(n:!ℕ){ fs:=[H,X,H,Z]; q:=0:𝔹; for i in 0..n { q:=fs[i](q); } return q; }
+def rv1(c:!𝔹){ f:=if c then ((x:𝔹)mfree⇒X(x)) else ((x:𝔹)mfree⇒H(x)); y:=H(0:𝔹); x:=f(y); f(z):=x; return z; }
+def rv2(c:!𝔹){ f:=if c then ((x:𝔹)mfree⇒X(x)) else ((x:𝔹)mfree⇒H(x)); y:=0:𝔹; g:=reverse(f); return g(y); }
+def step(k:!ℕ)(x:𝔹)mfree⇒if k==0 then H(x) else X(x);
+def rv3(n:!ℕ){ x:=0:𝔹; fs:=[step(0),step(1),step(0)]; for i in 0..n { x:=fs[i](x); } for i in 0..n { fs[n sub 1 sub i](y):=x; x:=y; } return x; }
+def rv4(c:!𝔹){ f:=if c then X else H; y:=H(0:𝔹); f(z):=y; return z; }

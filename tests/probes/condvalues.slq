@@ -1,0 +1,6 @@
+def r(b:!𝔹){ x:=H(0:𝔹); x:=H(x); return measure(x)⊕b; }
+def q1(b:!𝔹){ k:=H(0:𝔹); x:=if r(b) then (dup(k),H(1:𝔹)) else vector(2,dup(k)); return (k,x); }
+def q2(b:!𝔹){ k:=H(0:𝔹); x:=if r(b) then array(3,dup(k)) else (dup(k),1:𝔹); return (k,x); }
+def q3(b:!𝔹){ k:=H(0:𝔹); x:=if r(b) then (dup(k),5:uint[3]) else (X(dup(k)),2:uint[3]); return (k,x); }
+def q4(b:!𝔹){ k:=H(0:𝔹); x:=if r(b) then [dup(k),dup(k)] else []:𝔹[]; return (k,x); }
+def q5(b:!𝔹){ k:=H(0:𝔹); x:=if r(b) then ((dup(k),0:!𝔹),[1:𝔹]) else ((1:𝔹,dup(k)),[dup(k),0:𝔹]); return (k,x); }

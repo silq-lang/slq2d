@@ -1,0 +1,14 @@
+import int_fixed_point_util;
+def a1(){ r:=[]:!ℤ[]; for i in 0..32{ r~=[asinQ[5,10](i as !uint[5]) as !ℤ]; } return r; }
+def a2(){ r:=[]:!ℤ[]; for i in 0..32{ r~=[acosQ[5,10](i as !uint[5]) as !ℤ]; } return r; }
+def a3(){ r:=[]:!ℤ[]; for i in -16..16{ r~=[sinQ[5,10](i as !int[5]) as !ℤ]; } return r; }
+def a4(){ r:=[]:!ℤ[]; for i in -16..16{ r~=[cosQ[5,7](i as !int[5]) as !ℤ]; } return r; }
+def a5(c:!ℝ){ r:=[]:!ℤ[]; for i in 0..16{ r~=[invQ[4,9,c](i as !uint[4]) as !ℤ]; } return r; }
+def a6(){ return (sinQ[100,90](fromAngle[100](1.0)) as !ℤ, cosQ[70,3](fromAngle[70](-2.5)) as !ℤ, asinQ[80,66](fromRange[-1,1][80](0.77)) as !ℤ, acosQ[65,64](fromRange[-1,1][65](-0.5)) as !ℤ); }
+def a7(){ x:=0:uint[4]; for i in 0..4{ x[i]:=H(x[i]); } r:=asinQ[4,6](x); return (x,r); }
+def a8(){ x:=0:int[4]; for i in 0..4{ x[i]:=H(x[i]); } r:=sinQ[4,6](x); return (x,r); }
+def a9(){ x:=0:uint[3]; for i in 0..3{ x[i]:=H(x[i]); } r:=invQ[3,5,0.3](x); return (x,r); }
+def a10(n:!ℕ,m:!ℕ){ x:=0:int[m]; for i in 0..m{ x[i]:=H(x[i]); } r:=cosQ[m,n](x); return (x,r); }
+def a11(){ return invQ[4,9,-1.0](3:!uint[4]); }
+def a12(){ return (sinQ[1,1](1:!int[1]),sinQ[64,64](5:!int[64]),asinQ[64,64](5:!uint[64]),sinQ[63,2](-5:!int[63])); }
+def a13(){ x:=0:uint[4]; for i in 0..4{ x[i]:=H(x[i]); } r:=asinQ[4,6](x); reverse(asinQ[4,6])(x,r); return x; }

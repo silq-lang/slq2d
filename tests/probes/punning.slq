@@ -1,0 +1,19 @@
+def z1(){ x:=3:uint[3]; return x pun ℤmod[5]; }
+def z2(){ x:=3:ℤmod[5]; return x pun uint[3]; }
+def z5(){ x:=6:uint[3]; return x pun ℤmod[5]; }
+def z6(){ x:=3:!uint[3]; return x coerce !ℤmod[5]; }
+def z7(){ x:=7:!uint[3]; return x coerce !ℤmod[5]; }
+def z8(n:!ℕ){ x:=3:!uint[n]; return x pun !ℤmod[5]; }
+def z9(n:!ℕ){ x:=3:!ℤmod[n]; return x pun !uint[3]; }
+def z12(){ x:=(1,2):uint[3]^2; return x pun ℤmod[5]^2; }
+def z13(){ x:=[1,2,3]:!uint[3][]; return x pun !ℤmod[7][]; }
+def z14(){ x:=1:uint[1]; return x pun ℤmod[2]; }
+def z15(){ x:=1:uint[1]; return x pun ℤmod[5]; }
+def z17(){ x:=3:uint[3]; x[0]:=H(x[0]); return x pun ℤmod[5]; }
+def z18(){ x:=2:uint[3]; x[0]:=H(x[0]); y:=x pun ℤmod[5]; return y pun uint[3]; }
+def z21(n:!ℕ){ x:=3:uint[n]; return x pun ℤmod[5]; }
+def z22(){ x:=5:!uint[70]; return x pun !ℤmod[2^70-1]; }
+def z23(){ x:=5:!ℤmod[2^70-1]; return x pun !uint[70]; }
+def z24(){ x:=5:!ℤmod[2^70-1]; return x pun !uint[71]; }
+def z25(){ x:=3:uint[2]; return x pun ℤmod[4]; }
+def z26(){ x:=3:uint[2]; return x pun 𝔹^2; }

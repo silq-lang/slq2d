@@ -1,0 +1,7 @@
+def a1(){ x:=H(0:𝔹); y:=0:𝔹; if x { __qabort(𝔹) := y; y:=__qabort(𝔹); } return (x,y); }
+def a2(){ x:=0:𝔹; y:=H(0:𝔹); if x { __qabort(𝔹) := y; y:=__qabort(𝔹); } return (x,y); }
+def a3(b:!𝔹){ y:=1:𝔹; if b { __qabort(𝔹) := y; y:=__qabort(𝔹); } return y; }
+def a4(){ k:=H(0:𝔹); def get(i:!ℕ)lifted:𝔹 ⇒ if i≥2 then __qabort(𝔹) else if i=k then (i coerce 𝔹) else get(i+1); r:=get(0); return (k,r); }
+def a5(){ k:=H(0:𝔹); def get(i:!ℕ)lifted:𝔹 ⇒ if i≥1 then __qabort(𝔹) else if i=k then (i coerce 𝔹) else get(i+1); r:=get(0); return (k,r); }
+def a6(){ x:=0:𝔹; y:=(H(0:𝔹),1:𝔹); if x { __dummy(𝔹×𝔹) := y; y:=__dummy(𝔹×𝔹); } return (x,y); }
+def a7(){ x:=0:𝔹; y:=vector(3,0:𝔹); if x { __qabort(𝔹^3) := y; y:=__qabort(𝔹^3); } return (x,y); }

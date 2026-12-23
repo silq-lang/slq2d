@@ -1,0 +1,17 @@
+def m1(){ x:=[H(0:𝔹),H(1:𝔹)]; y:=x coerce int[3]; return y; }
+def m2(){ x:=[1:𝔹,0:𝔹]; y:=x coerce uint[3]; return y; }
+def m3(){ x:=5:uint[3]; y:=x coerce 𝔹^2; return y; }
+def m4(){ x:=5:int[3]; y:=x coerce 𝔹^4; return y; }
+def m5(){ x:=[1:𝔹,0:𝔹]; y:=x coerce 𝔹^3; return y; }
+def m6(){ x:=(1:𝔹,0:𝔹); y:=x coerce uint[3]; return y; }
+def m7(){ x:=(1:!𝔹,0:!𝔹); y:=x coerce !uint[3]; return y; }
+def m8(){ x:=5:!uint[3]; y:=x coerce !𝔹^2; return y; }
+def m9(n:!ℕ){ x:=vector(n,1:𝔹); y:=x coerce uint[3]; return y; }
+def m10(n:!ℕ){ x:=5:uint[3]; y:=x coerce 𝔹^n; return y; }
+def m11(n:!ℕ){ x:=5:uint[n]; y:=x coerce 𝔹^3; return y; }
+def m12(n:!ℕ){ x:=vector(3,1:𝔹); y:=x coerce uint[n]; return y; }
+def m13(){ x:=[1,2,1/2,1/2]; y:=x coerce !ℕ×!ℕ×!ℚ; return y; }
+def m14(){ x:=[1,2,3]; y:=x coerce !ℕ^2; return y; }
+def m15(){ x:=(1,2,3); y:=x coerce !ℕ^2; return y; }
+def m17(){ x:=5:uint[3]; y:=x coerce 𝔹[]; return y; }
+def m18(){ x:=[1:𝔹,0:𝔹,1:𝔹]; y:=x coerce int[3]; return y; }

@@ -119,6 +119,25 @@ def compare_expressions(case: unittest.TestCase, tools: Tools, work: Path, cwd: 
     case.assertEqual(rest, "")
 
 
+def compare_failures(case: unittest.TestCase, tools: Tools, cwd: Path, source: str,
+                     calls: list[tuple[str, str]]) -> None:
+    """Assert that each call fails on both sides with the message (what the
+    first line with `error: ` says), with the same exit status and the same
+    output before it."""
+    def said(ran: subprocess.CompletedProcess) -> str | None:
+        for line in ran.stderr.splitlines():
+            if "error: " in line:
+                return line[line.index("error: ") + len("error: "):]
+        return None
+    for call, message in calls:
+        with case.subTest(call=call):
+            reference, ours = [subprocess.run([tool, f"--run={call}", source], cwd=cwd, text=True, stdout=subprocess.PIPE,
+                                              stderr=subprocess.PIPE, timeout=300, check=False) for tool in (tools.silq, tools.slq2d)]
+            case.assertEqual(said(reference), message)
+            case.assertEqual(said(ours), message)
+            case.assertEqual((ours.returncode, ours.stdout), (reference.returncode, reference.stdout))
+
+
 def compare_fault(case: unittest.TestCase, tools: Tools, work: Path, cwd: Path,
                   source: str, entry: str, tag: str, message: str = "index out of bounds") -> None:
     """Assert that the entry faults with `message` on both sides."""

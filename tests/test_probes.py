@@ -332,13 +332,101 @@ class ProbeTests(unittest.TestCase):
         calls = ["v1()", "v2()", "v3(true)", "v3(false)", "v4(true)", "v4(false)", "v5()", "v6()", "v7(0)", "v7(2)", "v8(3)",
                  "v9()", "v10()", "v11()", "v12()", "v13()"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["typevars.slq"], calls, "typevars")
-        # A type that is computed with a call is computed once, where the
-        # variable is defined: that is not translated.
-        text = ("def f(const x:𝔹)mfree:utype{ if x { phase(π); } return 𝟙; }\n"
-                "def called(){ x:=H(0:𝔹); ty:=f(x); x:=H(x); return x; }\n")
-        (self.work / "called.slq").write_text(text, encoding="utf-8")
-        with self.assertRaisesRegex(AssertionError, "unsupported.*type whose parts"):
-            differential.build(self.tools, self.work, self.work, "called.slq", ["called"], "reject-called")
+
+    def test_types_as_values(self):
+        # A type that is given back, kept in a tuple or printed is the text
+        # that the simulator prints for it, with the numbers of the variables
+        # in it (and written as the frontend writes it for those numbers:
+        # `𝔹^1 → !𝔹`, but `(𝔹^3) → !𝔹`). A type that a call makes is computed
+        # once, where the variable is defined, for what computing it does.
+        calls = ["w4()", "w6()", "w8()", "w9()", "w10(5)", "w12()"]
+        # (`u…`: numbers in the text that several values give together, and numbers for which
+        # the frontend writes the type another way, also where a difference of values gives them.)
+        calls += ["u1(0,0)", "u1(1,0)", "u1(2,3)", "u2(1)", "u2(2)", "u2(7)", "u3(1)", "u3(2)", "u3(3)", "u4(1,2)", "u5(5,2)", "u5(3,3)",
+                  "u5(3,2)", "u6(1,0)", "u6(3,4)", "u7(0,0,1)", "u7(2,3,4)", "u8(1)", "u9(0)", "u9(5)", "u10(5,2)", "u10(1,0)"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["typevalues.slq"], calls, "typevalues")
+        import subprocess
+        # (`w13`: two variables that hold types change places; the vector is then converted to the longer type, which fails.)
+        for call, message in [("w10(0)", None), ("w13(2)", "error: length mismatch for conversion to vector")]:
+            with self.subTest(call=call):
+                reference, ours = [subprocess.run([tool, f"--run={call}", "typevalues.slq"], cwd=PROBES, text=True, stdout=subprocess.PIPE,
+                                                  stderr=subprocess.PIPE, timeout=300, check=False) for tool in (self.tools.silq, self.tools.slq2d)]
+                self.assertIn("error", reference.stderr)
+                self.assertEqual((ours.returncode, ours.stdout), (reference.returncode, reference.stdout))
+                if message is None:
+                    self.assertEqual(ours.stderr.splitlines()[:3], reference.stderr.splitlines()[:3])
+                else:
+                    self.assertIn(message, reference.stderr.splitlines()[0])
+                    self.assertEqual(ours.stderr.splitlines()[0], message)
+
+    def test_words_and_residues_read_as_one_another(self):
+        # `x pun ℤmod[N]` and back: the simulator's rules for the width and for
+        # what a residue is written as.
+        calls = ["z1()", "z2()", "z6()", "z8(3)", "z9(5)", "z9(6)", "z12()", "z13()", "z14()", "z17()", "z18()", "z21(3)", "z22()",
+                 "z23()", "z25()", "z26()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["punning.slq"], calls, "punning")
+        differential.compare_failures(self, self.tools, PROBES, "punning.slq", [
+            ("z5()", "`6` is not a canonical representative modulo `5`"),
+            ("z8(4)", "incompatible number of bits for `pun`: `4` vs `3`"),
+            ("z24()", "incompatible number of bits for `pun`: `70` vs `71`")])
+
+    def test_fixed_point_primitives(self):
+        # `sinQ`, `asinQ`, `cosQ`, `acosQ` and `invQ` of the library: the same
+        # doubles as in the simulator, step by step.
+        calls = ["a1()", "a2()", "a3()", "a4()", "a5(0.3)", "a5(0)", "a5(2)", "a5(1/3)", "a6()", "a7()", "a8()", "a9()", "a10(3,4)",
+                 "a12()", "a13()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["fixedpoint.slq"], calls, "fixedpoint")
+        differential.compare_failures(self, self.tools, PROBES, "fixedpoint.slq", [("a11()", "`invQ` argument negative")])
+
+    def test_swaps_of_components(self):
+        # Components that change places where the indices are computed, can be
+        # the same, or name components that are laid out differently (the
+        # variable then gets another type).
+        calls = ["s1(0,1)", "s1(1,0)", "s1(0,0)", "s1(1,1)", "s2(0,1)", "s2(1,0)", "s2(2,3)", "s2(3,3)", "s2(0,0)", "s2(3,0)", "s3()",
+                 "s4()", "s5()", "s6()", "s7(0)", "s7(1)", "s7(2)", "s8(0)", "s8(2)", "s9()", "s10(0,2)", "s10(1,1)", "s11()",
+                 "s12(0,1)", "s12(2,2)", "s13()", "s14()", "s15()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["swaps.slq"], calls, "swaps")
+
+    def test_conversions_between_lengths(self):
+        # A conversion between lengths that are not the same fails when it runs.
+        # (`m12(5)` gave 7: a vector of three bits as an integer of five.)
+        calls = ["m9(3)", "m10(3)", "m11(3)", "m12(3)", "m17()", "m18()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["lengths.slq"], calls, "lengths")
+        differential.compare_failures(self, self.tools, PROBES, "lengths.slq", [
+            ("m1()", "length mismatch for conversion to fixed-size integer"),
+            ("m3()", "length mismatch for conversion to vector"),
+            ("m12(5)", "length mismatch for conversion to fixed-size integer"),
+            ("m13()", "length mismatch for conversion to tuple"),
+            ("m14()", "length mismatch for conversion to vector")])
+
+    def test_comparisons_of_aggregates(self):
+        # Tuples, vectors and arrays of different lengths or layouts: in order
+        # by the components that both have, then by length; equal only if as
+        # long as one another. (`f1` and `f3` were wrong: vectors of bits of
+        # different lengths with the same low bits were equal. `e2` and `e7`
+        # failed where an array was compared with a tuple of another length.)
+        calls = ["c1()", "c2(1,2)", "c2(2,1)", "c2(1,1)", "c3()", "c4()", "c5()", "c6()", "e1()", "e2()", "e3()", "e4(2)", "e4(3)",
+                 "e5()", "e6()", "e7()", "f1()", "f2()", "f3()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["compare.slq"], calls, "compare")
+
+    def test_conditional_quantum_aggregates(self):
+        calls = [f"q{i}({b})" for i in range(1, 6) for b in (0, 1)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["condvalues.slq"], calls, "condvalues")
+
+    def test_quantum_abort(self):
+        # `__qabort(τ)`: for where no basis state gets; one that gets there fails.
+        calls = ["a2()", "a3(0)", "a4()", "a6()", "a7()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["qabort.slq"], calls, "qabort")
+        differential.compare_failures(self, self.tools, PROBES, "qabort.slq", [("a1()", "bad forget"), ("a3(1)", "bad forget"), ("a5()", "bad forget")])
+
+    def test_witnesses_of_a_merge_where_one_way_has_no_block(self):
+        # A block that gives a vector another length makes its length a
+        # constant of the scope around, which every way to the end of the
+        # condition has to set. (`w3(0,2)` and `w4(0,2)` gave 0: the way
+        # without statements did not set it.)
+        calls = ["w1(0,2)", "w1(1,2)", "w2(0,2)", "w2(1,2)", "w3(0,2)", "w3(1,2)", "w4(0,2)", "w4(1,2)", "w5(0,2)", "w5(1,2)",
+                 "w6(0,2)", "w6(1,2)"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["mergewitness.slq"], calls, "mergewitness")
 
     def test_parameter_types_that_mention_parameters(self):
         # `t1` was wrong: a width that a parameter names was read from a
@@ -428,7 +516,9 @@ class ProbeTests(unittest.TestCase):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["several.slq"], calls, "several")
         # In a function that works on a superposition: gates, functions
         # without gates and functions with gates, picked by what is classical.
-        calls = ["g1(0)", "g1(1)", "g2(0)", "g2(1)", "g2(2)", "g2(3)", "g3(2)", "g4(1)", "g4(3)", "g5(true)", "g5(false)", "g7(2)", "g7(4)"]
+        calls = ["g1(0)", "g1(1)", "g2(0)", "g2(1)", "g2(2)", "g2(3)", "g3(2)", "g4(1)", "g4(3)", "g5(true)", "g5(false)", "g7(2)", "g7(4)",
+                 # (run backwards: each function that the value can be, run backwards)
+                 "rv1(true)", "rv1(false)", "rv2(true)", "rv2(false)", "rv3(2)", "rv3(3)", "rv4(true)", "rv4(false)"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["pickgates.slq"], calls, "pickgates")
         # A transform that loops put together from functions, each round
         # around what the round before made.

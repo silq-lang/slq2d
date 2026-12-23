@@ -1,0 +1,27 @@
+// Types as values: a type that is given back, kept in a tuple or printed is
+// its text, as the simulator prints it, with the numbers that the variables
+// in it hold; a type that a call makes is computed once, for what computing
+// it does.
+def w1(n:!ℕ)⇒(𝔹^n)→!𝔹;
+def w2(n:!ℕ)⇒(𝔹^move(n))×!ℕ;
+def w3(n:!ℕ){ t:=uint[n+1]; return (t,𝔹^(2·n),n); }
+def w4(){ return (w1(1),w1(3),w2(0),w2(1),w3(2)); }
+def w5[τ:*](x:τ){ print(τ); return x; }
+def w6(){ n:=3; print(𝔹^n); a:=w5(2:uint[n]); return measure(a) as !ℕ; }
+def w7(const x:𝔹)mfree:utype{ if x { phase(π); } return 𝟙; }
+def w8(){ x:=H(0:𝔹); ty:=w7(x); x:=H(x); return (x,ty); }
+def w9(){ t:=uint[1+measure(H(0:𝔹)) as !ℕ]; s:=dup(t); x:=1:s; return measure(x) as !ℕ; }
+def w10(N:!ℕ)⇒ℤstar[N];
+def w11[τ:*[]](xs:∏ τ){ print(τ); return measure(xs); }
+def w12(){ return w11[[𝔹,!ℕ]](1:𝔹,5); }
+def w13(m:!ℕ){ k:=0; do{ k+=1; c:=𝔹^m; d:=𝔹^(m+1); (c,d):=(d,c); }while k<2; x:=vector(m,1:𝔹); y:=x coerce c; return (k,measure(y)); }
+def u1(n:!ℕ,i:!ℕ){ u:=typeof(vector(i+n,0:!𝔹)); return u; }
+def u2(n:!ℕ){ u:=typeof(vector(n sub 1,0:!𝔹)); return u; }
+def u3(n:!ℕ){ u:=typeof(λ(x:𝔹^(n sub 1))⇒x); return u; }
+def u4(n:!ℕ,i:!ℕ){ u:=typeof(vector(2·n+3·i+1,0:!𝔹)); return u; }
+def u5(n:!ℕ,i:!ℕ){ u:=typeof(vector(n sub i,0:!𝔹)); return u; }
+def u6(n:!ℕ,i:!ℕ){ u:=typeof(λ(x:𝔹^(n+i),y:int[n])⇒(x,y)); return u; }
+def u7(n:!ℕ,i:!ℕ,j:!ℕ){ u:=typeof((vector(n+i+j,0:𝔹),0:uint[j],vector(i,0:!ℕ))); return u; }
+def u8(n:!ℕ){ u:=typeof(λ(x:𝔹^(2·n))⇒x); return u; }
+def u9(n:!ℕ){ u:=typeof(λ(x:𝔹^(n+1))⇒x); return u; }
+def u10(n:!ℕ,i:!ℕ){ u:=typeof(λ(x:𝔹^(n sub i))⇒x); return u; }

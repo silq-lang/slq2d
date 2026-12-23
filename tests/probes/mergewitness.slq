@@ -1,0 +1,7 @@
+def w1(d:!𝔹,s:!ℕ){ y:=vector(s,1:𝔹); if d { n1:=s+1; y:=(y~[0:𝔹]) coerce 𝔹^n1; } return (y.length,measure(y)); }
+def w2(d:!𝔹,s:!ℕ){ y:=vector(s,1:!ℕ); if d { n1:=s+2; y:=(y~[5,6]) coerce !ℕ^n1; } z:=y; return (z.length,z); }
+def g[n:!ℕ](x:!ℕ^n)qfree:!ℕ⇒n;
+def w3(d:!𝔹,s:!ℕ){ y:=vector(s,1:!ℕ); if d { n1:=s+2; y:=(y~[5,6]) coerce !ℕ^n1; } return g(y); }
+def w4(d:!𝔹,s:!ℕ){ y:=vector(s,1:!ℕ); if d { n1:=s+2; y:=(y~[5,6]) coerce !ℕ^n1; } else { } return g(y); }
+def w5(d:!𝔹,s:!ℕ){ y:=vector(s,1:!ℕ); r:=0; for k in 0..2 { if d&&k=1 { n1:=y.length+2; y:=(y~[5,6]) coerce !ℕ^n1; } r+=g(y); forget(y); y:=vector(s+k,7:!ℕ); } return (r,g(y),y); }
+def w6(d:!𝔹,s:!ℕ){ c:=H(0:𝔹); y:=vector(s,dup(c)); if d { n1:=s+1; y:=(y~[1:𝔹]) coerce 𝔹^n1; } r:=y.length; return (c,y,r); }
