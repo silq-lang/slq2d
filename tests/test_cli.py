@@ -64,6 +64,7 @@ class CommandLineTests(unittest.TestCase):
             ("--run=second()+main()", "other.slq"),
             ("--run", "other.slq", "unit.slq"),       # one file at a time
             ("--run", "--repeat=3", "other.slq"),
+            ("--check", "--run", "other.slq"),        # the frontend's own check of the functions, then the run
             # What became of an expression is not in the exit status, on either side.
             ("--run=1+",), ("--run=nope",), ("--run-on=3", "unit.slq"), ("--run-on-each=[1+]", "sum.slq"),
             ("--run=1", "missing.slq"),               # but a file that cannot be read is

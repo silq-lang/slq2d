@@ -11230,6 +11230,7 @@ of FILE is run.
 --root=name           also compile function name, without running it; may be repeated
 --repeat=n            repeat the run n times
 --seed=n              use a fixed random seed (not the outcomes silq gives for it)
+--check               have the frontend check what it made of each function of FILE
 
 --fmt=pretty-polar    quantum state formatting: the simulator's default, and
 --style=pretty        the only one so far (compact, cartesian and --top are
@@ -11340,6 +11341,7 @@ struct Cli{
 	bool emit; string emitPath;
 	string exePath, dc, dflags="-O3 -mcpu=native", library, jsonOut;
 	bool noCache, clearCache;
+	bool check; // --check: the frontend looks over what it made of each function, as in the simulator
 }
 
 // What code built for "this processor" depends on, for the names in the
@@ -11616,7 +11618,7 @@ int main(string[] args){
 		.add!("stdin")((bool v){ return flag("stdin"); })
 		.add!("stdin-as")((string v){ return flag("stdin-as"); })
 		.addOptional!("compile")((string v){ return flag("compile"); })
-		.add!("check")((bool v){ return flag("check"); })
+		.add!("check")((bool v){ cli.check=v; return 0; })
 		.parse(args);
 	if(r) return r<0?0:unsupportedOption?3:1;
 	auto files=args[1..$];
@@ -11715,6 +11717,11 @@ int main(string[] args){
 		if(auto e=importModule(files[0],err,exprs,sc,Location.init)) return e;
 		if(err.nerrors) return 1;
 		foreach(e;exprs) if(!cast(ErrorExp)e&&!cast(Declaration)e&&!cast(DefineExp)e&&!cast(CommaExp)e) sc.error("top level expression must be declaration",e.loc);
+		// (`--check`: the frontend's own check of what it made of the functions of the file, where the simulator runs it.)
+		if(cli.check) foreach(e;exprs) if(auto fd=cast(FunctionDef)e){
+			import ast.checker: checkFunction;
+			checkFunction(fd);
+		}
 		if(err.nerrors) return 1;
 		collect(exprs);
 		if(auto pfd=cli.mainFunction in byName){
