@@ -1,0 +1,18 @@
+// Classical variables that change in a statement that runs once per basis
+// state: `with { a:=xs[i]; } do { k+=1; a:=X(a); }`. Every row makes the same
+// of what the variable was, starting from that.
+def b1(){ xs:=(H(0:𝔹),0:𝔹); k:=0:!ℕ; arr:=[1,2,3]:!ℕ[]; i:=0:!ℕ; with { a:=xs[i]; } do { arr[0]+=1; k+=1; a:=X(a); } return (xs,k,arr); }
+def b2(){ xs:=(H(0:𝔹),0:𝔹); arr:=[1,2,3]:!ℕ[]; i:=1:!ℕ; with { a:=xs[i]; } do { arr~=[5]; arr[1]=arr[3]+arr[0]; a:=X(a); } return (xs,arr); }
+def b3(n:!ℕ){ xs:=vector(n,0:𝔹); for i in 0..n { xs[i]:=H(xs[i]); } t:=(1,2/3):!ℕ×!ℚ; s:=0:!ℕ; for i in 0..n { with { a:=xs[i]; } do { s+=i; t[0]+=s; t[1]=t[1]*2; a:=X(a); } } return (xs,s,t); }
+def b4(n:!ℕ){ xs:=vector(n,0:𝔹); xs[0]:=H(xs[0]); m:=[[1,2],[3,4]]:!ℕ[][]; for i in 0..n { with { a:=xs[i]; } do { m[i%2][0]+=10; m[1][1]=m[0][0]; a:=X(a); } } return (xs,m); }
+def b5(n:!ℕ){ xs:=vector(n,0:𝔹); xs[0]:=H(xs[0]); b:=0:!uint[4]; for i in 0..n { with { a:=xs[i]; } do { b+=3; b[0]=b[1]; a:=X(a); } } return (xs,b); }
+def b6(n:!ℕ){ xs:=vector(n,0:𝔹); c:=H(0:𝔹); f:=1:!ℕ; g:=1:!ℕ; for i in 0..n { with { a:=xs[i]; } do { (f,g)=(g,f+g); a:=X(a); if c { a:=X(a); } } } return (xs,c,f,g); }
+// A block that always fails can change them under a quantum condition: nothing is left of it.
+def b7(k:!ℕ){ c:=H(0:𝔹); arr:=[1,2,3]:!ℕ[]; t:=(1,2):!ℕ×!ℕ; b:=0:𝔹; for i in 0..2 { if c { if i>=k { arr[2]=6; arr[1]+=arr[2]; t[1]+=i; assert(false); } } b:=X(b); arr[0]+=1; } return (c,b,arr,t); }
+// A classical value of the statement that turns quantum in it.
+def b8(){ x:=H(0:𝔹); t:=[[1,0],[0,1]]:(𝔹^2)^2; (t[0][x],t[1][x]):=(t[1][x],t[0][x]); u:=([1,0]:𝔹^2,[0,1]:𝔹^2); (u[0][x],u[1][x]):=(u[1][x],u[0][x]); return (t,u,x); }
+// An operand that fails by what the types know, beside quantum ones.
+def h[n:!ℕ](const xs:𝔹^n,const a:𝔹){}
+def b9(){ xs:=(H(0:𝔹),H(0:𝔹)); h(xs,xs[2]); return xs; }
+def b10(){ xs:=(H(0:𝔹),1); y:=H(dup(xs[7])); return (xs,y); }
+def b11(){ xs:=(H(0:𝔹),1); if xs[3] { phase(π); } return xs; }

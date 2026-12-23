@@ -24,3 +24,15 @@ def i5(){ x:=H(0); if x{ t:=[]:⊥[]; }else{ t:=[]:⊥[]; } return (x,t); }
 def id[n:!ℕ](const x:𝔹^n)mfree⇒x;
 n:=3;
 def i6(){ a:=vector(n,0:𝔹); a[1]:=H(a[1]); b:=dup(a); id(b):=a; return b; }
+// Functions that hold qubits, as components: to the simulator two functions of one definition are the
+// same there, so the terms are in the order of everything else.
+def f1(){ q:=H(0:𝔹); p:=H(0:𝔹); return (λ()⇒q,p); }
+def f2(){ q:=H(0:𝔹); p:=H(0:𝔹); r:=H(0:𝔹); return (λ()⇒(q,r),p); }
+def f3(){ q:=H(0:𝔹); p:=H(0:𝔹); return λ()⇒(q,p); }
+def f4(){ q:=H(0:𝔹); p:=H(0:𝔹); return (p,λ()⇒q); }
+def f5(){ q:=H(0:𝔹); p:=H(0:𝔹); r:=H(0:𝔹); return (p,λ()⇒q,r); }
+def f6(){ q:=H(0:𝔹); p:=H(0:𝔹); r:=H(0:𝔹); return ((λ()⇒q,λ()⇒r),p); }
+def f7(){ q:=vector(4,0:𝔹); for i in 0..4 { q[i]:=H(q[i]); } p:=H(0:𝔹); return (λ()⇒q,p); }
+// One of several functions beside a qubit.
+def f8(){ q:=H(0:𝔹); g:=[λ(const x:!ℕ)lifted⇒x+1,λ(const x:!ℕ)lifted⇒x·2]:(const !ℕ!→lifted !ℕ)[]; return (q,g); }
+def f9(){ q:=H(0:𝔹); r:=X(0:𝔹); c:=1:!𝔹; f:=if c then λ(const x:𝔹)lifted⇒x else λ(const x:𝔹)lifted⇒¬x; return (f,r,q); }

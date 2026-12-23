@@ -1,0 +1,16 @@
+// Functions of the prelude as values, those for any type included.
+def app[a:*,b:*](const f:a!→b,x:a)⇒f(x);
+def capp[a:*,b:*](const f:const a!→qfree b,const x:a)qfree⇒f(x);
+def m1()⇒(app(measure[𝔹],1:𝔹),app(H,0:𝔹));
+def m2(){ q:=H(0:𝔹); r:=capp(dup[𝔹],q); f:=dup[𝔹]; s:=f(q); return (q,r,s); }
+def m3(){ f:=measure[𝔹^2]; g:=[dup[!ℕ],dup[!ℕ]]; return (f((1:𝔹,0:𝔹)),g[0](7)); }
+def m4(){ f:=vector[𝔹]; g:=array[!ℕ]; h:=if f(1,0:𝔹).length=1 then floor else ceil; return (measure(f(2,1:𝔹)),g(2,7),h(5/2)); }
+def m5()⇒(dup[𝔹^2],measure[𝔹],array[!ℕ],H);
+def m6(){ f:=print[!ℕ]; f(4); f(5); return 6; }
+def map[a:*,b:*,n:!ℕ](const f:a!→b,x:!a^n){ y:=[]:b[]; for i in 0..n { y~=[f(x[i])]; } return y; }
+def m7()⇒(map(print[!ℕ],[1,2]:!ℕ^2),map(sqrt,[1.0,4.0]:!ℝ^2));
+// For types that depend on a value: what is printed has the value in it.
+def id[τ:*](x:τ)⇒x;
+def m8(n:!ℕ)⇒id[𝔹^n];
+def m9(n:!ℕ)⇒(dup[𝔹^n],measure[𝔹^(n+1)×𝔹],measure[uint[n]]);
+def m10(n:!ℕ){ f:=measure[uint[n]]; g:=vector[𝔹^n]; h:=dup[𝔹^n]; q:=vector(n,0:𝔹); q[0]:=H(q[0]); r:=h(q); return (f(3:uint[n]),measure(g(2,vector(n,1:𝔹))),q,r); }

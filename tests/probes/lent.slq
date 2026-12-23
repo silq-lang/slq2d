@@ -1,0 +1,73 @@
+// Arrays that are lent to a function, as parts of values that it lends on.
+A:=!ℕ[];
+P:=!ℕ[]×!ℕ[];
+def both(const w:P)lifted:!ℕ⇒w[0][0]+10*w[1][0];
+def deep(const w:!ℕ[][])lifted:!ℕ⇒w[0][0]+10*w[w.length-1][0];
+def deep2(const w:!ℕ[]^2)lifted:!ℕ⇒w[0][0]+10*w[1][0];
+def three(const w:!ℕ[][]×P)lifted:!ℕ⇒w[0][0][0]+10*w[1][1][0];
+def one(const a:A)lifted:!ℕ⇒a[0]+a.length*100;
+// A tuple of lent arrays.
+def l1f(const a:A,const b:A)lifted:!ℕ⇒both((a,b));
+def l1()⇒l1f([1,2],[3,4]);
+// An array of lent arrays.
+def l2f(const a:A,const b:A)lifted:!ℕ⇒deep([a,b]);
+def l2()⇒l2f([1,2],[3,4]);
+// A vector of lent arrays.
+def l3f(const a:A,const b:A)lifted:!ℕ⇒deep2((a,b):!ℕ[]^2);
+def l3()⇒l3f([1,2],[3,4]);
+// A condition between them.
+def l4f(const a:A,const b:A,const c:!𝔹)lifted:!ℕ⇒one(if c then a else b);
+def l4()⇒(l4f([1,2],[3,4],true),l4f([1,2],[3,4],false));
+// Tuples in tuples, with components of a lent array of arrays.
+def l5f(const a:!ℕ[][],const b:A)lifted:!ℕ⇒three((a,(b,a[0])));
+def l5()⇒l5f([[1,2],[5]],[3,4]);
+// A slice in a tuple.
+def l6f(const a:!ℕ[][],const b:A)lifted:!ℕ⇒three((a[1..2],(b[0..1],a[0][1..2])));
+def l6()⇒l6f([[1,2],[5]],[3,4]);
+// Two joined, in a tuple.
+def l7f(const a:!ℕ[][],const b:A)lifted:!ℕ⇒three((a~a,(b~b,a[0]~b)));
+def l7()⇒l7f([[1,2],[5]],[3,4]);
+// Of lent tuples.
+def l8f(const p:P)lifted:!ℕ⇒both((p[1],p[0]))+one(p[0]);
+def l8()⇒l8f(([1,2],[3,4]));
+// Held by a function.
+def l9f(const a:A,const b:A)lifted:!ℕ{ g:=λ(k:!ℕ)⇒a[k]+b[0]; return g(0)+g(1); }
+def l9()⇒l9f([1,2],[3,4]);
+// As the value of a union.
+def l10u(const x:⋃[n:!ℕ]. !ℕ^n)lifted:!ℕ⇒x[0]+x.length;
+def l10f(const a:A)lifted:!ℕ⇒l10u(a);
+def l10()⇒l10f([1,2]);
+// Returned, and put into a tuple that is returned.
+def l11f(const a:A,const b:A)lifted:P⇒(a,b);
+def l11g(const a:A,const c:!𝔹)lifted:A⇒if c then a else [7];
+def l11(){ x:=[1,2]:A; p:=l11f(x,x); p[0][0]=9; y:=l11g(x,true); y[1]=8; return (x,p,y); }
+// Assigned to a component.
+def l12f(const a:A,const b:A)lifted:P{ p:=([5],[6]):P; p[0]=a; p[1]=dup(b); q:=[a]:!ℕ[][]; q~=[b]; q[0][0]=3; return (p[0]~q[0],p[1]~q[1]); }
+def l12(){ x:=[1,2]:A; r:=l12f(x,x); return (x,r); }
+// Compared.
+def l13f(const a:A,const b:A)lifted⇒((a,b)==(b,a),[a,b]==[a,b],(a,1)==(a,1),(a,b)<(b,a));
+def l13()⇒l13f([1,2],[3,4]);
+// In a generic function.
+def l14g[τ:*](const x:τ)lifted:τ⇒x;
+def l14f(const a:A,const b:A)lifted⇒(l14g((a,b)),l14g([a,b]),l14g((a,(b,1))));
+def l14()⇒l14f([1,2],[3,4]);
+// Printed.
+def l15f(const a:A,const b:A){ print((a,b)); print([a,b]); print((a,(b,a))); return 0; }
+def l15()⇒l15f([1,2],[3,4]);
+// Quantum.
+def l16q2(const w:𝔹^2×𝔹[])lifted:𝔹⇒w[0][0]&&w[1][0];
+def l16f(const a:𝔹^2,const b:𝔹[])lifted:𝔹⇒l16q2((a,b));
+def l16(){ x:=(H(0:𝔹),1:𝔹); y:=[H(0:𝔹)]:𝔹[]; r:=l16f(x,y); return (x,y,r); }
+// A pair of a function and an array.
+def l17h(const p:(!ℕ!→lifted !ℕ)×A)lifted:!ℕ⇒p[0](p[1][0]);
+def l17f(const a:A,const k:!ℕ)lifted:!ℕ⇒l17h((λ(x:!ℕ)lifted⇒x+k,a));
+def l17()⇒l17f([1,2],3);
+// A comprehension of lent ones.
+def l18f(const a:!ℕ[][])lifted:!ℕ⇒deep([a[i] for i in 0..a.length]);
+def l18()⇒l18f([[1,2],[3]]);
+// A copy of an array of arrays, changed.
+def l19f(const a:!ℕ[][])lifted:!ℕ[][]{ n:=dup(a); n[0][0]=5; m:=a; m[1]~=[7]; return n~m; }
+def l19(){ x:=[[1,2],[3]]:!ℕ[][]; y:=l19f(x); return (x,y); }
+// A type annotation and a coercion.
+def l20f(const a:A,const b:A)lifted:!ℕ⇒both((a,b):P)+both((a:A,b) as P)+one(a coerce !ℕ^2);
+def l20()⇒l20f([1,2],[3,4]);

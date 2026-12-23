@@ -25,3 +25,18 @@ def u7(n:!ℕ,i:!ℕ,j:!ℕ){ u:=typeof((vector(n+i+j,0:𝔹),0:uint[j],vector(i
 def u8(n:!ℕ){ u:=typeof(λ(x:𝔹^(2·n))⇒x); return u; }
 def u9(n:!ℕ){ u:=typeof(λ(x:𝔹^(n+1))⇒x); return u; }
 def u10(n:!ℕ,i:!ℕ){ u:=typeof(λ(x:𝔹^(n sub i))⇒x); return u; }
+// Types out of lists of types, types that a condition picks, in arrays and given back.
+def given(ts:*[]){ return ts; }
+def x1(){ x:=given([!ℕ,𝔹]); return (x[0],x.length); }
+def x2(b:!𝔹){ if b { t:=!ℕ; } else { t:=𝔹; } return t; }
+def x3(i:!ℕ){ ts:=[!ℕ,𝔹,!ℚ[]]; return ts[i]; }
+def x4(n:!ℕ){ ts:=[𝔹^k for k in 0..n]; return ts; }
+def x5(i:!ℕ){ ts:=(!ℕ,𝔹); return (ts[i],ts); }
+def x6(b:!𝔹){ t:=if b then !ℕ else 𝔹; u:=if b then t[] else t^2; return (t,u); }
+def x7(b:!𝔹,n:!ℕ){ if b { t:=𝔹^n; } else { t:=uint[n]; } return [t,if b then 𝔹 else t]; }
+def said(){ print(1); return true; }
+def x8(){ return if said() then !ℕ else 𝔹; }
+def x9(i:!ℕ,j:!ℕ){ ts:=[[!ℕ,𝔹],[!ℚ,!ℝ]]; return ts[i][j]; }
+def x10(){ x:=(!ℕ,3); (t,n):=x; print(t); return (n,t); }
+// More numbers than three in one type.
+def x11(n:!ℕ,m:!ℕ,k:!ℕ,l:!ℕ){ return 𝔹^n×uint[m]×int[k]×!ℕ^l; }

@@ -4,3 +4,17 @@ def q2(b:!𝔹){ k:=H(0:𝔹); x:=if r(b) then array(3,dup(k)) else (dup(k),1:�
 def q3(b:!𝔹){ k:=H(0:𝔹); x:=if r(b) then (dup(k),5:uint[3]) else (X(dup(k)),2:uint[3]); return (k,x); }
 def q4(b:!𝔹){ k:=H(0:𝔹); x:=if r(b) then [dup(k),dup(k)] else []:𝔹[]; return (k,x); }
 def q5(b:!𝔹){ k:=H(0:𝔹); x:=if r(b) then ((dup(k),0:!𝔹),[1:𝔹]) else ((1:𝔹,dup(k)),[dup(k),0:𝔹]); return (k,x); }
+// Tuples and arrays that a quantum condition picks, with gates in the blocks.
+def t1(){ q:=H(0:𝔹); x:=if q then (H(0:𝔹),2:uint[3]) else (0:𝔹,1:uint[3]); return (q,x); }
+def t2(){ q:=H(0:𝔹); x:=if q then (H(0:𝔹),2:uint[3]) else (H(1:𝔹),1:uint[3]); return (q,x); }
+def turned(x:𝔹)mfree⇒(H(x),1:uint[2]);
+def t3(){ q:=H(0:𝔹); r:=X(0:𝔹); x:=if q then turned(0:𝔹) else (if r then turned(1:𝔹) else (0:𝔹,3:uint[2])); return (q,r,x); }
+def t4(){ q:=H(0:𝔹); y:=(if q then [(H(0:𝔹),2:uint[3])] else [(0:𝔹,1:uint[3])])~[(1:𝔹,3:uint[3])]; return (q,y); }
+// A block in the right operand of `&&` or `||` runs only if the left one does not decide.
+def said(x:!ℕ){ print(x); return x==1; }
+def e1(c:!𝔹,k:!ℕ){ q:=H(0:𝔹); t:=[1,2]; z:=c||(let { a:=t[k]; } in a==1); y:=(!c)&&(let { a:=t[k]; } in a==1); return (z,y,q); }
+def e2(c:!𝔹,k:!ℕ){ q:=H(0:𝔹); z:=c&&(let { a:=k+1; print(a); } in said(a)); y:=c||(let { b:=k+2; print(b); } in said(b)); return (z,y,q); }
+def e3(c:!𝔹,k:!ℕ){ q:=H(0:𝔹); t:=[1,2]; z:=c||(let { a:=t[k]; } in (if a==1 then dup(q) else ¬q)); return (z,q); }
+def e4(c:!𝔹,k:!ℕ){ q:=H(0:𝔹); r:=0:𝔹; t:=[1,2]; if q { r⊕=c||(let { a:=t[k]; } in a==1); } if c||(let { a:=t[k]; } in a==2) { q:=X(q); } return (q,r); }
+def one(x:!𝔹)⇒if x then 1 else 2;
+def e5(c:!𝔹,k:!ℕ){ q:=H(0:𝔹); t:=[1,2]; return (one(c||(let { a:=t[k]; } in a==1)),q); }

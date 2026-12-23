@@ -57,7 +57,8 @@ class ProbeTests(unittest.TestCase):
                    "dw", "dwonce", "dwreset", "dwqubit", "dwboth")]
         # Unbounded integers, rationals, reals, modular integers and their conversions.
         cases += [("numbers.slq", f"{name}()") for name in
-                  ("big", "rational", "real_", "modular", "convert", "kinds", "widen")]
+                  ("big", "rational", "real_", "modular", "convert", "kinds", "widen", "digits")]
+        cases += [("numbers.slq", "spread(4000)")]
         # Gates, measurements and calls in the middle of expressions (with a certain outcome).
         cases += [("effects.slq", f"{name}()") for name in
                   ("bit", "one", "lazy", "residues", "checked", "dowhile", *(f"nested{k}" for k in range(1, 12)))]
@@ -76,6 +77,14 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(differential.interpret(self.tools, PROBES, "wide.slq", "u1").strip(), "100000000000000000000")
         ran = differential.run_binary(differential.build(self.tools, self.work, PROBES, "wide.slq", ["u1"], "wide-u1"))
         self.assertEqual((ran.returncode, ran.stdout.strip()), (0, "100000000000000000000"), ran.stderr)
+
+    def test_fields_of_words(self):
+        # LLVM made wrong code of these on processors with AVX-512: some of the
+        # numbers were -1.
+        calls = ["fields(12)", "g1()", "part(2,4)", "part(12,4)", "g2(2,7)", "g2(3,3)", "g2(0,16)", "g3()", "g4()", "g5()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["fields.slq"], calls, "fields")
+        differential.compare_failures(self, self.tools, PROBES, "fields.slq", [
+            ("part(2,5)", "length mismatch for conversion to vector"), ("part(13,4)", "slice upper bound exceeds array length"), ("g2(5,4)", "slice lower bound exceeds slice upper bound")])
 
     def test_shor_factors(self):
         # The order finding of Silq's own test: a residue in superposition,
@@ -220,6 +229,19 @@ class ProbeTests(unittest.TestCase):
         calls = ["r4()", "r9()", "r10()", "r11()"] + [f"t{number}()" for number in range(1, 5)] + ["p1()", "lengths()"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["reverse.slq"], calls, "reverse-classical")
 
+    def test_functions_turned_around_in_loops(self):
+        # The simulator has a function turned around when the program gets
+        # there, and that can give a variable that the function holds another
+        # name: `w'`, which it does not find in the next round of the loop.
+        # Here the variable stays what it is.
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["reverse.slq"], ["k1(1,false)", "k2(1,false)", "k2(0,false)"], "rounds")
+        ran = differential.run_binary(differential.build_expressions(
+            self.tools, self.work, PROBES, ["reverse.slq"], ["k1(1,true)", "k2(1,true)", "k2(0,true)"], "more-rounds"))
+        self.assertEqual((ran.returncode, ran.stdout), (0, (
+            " √1.0000000 · |1⟩\n"
+            " √0.5000000 · |[0,0]⟩\n+√0.5000000 · |[1,1]⟩\n"
+            " √0.5000000 · |[0,0]⟩\n+√0.5000000 · |[1,1]⟩\n")))
+
     def test_what_cannot_be_undone_fails_like_the_interpreter(self):
         # A value that is not what it is forgotten as, and a function that the
         # frontend cannot reverse: the same output before the error and the same
@@ -288,7 +310,9 @@ class ProbeTests(unittest.TestCase):
         # `int[n]` and `uint[n]` for an `n` that only the running program
         # knows, in functions that apply gates: a column each, read with their
         # sign, up to 64 bits wide.
-        calls = ["w9()", "w2(4)", "w1(1:uint[3],6:uint[3])", "w7(5)", "w8(64)", "w8(1)"]
+        # (`t1`–`t3`, `t7` and `t8` lost the bits that no gate was applied to.)
+        calls = ["w9()", "w2(4)", "w1(1:uint[3],6:uint[3])", "w7(5)", "w8(64)", "w8(1)"] + [f"t{i}(5)" for i in range(1, 6)] \
+            + ["t6()", "t7()", "t8()", "t9(8)", "t10()"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["widths.slq"], calls, "widths")
         import subprocess
         ours = subprocess.run([self.tools.slq2d, "--run=w8(70)", "widths.slq"], cwd=PROBES, text=True, stdout=subprocess.PIPE,
@@ -298,7 +322,7 @@ class ProbeTests(unittest.TestCase):
     def test_quantum_arrays_and_tuples_match_the_interpreter(self):
         # Variables of more than one column in functions that apply gates,
         # and what is classical about them (see the probe file).
-        calls = ["t1(3)"] + [f"t{i}()" for i in range(2, 19)] + ["t19(4)", "t20()", "t21()", "t22()"]
+        calls = ["t1(3)"] + [f"t{i}()" for i in range(2, 19)] + ["t19(4)"] + [f"t{i}()" for i in range(20, 28)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["trees.slq"], calls, "trees")
 
     def test_values_share_no_storage(self):
@@ -315,11 +339,29 @@ class ProbeTests(unittest.TestCase):
         # lengths of the value say; one that neither gives is refused.
         calls = ["u1()", "u2()", "u3()", "u4()", "u5(2)", "u6()", "u7()", "u8()", "u9(2)"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["unions.slq"], calls, "unions")
-        text = ("def qubits(a:!ℕ,b:!ℕ):⋃[n:!ℕ][m:!ℕ]. !𝔹^(n+m)⇒vector(a+b,false);\n"
-                "def sum(){ y:=qubits(1,2); return y; }\n")
-        (self.work / "sum.slq").write_text(text, encoding="utf-8")
+        # (Not of a union inside another whose witness it mentions.)
+        text = ("def nested(a:!ℕ,b:!ℕ):⋃[n:!ℕ]. !ℕ^n×⋃[m:!ℕ]. !int[n+m]⇒(vector(a,7:!ℕ),5:!int[a+b]);\n"
+                "def inner(){ (v,x):=nested(2,2); return (v.length,x+6); }\n")
+        (self.work / "inner.slq").write_text(text, encoding="utf-8")
         with self.assertRaisesRegex(AssertionError, "unsupported.*union witnesses"):
-            differential.build(self.tools, self.work, self.work, "sum.slq", ["sum"], "reject-sum")
+            differential.build(self.tools, self.work, self.work, "inner.slq", ["inner"], "reject-inner")
+
+    def test_union_values_with_their_witnesses(self):
+        # What the lengths of a value do not say is kept beside it: the
+        # width of an integer, `n` and `m` of `n+m` components; and the type
+        # that a union binds is followed through the program, like the
+        # function that a variable holds (see the probe file).
+        calls = [f"c{i}()" for i in range(1, 8)] + ["c8(true)", "c8(false)"] + [f"c{i}()" for i in range(9, 21)] + [f"t{i}()" for i in range(1, 5)] \
+            + [f"u{i}()" for i in range(1, 9)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["carried.slq"], calls, "carried")
+
+    def test_types_that_a_value_picks(self):
+        # `[!ℕ,𝔹][i]`: for a constant that the function is given, and for a
+        # value that only the running program knows, as the payload of a sum
+        # type, in arrays and in superposition.
+        calls = [f"p{i}()" for i in range(1, 6)] + ["p6(7)", "p7(7)", "p8(8)", "p9(0)", "p9(1)", "p9(2)", "p10(true)", "p10(false)",
+                 "p11()", "p12()", "p13()", "p14(true)", "p14(false)", "p15()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["picked.slq"], calls, "picked")
 
     def test_operands_parameters_and_merges_that_are_opened(self):
         # A value of a union type, or an array, opened where it is used;
@@ -344,6 +386,9 @@ class ProbeTests(unittest.TestCase):
         # the frontend writes the type another way, also where a difference of values gives them.)
         calls += ["u1(0,0)", "u1(1,0)", "u1(2,3)", "u2(1)", "u2(2)", "u2(7)", "u3(1)", "u3(2)", "u3(3)", "u4(1,2)", "u5(5,2)", "u5(3,3)",
                   "u5(3,2)", "u6(1,0)", "u6(3,4)", "u7(0,0,1)", "u7(2,3,4)", "u8(1)", "u9(0)", "u9(5)", "u10(5,2)", "u10(1,0)"]
+        # (`x…`: out of a list of types or picked by a condition; `x1`, `x3` and `x5` printed the expression instead of the type.)
+        calls += ["x1()", "x2(0)", "x2(1)", "x3(0)", "x3(2)", "x4(3)", "x5(1)", "x6(0)", "x6(1)", "x7(1,2)", "x7(0,3)", "x8()", "x9(0,1)", "x9(1,0)", "x10()",
+                  "x11(2,3,4,5)", "x11(1,1,1,1)", "x11(0,2,1,0)"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["typevalues.slq"], calls, "typevalues")
         import subprocess
         # (`w13`: two variables that hold types change places; the vector is then converted to the longer type, which fails.)
@@ -412,8 +457,25 @@ class ProbeTests(unittest.TestCase):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["compare.slq"], calls, "compare")
 
     def test_conditional_quantum_aggregates(self):
-        calls = [f"q{i}({b})" for i in range(1, 6) for b in (0, 1)]
+        calls = [f"q{i}({b})" for i in range(1, 6) for b in (0, 1)] + ["t1()", "t2()", "t3()", "t4()"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["condvalues.slq"], calls, "condvalues")
+
+    def test_blocks_in_the_right_operand_of_and_and_or(self):
+        # In a function with gates they ran also where the left operand
+        # decides: what they print was printed, and what they fail on failed.
+        calls = [f"{f}({call})" for f in ("e1", "e3", "e4") for call in ("true,7", "false,0")] + ["e2(false,0)", "e2(true,0)", "e5(true,7)", "e5(false,1)"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["condvalues.slq"], calls, "blocks")
+
+    def test_lent_arrays_as_parts_of_values(self):
+        # The program that was made of these was not one in D: what is lent is constant there.
+        calls = [f"l{k}()" for k in range(1, 21)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["lent.slq"], calls, "lent")
+
+    def test_tuples_of_components_of_the_same_type(self):
+        # `([1,2],[3,4])` is printed as an array of arrays if the lengths in the
+        # types come out the same, however these are written.
+        calls = [f"s{k}()" for k in range(1, 39)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["sametypes.slq"], calls, "sametypes")
 
     def test_quantum_abort(self):
         # `__qabort(τ)`: for where no basis state gets; one that gets there fails.
@@ -439,7 +501,7 @@ class ProbeTests(unittest.TestCase):
         # (`k13`–`k17`: what it holds is printed by the type that the value was made with,
         # which an assignment to a component does not change.)
         calls = ["k1()", "k2()", "k3()", "k4(0)", "k4(2)", "k5()", "k6()", "k7()", "k8(1)", "k8(0)", "k9()", "k10()", "k11()", "k12()",
-                 "k13()", "k14()", "k15()", "k16(0)", "k16(1)", "k17()"]
+                 "k13()", "k14()", "k15()", "k16(0)", "k16(1)", "k17()", "l1()", "l2()", "l3()", "l4()", "l5()", "l6()"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["captured.slq"], calls, "captured")
 
     def test_dumps_of_the_state(self):
@@ -463,15 +525,20 @@ class ProbeTests(unittest.TestCase):
     def test_errors_are_told_with_their_places_and_calls(self):
         # To the last character of what the simulator writes, the notes on
         # the calls included, also where a call was put in place of itself.
-        index, zero = "index out of bounds", "division by zero"
+        index, zero, large = "index out of bounds", "division by zero", "positive floating point overflow"
         calls = [("e1()", index), ("e2(0)", zero), ("e3(5)", "result of sub is negative"), ("e4(9)", index),
                  ("e5(-1)", "negative value not representable as a natural number"), ("e6(3)", index), ("e7(5)", index), ("e8(0)", zero),
                  ("e9(1)", "assertion failure"), ("e10(2)", "slice upper bound exceeds array length"), ("e11(4)", index),
                  ("e12()", "inconsistent array lengths for forget"), ("e13()", "terminated by exit call"),
                  ("r1()", zero), ("r2()", "assertion failure"), ("r3()", zero), ("r4()", zero), ("r5()", index), ("r6()", zero), ("r7(4)", zero), ("r8()", zero),
-                 ("g1()", "result of sub is negative"), ("g2()", index), ("g3()", "length mismatch for pattern matching against array"), ("g4()", zero)]
+                 ("g1()", "result of sub is negative"), ("g2()", index), ("g3()", "length mismatch for pattern matching against array"), ("g4()", zero),
+                 ("u1()", "invalid argument"), ("u2()", large.replace("positive", "negative")), ("u3(1e200:!ℝ)", large), ("u4(1e300:!ℝ)", large),
+                 ("u5(1e308:!ℝ,1e308:!ℝ)", large), ("u6(1.7e308:!ℝ)", large), ("u7()", large), ("u8(1e10:!ℝ)", large), ("u9(0)", "cannot convert to ℤmod[0]"),
+                 ("w1(0)", "terminated by exit call"), ("w2(0)", "terminated by exit call"),
+                 ("o1()", index), ("o2()", index), ("o3()", index), ("o4()", index), ("o5()", index), ("o9()", index),
+                 ("o7()", "reversing early returns not supported yet"), ("o8()", "reversing early returns not supported yet")]
         differential.compare_failures(self, self.tools, PROBES, "errors.slq", calls)
-        differential.compare_expressions(self, self.tools, self.work, PROBES, ["errors.slq"], ["n1()", "n2()", "n3()"], "noerrors")
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["errors.slq"], ["n1()", "n2()", "n3()", "o6()"], "noerrors")
 
     def test_functions_that_call_themselves_go_deep(self):
         # Both were a crash without a word: the program had the stack of a process.
@@ -480,7 +547,7 @@ class ProbeTests(unittest.TestCase):
     def test_order_and_brackets_of_printed_states(self):
         # `o2` was in the wrong order, `b2` and `b5` had the wrong brackets, complex numbers were refused.
         calls = ["o1()", "o2()", "o3()", "o4()", "o5()", "o6(2)", "o7()", "o8()", "b1()", "b2()", "b3()", "b4()", "b5()", "b6()",
-                 "i1()", "i2()", "i3()", "i4()", "i5()", "i6()"]
+                 "i1()", "i2()", "i3()", "i4()", "i5()", "i6()"] + [f"f{i}()" for i in range(1, 10)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["orders.slq"], calls, "orders")
 
     def test_forget_as_a_projection(self):
@@ -508,7 +575,7 @@ class ProbeTests(unittest.TestCase):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["params.slq"], calls, "params")
 
     def test_arguments_that_are_the_components_of_a_quantum_value(self):
-        calls = [f"c{i}()" for i in range(1, 11)]
+        calls = [f"c{i}()" for i in range(1, 11)] + [f"d{i}()" for i in range(1, 8)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["packed.slq"], calls, "packed")
 
     def test_division_and_subtraction_of_words(self):
@@ -552,6 +619,8 @@ class ProbeTests(unittest.TestCase):
         calls = [f"e{i}()" for i in (1, 2, 3, 4, 5, 6, 8)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["returns.slq"], calls, "returns")
         differential.compare_fault(self, self.tools, self.work, PROBES, "returns.slq", "e7", "returns-fault", "assertion failure")
+        # Inside a loop: the basis states that have returned wait for the others.
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["waiting.slq"], [f"w{i}()" for i in range(1, 21)], "waiting", {"SLQ_CHECK": "1"})
 
     def test_functions_that_hold_quantum_variables(self):
         # In a function that works on a superposition a function that holds
@@ -569,6 +638,42 @@ class ProbeTests(unittest.TestCase):
         # called for the only time is printed without what the call used up.
         calls = [f"p{i}()" for i in range(1, 7)] + ["p7(3)"] + [f"p{i}()" for i in range(8, 14)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["places.slq"], calls, "places")
+
+    def test_what_computing_a_function_does(self):
+        # A function that holds nothing is known without computing it, and
+        # so is a value of the type 𝟙; what computing them prints, and that
+        # it can fail, was left out where they were only called or handed on.
+        calls = [f"n{i}()" for i in range(1, 6)] + ["n6(true)", "n6(false)"] + [f"n{i}()" for i in range(7, 12)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["unused.slq"], calls, "unused")
+        differential.compare_failures(self, self.tools, PROBES, "unused.slq", [("n12()", "assertion failure"), ("n13()", "assertion failure")])
+
+    def test_functions_of_the_prelude_as_values(self):
+        calls = [f"m{i}()" for i in range(1, 8)] + ["m8(2)", "m8(0)", "m9(2)", "m10(2)"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["preludevalues.slq"], calls, "preludevalues")
+
+    def test_functions_that_change_places(self):
+        # `(a[0],a[1]):=(a[1],a[0])` of an array of functions gave the array
+        # one of them twice: every component that the statement writes moved
+        # the variable again.
+        calls = ["x1()", "x2()", "x3()", "x4()", "x5(4)", "x6(true)", "x6(false)", "x7(3)", "x8()", "x9(4)", "x10(5)", "x11()", "x12()",
+                 "y1()", "y2()", "y3()", "y4(3)", "y5()", "y6(true)", "y6(false)", "y7()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["moved.slq"], calls, "moved")
+
+    def test_blocks_start_with_the_variables_as_they_were(self):
+        # In an `else` block, `t[1]=-1` made the other component of `t` 0
+        # where the block before had given `t[0]` a value of another type.
+        both = ["0", "1"]
+        pairs = [f"{b},{c}" for b in both for c in both]
+        calls = [f"a1({b})" for b in both] + [f"a2({b})" for b in both] + [f"a3({p})" for p in pairs] + [f"a4({p})" for p in pairs] \
+            + ["a5(0)", "a5(3)"] + [f"{f}({b})" for f in ("f1", "f2", "f4", "f5", "f6") for b in both] + [f"f3({p})" for p in pairs] \
+            + ["f7()", "g1()", "g2()", "g3()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["turns.slq"], calls, "turns")
+
+    def test_classical_updates_beside_quantum_ones(self):
+        calls = ["b1()", "b2()", "b3(3)", "b4(3)", "b5(3)", "b6(3)", "b7(5)", "b8()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["beside.slq"], calls, "beside")
+        index = "index out of bounds"
+        differential.compare_failures(self, self.tools, PROBES, "beside.slq", [("b7(1)", "assertion failure"), ("b9()", index), ("b10()", index), ("b11()", index)])
 
     def test_values_that_are_one_of_several_functions(self):
         # A function that a condition picks, that one of two returns gives,
@@ -591,7 +696,9 @@ class ProbeTests(unittest.TestCase):
         # without gates and functions with gates, picked by what is classical.
         calls = ["g1(0)", "g1(1)", "g2(0)", "g2(1)", "g2(2)", "g2(3)", "g3(2)", "g4(1)", "g4(3)", "g5(true)", "g5(false)", "g7(2)", "g7(4)",
                  # (run backwards: each function that the value can be, run backwards)
-                 "rv1(true)", "rv1(false)", "rv2(true)", "rv2(false)", "rv3(2)", "rv3(3)", "rv4(true)", "rv4(false)"]
+                 "rv1(true)", "rv1(false)", "rv2(true)", "rv2(false)", "rv3(2)", "rv3(3)", "rv4(true)", "rv4(false)"] \
+            + [f"{f}({c},{i})" for f in ("h1", "h2") for c in ("true", "false") for i in (0, 1)] \
+            + [f"{f}({i})" for f in ("h3", "h4", "h5", "h7") for i in (0, 1)] + ["h6()"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["pickgates.slq"], calls, "pickgates")
         # A transform that loops put together from functions, each round
         # around what the round before made.
@@ -645,10 +752,11 @@ class ProbeTests(unittest.TestCase):
         said, tally = io.StringIO(), collections.Counter()
         silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
         with contextlib.redirect_stdout(said):
-            for number in range(1, 7):
+            # (Up to 9999, and from each round number on: more of the language each time, see there.)
+            for number in [*range(1, 5), 10001, 10006, 20002, 20010, 20018, 30016, 30020, 40131, 50005, 50006, 50016, 60000, 60004, 60009]:
                 random_programs.compare(silq, slq2d, number, None, tally)
         self.assertEqual([tally[what] for what in ("different", "refused", "frontend trouble")], [0, 0, 0], said.getvalue())
-        self.assertGreater(tally["identical"], 120)
+        self.assertGreater(tally["identical"], 320)
 
     def test_parallel_paths_give_the_same_states(self):
         # Force every loop and every pairing onto the thread pool, with states
@@ -706,20 +814,19 @@ class ProbeTests(unittest.TestCase):
                     self.assertEqual((ran.returncode, ran.stdout), (1, ""), ran.stderr)
                     self.assertIn("division by zero", ran.stderr)
 
-    def test_unsupported_superposition_code_is_rejected_not_miscompiled(self):
-        # What the branch mode cannot translate yet must be refused: each of
-        # these was accepted and miscompiled at some point while it was written.
-        cases = {
+    def test_superposition_code_that_was_miscompiled_once(self):
+        # Each of these was accepted and miscompiled at some point while the
+        # branch mode was written, then refused, and is translated now.
+        texts = {
             "early": ("def f(const x:𝔹){ y:=H(1:𝔹); for i in 0..2 { if x { return y; } y:=X(y); } return y; }\n"
-                      "def early(){ x:=H(0:𝔹); y:=f(x); return (x,y); }\n", "return under a quantum condition"),
+                      "def early(){ x:=H(0:𝔹); y:=f(x); return (x,y); }\n"),
             "held": ("def either(c:!𝔹){ x:=0:𝔹; y:=H(0:𝔹); f:=if c then ((a:𝔹)⇒CNOT(y,a)) else ((a:𝔹)⇒X(a)); x:=f(x); return (x,y); }\n"
-                     "def held()⇒either(true);\n", "one of several functions that hold quantum variables"),
+                     "def held()⇒either(true);\n"),
         }
-        for entry, (text, reason) in cases.items():
+        for entry, text in texts.items():
             with self.subTest(entry=entry):
                 (self.work / f"{entry}.slq").write_text(text, encoding="utf-8")
-                with self.assertRaisesRegex(AssertionError, "unsupported.*" + reason):
-                    differential.build(self.tools, self.work, self.work, f"{entry}.slq", [entry], f"reject-{entry}")
+                differential.compare_expressions(self, self.tools, self.work, self.work, [f"{entry}.slq"], [f"{entry}()"], entry, {"SLQ_CHECK": "1"})
 
 
 if __name__ == "__main__":

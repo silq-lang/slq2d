@@ -45,3 +45,31 @@ def g4(){ q:=H(0:𝔹); v:=0:𝔹; u:=(0:uint[4],7:!ℕ); if v { w:=H(0:𝔹); p
 def n1(){ q:=H(0:𝔹); v:=0:𝔹; u:=0:uint[4]; w:=0:uint[4]; if v { w+=3 div u; } return (q,v,u,w); }
 def n2(){ q:=H(0:𝔹); v:=0:𝔹; u:=[0:𝔹,1:𝔹]; i:=3:uint[2]; w:=0:𝔹; if v { x:=H(0:𝔹); y:=u[i]; print(2); forget(y=u[i]); forget(x=0); } return (q,v,u,w,i); }
 def n3(){ q:=H(0:𝔹); v:=0:𝔹; u:=1:uint[4]; if v { x:=u; forget(x=5); u:=1:uint[4]; } return (q,v,u); }
+// Real numbers: what is not a number, or too large.
+def u1(){ return sqrt(-1); }
+def u2(){ return log(0); }
+def u3(x:!ℝ){ return x*x; }
+def u4(x:!ℝ){ y:=x; y*=x; return y; }
+def u5(x:!ℝ,y:!ℝ){ return x+y; }
+def u6(x:!ℝ){ return atan2(x,x)+hypot(x,1e308); }
+def u7(){ return (2^2000):!ℝ; }
+def u8(x:!ℝ){ return x^400; }
+def u9(n:!ℕ){ return (1 as ℤmod[n]); }
+// A step of 0 stays where it is: at the start, or in the middle of a range with both bounds.
+def w1(s:!ℤ){ for i in [2..s..5) { print(i); if i=2 { exit(); } } return 1; }
+def w2(s:!ℤ){ for i in (2..s..5] { print(i); if i=5 { exit(); } } return 1; }
+// An index that is out of range fails also where no basis state gets to it.
+def o1(){ q:=H(0:𝔹); v:=0:𝔹; x:=[1,2,3]; if v { y:=x[5]; } return (q,v); }
+def o2(){ q:=H(0:𝔹); v:=0:𝔹; x:=[1,2,3]; if q { if v { y:=x[5]; } } return (q,v); }
+def o3(){ q:=H(0:𝔹); v:=0:𝔹; x:=(q,0:𝔹); if v { phase(π); y:=dup(x[5]); } return (x,v); }
+def inside(const v:𝔹)lifted{ x:=[1,2,3]; if v { y:=x[5]; } return 1; }
+def o4(){ q:=H(0:𝔹); v:=0:𝔹; r:=inside(v); return (q,r); }
+def o5(){ v:=0:𝔹; x:=[1,2,3]; if v { y:=x[5]; } return v; }
+def o6(){ v:=0:𝔹; c:=0:!𝔹; x:=[1,2,3]; if c { y:=x[5]; } if v { if c { y:=x[5]; } } return v; }
+// So does a function that cannot run backwards.
+def o7(){ q:=H(0:𝔹); v:=0:𝔹; f:=λ(x:𝔹)mfree{ if 1:𝔹 { return x; } return x; }; if q⊕dup(q) { v:=reverse(f)(v); } return (q,v); }
+def back[σ:qtype,τ:qtype](f:σ!→mfree τ)⇒λ(x:τ)mfree⇒reverse(f)(x);
+def under[τ:qtype](const c:𝔹,f:τ!→mfree τ,x:τ)mfree:τ{ if c { x:=f(x); } return x; }
+def o8(){ q:=H(0:𝔹); c:=0:𝔹; v:=0:𝔹; v:=under(c,back(λ(x:𝔹)mfree{ if 1:𝔹 { return x; } return x; }),v); return (q,v); }
+def seventh(const x:!ℕ^3)lifted:!ℕ{ y:=x[7]; return 1; }
+def o9(){ v:=0:𝔹; x:=(1,2,3); if v { y:=seventh(x); } return v; }

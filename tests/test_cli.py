@@ -48,8 +48,8 @@ class CommandLineTests(unittest.TestCase):
         if hasattr(cls, "temporary_directory"):
             cls.temporary_directory.cleanup()
 
-    def run_tool(self, tool, *arguments):
-        ran = subprocess.run([tool, *arguments], cwd=CLI, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    def run_tool(self, tool, *arguments, stdin=""):
+        ran = subprocess.run([tool, *arguments], cwd=CLI, text=True, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              timeout=300, check=False, env={**os.environ, "SLQ2D_CACHE": str(self.work / "cache")})
         return ran.returncode, ran.stdout, ran.stderr
 
@@ -74,14 +74,51 @@ class CommandLineTests(unittest.TestCase):
                 self.assertEqual(self.run_tool(self.tools.slq2d, *arguments), self.run_tool(self.tools.silq, *arguments))
 
     def test_a_failed_expression_is_not_in_the_exit_status(self):
-        # As in the simulator, whose notes on the calls that led to an error
-        # slq2d does not print yet: the first line of the error is the same.
         ours = self.run_tool(self.tools.slq2d, "--run=main()", "fails.slq")
-        reference = self.run_tool(self.tools.silq, "--run=main()", "fails.slq")
-        self.assertEqual(ours[:2], reference[:2])
+        self.assertEqual(ours, self.run_tool(self.tools.silq, "--run=main()", "fails.slq"))
         self.assertEqual(ours[:2], (0, ""))
-        self.assertEqual(ours[2].splitlines()[0], reference[2].splitlines()[0])
         self.assertEqual(self.run_tool(self.tools.slq2d, "--run", "fails.slq")[0], 1)
+
+    def test_how_states_are_printed(self):
+        options = [("--style=compact",), ("--coords=cartesian",), ("--fmt=compact-cartesian",), ("--top",), ("--top=2",),
+                   ("--top=0",), ("--top=2", "--fmt=cartesian"), ("--top=1", "--style=compact"), ("--top=0", "--fmt=compact-cartesian"),
+                   ("--style", "pretty", "--coords", "polar"), ("--print-format=json-stream",)]
+        for chosen in options:
+            for call in ("s1()", "s2()", "s3()", "s4()", "s5()"):
+                with self.subTest(options=chosen, call=call):
+                    arguments = [*chosen, f"--run={call}", "formats.slq"]
+                    self.assertEqual(self.run_tool(self.tools.slq2d, *arguments), self.run_tool(self.tools.silq, *arguments))
+        for call in ("v1()", "v2()", "v3()", "v4()"):
+            with self.subTest(call=call):
+                arguments = ["--print-format=json-stream", f"--run={call}", "formats.slq"]
+                self.assertEqual(self.run_tool(self.tools.slq2d, *arguments), self.run_tool(self.tools.silq, *arguments))
+
+    def test_a_file_from_the_standard_input(self):
+        source = (CLI / "formats.slq").read_text(encoding="utf-8")
+        failing = source.replace("print(3)", "print(4 div 0)")
+        for arguments, text in ((("--run", "--stdin"), source), (("--run", "--stdin"), failing), (("--run", "--stdin-as=a/b.slq"), failing),
+                                (("--run", "--stdin", "unit.slq"), source), (("--run=2+2", "--stdin"), source),
+                                (("--summarize=[name]", "--stdin", "other.slq"), source)):
+            with self.subTest(arguments=arguments, failing=text is failing):
+                self.assertEqual(self.run_tool(self.tools.slq2d, *arguments, stdin=text), self.run_tool(self.tools.silq, *arguments, stdin=text))
+        self.assertEqual(self.run_tool(self.tools.slq2d, "--stdin", stdin=source)[:2], (0, "3\n([1,2],1,1)\n"))
+
+    def test_what_is_said_without_a_run(self):
+        # Nothing runs: the frontend, which is Silq's, says it.
+        cases = [("--summarize=[name,arg-arity,ret-arity]", "formats.slq"), ("--summarize=[name,]", "formats.slq", "other.slq"),
+                 ("--summarize=[nme]", "formats.slq"), ("--summarize=name", "formats.slq"), ("--summarize=[name,ret-arity]", "--run=3+4"),
+                 ("--compile", "sum.slq"), ("--compile=main", "sum.slq"), ("--compile", "--run", "unit.slq"), ("--run=2+3", "--compile"),
+                 ("--compile=main", "-o", str(self.work / "compiled"), "sum.slq")]
+        for arguments in cases:
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.run_tool(self.tools.slq2d, *arguments), self.run_tool(self.tools.silq, *arguments))
+
+    def test_wrong_values_of_options(self):
+        for option in ("--style=x", "--coords=x", "--fmt=x-y", "--top=x", "--print-format=x", "--seed=x", "--check=x", "--summarize=x", "--style"):
+            with self.subTest(option=option):
+                ours = self.run_tool(self.tools.slq2d, "--run", "other.slq", option)
+                self.assertEqual(ours, self.run_tool(self.tools.silq, "--run", "other.slq", option))
+                self.assertEqual(ours[:2], (1, ""))
 
     def test_main_function_and_extra_expressions(self):
         self.assertEqual(self.run_tool(self.tools.slq2d, "--main-function=second", "other.slq"), (0, "2\n", ""))
@@ -169,17 +206,16 @@ void main(){
         self.assertIn("unknown option --fast", err)
 
     def test_what_is_not_supported_is_refused(self):
-        for arguments in (("--trace", "--run", "other.slq"), ("--summarize", "other.slq"), ("--fmt=compact", "--run", "other.slq")):
-            with self.subTest(arguments=arguments):
-                code, out, err = self.run_tool(self.tools.slq2d, *arguments)
-                self.assertEqual((code, out), (3, ""))
-                self.assertIn("is not supported", err)
-        # What slq2d cannot translate: a `return` under a quantum condition inside a loop, in a function with gates.
-        code, out, err = self.run_tool(self.tools.slq2d, "--run=earlier()", "other.slq")
+        code, out, err = self.run_tool(self.tools.slq2d, "--trace", "--run", "other.slq")
+        self.assertEqual((code, out), (3, ""))
+        self.assertIn("--trace is not supported", err)
+        # What slq2d cannot translate: a value of a union that binds a type, of one type or of another.
+        code, out, err = self.run_tool(self.tools.slq2d, "--run=refused()", "other.slq")
         self.assertEqual((code, out), (3, ""))
         self.assertIn("slq2d: unsupported", err)
-        # (A quantum array from a function with gates was such a case once.)
-        self.assertEqual(self.run_tool(self.tools.slq2d, "--run=ghz(3)", "other.slq"), self.run_tool(self.tools.silq, "--run=ghz(3)", "other.slq"))
+        # (A quantum array from a function with gates was such a case once, and a `return` under a quantum condition inside a loop.)
+        for call in ("ghz(3)", "earlier()"):
+            self.assertEqual(self.run_tool(self.tools.slq2d, f"--run={call}", "other.slq"), self.run_tool(self.tools.silq, f"--run={call}", "other.slq"))
 
     def test_functions_are_values(self):
         # A function that is printed is printed as the interpreter prints it:

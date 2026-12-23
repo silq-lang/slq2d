@@ -82,10 +82,10 @@ def _emit_and_compile(tools: Tools, work: Path, cwd: Path, arguments: list[str],
     return binary
 
 
-def run_binary(binary: Path, timeout: int = 300) -> subprocess.CompletedProcess:
+def run_binary(binary: Path, settings: dict[str, str] | None = None, timeout: int = 300) -> subprocess.CompletedProcess:
     return subprocess.run(
         [str(binary)], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        timeout=timeout, check=False,
+        timeout=timeout, check=False, env={**os.environ, **(settings or {})},
     )
 
 
@@ -104,11 +104,12 @@ def compare_values(case: unittest.TestCase, tools: Tools, work: Path, cwd: Path,
 
 
 def compare_expressions(case: unittest.TestCase, tools: Tools, work: Path, cwd: Path,
-                        sources: list[str], expressions: list[str], tag: str) -> None:
+                        sources: list[str], expressions: list[str], tag: str, settings: dict[str, str] | None = None) -> None:
     """Assert that `slq2d --run=e1 --run=e2 ...` prints exactly what `silq
     --run=e` prints for each expression in turn. A result can take several
-    lines: an unmeasured superposition is printed one term per line."""
-    ran = run_binary(build_expressions(tools, work, cwd, sources, expressions, tag))
+    lines: an unmeasured superposition is printed one term per line.
+    (`settings`: variables of the environment for the program of slq2d.)"""
+    ran = run_binary(build_expressions(tools, work, cwd, sources, expressions, tag), settings)
     case.assertEqual(ran.returncode, 0, f"emitted D failed: {ran.stderr}")
     rest = ran.stdout
     for expression in expressions:

@@ -9,3 +9,18 @@ def w5(n:!ℕ){ a:=H(0:𝔹); x:=3:int[n]; if a { x-=5; } y:=w4(x,dup(x)); retur
 def w7(n:!ℕ){ x:=0:uint[n]; for i in [0..n){ x[i]:=H(x[i]); } y:=dup(x); forget(y=x); for i in [0..n){ x[i]:=H(x[i]); } return measure(x); }
 def w8(n:!ℕ){ x:=0:uint[n]; x[n sub 1]:=H(x[n sub 1]); return x; }
 def w9(){ a:=w1(5:uint[7],3:uint[7]); b:=w2(3); return (a,b); }
+// A classical integer of such a width that a gate on one of its bits turns quantum: the others stay what they were.
+def t1(n:!ℕ){ x:=5:!int[n]; x[0]:=H(x[0]); return x; }
+def t2(n:!ℕ){ x:=5:!uint[n]; q:=H(0:𝔹); x[1]⊕=q; return (x,q); }
+def t3(n:!ℕ){ x:=5:!uint[n]; x[0]:=H(x[0]); x[2]:=H(x[2]); return x; }
+def t4(n:!ℕ){ x:=5:!uint[n]; q:=H(0:𝔹); if q { x[1]:=X(x[1]); } return (x,q); }
+def t5(n:!ℕ){ x:=5:!uint[n]; for i in 0..2 { x[i]:=H(x[i]); } return x; }
+def t6(){ x:=5:!uint[70]; return x+1; }
+def some(a:!ℕ):⋃[m:!ℕ]. int[m]⇒5:int[a];
+def t7(){ x:=some(5); x[0]:=H(x[0]); return x; }
+def beside(a:!ℕ):!ℕ×⋃[m:!ℕ]. int[m]⇒(3,5:int[a]);
+def t8(){ (v,x):=beside(5); x[1]:=H(x[1]); return (v,x); }
+// A result whose type has the width as the caller knows it, beside a value of a union.
+def wide(k:!ℕ)lifted:⋃[n:!ℕ]. !int[n+2]⇒1:!int[k+2];
+def t9(n:!ℕ){ q:=H(0:𝔹); r:=3:uint[n]; u:=wide(1); return (q,r,u); }
+def t10(){ x:=t9(8); return x; }

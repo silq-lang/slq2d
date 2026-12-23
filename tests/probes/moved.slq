@@ -1,0 +1,28 @@
+// Functions that change places in arrays and tuples. Which function is where
+// is followed statement by statement, and a variable is laid out by the
+// functions that it can hold: it moves when that changes, once per statement
+// also where the statement writes several components.
+def x1(){ x:=3:!ℕ; y:=4:!ℕ; a:=[λ()⇒x,λ()⇒y]; (a[0],a[1]):=(a[1],a[0]); (f,g):=a; return (f(),g()); }
+def x2(){ x:=3:!ℕ; y:=4:!ℕ; a:=[λ()⇒x,λ()⇒y,λ()⇒x+y]; (a[0],a[1],a[2]):=(a[1],a[2],a[0]); (a[0],a[1]):=(a[1],a[0]); return (a[0](),a[1](),a[2]()); }
+def x3(){ t:=((λ(x:!ℕ)⇒x+1,1),(λ(x:!ℕ)⇒x*2,2)); (t[0],t[1]):=(t[1],t[0]); return (t[0][0](5),t[0][1],t[1][0](5),t[1][1]); }
+def x4(){ t:=((λ(x:!ℕ)⇒x+1,1),(λ(x:!ℕ)⇒x*2,2),(λ(x:!ℕ)⇒x^2,1/2)); (t[0],t[1],t[2]):=(t[1],t[2],t[0]); (t[0][0],t[1][0]):=(t[1][0],t[0][0]); return (t[0][0](5),t[0][1],t[1][0](5),t[1][1],t[2][0](5),t[2][1]); }
+def x5(n:!ℕ){ a:=[λ(x:!ℕ)⇒x+1,λ(x:!ℕ)⇒x*2,λ(x:!ℕ)⇒x^2]; for i in 0..n { (a[i%3],a[(i+1)%3]):=(a[(i+1)%3],a[i%3]); } return (a[0](5),a[1](5),a[2](5)); }
+def x6(b:!𝔹){ a:=(λ(x:!ℕ)⇒x+1,λ(x:!ℕ)⇒x*2); if b { (a[0],a[1]):=(a[1],a[0]); } else { a[0]=λ(x:!ℕ)⇒x+7; } (f,g):=a; return (f(3),g(3)); }
+def x7(n:!ℕ){ a:=[λ(x:!ℕ)⇒x+1,λ(x:!ℕ)⇒x*2]; b:=[λ(x:!ℕ)⇒x+3,λ(x:!ℕ)⇒x*4]; for i in 0..n { (a[0],b[1]):=(b[1],a[0]); (a,b):=(b,a); } return (a[0](5),a[1](5),b[0](5),b[1](5)); }
+// Functions that hold what a variable was before, in a loop.
+def x8(){ a:=[λ(x:!ℕ)⇒x+1,λ(x:!ℕ)⇒x*2]; a[0]=a[1]; a[1]=λ(x:!ℕ)⇒a[0](x)+100; return (a[0](5),a[1](5)); }
+def x9(n:!ℕ){ f:=λ(x:!ℕ)⇒x; h:=λ(x:!ℕ)⇒x*2; for i in 0..n { (f,h):=(h,f); k:=f; f=λ(x:!ℕ)⇒k(x)+i; if i%2==0 { g:=f; f=λ(x:!ℕ)⇒g(x)*2; } } return (f(100),h(100)); }
+def x10(n:!ℕ){ a:=[]:(!ℕ!→!ℕ)[]; for i in 0..n { a~=[λ(x:!ℕ)⇒x*i]; if i%2==1 { a[i-1]=λ(x:!ℕ)⇒x+1000; } } s:=0:!ℕ; for f in a { s+=f(3); } return s; }
+// Comprehensions over functions, and of functions.
+def mk(k:!ℕ)⇒λ(x:!ℕ)⇒x+k;
+def x11(){ a:=[(λ(x:!ℕ)⇒x+1,3),(λ(x:!ℕ)⇒x*2,4)]; b:=[mk(1),mk(2)]:(!ℕ!→!ℕ)[]; for i in 0..3 { b~=[mk(i*7)]; } return ([p[0](p[1]) for p in a],[f(1) for f in b],[[f(x) for x in 0..3] for f in [mk(1),mk(10)]]); }
+def x12(){ a:=[λ(x:!ℕ)⇒x+1,λ(x:!ℕ)⇒x*2]; b:=[(λ(y:!ℕ)⇒f(f(y))) for f in a]; return [g(3) for g in b]; }
+// Functions that hold qubits, and functions of qubits.
+def y1(){ x:=H(0:𝔹); y:=H(1:𝔹); def foo()⇒x; def bar()⇒y; (foo,bar):=(bar,foo); a:=[foo,bar]; (a[0],a[1]):=(a[1],a[0]); (f,g):=a; return (H(f()),H(g())); }
+def y2(){ x:=0:𝔹; y:=1:𝔹; def foo()⇒x; def bar()⇒y; a:=(foo,bar); (a[0],a[1]):=(a[1],a[0]); (f,g):=a; return (f(),H(g())); }
+def y3(){ q:=H(0:𝔹); t:=((λ(x:𝔹)qfree⇒X(x),q),(λ(x:𝔹)qfree⇒x,(1,2))); (t[0],t[1]):=(t[1],t[0]); ((f,a),(g,b)):=t; return (a,f(0:𝔹),g(0:𝔹),b); }
+def y4(n:!ℕ){ a:=[λ(x:𝔹)mfree⇒H(x),λ(x:𝔹)mfree⇒x]; q:=0:𝔹; for i in 0..n { q:=a[i%2](q); (a[0],a[1]):=(a[1],a[0]); } return q; }
+def y5(){ q:=H(0:𝔹); a:=[λ(x:𝔹)mfree⇒H(x),λ(x:𝔹)mfree⇒X(x)]; r:=[f(1:𝔹) for f in a]; return (q,r); }
+// One of several functions, some of which hold qubits, others none.
+def y6(c:!𝔹){ q:=H(0:𝔹); if c { f:=λ(const x:𝔹)qfree⇒x⊕q; } else { f:=λ(const x:𝔹)qfree⇒dup(x); } a:=1:𝔹; r:=f(a); s:=f(a); forget(f=if c then λ(const x:𝔹)qfree⇒x⊕q else λ(const x:𝔹)qfree⇒dup(x)); return (q,a,r,s); }
+def y7(){ a:=H(0:𝔹); c:=dup(a); f:=λ(const x:𝔹)qfree⇒dup(x); for i in 0..3 { c⊕=1; f=λ(const x:𝔹)qfree⇒f(x)⊕c; if i%2==0 { f=λ(const x:𝔹)qfree⇒f(x)⊕1; } } r:=f(a); m:=measure(f(a)); forget(f); forget(c); return (a,r,m); }

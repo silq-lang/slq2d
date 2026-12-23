@@ -13,3 +13,16 @@ def rv2(c:!𝔹){ f:=if c then ((x:𝔹)mfree⇒X(x)) else ((x:𝔹)mfree⇒H(x)
 def step(k:!ℕ)(x:𝔹)mfree⇒if k==0 then H(x) else X(x);
 def rv3(n:!ℕ){ x:=0:𝔹; fs:=[step(0),step(1),step(0)]; for i in 0..n { x:=fs[i](x); } for i in 0..n { fs[n sub 1 sub i](y):=x; x:=y; } return x; }
 def rv4(c:!𝔹){ f:=if c then X else H; y:=H(0:𝔹); f(z):=y; return z; }
+// An argument that defines variables, or that is a conditional value, is
+// computed once, for whichever function it is handed to.
+def two()⇒[λ(x:𝔹)mfree⇒H(x),λ(x:𝔹)mfree⇒X(x)]:(𝔹!→mfree 𝔹)[];
+def looks()⇒[λ(const x:𝔹)lifted⇒dup(x),λ(const x:𝔹)lifted⇒¬x]:(const 𝔹!→lifted 𝔹)[];
+def h1(c:!𝔹,i:!ℕ){ q:=H(0:𝔹); r:=two()[i](if c then dup(q) else ¬q); s:=two()[1 sub i](if q then 1:𝔹 else 0:𝔹); return (q,r,s); }
+def h2(c:!𝔹,i:!ℕ){ q:=H(0:𝔹); r:=looks()[i](if c then dup(q) else ¬q); return (q,r); }
+def h3(i:!ℕ){ q:=H(0:𝔹); g:=[λ(x:𝔹[])mfree⇒x~[1:𝔹],λ(x:𝔹[])mfree⇒[0:𝔹]~x]:(𝔹[]!→mfree 𝔹[])[]; r:=g[i]([dup(q) for j in 0..2]:𝔹[]); s:=g[i]([H(0:𝔹) for j in 0..1]:𝔹[]); return (q,r,s); }
+def h4(i:!ℕ){ q:=H(0:𝔹); r:=two()[i](let { a:=dup(q); a:=X(a); } in a); return (q,r); }
+def h5(i:!ℕ){ q:=H(0:𝔹); r:=two()[i](two()[1 sub i](two()[i](dup(q)))); return (q,r); }
+def look(const q:𝔹,i:!ℕ)lifted{ g:=[λ(const x:𝔹)lifted⇒dup(x),λ(const x:𝔹)lifted⇒¬x]:(const 𝔹!→lifted 𝔹)[]; return g[i](if q then 0:𝔹 else 1:𝔹); }
+def h6(){ q:=H(0:𝔹); a:=look(q,0); b:=look(q,1); return (q,a,b); }
+def said(x:!ℕ){ print(x); return x; }
+def h7(i:!ℕ){ g:=[λ(x:!ℕ)⇒x+1,λ(x:!ℕ)⇒x·2]:(!ℕ!→!ℕ)[]; return (g[i](if i=1 then said(3) else said(4)),g[0](let { a:=said(5); a=said(a+1); } in a)); }

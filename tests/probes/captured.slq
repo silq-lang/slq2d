@@ -16,3 +16,12 @@ def k14(){ x:=(1,2); x[0]=1/2; f:=λ()qfree⇒x[1]; return f; }
 def k15(){ x:=vector(3,0:!ℕ); x[1]=1/2; f:=λ()qfree⇒x[1]; return f; }
 def k16(b:!𝔹){ x:=vector(3,0:!ℕ); if b { x[1]=1/2; } f:=λ()qfree⇒x[1]; return f; }
 def k17(){ x:=[1,2,3]; x[1]=1/2; y:=x; f:=λ()qfree⇒y[1]; return f; }
+// A parameter that is only lent, an array of arrays, held by a function.
+def back[σ:*](const x:σ[])lifted:σ[]{ f:=λ(i:!ℕ)lifted⇒x[x.length sub 1 sub i]; return [f(i) for i in 0..x.length]; }
+def small(x:!ℤ)lifted⇒x as !int[8];
+def l1(){ return back([[small(1),small(2)],[small(3)]]:!int[8][][]); }
+def l2(){ return back([[[small(1)],[small(2)]],[[small(3)]]]:!int[8][][][]); }
+def l3(){ return back([[1:!ℚ,2:!ℚ],[3:!ℚ]]:!ℚ[][]); }
+def l4(){ return back([(1:!ℚ,[2:!ℤ]:!ℤ[]),(3:!ℚ,[]:!ℤ[])]:(!ℚ×!ℤ[])[]); }
+def l5(){ q:=[[H(0:𝔹)],[1:𝔹]]:𝔹[][]; r:=back(q); return (q,r); }
+def l6(){ return back([[(1:!ℤ,1:!𝔹)],[]]:(!ℤ×!𝔹)[][]); }

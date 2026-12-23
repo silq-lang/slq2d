@@ -1,0 +1,100 @@
+// A tuple is printed as an array if its components have the same type, with
+// the lengths and widths in the types as they are when it is printed.
+def two(k:!ℕ)lifted:!ℕ⇒2;
+def pr[τ:ctype](const x:τ){ print(x); return 0; }
+// Of two arrays.
+def s1(){ a:=[1,2]:!ℕ[]; b:=[3,4]:!ℕ[]; print((a,b)); return (a,b); }
+// A variable.
+def s2(){ a:=[1,2]:!ℕ[]; b:=[3,4]:!ℕ[]; c:=(a,b); print(c); return c; }
+// Inside.
+def s3(){ a:=[1,2]:!ℕ[]; b:=[3,4]:!ℕ[]; print((1,(a,b))); print([(a,b),(b,a)]); return (1,(a,b)); }
+// Of lent ones.
+def s4f(const a:!ℕ[],const b:!ℕ[]){ print((a,b)); return (dup(a),dup(b)); }
+def s4()⇒s4f([1,2],[3,4]);
+// Of a lent tuple.
+def s5f(const a:!ℕ[]×!ℕ[]){ print(a); print((a[1],a[0])); return dup(a); }
+def s5()⇒s5f(([1,2],[3,4]));
+// Annotated.
+def s6(){ a:=([1,2],[3,4]):!ℕ[]×!ℕ[]; print(a); print(([1,2],[3,4])); print(([1,2],[3,4]):!ℕ[]×!ℕ[]); return a; }
+// Different elements.
+def s7(){ a:=[1,2]:!ℕ[]; b:=[3,4]:!ℤ[]; print((a,b)); return (a,b); }
+// Computed lengths.
+def s8(){ n:=2; a:=vector(n,1:!ℕ); b:=[3,4]:!ℕ[]; print((a,b)); print((b,a)); print((a,a)); return (a,b); }
+// Arrays of arrays.
+def s9(){ a:=[[1],[2,3]]:!ℕ[][]; b:=[[1],[2]]:!ℕ[][]; print((a,b)); print((a,a)); return (a,b); }
+// Lengths of others.
+def s10f(const a:!ℕ[],const b:!ℕ[]){ x:=vector(a.length,1:!ℕ); y:=vector(b.length,2:!ℕ); print((x,y)); print((a,x)); print((x,[1,2]:!ℕ[])); return 0; }
+def s10()⇒(s10f([1,2],[3,4]),s10f([1,2],[3]));
+// Components of an array of numbers.
+def s11(){ n:=[2,3,2]:!ℕ[]; x:=vector(n[0],1:!ℕ); y:=vector(n[2],2:!ℕ); z:=vector(n[1],2:!ℕ); print((x,y)); print((x,z)); return 0; }
+// Components of a tuple.
+def s12(){ n:=(2:!ℕ,1/2:!ℚ,2:!ℕ); x:=vector(n[0],1:!ℕ); y:=vector(n[2],2:!ℕ); print((x,y)); return 0; }
+// Calls.
+def s13(){ x:=vector(two(1),1:!ℕ); y:=vector(two(2),2:!ℕ); print((x,y)); return 0; }
+// A prelude function.
+def s14(){ k:=5:!ℕ; x:=vector(floor(k/2) coerce !ℕ,1:!ℕ); y:=vector(2:!ℕ,2:!ℕ); print((x,y)); return 0; }
+// A let.
+def s15(){ k:=1:!ℕ; x:=vector(let j:=k in j+1,1:!ℕ); y:=vector(k+1,2:!ℕ); print((x,y)); return 0; }
+// A conditional.
+def s16(){ k:=1:!ℕ; x:=vector(if k=1 then 2 else 3:!ℕ,1:!ℕ); y:=vector(k+1,2:!ℕ); print((x,y)); return 0; }
+// In a tuple in a tuple.
+def s17f(const a:!ℕ[],const b:!ℕ[]){ print(((a,1),(b,2))); print([(a,1),(b,2)]); print(((a,b),(b,a))); return 0; }
+def s17()⇒(s17f([1,2],[3,4]),s17f([1,2],[3]));
+// Arrays of rationals and of tuples.
+def s18f(const a:!ℚ[],const b:!ℚ[]){ print((a,b)); return 0; }
+def s18g(const a:(!ℕ×!ℚ)[],const b:(!ℕ×!ℚ)[]){ print((a,b)); return 0; }
+def s18()⇒(s18f([1/2],[1/3]),s18f([1/2],[1/3,1]),s18g([(1,1/2)],[(2,1/3)]));
+// Results.
+def s19f(const a:!ℕ[],const b:!ℕ[])⇒(dup(a),dup(b));
+def s19g(const a:!ℕ[],const b:!ℕ[]):!ℕ[]×!ℕ[]⇒(dup(a),dup(b));
+def s19(){ x:=s19f([1,2],[3,4]); print(x); y:=s19g([1,2],[3,4]); print(y); return (x,y,s19f([1],[2,3]),s19g([1],[2,3])); }
+// Results of main itself.
+def s20(){ a:=[1,2]:!ℕ[]; b:=vector(a.length,3:!ℕ); c:=[4,5]:!ℕ[]; return (a,b); }
+def s21(){ a:=[1,2]:!ℕ[]; c:=[4,5]:!ℕ[]; return ((a,c),dup(a),dup(c)); }
+// Generic.
+def s22(){ a:=[1,2]:!ℕ[]; c:=[4,5]:!ℕ[]; return (pr((a,c)),pr((a,a)),pr(([1],c))); }
+// A parameter of the function.
+def s23f[n:!ℕ](const a:!ℕ^n,const b:!ℕ[]){ print((a,b)); print((a,b[0..n])); return 0; }
+def s23()⇒(s23f([1,2],[3,4]),s23f([1,2],[3,4,5]));
+// A component's length.
+def s24f(const p:!ℕ[]×!ℕ[],const q:!ℕ[][]){ print((p[0],p[1])); print((p[0],q[0])); print((q[1],q[0])); x:=vector(p[1].length,0:!ℕ); print((x,p[0])); return 0; }
+def s24()⇒s24f(([1,2],[3,4]),[[5,6],[7,8]]);
+// Joined.
+def s25f(const a:!ℕ[],const b:!ℕ[]){ print((a~b,b~a)); x:=vector((a~b).length,0:!ℕ); print((x,b~a)); return 0; }
+def s25()⇒s25f([1,2],[3]);
+// With a difference and a product.
+def s26f(const a:!ℕ[],const b:!ℕ[]){ x:=vector(2*a.length,0:!ℕ); y:=vector(a.length+b.length,0:!ℕ); z:=vector(a.length sub 1,0:!ℕ); w:=vector(b.length sub 1,0:!ℕ); print((x,y)); print((z,w)); return 0; }
+def s26()⇒s26f([1,2],[3,4]);
+// Held.
+def s27(){ a:=[1,2]:!ℕ[]; b:=[3,4]:!ℕ[]; g:=λ()⇒print((a,b)); g(); def h(){ print((a,b)); return 0; } return h(); }
+// Widths by lengths.
+def s28f(const a:!ℕ[],const b:!ℕ[]){ x:=1:!int[a.length]; y:=0:!int[b.length]; print((x,y)); z:=1:!int[2]; print((x,z)); return 0; }
+def s28()⇒(s28f([1,2],[3,4]),s28f([1,2],[3]));
+// A type argument.
+def s29(){ a:=[1,2]:!ℕ[]; b:=[3,4]:!ℕ[]; c:=([a,b]:!ℕ[][])[0..2]; print(c); for x in c { print((x,b)); } return 0; }
+// Widths in tuples.
+def s30f(const a:!ℕ[],k:!ℕ){ x:=1:!int[a.length+k]; y:=0:!int[k+2]; z:=3:!uint[k+2]; print((x,y)); print((y,z)); print(((x,y),(y,x))); return 0; }
+def s30()⇒(s30f([1,2],1),s30f([1,2,3],1));
+// Arrays of them.
+def s31f[n:!ℕ,m:!ℕ](const a:!int[n]^2,const b:!int[m]^2){ print((a,b)); print((a[0],b[1])); return 0; }
+def s31()⇒(s31f((1:!int[4],2:!int[4]),(3:!int[4],4:!int[4])),s31f((1:!int[4],2:!int[4]),(3:!int[5],4:!int[5])));
+// Arrays without elements.
+def s32f[n:!ℕ,m:!ℕ](const a:!int[n][],const b:!int[m][]){ print((a,b)); return 0; }
+def s32()⇒(s32f([]:!int[4][],[]:!int[4][]),s32f([]:!int[4][],[]:!int[5][]),s32f([1:!int[4]],[2:!int[5]]),s32f([1:!int[4]],[2:!int[4]]),s32f([1:!int[4]],[]:!int[5][]));
+// The residues.
+def s33f(n:!ℕ,m:!ℕ){ x:=1 as !ℤmod[n+1]; y:=2 as !ℤmod[m+1]; print((x,y)); return 0; }
+def s33()⇒(s33f(4,4),s33f(4,5));
+// A consumed width.
+def s34(){ n:=3:!ℕ; x:=1:!int[n]; y:=2:!int[3]; print((x,y)); n+=1; print((x,y)); z:=1:!int[n]; print((x,z)); return 0; }
+// Tuples whose components come out the same.
+def s35f(const a:!ℕ[],const b:!ℕ[],const c:!ℕ[][]){ d:=vector(c.length,vector(a.length,0:!ℕ)); print(((a,b),d)); print((d,(a,b))); print(((a,b),(b,a))); print(((a,b),c)); return 0; }
+def s35()⇒(s35f([1,2],[3,4],[[],[]]),s35f([1,2],[3],[[],[]]),s35f([1,2],[3,4],[[1]]));
+// Empty arrays of vectors.
+def s36f[n:!ℕ,m:!ℕ,k:!ℕ](const a:(!ℕ^n)^k,const b:(!ℕ^m)^k){ print((a,b)); return 0; }
+def s36()⇒[s36f[n,m,k](vector(k,vector(n,1:!ℕ)),vector(k,vector(m,1:!ℕ))) for (n,m,k) in [(2,2,0),(2,3,0),(1,1,1),(1,2,1)]:(!ℕ×!ℕ×!ℕ)[]];
+// Unions.
+def s37g(n:!ℕ)lifted:⋃[n:!ℕ]. !ℕ^n⇒vector(n,7:!ℕ);
+def s37f(n:!ℕ,m:!ℕ){ x:=s37g(n); y:=s37g(m); print((x,y)); print((x,vector(2,1:!ℕ))); print(((x,1),(y,2))); return (x,y); }
+def s37()⇒(s37f(2,2),s37f(2,3));
+// In a loop.
+def s38(){ for i in 1..4 { x:=vector(i,0:!ℕ); y:=vector(3 sub (i sub 1),0:!ℕ); print((x,y)); z:=0:!int[i]; w:=0:!int[2]; print((z,w)); } return 0; }

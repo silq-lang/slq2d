@@ -22,3 +22,16 @@ def gated(x:𝔹,n:!ℕ,ys:𝔹[]){ ys[n]:=H(ys[n]); if x { ys[n]:=X(ys[n]); } y
 def made(){ x:=H(0:𝔹); return (x,1:!ℕ,[0:𝔹,0:𝔹]:𝔹[]); }
 def c9()⇒gated(made());
 def c10(){ t:=made(); t[2][0]:=X(t[2][0]); return gated(t); }
+// Functions among the components, and the two arguments of `vector` and `array`.
+def d1(){ a:=(2,7); return (vector(a),array(a)); }
+def d2(){ a:=(2,λ(x:!ℕ)⇒x+1); f:=vector(a); return f[1](4); }
+def applied(g:!ℕ!→!ℕ,x:!ℕ)⇒g(x);
+def d3(){ a:=(λ(x:!ℕ)⇒x+1,3); return applied(a); }
+def built(k:!ℕ){ print(k); return (λ(x:!ℕ)⇒x+k,k); }
+def d4(){ return (applied(built(4)),applied(built(5))); }
+def inOrder(g:!ℕ!→!ℕ,h:!ℕ!→!ℕ)⇒g(h(3));
+def d5(){ a:=[λ(x:!ℕ)⇒x+1,λ(x:!ℕ)⇒x·2]; b:=vector(2,λ(x:!ℕ)⇒x^2); return (inOrder(a),inOrder(b)); }
+def deeper(g:(!ℕ!→!ℕ)×!ℕ,h:(!ℕ!→!ℕ)[])⇒g[0](h[1](g[1]));
+def d6(){ a:=((λ(x:!ℕ)⇒x+1,5),[λ(x:!ℕ)⇒x·2,λ(x:!ℕ)⇒x·3]:(!ℕ!→!ℕ)[]); return deeper(a); }
+def again(g:!ℕ!→!ℕ,n:!ℕ):!ℕ{ if n==0 { return g(1); } a:=(λ(x:!ℕ)⇒g(x)+n,n sub 1); return again(a); }
+def d7(){ a:=(λ(x:!ℕ)⇒x·2,3); return again(a); }

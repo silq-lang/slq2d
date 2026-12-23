@@ -13,16 +13,62 @@ the same message. Functions that slq2d refuses are counted by the reason.
 No function measures anything that is in a superposition, so every output is
 determined. With KEEP, a directory, the batches in which something differs are
 written there.
+
+Batches from 10000 on also have functions as values (that hold variables, in
+arrays, given other values in loops, changing places), generic functions that
+are handed functions, functions that are run backwards, and functions that
+return under conditions, inside loops too. Those from 20000 on also have gates
+and functions that change their argument as values, values of union types,
+variables that end with their block, and functions that return more than one
+of the values that they are handed before they are at their end. Those from
+30000 on are like those, with integers whose widths only the running program
+knows, and those from 40000 on also with vectors of such lengths. Those from
+50000 on do many things to few variables, under conditions inside conditions
+(in every other batch, widths and lengths are computed there as well). Those
+from 60000 on are about arrays that functions are handed, copy and change.
 """
 import collections
 import random
 import re
+import resource
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 PER_BATCH = 24
+EXTENDED = 10000
+WIDER = 20000
+COMPUTED = 30000
+LENGTHS = 40000
+FOCUSED = 50000
+HANDED = 60000
+WIDTHS = (1, 2, 3, 4, 8)
+# What the functions of an extended batch can call besides their own.
+LIBRARY = """
+def g_app[σ:*,τ:*](const f:const σ!→lifted τ,const x:σ)lifted:τ⇒f(x);
+def g_twice[σ:*](const f:const σ!→lifted σ,const x:σ)lifted:σ⇒f(f(x));
+def g_pick[τ:*](const b:!𝔹,const x:τ,const y:τ)lifted:τ⇒if b then dup(x) else dup(y);
+def g_rev[τ:*](const x:τ[])lifted:τ[]⇒[dup(x[x.length sub 1 sub i]) for i in 0..x.length];
+def g_map[σ:*,τ:*](const f:const σ!→lifted τ,const x:σ[])lifted:τ[]⇒[f(x[i]) for i in 0..x.length];
+def g_fold[σ:*,τ:*](const f:const !τ×const σ!→lifted !τ,const z:!τ,const x:σ[])lifted:!τ{ r:=z; for i in 0..x.length { r=f(r,x[i]); } return r; }
+def g_first[τ:*,n:!ℕ](const x:τ^(n+1))lifted:τ⇒dup(x[0]);
+def g_comp[ρ:*,σ:*,τ:*](const f:const σ!→lifted τ,const g:const ρ!→lifted σ)⇒λ(const x:ρ)lifted⇒f(g(x));
+def g_len(k:!ℕ)lifted:⋃[n:!ℕ]. !ℕ^(n+1)⇒vector(k+1,k);
+def g_wide(k:!ℕ)lifted:⋃[n:!ℕ]. !int[n+2]⇒1:!int[k+2];
+""".strip().splitlines()
+WIDER_LIBRARY = """
+def g_apply[σ:*,τ:*](f:σ!→mfree τ,x:σ)mfree:τ⇒f(x);
+def g_each[τ:*](f:τ!→mfree τ,x:τ[])mfree:τ[]{ for i in 0..x.length { x[i]:=f(x[i]); } return x; }
+def g_power[τ:*](f:τ!→mfree τ,k:!ℕ,x:τ)mfree:τ{ repeat k { x:=f(x); } return x; }
+def g_after[ρ:*,σ:*,τ:*](f:σ!→mfree τ,g:ρ!→mfree σ)⇒λ(x:ρ)mfree⇒f(g(x));
+def g_back[σ:qtype,τ:qtype](f:σ!→mfree τ)⇒λ(x:τ)mfree⇒reverse(f)(x);
+def g_swap[τ:*](x:τ,y:τ)mfree:τ×τ⇒(y,x);
+def g_under[τ:qtype](const c:𝔹,f:τ!→mfree τ,x:τ)mfree:τ{ if c { x:=f(x); } return x; }
+def g_qlen(k:!ℕ,const x:𝔹)lifted:⋃[n:!ℕ]. 𝔹^(n+1)⇒vector(k+1,dup(x));
+def g_total[n:!ℕ](const x:!ℕ^(n+1))lifted:!ℕ{ s:=0:!ℕ; for i in 0..n+1 { s+=x[i]; } return s; }
+def g_parity[n:!ℕ](const x:𝔹^(n+1))lifted:𝔹{ s:=0:𝔹; for i in 0..n+1 { s⊕=x[i]; } return s; }
+""".strip().splitlines()
 FLAGS = "--dflags=-O0"  # (what matters is what slq2d writes, and that builds in half a second this way)
 
 
@@ -32,6 +78,8 @@ FLAGS = "--dflags=-O0"  # (what matters is what slq2d writes, and that builds in
 # paired with whether it is quantum: a pair (type, quantum) for what has no
 # components, and components have their own.
 class Ty:
+    lengths = str  # how the length of a vector is written
+
     def __init__(self, kind, args=(), quantum=False):
         self.kind, self.args, self.quantum = kind, tuple(args), quantum
 
@@ -40,9 +88,15 @@ class Ty:
         if self.kind == "T":
             return "(" + "×".join(map(repr, self.args)) + ")" if self.args else "𝟙"
         if self.kind == "V":
-            return f"({self.args[0]!r})^{self.args[1]}"
+            return f"({self.args[0]!r})^{Ty.lengths(self.args[1])}"
         if self.kind == "A":
             return f"({self.args[0]!r})[]"
+        if self.kind == "F":
+            return "(" + "×".join(f"const {x!r}" for x in self.args[:-1]) + f"!→lifted {self.args[-1]!r})"
+        if self.kind == "M":
+            return f"({self.args[0]!r}!→mfree {self.args[0]!r})"
+        if self.kind in UNIONS:
+            return UNIONS[self.kind]
         return bang + {"B": "𝔹", "N": "ℕ", "Z": "ℤ", "Q": "ℚ", "I": f"int[{(self.args or [0])[0]}]", "U": f"uint[{(self.args or [0])[0]}]"}[self.kind]
 
     def __eq__(self, other):
@@ -57,7 +111,9 @@ class Ty:
             return all(x.classical for x in self.args)
         if self.kind in "VA":
             return self.args[0].classical
-        return not self.quantum
+        if self.kind in "FMLW":
+            return True
+        return not self.quantum and self.kind != "K"
 
     def turned(self, quantum):
         """The same with every component quantum, or none."""
@@ -67,9 +123,13 @@ class Ty:
             return Ty("V", [self.args[0].turned(quantum), self.args[1]])
         if self.kind == "A":
             return Ty("A", [self.args[0].turned(quantum)])
+        if self.kind in "FMLWK":
+            return self
         return Ty(self.kind, self.args, quantum and self.kind in "BIU")
 
 
+# (Values of union types: numbers, an integer of some width, qubits; ("M", t) is a function that makes a `t` of a `t`.)
+UNIONS = {"L": "(⋃[n:!ℕ]. !ℕ^(n+1))", "W": "(⋃[n:!ℕ]. !int[n+2])", "K": "(⋃[n:!ℕ]. 𝔹^(n+1))"}
 BIT, QUBIT = Ty("B"), Ty("B", quantum=True)
 NAT, INT, RAT = Ty("N"), Ty("Z"), Ty("Q")
 
@@ -77,8 +137,10 @@ NAT, INT, RAT = Ty("N"), Ty("Z"), Ty("Q")
 class Function:
     """One function `t<k>` with the functions that it uses."""
 
-    def __init__(self, rng, name):
-        self.rng, self.name = rng, name
+    def __init__(self, rng, name, extended=False, wider=False, focused=False):
+        self.rng, self.name, self.extended, self.wider, self.focused = rng, name, extended, wider, focused
+        self.many = []         # helpers that give back more than one value: (name, types consumed, types read)
+        self.invertible = set()  # helpers that can be run backwards
         self.counter = 0
         self.helpers = []      # (name, parameters [(type, const)], result, lifted)
         self.text = []
@@ -102,6 +164,8 @@ class Function:
         return Ty(kind, [self.pick(2, 3, 4, 8)] if kind in "UI" else [], quantum)
 
     def type(self, quantum, depth=2):
+        if self.wider and depth and self.chance(0.07):
+            return Ty("K") if quantum else Ty(self.pick("L", "W"))
         kind = self.rng.random()
         if depth == 0 or kind < 0.6:
             return self.scalar(quantum)
@@ -111,8 +175,88 @@ class Function:
             return Ty("V", [self.type(quantum, depth - 1), self.pick(1, 2, 3)])
         return Ty("A", [self.type(quantum, depth - 1)])
 
+    def function_type(self):
+        quantum = self.chance(0.5)
+        parameters = [self.type(quantum, self.pick(0, 0, 1)) for _ in range(self.pick(1, 1, 2))]
+        result = parameters[0] if self.chance(0.5) else self.type(quantum and self.chance(0.7), 0)
+        return Ty("F", parameters + [result])
+
+    def function(self, env, t, depth):
+        """A function that holds the classical variables that it uses."""
+        parameters = [self.fresh("x") for _ in t.args[:-1]]
+        scope = {n: u for n, u in env.items() if u.classical and self.chance(0.7)}
+        scope.update(zip(parameters, t.args[:-1]))
+        return f"(λ({','.join(f'const {n}:{u!r}' for n, u in zip(parameters, t.args))})lifted⇒{self.expression(scope, t.args[-1], depth)})"
+
+    def transform(self, env, t, depth):
+        """A function that changes what it is handed."""
+        if t == QUBIT and self.chance(0.4):
+            return self.pick("H", "X", "Y", "Z", "(λ(x:𝔹)mfree⇒rotY(π/3,x))", "(λ(x:𝔹)mfree⇒rotZ(1/3,x))")
+        if depth > 0 and self.chance(0.15):
+            return f"g_after({self.transform(env, t, depth - 1)},{self.transform(env, t, depth - 1)})"
+        if depth > 0 and not t.classical and self.chance(0.1):
+            return f"g_back({self.transform(env, t, depth - 1)})"
+        held = [p for p in self.places(env, Ty("M", [t]))]
+        if held and self.chance(0.3):
+            return self.rng.choice(held)
+        own = self.fresh("x")
+        around = {n: u for n, u in env.items() if u.classical and self.chance(0.6)}
+        saved = self.reading, self.under
+        self.reading, self.under = list(around), 0
+        scope = {**around, own: t}
+        body = " ".join(x for _ in range(self.pick(1, 1, 2)) for x in self.statement(scope, max(depth - 1, 0), inside=True))
+        self.reading, self.under = saved
+        return f"(λ({own}:{t!r})mfree{{ {body} return {own}; }})"
+
+    def callable(self, env, t):
+        """Calls of functions that variables hold which give the type: (what is called, its parameters)."""
+        found = []
+        for name, u in env.items():
+            if u.kind == "F" and u.args[-1] == t:
+                found.append((name, u.args[:-1]))
+            elif u.kind == "A" and u.args[0].kind == "F" and u.args[0].args[-1] == t:
+                found.append((f"{name}[{self.pick('0', f'{name}.length sub 1', self.integer({}, True))}]", u.args[0].args[:-1]))
+            elif u.kind == "V" and u.args[0].kind == "F" and u.args[0].args[-1] == t and u.args[1]:
+                found.append((f"{name}[{self.rng.randrange(u.args[1])}]", u.args[0].args[:-1]))
+        return found
+
+    def generic(self, env, t, depth):
+        """A call of a generic function of the library that gives the type, or None."""
+        const = lambda u: self.const(env, u)
+        choice = self.rng.randrange(7)
+        if choice == 0:
+            u = self.type(not t.classical, 0) if self.chance(0.5) else t
+            return f"g_app({self.function(env, Ty('F', [u, t]), depth)},{const(u)})"
+        if choice == 1:
+            return f"g_twice({self.function(env, Ty('F', [t, t]), depth)},{const(t)})"
+        if choice == 2:
+            return f"g_pick({self.expression(env, BIT, 1)},{const(t)},{const(t)})"
+        if choice == 3 and t.kind == "A":
+            return f"g_rev({const(t)})"
+        if choice == 4 and t.kind == "A":
+            u = self.type(not t.classical, 0)
+            return f"g_map({self.function(env, Ty('F', [u, t.args[0]]), depth)},{const(Ty('A', [u]))})"
+        if choice == 5 and t.classical and t.kind != "F":
+            u = self.type(False, 0)
+            return f"g_fold({self.function(env, Ty('F', [t, u, t]), depth)},{const(t)},{const(Ty('A', [u]))})"
+        if choice == 6:
+            u, w = self.type(not t.classical, 0), self.type(not t.classical, 0)
+            return f"g_comp({self.function(env, Ty('F', [u, t]), depth)},{self.function(env, Ty('F', [w, u]), depth)})({const(w)})"
+        return None
+
+    @staticmethod
+    def vector_as():
+        """What makes a vector that is written out one of the type: a length that is computed is another type to Silq."""
+        return ":" if Ty.lengths is str else " coerce "
+
     # ---- Expressions ----
     def literal(self, t):
+        if t.kind == "F":
+            return self.function({}, t, 1)
+        if t.kind == "M":
+            return self.transform({}, t.args[0], 0)
+        if t.kind in UNIONS:
+            return f"g_{'len' if t.kind == 'L' else 'wide' if t.kind == 'W' else 'qlen'}({self.rng.randrange(3)}{f',({self.pick(0, 1)}:𝔹)' if t.kind == 'K' else ''})"
         if t.kind == "B":
             return f"({self.pick(0, 1)}:{t!r})"
         if t.kind == "N":
@@ -129,8 +273,8 @@ class Function:
             return "(" + ",".join(self.literal(x) for x in t.args) + ("," if len(t.args) == 1 else "") + ")"
         if t.kind == "V":
             if self.chance(0.3):
-                return f"vector({t.args[1]},{self.literal(t.args[0])})"
-            return f"([{','.join(self.literal(t.args[0]) for _ in range(t.args[1]))}]:{t!r})"
+                return f"vector({Ty.lengths(t.args[1])},{self.literal(t.args[0])})"
+            return f"([{','.join(self.literal(t.args[0]) for _ in range(t.args[1]))}]{self.vector_as()}{t!r})"
         return f"([{','.join(self.literal(t.args[0]) for _ in range(self.pick(0, 1, 2, 3)))}]:{t!r})"
 
     def places(self, env, t):
@@ -149,6 +293,11 @@ class Function:
                 inside(f"{text}[{self.rng.randrange(u.args[1])}]", u.args[0], depth - 1)
         for name, u in env.items():
             inside(name, u, 2)
+            # (Only a variable of a union type can be indexed, not a component of that type.)
+            if u.kind == "L" and t == NAT:
+                found += [f"{name}[0]", f"{name}[{name}.length sub 1]"]
+            if u.kind == "K" and t == QUBIT:
+                found += [f"{name}[0]", f"{name}[{name}.length sub 1]"]
         return found
 
     def read(self, env, t):
@@ -170,17 +319,59 @@ class Function:
             return str(self.pick(0, 1, 1, 2, 2, 3))
         return self.expression(env, NAT, 1)
 
+    def let(self, env, t, depth):
+        """A value from a block with a variable of its own, which can print what it does."""
+        name, u = self.fresh("l"), self.type(self.chance(0.3) and not t.classical, self.pick(0, 0, 1))
+        body = [f"{name}:={self.expression(env, u, depth - 1)};"]
+        inner = {**env, name: u}
+        if u.classical and self.chance(0.3):
+            body.append(f"{name}={self.expression(inner, u, depth - 1)};")
+        if self.chance(0.3):
+            body.append(f"print({self.expression({n: v for n, v in inner.items() if v.classical}, NAT, 1)});")
+        return f"(let {{ {' '.join(body)} }} in {self.expression(inner, t, depth - 1)})"
+
     def expression(self, env, t, depth=2):
         """A value of the type, from what the variables have; lifted."""
         rng = self.rng
         if depth == 0 or self.chance(0.25):
             return self.read(env, t)
+        if self.focused and t.kind not in "MFLWK" and self.chance(0.1):
+            return self.let(env, t, depth)
         sub = lambda u: self.expression(env, u, depth - 1)
         look = lambda u: self.const(env, u) if self.chance(0.5) else sub(u)
         usable = [h for h in self.helpers if h[2] == t and h[3] and all(c for _, c in h[1])]
         if usable and self.chance(0.35):
             name, parameters, _, _ = rng.choice(usable)
             return f"{name}({','.join(look(u) for u, _ in parameters)})"
+        if self.extended:
+            held = self.callable(env, t)
+            if held and self.chance(0.4):
+                name, parameters = rng.choice(held)
+                return f"{name}({','.join(look(u) for u in parameters)})"
+            if t.kind != "F" and self.chance(0.12):
+                text = self.generic(env, t, depth - 1)
+                if text:
+                    return text
+            if t.kind == "N" and self.chance(0.05):
+                return f"g_len({sub(NAT)}){self.pick('.length', '[0]')}"
+            if t.kind == "Z" and self.chance(0.05):
+                return f"((g_wide({self.pick(0, 1, 2, 3)}){self.pick('+', '-', '·')}{rng.randrange(0, 9)}) as !ℤ)"
+            if self.wider and self.chance(0.1):
+                named = [n for n, u in env.items() if u.kind == {"N": "L", "Z": "W", "B": "K"}.get(t.kind, "?")]
+                if named and (t.kind != "B" or t.quantum):
+                    name = rng.choice(named)
+                    return {"N": f"g_total({name})", "Z": f"({name} as !ℤ)", "B": f"g_parity({name})"}[t.kind]
+        if t.kind == "M":
+            return self.transform(env, t.args[0], depth - 1)
+        if t.kind in "LWK":
+            if self.chance(0.4):
+                return self.read(env, t)
+            if self.chance(0.2):
+                return f"(if {sub(BIT)} then {sub(t)} else {sub(t)})"
+            size = f"({sub(NAT)}%4)"
+            return f"g_len({size})" if t.kind == "L" else f"g_wide({size})" if t.kind == "W" else f"g_qlen({size},{look(QUBIT)})"
+        if t.kind == "F":
+            return self.function(env, t, depth - 1) if self.chance(0.7) else self.read(env, t)
         if self.chance(0.08) and not t.kind == "Q":
             return f"(if {sub(BIT)} then {sub(t)} else {sub(t)})"
         if t.kind == "B":
@@ -242,11 +433,11 @@ class Function:
         if t.kind == "V":
             element, n = t.args
             if self.chance(0.3):
-                return f"vector({n},{look(element)})"
+                return f"vector({Ty.lengths(n)},{look(element)})"
             if self.chance(0.3):
                 i = self.fresh("i")
-                return f"([{self.expression({**env, i: NAT}, element, depth - 1)} for {i} in 0..{n}]:{t!r})"
-            return f"([{','.join(sub(element) for _ in range(n))}]:{t!r})"
+                return f"([{self.expression({**env, i: NAT}, element, depth - 1)} for {i} in 0..{Ty.lengths(n)}]:{t!r})"
+            return f"([{','.join(sub(element) for _ in range(n))}]{self.vector_as()}{t!r})"
         element = t.args[0]
         choice = rng.randrange(5)
         if choice == 0:
@@ -287,6 +478,25 @@ class Function:
             kinds += ["define"] * 4 + ["define classical"] * 3 + ["function", "unpack", "append", "append", "undo"]
         if depth > 0:
             kinds += ["if classical"] * 2 + ["if quantum"] * 3 + ["for"] * 2 + ["while", "repeat"]
+        if self.extended:
+            if not inside:
+                kinds += ["define function"] * 3 + ["define functions"] * 2
+            if not self.under:
+                kinds += ["wrap function"] * 3 + ["exchange"] * 2
+            kinds += ["undo call"] * 3
+        if self.wider:
+            if not inside:
+                kinds += ["define transform"] * 3 + ["define transforms"] * 2
+            if not self.under:
+                kinds += ["wrap transform"] * 2
+            kinds += ["apply"] * 5 + ["temporary"] * 3 + ["call many"] * 4 + ["union"] * 3 + ["swap call"]
+        if self.focused:
+            kinds = ["gate"] * 3 + ["component"] * 5 + ["update"] * 2 + ["call"] * 4 + ["apply"] * 3 + ["undo call"] * 2 + ["swap"] * 2 \
+                + ["swap call"] + ["call many"] * 3 + ["whole"] * 5 + ["temporary", "with", "phase", "print"]
+            if depth > 0:
+                kinds += ["if quantum"] * 12 + ["if classical"] * 3 + ["for"] * 4 + ["repeat"]
+            if not self.under:
+                kinds += ["assign", "exchange"]
         kind = rng.choice(kinds)
         quantum = self.changeable(env, True)
         classical = [name for name in self.changeable(env, False)] if not self.under else []
@@ -300,6 +510,166 @@ class Function:
             text = f"{name}:={self.expression(env, t)};"
             env[name] = t
             return [text]
+        if kind == "define function":
+            name, t = self.fresh("g"), self.function_type()
+            text = f"{name}:={self.function(env, t, 2)};"
+            env[name] = t
+            return [text]
+        if kind == "define functions":
+            name, t, n = self.fresh("g"), self.function_type(), self.pick(1, 2, 2, 3)
+            array = self.chance(0.6)
+            text = f"{name}:=[{','.join(self.function(env, t, 1) for _ in range(n))}]{f':{Ty(chr(65), [t])!r}' if array else ''};"
+            env[name] = Ty("A", [t]) if array else Ty("V", [t, n])
+            return [text]
+        if kind == "wrap function":
+            # A variable, or a component, is given a function that uses what it held.
+            names = [n for n in classical if env[n].kind == "F" or env[n].kind in "AV" and env[n].args[0].kind == "F" and (env[n].kind == "A" or env[n].args[1])]
+            if not names:
+                return []
+            name = rng.choice(names)
+            t, place = env[name], name
+            if t.kind != "F":
+                place, t = f"{name}[{rng.randrange(t.args[1]) if t.kind == 'V' else 0}]", t.args[0]
+            old = self.fresh("o")
+            inner = dict(env)
+            if self.chance(0.8):
+                inner[old] = t
+            guard = f"if {name}.length>0" if env[name].kind == "A" else "repeat 1"
+            return [f"{guard} {{ {old}:={place}; {place}={self.function(inner, t, 2)}; }}"]
+        if kind == "define transform":
+            name, t = self.fresh("m"), Ty("M", [self.type(True, self.pick(0, 0, 1))])
+            text = f"{name}:={self.transform(env, t.args[0], 2)};"
+            env[name] = t
+            return [text]
+        if kind == "define transforms":
+            name, t, n = self.fresh("m"), Ty("M", [self.type(True, self.pick(0, 0, 1))]), self.pick(1, 2, 2, 3)
+            text = f"{name}:=[{','.join(self.transform(env, t.args[0], 1) for _ in range(n))}]{self.vector_as()}{Ty('V', [t, n])!r};"
+            env[name] = Ty("V", [t, n])
+            return [text]
+        if kind == "wrap transform":
+            names = [n for n in classical if env[n].kind == "M" or env[n].kind == "V" and env[n].args[0].kind == "M" and env[n].args[1]]
+            if not names:
+                return []
+            name = rng.choice(names)
+            t, place = env[name], name
+            if t.kind != "M":
+                place, t = f"{name}[{rng.randrange(t.args[1])}]", t.args[0]
+            old, x = self.fresh("o"), self.fresh("x")
+            inner = self.transform({**env, old: t}, t.args[0], 1)
+            again = f"(λ({x}:{t.args[0]!r})mfree⇒{self.pick(f'{old}({x})', f'reverse({old})({x})', f'{old}({inner}({x}))', f'{inner}({old}({x}))')})"
+            return [f"repeat {self.pick(1, 1, 2)} {{ {old}:={place}; {place}={again}; }}"]
+        if kind == "apply":
+            # A function that is a value is applied to a variable, perhaps under a condition or in a loop.
+            places = [(n, env[n]) for n in quantum] + [(p, QUBIT) for n in quantum for p in self.places({n: env[n]}, QUBIT)]
+            if not places:
+                return []
+            place, t = rng.choice(places)
+            others = {n: u for n, u in env.items() if not re.match(rf"{n}\b", place)}
+            if t.kind == "A":
+                return [f"{place}:=g_each({self.transform(others, t.args[0], 1)},{place});"]
+            f = self.transform(others, t, 1)
+            form = rng.randrange(6)
+            if form == 0:
+                return [f"{place}:=g_power({f},{self.pick(0, 1, 2, 3)},{place});"]
+            if form == 1:
+                return [f"{place}:=g_under({self.const(others, QUBIT)},{f},{place});"]
+            if form == 2:
+                return [f"{place}:=reverse({f})({place});"]
+            if form == 3:
+                return [f"{place}:=g_apply({f},{place});"]
+            return [f"{place}:={f}({place});"]
+        if kind == "temporary":
+            # A variable that ends with its block: what it holds is uncomputed.
+            name, t = self.fresh("w"), self.type(True, 1)
+            value = self.expression(env, t, 1)
+            read = [n for n in env if re.search(rf"\b{n}\b", value)] + [name]
+            self.reading += read
+            body = " ".join(x for _ in range(self.pick(1, 2)) for x in self.statement({**env, name: t}, 0, inside=True))
+            del self.reading[len(self.reading) - len(read):]
+            return [f"{self.pick('repeat 1', 'if (1:!𝔹)', f'if {self.expression(env, BIT, 1)}', f'for {self.fresh(chr(105))} in 0..2')} {{ {name}:={value}; {body} }}"]
+        if kind == "swap call":
+            pairs = [(a, b) for a in quantum for b in quantum if a < b and env[a] == env[b]]
+            if pairs:
+                a, b = rng.choice(pairs)
+                return [f"({a},{b}):=g_swap({a},{b});"]
+            return []
+        if kind == "union":
+            names = [n for n in quantum + classical if env[n].kind in "LWK"]
+            if not names:
+                return []
+            name = rng.choice(names)
+            t = env[name]
+            others = {n: u for n, u in env.items() if n != name}
+            if t.kind == "W":
+                return [f"{name}{self.pick('+=', '-=')}{rng.randrange(4)};" if self.chance(0.6) else f"{name}={self.expression(env, t, 1)};"]
+            index = self.pick("0", f"{name}.length sub 1")
+            if t.kind == "L":
+                return [f"{name}[{index}]{self.pick('=', '+=')}{self.expression(others, NAT, 1)};" if self.chance(0.6) else f"{name}={self.expression(env, t, 1)};"]
+            return [f"{name}[{index}]:={self.pick('H', 'X', 'Z')}({name}[{index}]);" if self.chance(0.6) else f"{name}[{index}]⊕={self.expression(others, QUBIT, 1)};"]
+        if kind == "whole":
+            # The variable is defined as a whole: by itself, by its components, or as one of two values.
+            if not quantum:
+                return []
+            name = rng.choice(quantum)
+            t = env[name]
+            if t.kind in "TV" and self.chance(0.6):
+                parts = t.args if t.kind == "T" else [t.args[0]] * t.args[1]
+                if parts:
+                    new = [self.fresh("e") for _ in parts]
+                    inner = {**{n: u for n, u in env.items() if n != name}, **dict(zip(new, parts))}
+                    body = " ".join(x for _ in range(self.pick(0, 1, 1, 2)) for x in self.statement(inner, 0, inside=True))
+                    made = f"({','.join(new)}{',' if len(new) == 1 else ''})"
+                    return [f"{made}:={name}; {body} {name}:={made if t.kind == 'T' else made + self.vector_as() + repr(t)};"]
+            if self.chance(0.3):
+                return [f"{name}:=if {self.expression({n: u for n, u in env.items() if n != name}, BIT, 1)} then {name} else {self.transform({}, t, 1)}({name});"]
+            return [f"{name}:={self.pick(name, f'(λ(x:{t!r})mfree⇒x)({name})')};"]
+        if kind == "call many":
+            usable = list(self.many)
+            rng.shuffle(usable)
+            for name, own, extra in usable:
+                chosen = []
+                for t in own:
+                    names = [n for n in quantum if env[n] == t and n not in chosen]
+                    if not names:
+                        break
+                    chosen.append(rng.choice(names))
+                if len(chosen) < len(own):
+                    continue
+                others = {n: x for n, x in env.items() if n not in chosen}
+                arguments = ",".join(chosen + [self.const(others, u) for u in extra])
+                targets = "(" + ",".join(chosen) + ("," if len(chosen) == 1 else "") + ")"
+                back = f" {targets}:=reverse({name})({targets if len(chosen) == 1 or extra else ','.join(chosen)}{''.join(',' + a for a in arguments.split(',')[len(chosen):])});" if name in self.invertible and self.chance(0.3) and all("," not in self.literal(u) for u in extra) else ""
+                return [f"{targets}:={name}({arguments});{back}"]
+            return []
+        if kind == "exchange":
+            names = [n for n in classical if env[n].kind == "V" and env[n].args[1] > 1 or env[n].kind == "T" and len(env[n].args) > 1 and env[n].args[0] == env[n].args[1]]
+            if names and self.chance(0.7):
+                name = rng.choice(names)
+                i, j = rng.sample(range(env[name].args[1]), 2) if env[name].kind == "V" else (0, 1)
+                return [f"({name}[{i}],{name}[{j}]):=({name}[{j}],{name}[{i}]);"]
+            pairs = [(a, b) for a in classical for b in classical if a < b and env[a] == env[b]]
+            if pairs:
+                a, b = rng.choice(pairs)
+                return [f"({a},{b}):=({b},{a});"]
+            return []
+        if kind == "undo call":
+            # A function is run, and then backwards, or only backwards.
+            usable = [h for h in self.helpers if h[0] in self.invertible]
+            rng.shuffle(usable)
+            for name, parameters, result, _ in usable:
+                names = [n for n in quantum if env[n] == parameters[0][0]]
+                if not names:
+                    continue
+                variable = rng.choice(names)
+                others = {n: x for n, x in env.items() if n != variable}
+                rest = "".join("," + self.const(others, u) for u, _ in parameters[1:])
+                back = f"{variable}:=reverse({name})({variable}{rest});"
+                if self.chance(0.3):
+                    new = self.fresh("b")
+                    back = f"{name}({new}{rest}):={variable}; {variable}:={new};"
+                between = " ".join(self.statement(dict(others), 0, inside=True)) if self.chance(0.4) and rest == "" else ""
+                return [f"{variable}:={name}({variable}{rest}); {between} {back}" if self.chance(0.6) else back]
+            return []
         if kind == "gate":
             qubits = [p for n in quantum for p in self.places({n: env[n]}, QUBIT)]
             if not qubits:
@@ -420,7 +790,7 @@ class Function:
             self.reading += read
             self.under += 1
             then = self.block(env, self.pick(1, 2, 3), depth - 1)
-            other = self.block(env, self.pick(1, 2), depth - 1) if self.chance(0.4) else None
+            other = self.block(env, self.pick(1, 2), depth - 1) if self.chance(0.8 if self.focused else 0.4) else None
             self.under -= 1
             del self.reading[len(self.reading) - len(read):]
             return [f"if {condition} {{ {then} }}" + (f" else {{ {other} }}" if other is not None else "")]
@@ -447,13 +817,14 @@ class Function:
         return text
 
     # ---- Functions ----
-    def helper(self, env=None):
+    def helper(self, env=None, of=None):
         """A function: one that gives a value made from what it looks at, or one
-        that changes what it is handed. With `env` it can use those variables."""
+        that changes what it is handed (always for the type `of`, if one is
+        given). With `env` it can use those variables."""
         rng = self.rng
         name = self.fresh("f")
         around = env or {}
-        if self.chance(0.5):
+        if of is None and self.chance(0.5):
             parameters = [(self.type(self.chance(0.6), 1), True) for _ in range(self.pick(1, 2, 2))]
             names = [self.fresh("p") for _ in parameters]
             quantum = any(not t.classical for t, _ in parameters)
@@ -463,17 +834,66 @@ class Function:
             say = f"print({self.expression({n: t for n, t in scope.items() if t.classical}, NAT, 1)}); " if self.chance(0.25) else ""
             text = f"def {name}({head})lifted:{result!r}{{ {say}return {self.expression(scope, result)}; }}"
             return text, (name, parameters, result, True)
-        t = self.type(True, 1)
+        t = of or self.type(True, 1)
         extra = [(self.type(self.chance(0.6), 0), True) for _ in range(self.pick(0, 1, 1))]
         own, names = self.fresh("p"), [self.fresh("p") for _ in extra]
         scope = {**around, own: t, **{n: u for n, (u, _) in zip(names, extra)}}
         saved = self.reading, self.under
         self.reading, self.under = list(around) + names, 0
         body = " ".join(x for _ in range(self.pick(1, 2, 3)) for x in self.statement(scope, 1, inside=True))
+        if self.extended and self.chance(0.35):
+            # It can return before the end: under a condition, in a loop.
+            others = {n: u for n, u in scope.items() if n != own}
+            early = lambda: f"if {self.expression(others, QUBIT if self.chance(0.7) else BIT, 1)} {{ {' '.join(self.statement(dict(scope), 0, inside=True))} return {own}; }}"
+            if self.chance(0.6):
+                i = self.fresh("i")
+                others = {**others, i: NAT}
+                body += f" for {i} in 0..{self.pick(1, 2, 3)} {{ {early()} {' '.join(self.statement(dict(scope), 1, inside=True))} }}"
+            else:
+                body += f" {early()} {' '.join(self.statement(dict(scope), 1, inside=True))}"
         self.reading, self.under = saved
         head = ",".join([f"{own}:{t!r}"] + [f"const {n}:{u!r}" for n, (u, _) in zip(names, extra)])
         text = f"def {name}({head}){self.pick('mfree', 'mfree', '')}{{ {body} return {own}; }}"
+        if ")mfree{" in text:
+            self.invertible.add(name)
         return text, (name, [(t, False)] + extra, t, False)
+
+    def many_values(self, env=None, of=None):
+        """A function that is handed some values, looks at others, and gives those back, perhaps before its end."""
+        name, around = self.fresh("h"), env or {}
+        own = [self.type(True, self.pick(0, 0, 1)) for _ in range(self.pick(1, 2, 2, 3))] if of is None else [of, self.pick(of, QUBIT)][:self.pick(1, 2)]
+        extra = [self.type(self.chance(0.7), 0) for _ in range(self.pick(1, 1, 2))]
+        owned, read = [self.fresh("p") for _ in own], [self.fresh("p") for _ in extra]
+        scope = {**around, **dict(zip(owned, own)), **dict(zip(read, extra))}
+        saved = self.reading, self.under
+        self.reading, self.under = list(around) + read, 0
+        result = "(" + ",".join(owned) + ("," if len(owned) == 1 else "") + ")"
+
+        def some(count, depth, more={}):
+            return " ".join(x for _ in range(count) for x in self.statement({**scope, **more}, depth, inside=True))
+
+        def early(more={}):
+            seen = {**{n: u for n, u in scope.items() if n not in owned}, **more}
+            return f"if {self.expression(seen, QUBIT if self.chance(0.75) else BIT, 1)} {{ {some(self.pick(0, 1, 2), 0, more)} return {result}; }}"
+
+        def loop(depth, more={}):
+            i = self.fresh("i")
+            inner = {**more, i: NAT}
+            self.reading.append(i)
+            parts = [self.pick(early, early, lambda m: some(1, 1, m))(inner) for _ in range(self.pick(1, 2))]
+            if depth and self.chance(0.4):
+                parts.insert(self.pick(0, 1), loop(depth - 1, inner))
+            parts.append(some(self.pick(0, 1), 1, inner))
+            self.reading.remove(i)
+            return f"for {i} in 0..{self.pick(1, 2, 2, 3)} {{ {' '.join(parts)} }}"
+        body = [some(self.pick(0, 1, 2), 1)]
+        for _ in range(self.pick(1, 1, 2)):
+            body.append(loop(1) if self.chance(0.6) else early())
+            body.append(some(self.pick(0, 1), 1))
+        self.reading, self.under = saved
+        head = ",".join([f"{n}:{t!r}" for n, t in zip(owned, own)] + [f"const {n}:{t!r}" for n, t in zip(read, extra)])
+        mfree = self.pick("mfree", "mfree", "")
+        return f"def {name}({head}){mfree}{{ {' '.join(x for x in body if x)} return {result}; }}", (name, own, extra)
 
     def nested(self, env):
         visible = {n: t for n, t in env.items() if self.chance(0.5) and n not in self.reading}
@@ -481,7 +901,42 @@ class Function:
         self.helpers.append(helper)
         return [text]
 
+    def make_focused(self):
+        """A few variables, most of them of one type, and what happens to them."""
+        lines, env, body = [], {}, []
+        while True:
+            # (Mostly without classical components, which no early return can give back, and without lengths that a block can change.)
+            t = self.type(True, self.pick(1, 2, 2))
+            if "!" in repr(t) and self.chance(0.8) or re.search(r"\[\]|⋃", repr(t)) and self.chance(0.75):
+                continue
+            if not t.classical and (t.kind in "TA" or t.kind == "V" and t.args[1] > 1 or t.kind in "UIK" and self.chance(0.3)):
+                break
+        for text, helper, to in [(*self.helper(of=t), self.helpers) for _ in range(self.pick(1, 2, 2))] + [(*self.many_values(of=t), self.many) for _ in range(self.pick(0, 1, 1))]:
+            helper_name = f"{self.name}_{helper[0]}"
+            lines.append(re.sub(rf"\b{helper[0]}\b", helper_name, text))
+            to.append((helper_name,) + helper[1:])
+            if helper[0] in self.invertible:
+                self.invertible.add(helper_name)
+        for _ in range(self.pick(1, 1, 2)):
+            name = self.fresh()
+            body.append(f"{name}:={self.literal(t)};")
+            env[name] = t
+        for _ in range(self.pick(1, 2, 2, 3)):
+            name = self.fresh("q")
+            body.append(f"{name}:={self.pick('H(', 'H(', 'rotY(π/3,')}0:𝔹);")
+            env[name] = QUBIT
+        if self.chance(0.3):
+            name, u = self.fresh("c"), self.type(False, 1)
+            body.append(f"{name}:={self.literal(u)};")
+            env[name] = u
+        for _ in range(self.rng.randrange(2, 8)):
+            body += self.statement(env, self.pick(1, 2, 2, 3))
+        lines.append(f"def {self.name}(){{ {' '.join(x for x in body if x)} return ({','.join(env)}{',' if len(env) == 1 else ''}); }}")
+        return lines
+
     def make(self):
+        if self.focused:
+            return self.make_focused()
         rng = self.rng
         lines = []
         for _ in range(self.pick(0, 1, 2, 2)):
@@ -489,6 +944,13 @@ class Function:
             helper_name = f"{self.name}_{helper[0]}"
             lines.append(re.sub(rf"\b{helper[0]}\b", helper_name, text))
             self.helpers.append((helper_name,) + helper[1:])
+            if helper[0] in self.invertible:
+                self.invertible.add(helper_name)
+        for _ in range(self.pick(1, 1, 2) if self.wider else 0):
+            text, helper = self.many_values()
+            helper_name = f"{self.name}_{helper[0]}"
+            lines.append(re.sub(rf"\b{helper[0]}\b", helper_name, text))
+            self.many.append((helper_name,) + helper[1:])
         env = {}
         body = []
         for _ in range(self.pick(1, 2, 3)):
@@ -501,37 +963,353 @@ class Function:
             env[name] = QUBIT
         for _ in range(rng.randrange(3, 12)):
             body += self.statement(env, 2)
-        names = list(env)
+        # (Functions are printed too, but seldom: with what they hold.)
+        names = [n for n, t in env.items() if "→" not in repr(t) or self.chance(0.1)] or list(env)
         lines.append(f"def {self.name}(){{ {' '.join(x for x in body if x)} return ({','.join(names)}{',' if len(names) == 1 else ''}); }}")
         return lines
 
 
+class Handing:
+    """Functions that are handed arrays, copy them, change what they have
+    copied, and hand it on, as a program does that has a large state: `w` in
+    `w=f(w)` is not used any more after that, in `v:=f(w); return (v,w);` it
+    is. What is alive at the end is returned."""
+
+    def __init__(self, rng, name):
+        self.rng, self.name = rng, name
+        self.number = rng.choice(["!ℕ", "!int[16]", "int[16]", "int[16]", "!ℤ"])
+        flat, fixed, nested = ("array",), ("vector",), ("array", ("array",))
+        pair = ("tuple", rng.choice([flat, fixed]), rng.choice([flat, fixed, nested]))
+        self.types = [flat, fixed, nested, pair, pair, ("tuple", fixed, flat, rng.choice([nested, pair])), ("array", pair)]
+        self.types = rng.sample(self.types, 4) + [pair]
+        self.functions = []
+        self.made = 0
+
+    def spell(self, t):
+        if t[0] == "number":
+            return self.number
+        if t[0] == "vector":
+            return f"{self.number}^4"
+        if t[0] == "array":
+            inside = self.spell(t[1]) if len(t) > 1 else self.number
+            return f"({inside})[]" if "×" in inside else f"{inside}[]"
+        return "×".join(f"({self.spell(x)})" if x[0] == "tuple" else self.spell(x) for x in t[1:])
+
+    def inside(self, t):
+        return t[1] if len(t) > 1 else ("number",)
+
+    def fresh(self, prefix="v"):
+        self.made += 1
+        return f"{prefix}{self.made}"
+
+    def chance(self, p):
+        return self.rng.random() < p
+
+    def index(self, scope):
+        return self.rng.choice(scope.indices + [str(self.rng.randrange(4))])
+
+    def places(self, scope, of=None, changed=False):
+        """What can be named: the variables, and components of them. (`changed`: only what can be assigned to.)"""
+        found = []
+
+        def go(text, t, depth):
+            if of is None or t == of:
+                found.append((text, t))
+            if depth == 3 or t[0] == "number":
+                return
+            if t[0] == "tuple":
+                for k, x in enumerate(t[1:]):
+                    go(f"{text}[{k}]", x, depth + 1)
+            elif t[0] == "vector":
+                go(f"{text}[{self.index(scope)}%4]", ("number",), depth + 1)
+            else:
+                go(f"{text}[{self.index(scope)}%{text}.length]", self.inside(t), depth + 1)
+        for name, t in scope.variables.items():
+            if not (changed and name in scope.lent):
+                go(name, t, 0)
+        return found
+
+    def settled(self, text):
+        """What a component is called once the places in arrays that it mentions have
+        names, and the definitions of those: an array cannot be asked for its
+        length while a component of it is replaced."""
+        done, rest = re.match(r"(\w+)(.*)", text).groups()
+        said, made = done, []
+        while rest:
+            depth = 0
+            for end, c in enumerate(rest):
+                depth += (c == "[") - (c == "]")
+                if not depth:
+                    break
+            index, rest = rest[1:end], rest[end + 1:]
+            place = index
+            if ".length" in index:
+                place = self.fresh("j")
+                made.append(f"{place}:={index.replace(said, done)};")
+            said, done = f"{said}[{index}]", f"{done}[{place}]"
+        return " ".join(made), done
+
+    def amount(self, scope):
+        """A number."""
+        rng = self.rng
+        found = self.places(scope, ("number",))
+        if found and self.chance(0.6):
+            return rng.choice(found)[0]
+        if self.chance(0.2):
+            whole = self.places(scope)
+            text, t = rng.choice(whole) if whole else ("", ("number",))
+            if t[0] in ("array", "vector") and len(t) == 1:
+                return f"{self.name}_total({text})" if t[0] == "array" else f"({text}[0]+{text}[3])"
+        return f"({rng.randrange(9)}:{self.number})"
+
+    def literal(self, t):
+        rng = self.rng
+        if t[0] == "number":
+            return f"({rng.randrange(9)}:{self.number})"
+        if t[0] == "vector":
+            return f"(({','.join(str(rng.randrange(9)) for _ in range(4))}):{self.number}^4)"
+        if t[0] == "array":
+            return f"([{','.join(self.literal(self.inside(t)) for _ in range(rng.randrange(1, 4)))}]:{self.spell(t)})"
+        return f"({','.join(self.literal(x) for x in t[1:])})"
+
+    def value(self, scope, t, depth=0):
+        """An expression of a type."""
+        rng = self.rng
+        kinds = ["place"] * 4 + ["dup"] * 3 + ["literal"]
+        if depth < 3:
+            kinds += ["call"] * 6 + (["parts"] * 3 if t[0] == "tuple" else []) + ["pick"] + (["join", "slice"] if t[0] == "array" else [])
+        for _ in range(8):
+            kind = rng.choice(kinds)
+            if kind in ("place", "dup"):
+                found = self.places(scope, t)
+                if found:
+                    text = rng.choice(found)[0]
+                    return text if kind == "place" else f"dup({text})"
+            elif kind == "call":
+                known = [f for f in self.functions if f[2] == t]
+                if known:
+                    return self.call(scope, rng.choice(known), depth + 1)
+            elif kind == "parts":
+                return f"(({','.join(self.value(scope, x, depth + 1) for x in t[1:])}):{self.spell(t)})"
+            elif kind == "pick":
+                return f"(if {self.condition(scope)} then {self.owned(scope, t, depth + 1)} else {self.owned(scope, t, depth + 1)})"
+            elif kind == "join":
+                found = self.places(scope, t)
+                if len(found) > 1:
+                    a, b = rng.choice(found)[0], rng.choice(found)[0]
+                    return f"({a}[0..1]~{b}[0..1])"
+            elif kind == "slice":
+                found = self.places(scope, t)
+                if found:
+                    text = rng.choice(found)[0]
+                    return f"({text}[0..1+{self.index(scope)}%{text}.length])"
+        return self.literal(t)
+
+    def owned(self, scope, t, depth):
+        """One that is a value of its own in any case."""
+        text = self.value(scope, t, depth)
+        return f"dup({text})" if re.fullmatch(r"\w+(\[.*\])?", text) else text
+
+    def call(self, scope, function, depth=0):
+        name, parameters, _ = function
+        arguments = [self.value(scope, t, depth) if t[0] != "index" else self.index(scope) for t in parameters]
+        return f"{name}({','.join(arguments)})"
+
+    def condition(self, scope):
+        rng = self.rng
+        k = rng.randrange(4)
+        arrays = [text for text, t in self.places(scope) if t[0] == "array"]
+        if k == 0 and arrays:
+            return f"{rng.choice(arrays)}.length>{rng.randrange(1, 4)}"
+        if k == 1 and self.number.startswith("!"):
+            return f"{self.amount(scope)}>{self.amount(scope)}"
+        return f"{self.index(scope)}%{rng.randrange(2, 4)}={rng.randrange(2)}"
+
+    def statement(self, scope, depth, result=None):
+        rng = self.rng
+        kind = rng.choice(["define"] * 4 + ["update"] * 5 + ["change"] * 6 + ["append"] * 2 + ["split"] * 2 + ["join"] * 2 + (["if", "for", "for", "repeat", "while"] if depth else []) + (["return"] if result and depth < 2 else []))
+        if kind == "define":
+            t = rng.choice(self.types)
+            text = f"{self.fresh()}"
+            made = f"{text}:={self.owned(scope, t, 0)};"
+            scope.variables[text] = t
+            return made
+        if kind == "update":
+            found = [(n, t) for n, t in scope.variables.items() if n not in scope.lent]
+            if not found:
+                return ""
+            text, t = rng.choice(found)
+            known = [f for f in self.functions if f[2] == t]
+            if known and self.chance(0.7):
+                # `w=f(w,…)`, or the same with a part of it
+                function = rng.choice(known)
+                name, parameters, _ = function
+                arguments = [text if p == t and self.chance(0.7) else self.value(scope, p, 1) if p[0] != "index" else self.index(scope) for p in parameters]
+                return f"{text}={name}({','.join(arguments)});"
+            return f"{text}={self.owned(scope, t, 0)};"
+        if kind == "change":
+            found = self.places(scope, ("number",), True)
+            if not found:
+                return ""
+            before, text = self.settled(rng.choice(found)[0])
+            given = self.amount(scope)
+            if re.match(r"\w", given):
+                m = self.fresh("m")
+                before, given = f"{m}:=dup({given}); {before}", m
+            return f"{before} {text}{rng.choice(['=', '+='])}{given};"
+        if kind == "append":
+            found = [(x, t) for x, t in self.places(scope, None, True) if t[0] == "array"]
+            if not found:
+                return ""
+            text, t = rng.choice(found)
+            before, text = self.settled(text)
+            m = self.fresh("m")
+            if t == ("array",):
+                return f"{before} if {text}.length<6 {{ {m}:=dup({self.amount(scope)}); {text}~=[{m}]; }}"
+            return f"{before} if {text}.length<4 {{ {m}:={self.owned(scope, self.inside(t), 1)}; {text}~=[{m}]; }}"
+        if kind == "split":
+            found = [t for t in self.types if t[0] == "tuple"]
+            t = rng.choice(found)
+            names = [self.fresh("p") for _ in t[1:]]
+            made = f"({','.join(names)}):={self.owned(scope, t, 0)};"
+            scope.variables.update(zip(names, t[1:]))
+            return made
+        if kind == "join":
+            found = [(n, t) for n, t in scope.variables.items() if t[0] == "tuple" and n not in scope.lent]
+            if not found:
+                return ""
+            text, t = rng.choice(found)
+            parts = [self.fresh("p") for _ in t[1:]]
+            changes = Scope({**scope.variables, **dict(zip(parts, t[1:]))}, scope.lent, scope.indices)
+            inner = [self.statement(changes, 0) for _ in range(rng.randrange(1, 4))]
+            whole = f"(({','.join(parts)}):{self.spell(t)})"
+            known = [f for f in self.functions if f[2] == t and t in f[1]]
+            if known and self.chance(0.5):
+                name, parameters, _ = rng.choice(known)
+                at = parameters.index(t)
+                whole = f"{name}({','.join(whole if k == at else self.value(changes, p, 1) if p[0] != 'index' else self.index(scope) for k, p in enumerate(parameters))})"
+            scope.variables.update(changes.variables)
+            return f"({','.join(parts)}):=dup({text}); {' '.join(inner)} {text}={whole};"
+        if kind == "return":
+            return f"if {self.condition(scope)} {{ return {self.owned(scope, result, 1)}; }}"
+
+        def block(indices=()):
+            within = Scope(dict(scope.variables), scope.lent, scope.indices + list(indices))
+            return " ".join(self.statement(within, depth - 1, result) for _ in range(rng.randrange(1, 4)))
+        if kind == "if":
+            return f"if {self.condition(scope)} {{ {block()} }} else {{ {block() if self.chance(0.7) else ''} }}"
+        if kind == "for":
+            i = self.fresh("i")
+            return f"for {i} in 0..{rng.randrange(1, 4)} {{ {block([i])} }}"
+        if kind == "repeat":
+            return f"repeat {rng.randrange(1, 4)} {{ {block()} }}"
+        i = self.fresh("n")
+        return f"{i}:=0:!ℕ; while {i}<{rng.randrange(1, 4)} {{ {i}+=1; {block()} }}"
+
+    def function(self, k):
+        rng = self.rng
+        result = rng.choice(self.types)
+        parameters = [rng.choice(self.types + [result] * 3) for _ in range(rng.choice([1, 1, 2, 2, 3]))] + [("index",)]
+        names = [f"a{j}" for j in range(len(parameters) - 1)] + ["k"]
+        scope = Scope({n: t for n, t in zip(names, parameters) if t[0] != "index"}, set(names), ["k"])
+        body = []
+        first = [n for n, t in scope.variables.items() if t == result]
+        if first and self.chance(0.8):
+            n = self.fresh()
+            if result[0] == "tuple" and self.chance(0.5):
+                parts = [self.fresh("p") for _ in result[1:]]
+                body.append(f"({','.join(parts)}):=dup({rng.choice(first)});")
+                scope.variables.update(zip(parts, result[1:]))
+            else:
+                body.append(f"{n}:=dup({rng.choice(first)});")
+                scope.variables[n] = result
+        body += [self.statement(scope, 1, result) for _ in range(rng.randrange(1, 6))]
+        at_end = [n for n, t in scope.variables.items() if t == result and n not in scope.lent]
+        body.append(f"return {rng.choice(at_end) if at_end and self.chance(0.7) else self.owned(scope, result, 0)};")
+        given = ",".join(f"const {n}:{self.spell(t) if t[0] != 'index' else '!ℕ'}" for n, t in zip(names, parameters))
+        name = f"{self.name}_h{k}"
+        text = f"def {name}({given})lifted:{self.spell(result)}{{ {' '.join(x for x in body if x)} }}"
+        self.functions.append((name, parameters, result))
+        return text
+
+    def make(self):
+        rng = self.rng
+        lines = [f"def {self.name}_total(const x:{self.number}[])lifted:{self.number}{{ s:=0:{self.number}; for i in 0..x.length {{ s+=x[i]; }} return s; }}"]
+        lines += [self.function(k) for k in range(rng.randrange(2, 6))]
+        scope = Scope({}, set(), ["k"])
+        body = [f"k:={rng.randrange(9)}:!ℕ;"]
+        for t in rng.sample(self.types, rng.randrange(2, 5)):
+            name = self.fresh()
+            body.append(f"{name}:={self.literal(t)};")
+            scope.variables[name] = t
+        body += [self.statement(scope, 2) for _ in range(rng.randrange(4, 12))]
+        names = list(scope.variables)
+        rng.shuffle(names)
+        names = names[:rng.randrange(1, len(names) + 1)]
+        lines.append(f"def {self.name}()lifted{{ {' '.join(x for x in body if x)} return ({','.join(names)}{',' if len(names) == 1 else ''}); }}")
+        return lines
+
+
+class Scope:
+    def __init__(self, variables, lent, indices):
+        self.variables, self.lent, self.indices = variables, lent, indices
+
+
+def computes(number, since):
+    """Whether what a batch from `since` on has computed is computed in this one."""
+    return since <= number < FOCUSED or FOCUSED < number < HANDED and number % 2 == 1
+
+
 def batch(number):
     rng = random.Random(number)
+    if number >= HANDED:
+        return [Handing(rng, f"t{k}").make() for k in range(PER_BATCH)]
+    Ty.lengths = "w{}".format if computes(number, LENGTHS) else str
+    extended = number >= EXTENDED
     made = []
     for k in range(PER_BATCH):
         for _ in range(20):
             try:
-                made.append(Function(rng, f"t{k}").make())
+                made.append(Function(rng, f"t{k}", extended, number >= WIDER, number >= FOCUSED).make())
                 break
             except (IndexError, ValueError):
                 continue
     return made
 
 
-def run(command, cwd, timeout=120):
+def with_computed_widths(functions):
+    """The same functions with `int[w3]` for `int[3]`, where `w3` is a
+    parameter: of the functions that are run, and in square brackets of those
+    that they call."""
+    names = ",".join(f"w{n}" for n in WIDTHS)
+    parameters = ",".join(f"w{n}:!ℕ" for n in WIDTHS)
+
+    def widths(text):
+        return re.sub(r"\bint\[(\d+)\]|\buint\[(\d+)\]", lambda m: f"{'int' if m[1] else 'uint'}[w{m[1] or m[2]}]", text)
+
+    def changed(k, line):
+        line = widths(line)
+        head, rest = line[4:].split("(", 1)
+        rest = re.sub(rf"\b(t{k}_\w+)", rf"\1[{names}]", rest)
+        return f"def {head}({parameters}){rest[1:]}" if head == f"t{k}" else f"def {head}[{parameters}]({rest}"
+    return [[changed(k, line) for line in text] for k, text in enumerate(functions)]
+
+
+def run(command, cwd, timeout=120, memory=None):
+    """What a command prints, and its status. (`memory`: the most that it may ask for, in bytes.)"""
+    limit = (lambda: resource.setrlimit(resource.RLIMIT_AS, (memory, memory))) if memory else None
     try:
-        done = subprocess.run(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout)
+        done = subprocess.run(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout, preexec_fn=limit)
         return done.stdout, done.stderr, done.returncode
     except subprocess.TimeoutExpired:
         return "", "timeout", -1
 
 
-def well_typed(silq, functions, work):
+def well_typed(silq, functions, work, library=()):
     """Those of the functions that Silq accepts."""
     alive = dict(enumerate(functions))
     while alive:
-        owner, lines = {}, []
+        owner, lines = {}, list(library)
         for k, text in alive.items():
             for line in text:
                 lines.append(line)
@@ -566,9 +1344,13 @@ def plain(out):
 
 def compare(silq, slq2d, number, keep, tally):
     functions = batch(number)
+    given = ""
+    if computes(number, COMPUTED):
+        functions, given = with_computed_widths(functions), ",".join(map(str, WIDTHS))
     with tempfile.TemporaryDirectory(prefix="slq2d-random-") as directory:
         work = Path(directory)
-        alive, trouble = well_typed(silq, functions, work)
+        library = (LIBRARY if number >= EXTENDED else []) + (WIDER_LIBRARY if number >= WIDER else [])
+        alive, trouble = well_typed(silq, functions, work, library)
         tally["not Silq"] += len(functions) - len(alive)
         if trouble:
             tally["frontend trouble"] += 1
@@ -576,8 +1358,11 @@ def compare(silq, slq2d, number, keep, tally):
         names = [f"t{k}" for k in alive]
         reference = {}
         for name in names:
-            reference[name] = run([silq, f"--run={name}()", "batch.slq"], work)
-            if reference[name][1] == "timeout" or "Internal" in reference[name][1]:
+            reference[name] = run([silq, f"--run={name}({given})", "batch.slq"], work, memory=3 << 30)
+            # (`variable w' not found`, `missing capture w'`: it has functions
+            # reversed while the program runs, which can give a variable that
+            # one of them holds another name.)
+            if reference[name][1] == "timeout" or reference[name][2] < 0 or re.search(r"Internal|AssertError|OutOfMemoryError|variable `[^`]*` not found|missing capture", reference[name][1]):
                 tally["simulator gives up"] += 1
                 del reference[name]
         names = [name for name in names if name in reference]
@@ -592,7 +1377,7 @@ def compare(silq, slq2d, number, keep, tally):
                 tally["same error" if message(theirs[1]) else "identical"] += 1
 
         def alone(name):
-            ours = run([slq2d, "--no-cache", FLAGS, f"--run={name}()", "batch.slq"], work, 300)
+            ours = run([slq2d, "--no-cache", FLAGS, f"--run={name}({given})", "batch.slq"], work, 300)
             if ours[2] == 3 or "slq2d: unsupported" in ours[1]:
                 reason = re.sub(r"`[^`]*`", "`…`", ours[1].split("slq2d: ", 1)[-1].splitlines()[0])[:110]
                 tally["refused"] += 1
@@ -603,7 +1388,7 @@ def compare(silq, slq2d, number, keep, tally):
 
         # All in one program; where that does not work, one by one.
         good = [name for name in names if message(reference[name][1]) is None]
-        together = run([slq2d, "--no-cache", FLAGS] + [f"--{'and-run' if k else 'run'}={name}()" for k, name in enumerate(good)] + ["batch.slq"], work, 600) if good else ("", "", 0)
+        together = run([slq2d, "--no-cache", FLAGS] + [f"--{'and-run' if k else 'run'}={name}({given})" for k, name in enumerate(good)] + ["batch.slq"], work, 600) if good else ("", "", 0)
         if good and together[2] == 0 and not together[1] and plain(together[0]) == plain("".join(reference[name][0] for name in good)):
             tally["identical"] += len(good)
         else:
@@ -618,7 +1403,7 @@ def compare(silq, slq2d, number, keep, tally):
                 print(f"    {who}: {what[0][:300]!r} {what[1][:300]!r}")
             if keep:
                 k = int(name[1:])
-                Path(keep, f"r{number}_{name}.slq").write_text("\n".join(alive[k]) + "\n")
+                Path(keep, f"r{number}_{name}.slq").write_text("\n".join(library + alive[k]) + "\n")
 
 
 def main():
@@ -628,6 +1413,7 @@ def main():
     if keep:
         Path(keep).mkdir(exist_ok=True)
     tally = collections.Counter()
+    sys.stdout.reconfigure(line_buffering=True)
     for number in range(first, first + count):
         compare(silq, slq2d, number, keep, tally)
     for what, n in sorted(tally.items(), key=lambda x: (":" in x[0], -x[1])):

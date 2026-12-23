@@ -1,0 +1,84 @@
+// Values of union types whose witness nothing in the value says: the width of
+// an integer, `n` and `m` of a vector of `n+m` components, a number that only
+// a function in the value uses. They have the witness beside them.
+def sum(a:!ℕ,b:!ℕ):⋃[n:!ℕ][m:!ℕ]. !ℕ^(n+m)⇒vector(a+b,a);
+def split[n:!ℕ,m:!ℕ](v:!ℕ^(n+m))⇒(n,m,v:!ℕ[]);
+def c1(){ x:=sum(1,2); return split(x); }
+def widths(k:!ℕ):⋃[n:!ℕ]. !int[n+1]⇒3:!int[k+1];
+def width[n:!ℕ](x:!int[n])⇒(n,x);
+def c2(){ return (widths(3)+1,-widths(2)); }
+def c3(){ x:=widths(4); return width(x); }
+def c4(){ x:=widths(3); return (x+13,widths(3)+13); }
+// In arrays, in tuples, given back and handed on.
+def c5(){ a:=[widths(2),widths(5)]; a~=[widths(1)]; return [x+7 for x in a]; }
+def both(k:!ℕ)⇒(widths(k),k,sum(k,k+1));
+def c6(){ (x,k,v):=both(2); return (x+k,split(v)); }
+def through(x:⋃[n:!ℕ]. !int[n+1],times:!ℕ):⋃[n:!ℕ]. !int[n+1]{ y:=x; for i in 0..times { y=y+1; } return y; }
+def c7(){ x:=through(widths(2),6); return width(x); }
+// A block that picks one.
+def c8(b:!𝔹){ if b { x:=widths(2); } else { x:=widths(6); } y:=if b then sum(1,2) else sum(3,1); return (x+4,split(y)); }
+// Two values of such types are equal if their members are.
+def c9()⇒(sum(1,2)==sum(2,1),sum(1,1)==sum(1,1),sum(0,2)==sum(0,3));
+// In a superposition: the witness is classical, the value is not.
+def qwidths(k:!ℕ):⋃[n:!ℕ]. uint[n+1]⇒3:uint[k+1];
+def qsum(a:!ℕ,b:!ℕ):⋃[n:!ℕ][m:!ℕ]. 𝔹^(n+m)⇒vector(a+b,1:𝔹);
+def parts[n:!ℕ,m:!ℕ](const v:𝔹^(n+m))⇒(n,m);
+def turn[n:!ℕ](x:uint[n]):uint[n]{ x[0]:=H(x[0]); return x; }
+def c10(){ x:=qwidths(2); y:=turn(x); return y; }
+def c11(){ v:=qsum(1,2); p:=parts(v); v[0]:=H(v[0]); return (p,v); }
+def c12(){ q:=H(0:𝔹); x:=(qwidths(1),qwidths(3)); (a,b):=x; b:=turn(b); return (q,a,b); }
+def c13(){ v:=qsum(2,1); w:=measure(v); return (w,2):!𝔹[]×!ℕ; }
+// Arrays that are appended to, comprehensions.
+def lengths(k:!ℕ):⋃[n:!ℕ]. !ℕ^(n+1)⇒vector(k+1,k);
+def c14(){ y:=lengths(2); y~=lengths(1); z:=[1,2]:!ℕ[]; z~=lengths(1); return (y,z,[x+1 for x in lengths(2)],lengths(1)~lengths(2)); }
+// The type a union binds twice; a union inside a union; one that binds nothing that matters.
+def twice(k:!ℕ):⋃[n:!ℕ]. !int[n+1]×!int[n+1]⇒(1:!int[k+1],2:!int[k+1]);
+def c15(){ (x,y):=twice(3); return (x+y,x-y); }
+def nested(a:!ℕ,b:!ℕ):⋃[n:!ℕ]. !ℕ^n×⋃[m:!ℕ]. !int[m+1]⇒(vector(a,7:!ℕ),5:!int[b+1]);
+def c16(){ (v,x):=nested(2,3); return (v.length,x+6); }
+def c17()⇒(1:⋃[n:!ℕ]. !ℕ)+1;
+// Functions whose types a union hides something of.
+def adder(k:!ℕ):⋃[n:!ℕ]. !int[n+1]!→!int[n+1]⇒λ(x:!int[k+1])⇒x+1;
+def c18(){ f:=adder(2); g:=(λ(x:!ℕ)⇒x+1):⋃[n:!ℕ]. !ℕ!→!ℕ; return g(3); }
+// A witness of a type that an instance is made for.
+F := (const 𝔹[] × 𝔹) !→ 𝔹;
+def spec[k:!ℕ]qfree ⇒ !int[k] × F;
+def foo[k:!ℕ](s: spec[k]):spec[k]{ (a,c):=s; return (a,c); }
+def bar[k:!ℕ](s: !int[k]×F){ (a,c):=s; return (a,c); }
+def c19(){ (a,c):=foo[2]((1:!int[2],λ(const x:𝔹[],z:𝔹)⇒z)); (b,d):=bar[3]((3:!int[3],λ(const x:𝔹[],z:𝔹)⇒X(z))); return (a,measure(c(vector(1,0:𝔹),1:𝔹)),b+1,measure(d(vector(1,0:𝔹),1:𝔹))); }
+// The variable that a type mentions, as the function's result type has it.
+def picked(t:!ℕ^2,i:!ℕ){ return vector(t[i],0:!ℕ); }
+def local(i:!ℕ){ c:=(1,2); x:=picked(c,i); return x~x; }
+def c20()⇒(local(0),local(1));
+
+// ---- Unions that bind a type ----
+// Which type, is known where the value is used, like the function that a
+// variable holds.
+def counter():Un[a:type]. !a×(a!→!a)×(a!→!ℕ)⇒(0:!ℕ,λ(x:!ℕ). x+1,λ(x:!ℕ). x);
+def bits():Un[a:type]. !a×(a!→!a)×(a!→!ℕ)⇒((false,true),λ(x:!𝔹^2)⇒(!x[0],x[1]),λ(x:!𝔹^2)⇒(x[0]+x[1]) as !ℕ);
+def t1(){ (v,inc,get):=counter(); return get(inc(inc(v))); }
+def use(c:Un[a:type]. !a×(a!→!a)×(a!→!ℕ),n:!ℕ){ (v,inc,get):=c; for i in 0..n { v=inc(v); } return get(v); }
+def t2(){ c:=counter(); d:=c; e:=[counter(),counter()]; return (use(counter(),5),use(bits(),3),use(d,2),use(e[1],4)); }
+def superposed():⋃[a:*]. a⇒H(0:𝔹);
+def t3(){ (x,k):=(superposed(),1:!ℕ); return (x,k); }
+def show(x:Un[a:type]. !a)⇒x;
+def t4()⇒(show(3),show([1,2]),show((true,1/2)),counter());
+// Parameters that hold qubits, of functions that print or apply gates: what holds the parameter says the witness.
+def copies(k:!ℕ,const x:𝔹)lifted:⋃[n:!ℕ]. 𝔹^(n+1)⇒vector(k+1,dup(x));
+def last(const p:⋃[n:!ℕ]. 𝔹^(n+1),const r:⋃[n:!ℕ]. 𝔹^(n+1))lifted:𝔹{ print(p.length); return dup(p[p.length sub 1]); }
+def u1(){ v:=[1:𝔹]; v[0]:=Z(v[0]); v[0]⊕=last(copies(1,(1:𝔹)),copies(0,(1:𝔹))); return (v,); }
+def u2(){ v:=H(1:𝔹); w:=H(0:𝔹); v⊕=last(copies(1,w),copies(3,(1:𝔹))); return (v,w); }
+def each(p:⋃[n:!ℕ]. 𝔹^(n+1))mfree{ for i in 0..p.length { p[i]:=H(p[i]); } return p; }
+def u3(){ v:=each(copies(1,(0:𝔹))); return v; }
+def second(p:⋃[n:!ℕ]. 𝔹×𝔹^(n+1))mfree{ (a,b):=p; for i in 0..b.length { b[i]:=H(b[i]); } print(b.length); return (a,b); }
+def pairs(k:!ℕ,const x:𝔹)lifted:⋃[n:!ℕ]. 𝔹×𝔹^(n+1)⇒(dup(x),vector(k+1,dup(x)));
+def u4(){ w:=H(0:𝔹); v:=second(pairs(1,w)); return (v,w); }
+def firsts(p:⋃[n:!ℕ]. (𝔹×𝔹^(n+1))[])mfree{ for i in 0..p.length { p[i][0]:=H(p[i][0]); } return p; }
+def single(k:!ℕ,const x:𝔹)lifted:⋃[n:!ℕ]. (𝔹×𝔹^(n+1))[]⇒[(dup(x),vector(k+1,dup(x)))]:(𝔹×𝔹^(k+1))[];
+def u5(){ w:=H(0:𝔹); v:=firsts(single(1,w)); return (v,w); }
+def total(const p:⋃[n:!ℕ]. uint[4]^(n+1))lifted:uint[4]{ print(p.length); s:=0:uint[4]; for i in 0..p.length { s+=p[i]; } return s; }
+def words(k:!ℕ,const x:uint[4])lifted:⋃[n:!ℕ]. uint[4]^(n+1)⇒vector(k+1,dup(x));
+def u6(){ w:=0:uint[4]; w[1]:=H(w[1]); s:=total(words(2,w)); return (w,s); }
+// The type of a result with an array in it is a union to the frontend: an array of functions there.
+def u7(){ v:=-2:int[3]; g:=[(λ(const x:int[2])lifted⇒dup(x))]:((const int[2]!→lifted int[2]))[]; return (v,g); }
+def u8(){ v:=H(0:𝔹); g:=[(λ(const x:int[2])lifted⇒dup(x)),(λ(const x:int[2])lifted⇒-x)]:((const int[2]!→lifted int[2]))[]; w:=vector(2,[]:𝔹[]); return (v,g,w); }

@@ -1,0 +1,31 @@
+// Fields of 16 bits of a word, each as a fixed-point number with its sign.
+// (With AVX-512, LLVM 21 to 23 made wrong code of each of c1 to c5, before
+// slq2d turned one of its passes off: `make test` checks that on a machine
+// that has it.)
+def fixed0(const w:!uint[64])lifted:!int[32]⇒(vector(16,0:!𝔹)~(w as !𝔹^64)[0..16]) as !int[32];
+def fixed1(const w:!uint[64])lifted:!int[32]⇒(vector(16,0:!𝔹)~(w as !𝔹^64)[16..32]) as !int[32];
+def fixed2(const w:!uint[64])lifted:!int[32]⇒(vector(16,0:!𝔹)~(w as !𝔹^64)[32..48]) as !int[32];
+def fixed3(const w:!uint[64])lifted:!int[32]⇒(vector(16,0:!𝔹)~(w as !𝔹^64)[48..64]) as !int[32];
+def c1(const w:!uint[64][],const j:!ℕ)lifted{ (a,b,c,d):=(fixed0(w[j]),fixed0(w[j]),fixed3(w[j+2]),fixed3(w[j+1])); return (a,b,c,d,a+b,b+c,c+d,d+a); }
+def c2(const w:!uint[64][],const j:!ℕ)lifted{ (a,b,c,d):=(fixed2(w[j]),fixed0(w[j]),fixed3(w[j+2]),fixed3(w[j+3])); return (a,b,c,d,a+b,b+c,c+d,d+a); }
+def c3(const w:!uint[64][],const j:!ℕ)lifted{ (a,b,c,d):=(fixed0(w[j]),fixed3(w[j]),fixed3(w[j+1]),fixed3(w[j])); return (a,b,c,d,a-b,b-c,c-d,d-a); }
+def c4(const w:!uint[64][],const j:!ℕ)lifted{ (a,b,c,d):=(fixed3(w[j]),fixed3(w[j]),fixed0(w[j+2]),fixed1(w[j+1])); return (a,b,c,d,a-d,b-a,c-b,d-c); }
+def c5(const w:!uint[64][],const j:!ℕ)lifted{ (a,b,c,d):=(fixed3(w[j]),fixed0(w[j]),fixed0(w[j+1]),fixed0(w[j+3])); return (a,b,c,d,a-b,b-c,c-d,d-a); }
+def words(n:!ℕ){
+	x:=88172645463325252:!uint[64]; ws:=[]:!uint[64][];
+	for i in 0..n { x⊕=(x*8192) coerce !uint[64]; x⊕=(x div 128) coerce !uint[64]; x⊕=(x*131072) coerce !uint[64]; ws~=[x]; }
+	return ws;
+}
+def fields(n:!ℕ){
+	ws:=words(n+3);
+	return ([c1(ws,j) for j in 0..n],[c2(ws,j) for j in 0..n],[c3(ws,j) for j in 0..n],[c4(ws,j) for j in 0..n],[c5(ws,j) for j in 0..n]);
+}
+// Bits at places that are computed.
+def field(const w:!uint[64],i:!ℕ)lifted:!int[32]⇒(vector(16,0:!𝔹)~(w as !𝔹^64)[16*i..16*i+16]) as !int[32];
+def g1(){ w:=88172645463325252:!uint[64]; return [field(w,i) for i in 0..4]; }
+def part(i:!ℕ,n:!ℕ){ w:=77:!uint[16]; return ((w as !𝔹^16)[i..i+n]) coerce !𝔹^4; }
+def g2(i:!ℕ,j:!ℕ){ w:=77:!uint[16]; return (w as !𝔹^16)[i..j]; }
+def g3(){ w:=0:uint[8]; for i in 0..3 { w[2*i]:=H(w[2*i]); } r:=[dup((w as 𝔹^8)[2*i..2*i+2]) for i in 0..4]; return (w,r); }
+def nibble(const w:uint[8],i:!ℕ)lifted:uint[4]⇒((w as 𝔹^8)[i..i+4]) as uint[4];
+def g4(){ w:=0:uint[8]; for i in 0..3 { w[2*i]:=H(w[2*i]); } r:=nibble(w,1); s:=nibble(w,4); return (w,r,s); }
+def g5(){ w:=18401989350517637152:!uint[64]; k:=0:!ℕ; return ((w as !𝔹^64)[k..k+64]) as !uint[64]; }

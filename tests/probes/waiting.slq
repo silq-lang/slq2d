@@ -1,0 +1,47 @@
+// A `return` under a quantum condition inside a loop: the basis states that
+// got there are done, the others go on, round after round, and all of them
+// are one state again when the function has returned for every one.
+def control[n:!ℕ](const xs:𝔹^n,r:𝔹)mfree{ i:=0; do{ if xs[i] { return r; } r:=X(r); i+=1; }while i<n; r:=H(r); return r; }
+def w1(){ xs:=(H(0:𝔹),H(0:𝔹)); q:=control(xs,0:𝔹); return (xs,q); }
+def lifted_(const a:𝔹){ c:=dup(a); d:=0:𝔹; k:=0:!ℕ; do{ c⊕=1; if c&&a { return d; } d:=H(d); k+=1; }while k<3; return X(d); }
+def w2(){ a:=H(0:𝔹); s:=lifted_(a); return (a,s); }
+def inner(const a:𝔹,const b:𝔹){ d:=0:𝔹; for i in 0..3 { if a { d:=X(d); if b { return d; } d:=H(d); } else { d:=H(d); if i==1 { return d; } } d:=rotY(π/3,d); } return X(d); }
+def w3(){ a:=H(0:𝔹); b:=H(0:𝔹); s:=inner(a,b); return (a,b,s); }
+// Results of more than one column, no result, a result of the other block.
+def tuples(const a:𝔹,k:!ℕ){ x:=0:𝔹; y:=[0:𝔹,1:𝔹]; for i in 0..k { if a { return (x,y); } x:=H(x); y[0]:=X(y[0]); } return (X(x),y); }
+def w4(){ a:=H(0:𝔹); s:=tuples(a,2); return (a,s); }
+def nothing(const a:𝔹,k:!ℕ){ for i in 0..k { if a { return; } phase(π/4); } phase(π/2); }
+def w5(){ a:=H(0:𝔹); nothing(a,2); a:=H(a); return a; }
+def other(const a:𝔹){ d:=0:𝔹; i:=0; while i<3 { if a { d:=H(d); } else { return d; } i+=1; } return d; }
+def w6(){ a:=H(0:𝔹); s:=other(a); return (a,s); }
+def three(const a:𝔹,const b:𝔹,const c:𝔹){ d:=0:𝔹; for i in 0..2 { if a { if b { if c { return d; } d:=H(d); } d:=rotX(π/5,d); } d:=rotY(π/7,d); } return d; }
+def w7(){ a:=H(0:𝔹); b:=H(0:𝔹); c:=H(0:𝔹); s:=three(a,b,c); return (a,b,c,s); }
+// What is classical goes on as the block that goes on left it; whether a block returns can depend on it.
+def counts(const a:𝔹,const b:𝔹){ k:=0:!ℕ; d:=0:𝔹; for i in 0..3 { if a { if b { return d; } else { d:=rotY(π/3,d); } } else { if i==2 { return X(d); } d:=H(d); } k+=1; d:=rotY(π/(k+1),d); } return d; }
+def w8(){ a:=H(0:𝔹); b:=H(0:𝔹); s:=counts(a,b); return (a,b,s); }
+def again(const a:𝔹,k:!ℕ):𝔹{ d:=0:𝔹; for i in 0..k { if a { if k>1 { forget(d=0:𝔹); return again(a,k-1); } return X(d); } d:=X(d); d:=X(d); } return H(d); }
+def w9(){ a:=H(0:𝔹); s:=again(a,3); return (a,s); }
+// Both blocks return; the condition holds nowhere, or everywhere.
+def decided(x:𝔹,y:𝔹,const q:𝔹,k:!ℕ){ for i in 0..4 { if k>2 { if q { return (x,y); } else { return (y,x); } } k+=1; x:=X(x); } return (x,y); }
+def w10(){ q:=H(0:𝔹); a:=decided(0:𝔹,1:𝔹,q,0); b:=decided(1:𝔹,0:𝔹,q,3); return (q,a,b); }
+def w11(){ a:=0:𝔹; b:=1:𝔹; s:=other(a); t:=other(b); u:=lifted_(a); v:=lifted_(b); return (a,b,s,t,u,v); }
+// Integers and arrays that are given back.
+def numbers(const c:uint[2]){ x:=0:uint[3]; for i in 0..3 { if c==i { return x; } x+=i+1; x[2]:=H(x[2]); } return x; }
+def w12(){ c:=0:uint[2]; c[0]:=H(c[0]); c[1]:=H(c[1]); x:=numbers(c); return (c,x); }
+// Every basis state is in the first block, and the loop in the rest of the function runs for none: what
+// waits there is nothing, and what the first block did to the phases stays.
+def early1(p:𝔹,const c:𝔹)mfree{ if c { if dup(p) { phase(π/2); } return p; } for i in 0..2 { if (c⊕dup(c)) { return p; } } return p; }
+def w13(){ q:=H(0:𝔹); c:=1:𝔹; q:=early1(q,c); return (q,c); }
+def early2(p:𝔹,r:𝔹,const c:𝔹)mfree{ if c { if dup(p) { phase(π/2); } return (p,r); } for i in 0..2 { if (c⊕dup(c)) { return (p,r); } } return (p,r); }
+def w14(){ q:=H(0:𝔹); r:=dup(q); c:=1:𝔹; (q,r):=early2(q,r,c); return (q,r,c); }
+def early3(p:𝔹,const a:𝔹)mfree{ if a { p:=H(p); return p; } for i in 0..2 { if a { return p; } p:=H(p); } return p; }
+def w15(){ q:=H(0:𝔹); a:=1:𝔹; q:=early3(q,a); q:=H(q); return (q,a); }
+def w16(){ q:=H(0:𝔹); a:=H(0:𝔹); q:=early3(q,a); q:=H(q); a:=H(a); return (q,a); }
+def w17(){ q:=H(0:𝔹); a:=0:𝔹; q:=early3(q,a); q:=H(q); return (q,a); }
+// Conditions around the loop, and what was a condition interferes afterwards.
+def nested1(p:𝔹,const a:𝔹,const b:𝔹)mfree{ if a==b { for i in 0..2 { if a { return p; } p:=X(p); p:=rotY(π/3,p); } } else { p:=H(p); } return p; }
+def w18(){ q:=H(0:𝔹); a:=H(0:𝔹); b:=H(0:𝔹); q:=nested1(q,a,b); a:=H(a); b:=H(b); q:=H(q); return (q,a,b); }
+def nested2(p:𝔹,const a:uint[2],const b:𝔹)mfree{ if a<2 { for i in 0..3 { if a==i { p:=H(p); return p; } if b { p:=X(p); return p; } p:=rotY(π/3,p); } } return p; }
+def w19(){ q:=0:𝔹; a:=0:uint[2]; a[0]:=H(a[0]); a[1]:=H(a[1]); b:=H(0:𝔹); q:=nested2(q,a,b); a[0]:=H(a[0]); a[1]:=H(a[1]); b:=H(b); return (q,a,b); }
+def nested3(p:𝔹,const a:𝔹,const b:𝔹)mfree{ if a&&b { p:=H(p); } else { for i in 0..2 { if a⊕b { for j in 0..2 { if a { p:=X(p); return p; } p:=H(p); } } p:=rotY(π/3,p); } } return p; }
+def w20(){ q:=0:𝔹; a:=H(0:𝔹); b:=H(0:𝔹); q:=nested3(q,a,b); a:=H(a); b:=H(b); q:=H(q); return (q,a,b); }

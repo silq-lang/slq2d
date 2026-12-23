@@ -1,0 +1,55 @@
+// Types that a value picks: `[!ℕ,𝔹][i]`, `if b then 𝔹 else !ℕ`. Where the value
+// is a constant, the function that has such a type is translated for that
+// constant; otherwise a value says which of the types it has.
+def at[τ:*[]](const xs:∏ τ,const i:!ℕ)⇒dup(xs[i]);
+def second[τ:*[]](const xs:∏ τ)⇒measure(dup(xs[1]));
+def p1()⇒(at[[!ℕ,!ℚ]]((3,1/2),1),at[[!ℕ,!ℚ]]((3,1/2),0),second[[!ℕ,𝔹,uint[2]]](3,1:𝔹,2:uint[2]));
+def middle[τ:*[]](const xs:∏ τ)⇒dup(xs[1..3]);
+def rest[τ:*[]](const xs:∏ τ,const i:!ℕ)⇒dup(xs[i..xs.length]);
+def p2()⇒(middle[[!ℕ,!ℚ,!𝔹,!ℕ]](1,2/3,true,4),rest[[!ℕ,!ℚ,!𝔹]]((1,2/3,true),1));
+def either[b:!𝔹](x:if b then !ℚ else !ℕ[])⇒x;
+def p3()⇒(either[true](1/3),either[false]([1,2]));
+def lengths[ns:!ℕ[]](x:∏[!𝔹^n for n in ns])⇒x;
+def p4()⇒lengths[[1,2]](([true],[false,true]));
+// A sum of types: which one, only the value says.
+def sum[τs:*[]]⇒⋃[i:!ℕ]. τs[i];
+def inj[τs:*[]][j:!ℕ](x:τs[j]):sum[τs]⇒x;
+def tag[τs:*[]][i:!ℕ](const x:τs[i])⇒i;
+def match[τs:*[]][σ:*](x:sum[τs])(const fs:∏[τ→σ for τ in τs]){
+	for i in 0..τs.length { if tag[τs](x)=i { return fs[i](x); } }
+	assert(0);
+}
+def show(x:sum[[!ℕ,!ℚ[],!𝔹×!ℕ]])⇒match[[!ℕ,!ℚ[],!𝔹×!ℕ]][!ℚ](x)((λ(n:!ℕ)⇒n+1),(λ(a:!ℚ[])⇒a[0]+a.length),(λ(p:!𝔹×!ℕ)⇒if p[0] then p[1] else 0));
+def p5(){
+	S:=[!ℕ,!ℚ[],!𝔹×!ℕ];
+	return (show(inj[[!ℕ,!ℚ[],!𝔹×!ℕ]][0](5)),show(inj[[!ℕ,!ℚ[],!𝔹×!ℕ]][1]([1/2,3])),show(inj[[!ℕ,!ℚ[],!𝔹×!ℕ]][2]((true,7))));
+}
+// Picked when the program runs, kept in arrays, printed.
+def make(k:!ℕ){
+	if k%3==0 { x:=inj[[!ℕ,!ℚ[],!𝔹×!ℕ]][0](k); }
+	else if k%3==1 { x:=inj[[!ℕ,!ℚ[],!𝔹×!ℕ]][1]([k/2]); }
+	else { x:=inj[[!ℕ,!ℚ[],!𝔹×!ℕ]][2]((k>2,k)); }
+	return x;
+}
+def p6(n:!ℕ)⇒[show(make(i)) for i in 0..n];
+def p7(n:!ℕ)⇒[make(i) for i in 0..n];
+def p8(n:!ℕ){ s:=0:!ℕ; for i in 0..n { x:=make(i); s+=tag[[!ℕ,!ℚ[],!𝔹×!ℕ]](x); } return s; }
+def p9(i:!ℕ)⇒at[[!ℕ,!ℚ[],!𝔹×!ℕ]]((7,[1/2],(true,3)),i);
+def p10(b:!𝔹){ if b { x:=either[true](1/3); return (x,0); } y:=either[false]([4]); return (y[0],1); }
+// Payloads in a superposition: which type it is, is classical all the same.
+def qshow(x:sum[[𝔹,𝔹^2,!ℕ]])⇒match[[𝔹,𝔹^2,!ℕ]][𝔹](x)((λ(q:𝔹)⇒H(q)),(λ(v:𝔹^2){ (a,b):=v; forget(b=0:𝔹); return X(a); }),(λ(n:!ℕ)⇒(n>2):𝔹));
+def p11(){
+	q:=H(0:𝔹); r:=H(0:𝔹);
+	a:=inj[[𝔹,𝔹^2,!ℕ]][0](q); b:=inj[[𝔹,𝔹^2,!ℕ]][1]((r,0:𝔹)); c:=inj[[𝔹,𝔹^2,!ℕ]][2](3);
+	return (qshow(a),qshow(b),qshow(c));
+}
+def qmake(k:!ℕ){ if k==0 { x:=inj[[𝔹,𝔹^2,!ℕ]][0](H(0:𝔹)); } else { x:=inj[[𝔹,𝔹^2,!ℕ]][1]((H(0:𝔹),1:𝔹)); } return x; }
+def p12()⇒(qmake(0),qmake(1));
+def p13(){ x:=qmake(1); y:=measure((x,0)); return y[1]; }
+// A type variable that the ways to where it is used define differently; types computed by statements.
+def p14(b:!𝔹){
+	if b { T:=!ℚ; a:=(1/3):T; } else { T:=!ℕ[]; a:=[1,2]:T; }
+	print(a);
+}
+def mk[τ:*](n:!ℕ)⇒array(n,0:!ℕ):!ℕ[];
+def p15()⇒(mk[let { a:=𝔹; if true { } } in let { b:=a; } in b](2),([]:(λ()⇒𝔹)()[]).length);

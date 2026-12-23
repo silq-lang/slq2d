@@ -67,3 +67,14 @@ def p1(){
 	print((a,vector(m-1,1:!𝔹)));
 	return ((xs,ys),lengths(),(xs,zs),(lengths(),1));
 }
+
+// Functions that are turned around in a loop and hold what is outside of it.
+def same_[w:!ℕ](p:𝔹)mfree{ return p; }
+def k1(w:!ℕ,b:!𝔹){ v:=1:𝔹; for i in 0..2 { v:=reverse(same_[w])(v); } if b { for i in 0..2 { v:=reverse(same_[w])(v); } } return v; }
+def k2(w:!ℕ,b:!𝔹){
+	v:=0:𝔹; c:=H(0:𝔹);
+	g:=λ(p:𝔹)mfree{ if w=1 { p:=X(p); } return p; };
+	for i in 0..3 { v:=reverse(g)(v); }
+	if b { for i in 0..3 { v:=reverse(g)(v); v:=reverse(λ(p:𝔹)mfree{ p⊕=c; return p; })(v); } }
+	return (v,c);
+}

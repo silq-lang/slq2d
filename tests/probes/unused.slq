@@ -1,0 +1,32 @@
+// What computing a function does besides giving the function: it happens also
+// where the function holds nothing, so that nothing of it is needed for the
+// call. The same for values of the type `𝟙`, and for types.
+def mk(x:!ℕ){ print(x); return λ(y:!ℕ)⇒y+1; }
+def holding(x:!ℕ){ print(x); return λ(y:!ℕ)⇒y+x; }
+def arg(x:!ℕ){ print(x+100); return x; }
+def n1()⇒(mk(3)(4),holding(3)(4),mk(5)(arg(6)),holding(7)(arg(8)));
+def n2(){ (mk(1),mk(2))[1](5); return 1; }
+def typed[a:*](){ print(1); return λ(x:a)⇒x; }
+def n3()⇒typed[!ℕ]()(4);
+def app(f:!ℕ!→!ℕ,x:!ℕ)⇒f(x);
+def constApp(const f:!ℕ!→!ℕ,x:!ℕ)⇒f(x);
+def n4()⇒(app(mk(3),4),constApp(mk(5),6));
+def n5(){ def g(){ print(5); return mk(4); } return g()(2); }
+def n6(b:!𝔹)⇒(if b then mk(1) else mk(2))(5);
+def n7(){ x:=(λ(){ print(8); return λ(y:!ℕ)⇒y; })()(6); return x; }
+def said(x:!ℕ):𝟙{ print(x); }
+def takes(x:𝟙,y:!ℕ)⇒y;
+def constTakes(const x:𝟙,y:!ℕ)⇒y;
+def n8()⇒(takes(said(4),5),constTakes(said(6),7));
+// In a function that works on a superposition.
+def flip(){ print(6); return λ(z:𝔹)⇒X(z); }
+def turn(){ print(7); return λ(z:𝔹)⇒H(z); }
+def through(const f:𝔹→𝔹,q:𝔹)⇒H(f(q));
+def n9()⇒(through(flip(),0:𝔹),flip()(H(0:𝔹)),turn()(0:𝔹));
+def n10(){ c:=H(0:𝔹); if c { r:=flip()(1:𝔹); } else { r:=0:𝔹; } q:=takes(said(4),5); return (c,r,q); }
+// One that fails.
+def checked(x:!ℕ){ assert(x<3); return λ(y:!ℕ)⇒y; }
+def n11()⇒checked(2)(1);
+def n12()⇒checked(5)(1);
+def other[a:*]()⇒3;
+def n13()⇒other[let { assert(false); a:=𝔹; } in a]();
