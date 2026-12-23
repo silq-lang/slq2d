@@ -1,0 +1,29 @@
+// A transform that is put together from functions in loops, as Silq's own
+// test/testQFTNorm.slq does (which applies the inverse afterwards, so that it
+// did not show that slq2d left out what the loops added).
+def seq[a,b,c,d](f: !(Π[τ]lifted. a×const d×(b×const d!→mfree τ)!→mfree τ),g: !(Π[τ]lifted. b×const d×(c×const d!→mfree τ)!→mfree τ))[τ](x:a,const k:d,ret:c×const d!→mfree τ)mfree⇒f[τ](x,k,(y:b,const k:d)mfree⇒g[τ](y,k,ret));
+
+def QFT_norm[n:!ℕ]()mfree{
+	f:=[τ](ψ: uint[n], const d:𝟙, ret: uint[n]×const 𝟙!→mfree τ)mfree⇒ret(ψ,d);
+	for k in [0..n div 2){
+		f=seq[uint[n],uint[n],uint[n],𝟙](f,[τ](ψ: uint[n], const d:𝟙, ret: uint[n]×const 𝟙!→mfree τ)mfree{ (ψ[k],ψ[n-k-1]) := (ψ[n-k-1],ψ[k]); return ret(ψ,d); });
+	}
+	for k in [0..n){
+		f=seq[uint[n],uint[n],uint[n],𝟙](f,[τ](ψ: uint[n], const d:𝟙, ret: uint[n]×const 𝟙!→mfree τ)mfree{ ψ[k] := H(ψ[k]); return ret(ψ,d); });
+		for l in [k+1..n){
+			f=seq[uint[n],uint[n],uint[n],𝟙](f,[τ](ψ: uint[n], const d:𝟙, ret: uint[n]×const 𝟙!→mfree τ)mfree{
+				if ψ[l] && ψ[k]{
+					phase(2·π·2^(k-l-1));
+				}
+				return ret(ψ,d);
+			});
+		}
+	}
+	f=seq[uint[n],uint[n],uint[n],𝟙](f,[τ](ψ: uint[n],const d:𝟙,ret: uint[n]×const 𝟙!→mfree τ)mfree⇒ret(ψ,d));
+	return ((),f);
+}
+
+def QFT[n:!ℕ](ψ: uint[n])mfree: uint[n]{
+	return QFT_norm[n]()[1][uint[n]](ψ,(),(ψ: uint[n],const d:𝟙)mfree⇒ψ);
+}
+def run(v:!ℕ){ x:=v as uint[3]; return QFT(x); }

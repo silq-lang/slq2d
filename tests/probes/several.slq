@@ -1,0 +1,70 @@
+// A value that is one of several functions: picked by a condition, given back
+// on one of two ways, held by a variable that a block or a loop changes, kept
+// in an array or a tuple beside others. A call of such a value is a call of
+// the function that it is.
+def mk(c:!𝔹){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; if c { return f; } return g; }
+def r1(c:!𝔹){ h:=mk(c); return h(10); }
+def mk3(c:!𝔹){ k:=5; f:=(x:!ℕ)⇒x+k; g:=(x:!ℕ)⇒x·k; return if c then f else g; }
+def r2(c:!𝔹){ h:=mk3(c); return h(10); }
+def r3(c:!𝔹){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; h:=f; if c { h=g; } return h(10); }
+def r4(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; h:=f; for i in 0..n { h=g; } return h(10); }
+def r5(c:!𝔹){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; (a,b):=if c then (f,g) else (g,f); return (a(10),b(10)); }
+def app(h:!ℕ!→!ℕ,x:!ℕ)⇒h(x);
+def r6(c:!𝔹){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; return app(if c then f else g,10); }
+def r7(c:!𝔹){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; return (if c then f else g)(10); }
+// A loop starts again with what its body left. (r4 and r8 to r13 gave wrong
+// results before they were probes: the body was translated for the function
+// that the variable held before the loop, and after a loop that ran no round
+// the variable was taken to hold what the body would have given it.)
+def r8(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; h:=f; r:=0; for i in 0..n { r+=h(10); h=g; } return r; }
+def r9(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; h:=f; r:=0; i:=0; while i<n { r+=h(10); h=g; i+=1; } return (r,h(1)); }
+def r10(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; h:=f; r:=0; repeat n { r+=h(10); h=g; } return (r,h(1)); }
+def r11(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; t:=(f,0); r:=0; for i in 0..n { r+=t[0](10); t=(g,i); } return (r,t[0](1)); }
+def r12(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; h:=f; k:=g; r:=0; for i in 0..n { r+=h(10); (h,k):=(k,h); } return (r,h(1)); }
+def r13(n:!ℕ){ f:=(x:!ℕ)⇒x+1; h:=f; r:=0; for i in 0..n { r+=h(10); h=(x:!ℕ)⇒x+i; } return (r,h(1)); }
+def w1(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; h:=f; r:=0; i:=0; while h(i)<n { r+=h(10); h=g; i+=1; } return (r,h(1)); }
+def w2(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; h:=f; r:=0; i:=0; do { r+=h(10); h=g; i+=1; } while h(i)<n; return (r,h(1)); }
+def w3(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; h:=f; r:=0; for i in 0..n { if i%2==0 { r+=h(10); h=g; } else { h=f; } } return (r,h(1)); }
+def w4(c:!𝔹){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; h:=f; if c { h=g; } return h(1); }
+def d1(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; h:=f; r:=0; i:=0; do { r+=h(10); h=g; i+=1; } while h(i)<n; return (r,h(1)); }
+def d2(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; h:=f; r:=0; i:=0; do { r+=h(10); if i%2==0 { h=g; } else { h=f; } i+=1; } while i<n; return (r,h(1)); }
+def d3(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; h:=f; r:=0; i:=0; do { r+=h(10); h=g; i+=1; } while i<n; return r; }
+def d4(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; t:=[f]; r:=0; i:=0; do { r+=t[i](10); t~=[g]; i+=1; } while i<n; return (r,t[0](1),t[i](1)); }
+// Inside tuples and arrays: conditions, indices that are computed, components
+// that are written or change places, arrays that grow.
+def b1(c:!𝔹){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; t:=(f,1); if c { t=(g,2); } return t[0](t[1]); }
+def b2(c:!𝔹){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; t:=(f,g); if c { (t[0],t[1]):=(t[1],t[0]); } return t[0](10); }
+def b3(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; t:=[f,g]; return t[n](10); }
+def b4(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; t:=[f]; for i in 0..n { t~=[g]; } return t[n](10); }
+def b5(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; t:=(f,1); for i in 0..n { t=(g,i); } return t[0](10); }
+def b6(n:!ℕ){ k:=5; fs:=[(λ(x:!ℕ)⇒x+i+k) for i in 0..n]; k=100; return [fs[j](1) for j in 0..n]; }
+def b7(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; t:=(f,g); (a,b):=t; t2:=(b,a); return (t2[0](10),t2[1](10)); }
+def pick(t:(!ℕ!→!ℕ)×(!ℕ!→!ℕ),c:!𝔹)⇒if c then t[0](1) else t[1](1);
+def b8(c:!𝔹){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; return (pick((f,g),c),pick((g,f),c),pick((f,f),c)); }
+def b9(c:!𝔹){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; t:=(f,1); u:=(g,2); if c { (t,u):=(u,t); } return t[0](t[1]); }
+def b10(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; t:=vector(3,f); t[n]=g; return (t[0](10),t[1](10),t[2](10)); }
+def mk2(c:!𝔹){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; if c { return (f,1); } return (g,2); }
+def b11(c:!𝔹){ t:=mk2(c); return t[0](t[1]); }
+def b12(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; t:=[f,f]; t[1]=g; return (t[0](10),t[1](10)); }
+def b13(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; t:=[[f,f],[f,f]]; t[1][0]=g; return (t[0][0](10),t[1][0](10)); }
+def c1(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; t:=[f,f]; t[1]=g; return (t[0](10),t[1](10)); }
+def c2(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; t:=[f,f]; t[n]=g; return (t[0](10),t[1](10)); }
+def c3(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; t:=[f,f]:(!ℕ!→!ℕ)[]; t[n]=g; t~=[f]; return (t[0](10),t[1](10),t[2](10)); }
+def c4(c:!𝔹){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; t:=(f,g); if c { (t[0],t[1]):=(t[1],t[0]); } return t[0](10); }
+def c5(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; t:=[f]; for i in 0..n { t~=[g]; } return t[n](10); }
+def c7(n:!ℕ){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; t:=[f,g]:(!ℕ!→!ℕ)[]; (t[0],t[n]):=(t[n],t[0]); return (t[0](10),t[1](10)); }
+// Conditions inside conditions. (Wrong before these were probes: where the
+// inner condition left the variable as one of two functions, which was not
+// known then, the variable was taken to be what the other block gave it.)
+def m1(a:!𝔹,b:!𝔹){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; k:=(x:!ℕ)⇒x+3; h:=f; if a { h=g; } else { if b { h=k; } else { h=g; } } return h(10); }
+def m2(a:!𝔹,b:!𝔹){ f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; k:=(x:!ℕ)⇒x+3; h:=f; if a { if b { h=k; } else { h=g; } } else { h=g; } return h(10); }
+// A function that is made out of what the variable was before, round after
+// round: it holds a value that can be that function again. (k1 and k2 gave
+// wrong results before they were probes.) And a function that is given a
+// function that it made itself.
+def k1(n:!ℕ){ f:=λ(x:!ℕ)⇒x+1; for i in 0..n { f=λ(x:!ℕ)⇒f(x)·2+i; } return f(1); }
+def k2(n:!ℕ){ c:=3; f:=λ(x:!ℕ)⇒x+1; g:=f; for i in 0..n { g=λ(x:!ℕ)⇒g(f(x))+c; } return (g(0),g(5)); }
+def compose(f:!ℕ!→!ℕ,g:!ℕ!→!ℕ)⇒λ(x:!ℕ)⇒g(f(x));
+def k3(n:!ℕ){ f:=λ(x:!ℕ)⇒x+1; for i in 0..n { f=compose(f,λ(x:!ℕ)⇒x·(i+2)); } return f(1); }
+def k4(n:!ℕ){ a:=0:𝔹; c:=dup(a); f:=λ(const x:𝔹)qfree⇒dup(x); for i in 0..n { f=λ(const x:𝔹)qfree⇒f(x)⊕c; } r:=measure(f(a)); forget(f); forget(c); return (r,measure(a)); }
+def k5(n:!ℕ){ fs:=[]:(!ℕ!→!ℕ)[]; f:=λ(x:!ℕ)⇒x; for i in 0..n { f=λ(x:!ℕ)⇒f(x)+i; fs~=[f]; } return [fs[j](10) for j in 0..n]; }

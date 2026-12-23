@@ -101,24 +101,30 @@ final class Env{
 	bool hasTypes;
 	Expression[void*] resolved;    // types with the parameters replaced
 	this(Env parent,FunctionDef owner){ this.parent=parent; this.owner=owner; hasTypes=parent&&parent.hasTypes; }
-	// A variable inside a branch or a loop is a declaration of its own, split
-	// from the one around: it holds what that one holds unless it was bound anew.
-	Shape fnOf(Declaration d){
-		for(;d;d=d.splitFrom) for(auto e=this;e;e=e.parent) if(auto p=d in e.fns) return *p;
-		return null;
-	}
 	// A variable that holds functions inside a tuple or an array: which
 	// function is where (see `Emitter.fnPlaces`).
 	Shape[string][Declaration] parts;
-	Shape partOf(Declaration d,string place){
-		for(;d;d=d.splitFrom) for(auto e=this;e;e=e.parent) if(auto p=d in e.parts) if(auto s=place in *p) return *s;
+	// What a declaration was bound to itself.
+	Shape own(Declaration d,string place){
+		for(auto e=this;e;e=e.parent){
+			if(place is null){ if(auto p=d in e.fns) return *p; }
+			else if(auto p=d in e.parts) if(auto q=place in *p) return *q;
+		}
 		return null;
 	}
+	// (`top`: not a function that is known, see `Emitter.lookAt`.)
+	static Shape top;
+	// (`none`: no function at all, as in an array of functions that is empty.)
+	static Shape none;
 }
 final class Shape{
 	FunctionDef fd;
 	Env env;
 	int id;
+	// One of several functions (see `Emitter.join`): then there is no
+	// definition, and a value says which of them it is.
+	Shape[] alts;
+	bool isSet; // (also of no function at all: what an empty array of functions holds)
 	this(FunctionDef fd,Env env,int id){ this.fd=fd; this.env=env; this.id=id; }
 }
 final class Inst{
@@ -151,6 +157,72 @@ final class ReversedExp: Expression{
 	mixin VariableFree;
 	override int componentsImpl(scope int delegate(Expression) dg){ return dg(f); }
 }
+// A value that is one of several functions (see `Emitter.join`), taken as
+// the `k`-th of them: what a call of such a value calls, if the value is
+// that one. And whether the value is the `k`-th of its functions.
+final class AltExp: Expression{
+	Expression f;
+	size_t k;
+	this(Expression f,size_t k){ this.f=f; this.k=k; }
+	override AltExp copyImpl(CopyArgs args){ return new AltExp(f.copy(args),k); }
+	override string toString(){ return format("alt%s(%s)",k,f.toString()); }
+	override @property string kind(){ return "function"; }
+	override Expression evalImpl(){ return this; }
+	mixin VariableFree;
+	override int componentsImpl(scope int delegate(Expression) dg){ return dg(f); }
+}
+final class TagExp: Expression{
+	Expression f;
+	size_t k;
+	this(Expression f,size_t k){ this.f=f; this.k=k; }
+	override TagExp copyImpl(CopyArgs args){ return new TagExp(f.copy(args),k); }
+	override string toString(){ return format("is%s(%s)",k,f.toString()); }
+	override @property string kind(){ return "test"; }
+	override Expression evalImpl(){ return this; }
+	mixin VariableFree;
+	override int componentsImpl(scope int delegate(Expression) dg){ return dg(f); }
+}
+// A call of a value that is no function at all: what gives the value fails
+// before the call (an index into an array that is empty).
+final class NoCallExp: Expression{
+	Expression f,arg;
+	this(Expression f,Expression arg){ this.f=f; this.arg=arg; }
+	override NoCallExp copyImpl(CopyArgs args){ return new NoCallExp(f.copy(args),arg.copy(args)); }
+	override string toString(){ return "nocall("~f.toString()~")"; }
+	override @property string kind(){ return "call"; }
+	override Expression evalImpl(){ return this; }
+	mixin VariableFree;
+	override int componentsImpl(scope int delegate(Expression) dg){
+		if(auto r=dg(f)) return r;
+		return dg(arg);
+	}
+}
+// A value that is computed once, `held`, before `body`, in which a
+// `HeldExp` stands for it: the function of a call of one of several
+// functions, which the call asks which it is and then calls.
+final class HoldExp: Expression{
+	Expression held,body;
+	this(Expression held,Expression body){ this.held=held; this.body=body; }
+	override HoldExp copyImpl(CopyArgs args){ assert(0,"a held value is not copied"); }
+	override string toString(){ return "hold("~held.toString()~"; "~body.toString()~")"; }
+	override @property string kind(){ return "held value"; }
+	override Expression evalImpl(){ return this; }
+	mixin VariableFree;
+	override int componentsImpl(scope int delegate(Expression) dg){
+		if(auto r=dg(held)) return r;
+		return dg(body);
+	}
+}
+final class HeldExp: Expression{
+	HoldExp owner;
+	this(){}
+	override HeldExp copyImpl(CopyArgs args){ auto r=new HeldExp; r.owner=owner; return r; }
+	override string toString(){ return "held"; }
+	override @property string kind(){ return "held value"; }
+	override Expression evalImpl(){ return this; }
+	mixin VariableFree;
+	override int componentsImpl(scope int delegate(Expression) dg){ return 0; }
+}
 // A statement that fails when it is reached, as the simulator does where it
 // finds out during the run that something cannot be done.
 final class FailExp: Expression{
@@ -171,7 +243,180 @@ final class Emitter{
 	Inst cur;
 	Env env;
 	Env rootEnv;
-	this(){ rootEnv=new Env(null,null); env=rootEnv; }
+	this(){
+		rootEnv=new Env(null,null); env=rootEnv;
+		Env.top=new Shape(null,null,-1);
+		Env.none=new Shape(null,null,0);
+		Env.none.isSet=true;
+		shapeList~=Env.none;
+	}
+	// What holds one function or another holds one of the two: a shape
+	// whose values carry a tag that says which of its functions they are,
+	// with what that one holds (`struct C<id> { int tag; C<a> c0; C<b> c1; }`).
+	// A call of such a value is a call of the function that it is (see
+	// `dispatch`). More than a handful of functions is taken for a mistake.
+	Shape[string] setTable;
+	Shape join(Shape a,Shape b){
+		if(a is null) return b;
+		if(b is null||a is b) return a;
+		if(a is Env.top||b is Env.top) return Env.top;
+		if(a is Env.none) return b;
+		if(b is Env.none) return a;
+		Shape[] ms;
+		foreach(x;(a.alts.length?a.alts:[a])~(b.alts.length?b.alts:[b])) if(!ms.canFind!(m=>m is x)) ms~=x;
+		ms.sort!((x,y)=>x.id<y.id);
+		if(ms.length>24) return Env.top;
+		if(a.alts.length==ms.length) return a;
+		if(b.alts.length==ms.length) return b;
+		auto key=ms.map!(m=>to!string(m.id)).join(",");
+		if(auto p=key in setTable) return *p;
+		auto r=new Shape(null,null,cast(int)shapeList.length);
+		r.alts=ms; r.isSet=true;
+		shapeList~=r;
+		return setTable[key]=r;
+	}
+	// A call of a value that is one of several functions is a call of the
+	// function that it is: `if is0(f) then alt0(f)(x) else alt1(f)(x)`, a
+	// conditional value on what is classical, each of whose calls is a
+	// call of one function like any other (a gate, a function without
+	// gates that runs row by row, a function that works on a
+	// superposition). What looks at calls looks at this instead of the
+	// call. The function and the argument are written once per function
+	// that the value can be, as copies: nothing in them may define a
+	// variable, which would then be defined on one way only.
+	Expression[string] dispatchMemo;
+	string[void*] heldCode;
+	Expression dispatch(CallExp ce){
+		if(!ce||cast(AltExp)ce.e) return null;
+		auto key=format("%s|%s",cast(void*)env,cast(void*)ce);
+		if(auto p=key in dispatchMemo) return *p;
+		Shape sh=null;
+		try sh=shapeOf(ce.e); catch(Unsupported){ return null; }
+		if(!sh||!sh.isSet) return null;
+		if(sh is Env.none){
+			// No function at all (a component of an array of functions that is always empty): the call never happens.
+			auto nc=new NoCallExp(ce.e,ce.arg);
+			nc.type=ce.type; nc.loc=ce.loc; nc.constLookup=ce.constLookup;
+			nc.setSemCompleted();
+			return dispatchMemo[key]=nc;
+		}
+		bool defines(Expression e){
+			bool found=false;
+			void rec(Expression x){
+				if(!x||found) return;
+				if(cast(OpenExp)x||cast(LetExp)x||cast(CompoundExp)x||cast(IteExp)x||cast(DefineExp)x||cast(AAssignExp)x||cast(VectorForExp)x||cast(FunctionDef)x||cast(ForgetExp)x||cast(WithExp)x||cast(ReturnExp)x||cast(HoldExp)x||cast(AssertExp)x){ found=true; return; }
+				if(auto c=cast(CallExp)x) if(c.newFunctionVar){ found=true; return; }
+				foreach(y;x.components) rec(y);
+			}
+			rec(e);
+			return found;
+		}
+		if(ce.newFunctionVar) unsupported(ce,"only call of a function that is one of several");
+		Expression.CopyArgs cargs={preserveSemantic:true};
+		// The function is computed once, unless it is a variable; so is an
+		// argument that cannot be written twice, if it is classical.
+		HoldExp[] holds;
+		Expression once(Expression x){
+			auto h=new HeldExp;
+			h.type=x.type; h.loc=x.loc; h.constLookup=true;
+			h.setSemCompleted();
+			auto ho=new HoldExp(x,null);
+			ho.type=ce.type; ho.loc=ce.loc; ho.constLookup=ce.constLookup;
+			ho.setSemCompleted();
+			h.owner=ho;
+			holds~=ho;
+			return h;
+		}
+		Expression fun=ce.e, arg=ce.arg;
+		if(!cast(Identifier)bare(fun)) fun=once(fun);
+		if(defines(arg)){
+			if(!arg.type||!ty(arg).isClassical()||holdsFunctions(ty(arg))) unsupported(ce,"call of one of several functions with a quantum argument that defines a variable");
+			arg=once(arg);
+		}
+		Expression chain=null;
+		foreach_reverse(k;0..sh.alts.length){
+			immutable last=k+1==sh.alts.length;
+			auto alt=new AltExp(last?fun:fun.copy(cargs),k);
+			alt.type=ce.e.type; alt.loc=ce.e.loc; alt.constLookup=ce.e.constLookup;
+			alt.setSemCompleted();
+			auto call=new CallExp(alt,last?arg:arg.copy(cargs),ce.isSquare,ce.isClassical_);
+			call.type=ce.type; call.loc=ce.loc; call.constLookup=ce.constLookup; call.byRef=ce.byRef; call.implicitDup=ce.implicitDup;
+			call.checkReverse=ce.checkReverse; call.argumentsFirst=ce.argumentsFirst;
+			call.setSemCompleted();
+			if(last){ chain=call; continue; }
+			auto tag=new TagExp(fun.copy(cargs),k);
+			tag.type=Bool(true); tag.loc=ce.loc; tag.constLookup=true;
+			tag.setSemCompleted();
+			auto then=new CompoundExp([cast(Expression)call]), othw=new CompoundExp([chain]);
+			then.type=ce.type; then.loc=ce.loc; then.setSemCompleted();
+			othw.type=ce.type; othw.loc=ce.loc; othw.setSemCompleted();
+			auto ite=new IteExp(tag,then,othw);
+			ite.type=ce.type; ite.loc=ce.loc; ite.constLookup=ce.constLookup;
+			ite.setSemCompleted();
+			chain=ite;
+		}
+		foreach_reverse(ho;holds){ ho.body=chain; chain=ho; }
+		return dispatchMemo[key]=chain;
+	}
+	// Whether a value of the shape is anything at run time: a function that
+	// holds nothing is not, unless the value has to say which function it is.
+	bool carries(Shape s){ return s.isSet||fieldsOf(s).length!=0; }
+	static size_t altIndex(Shape set,Shape member){
+		foreach(i,a;set.alts) if(a is member) return i;
+		return size_t.max;
+	}
+	// A function as one of several, or one of several as one of more.
+	string[string] widenings;
+	string widen(string code,Shape from,Shape to,Expression at){
+		if(from is to) return code;
+		fieldsOf(from); fieldsOf(to);
+		// (There is no value that is no function: this is never computed.)
+		if(from is Env.none) return format("C%s.init",to.id);
+		if(!to.alts.length) unsupported(at,format("conversion from f%s to f%s",from.id,to.id));
+		// (In a superposition a function that holds quantum variables is columns, laid out by its one definition.)
+		if(branch&&holdsQuantum(to)) unsupported(at,"one of several functions that hold quantum variables, in a function that works on a superposition");
+		if(!from.isSet){
+			immutable k=altIndex(to,from);
+			if(k==size_t.max) unsupported(at,format("conversion from f%s to f%s",from.id,to.id));
+			return format("C%s.of%s(%s)",to.id,k,carriesNothing(from)?format("C%s()",from.id):code);
+		}
+		foreach(a;from.alts) if(altIndex(to,a)==size_t.max) unsupported(at,format("conversion from f%s to f%s",from.id,to.id));
+		auto name=format("slqWiden%sTo%s",from.id,to.id);
+		if(name !in widenings){
+			auto d=format("C%s %s(C%s v){ final switch(v.tag){",to.id,name,from.id);
+			foreach(i,a;from.alts) d~=format(" case %s: return C%s.of%s(%s);",i,to.id,altIndex(to,a),altOf(from,"v",i));
+			widenings[name]=d~" } }";
+		}
+		return name~"("~code~")";
+	}
+	bool carriesNothing(Shape s){ return !s.isSet&&!fieldsOf(s).length; }
+	// A variable is bound to a function: beside what it was bound to
+	// before, if the statement can run again with another function. The
+	// functions are collected over the whole program before anything is
+	// translated (`changed`: something was found that was not there in the
+	// last round); afterwards nothing can be added.
+	bool changed,frozen;
+	void bindFn(Declaration d,Shape sh){ bindIn(d,null,sh); }
+	void bindPart(Declaration d,string place,Shape sh){ bindIn(d,place,sh); }
+	void bindIn(Declaration d,string place,Shape sh){
+		if(!sh) return;
+		Shape old=null;
+		if(place is null){ if(auto p=d in env.fns) old=*p; }
+		else if(auto p=d in env.parts) if(auto q=place in *p) old=*q;
+		auto j=join(old,sh);
+		if(j is old) return;
+		if(frozen) unsupported(null,"function that a variable turns out to hold after its uses were translated (`"~d.getName~"`)");
+		if(place is null) env.fns[d]=j; else env.parts[d][place]=j;
+		changed=true;
+	}
+	// The functions are collected again, with what the last round found.
+	void newRound(){
+		changed=false;
+		callGraph=null; effectMemo=null; effectsSettled=false; hasGates=false;
+		targetMemo=null; dispatchMemo=null;
+		fieldTable=null; fieldBusy=null; boxed=null; structDecls=null; structSeen=null; widenings=null;
+		foreach(_,inst;instTable) inst.state=0;
+	}
 	// A type as it is in the instance being emitted: with the type parameters
 	// of the functions around replaced by what they were given.
 	Expression rtIn(Env e,Expression t){
@@ -255,7 +500,7 @@ final class Emitter{
 		if(auto ta=cast(TypeAnnotationExp)e) return shapeOf(ta.e);
 		if(auto id=cast(Identifier)e){
 			if(!id.meaning) return null;
-			if(auto sh=env.fnOf(id.meaning)) return sh;
+			if(auto sh=heldAt(id.meaning,null)) return sh;
 			// The name of a function, also where a branch or a loop has its own declaration of it.
 			for(auto d=id.meaning;d;d=d.splitFrom) if(auto fd=cast(FunctionDef)d){
 				auto de=definingEnv(fd);
@@ -274,7 +519,14 @@ final class Emitter{
 			auto s=shapeOf(re.f);
 			return s?reversedShape(s):null;
 		}
+		if(auto ae=cast(AltExp)e){
+			auto sh=shapeOf(ae.f);
+			return sh&&ae.k<sh.alts.length?sh.alts[ae.k]:null;
+		}
+		if(auto ho=cast(HoldExp)e) return shapeOf(ho.body);
+		if(auto he=cast(HeldExp)e) return shapeOf(he.owner.held);
 		if(auto ce=cast(CallExp)e){
+			if(auto d=dispatch(ce)) return shapeOf(d);
 			auto t=target(ce);
 			if(t.inst) return retShape(t.inst);
 			// A copy of a function is that function.
@@ -282,12 +534,15 @@ final class Emitter{
 			return null;
 		}
 		if(auto ie=cast(IteExp)e){
+			// One function or the other.
 			static Expression last(CompoundExp c){ return c&&c.s.length?c.s[$-1]:null; }
-			auto a=shapeOf(last(ie.then)),b=shapeOf(last(ie.othw));
-			return a is b?a:null;
+			return known(join2(shapeOf(last(ie.then)),shapeOf(last(ie.othw))));
 		}
 		return null;
 	}
+	// Two ways to a value: what both give, if both are known.
+	Shape join2(Shape a,Shape b){ return a&&b?join(a,b):null; }
+	static Shape known(Shape s){ return s is Env.top?null:s; }
 	// What a call calls. `inst` is the instance that runs, null for a
 	// primitive or a gate (then `fd` names it) and for a function that is not
 	// known (then `fd` is null too). `args` are the arguments that are passed
@@ -310,7 +565,8 @@ final class Emitter{
 		if(t.fd) targetMemo[key]=t; // what is not known yet may be known later
 		return t;
 	}
-	FunctionDef calleeFd(CallExp ce){ return target(ce).fd; }
+	// (A call of one of several functions is no call of a function that is known by its definition.)
+	FunctionDef calleeFd(CallExp ce){ return dispatch(ce)?null:target(ce).fd; }
 	// A template `def f[a,…](x,…)` is one function of both parameter lists
 	// where every parameter is a value and nothing around it is used.
 	bool mergeable(FunctionDef sfd,FunctionDef inner){
@@ -364,6 +620,8 @@ final class Emitter{
 			}
 			return t;
 		}
+		// (One of several functions is called as each of them: see `dispatch`.)
+		if(s.isSet) unsupported(ce,"call of one of several functions, here");
 		t.fd=s.fd; t.fun=f;
 		if(preludeBuiltin(s.fd)||gateName(s.fd)||!s.fd.body_) return t;
 		auto e=new Env(s.env,s.fd);
@@ -380,6 +638,7 @@ final class Emitter{
 		auto args=splitArgs(s.fd,ce.arg);
 		string[] statics;
 		VarDecl[] values;
+		Wide[] wide;
 		foreach(i,p;s.fd.params){
 			auto pt=rtIn(e,p.vtype);
 			if(pt&&typeLike(pt)){
@@ -391,6 +650,18 @@ final class Emitter{
 			if(pt&&isFunTy(pt)){
 				auto sh=shapeOf(args[i]);
 				if(!sh) unsupported(args[i],"function value whose function is not known where it is used");
+				// A function that is given a function that it made itself
+				// (`f = compose(f,g)` in a loop, a function that calls itself
+				// with a function that it defines) would be another instance
+				// for every function that it makes, without end. It is one
+				// instance for all the functions that it is given at that
+				// parameter, whose calls of the parameter find out which it is.
+				if(madeBy(sh,s.fd)){
+					statics~=format("W%s",i);
+					wide~=Wide(p,sh);
+					t.args~=args[i]; t.params~=p;
+					continue;
+				}
 				e.fns[p]=sh;
 				statics~=format("F%s",sh.id);
 			}else if(pt){
@@ -406,7 +677,21 @@ final class Emitter{
 		}
 		e.values=values;
 		t.inst=intern(format("%s|%s",s.id,statics.join(";")),s,false,()=>e);
+		foreach(w;wide){
+			auto have=w.p in t.inst.env.fns;
+			auto j=join(have?*have:null,w.sh);
+			if(have&&j is *have) continue;
+			if(frozen) unsupported(ce,"function that a function turns out to be given after its uses were translated");
+			t.inst.env.fns[w.p]=j;
+			changed=true;
+		}
 		return t;
+	}
+	static struct Wide{ Parameter p; Shape sh; }
+	// Whether a function, or one of several, was made by an instance of a definition.
+	static bool madeBy(Shape sh,FunctionDef fd){
+		foreach(m;sh.isSet?sh.alts:[sh]) for(auto x=m.env;x;x=x.parent) if(x.owner is fd) return true;
+		return false;
 	}
 	// A type that is given to a function can say something about values of
 	// the caller (`uint[n]`, `𝔹^(m+1)`): the function that is called has to
@@ -456,6 +741,7 @@ final class Emitter{
 	Shape[int] forwardShapes; // of a reversed shape: the shape that it undoes
 	ReverseFailure[int] irreversible;
 	Shape reversedShape(Shape s){
+		if(s.isSet) unsupported(null,"one of several functions, run backwards");
 		if(auto p=s.id in reversedShapes) return *p;
 		if(auto p=s.id in irreversible) throw *p;
 		// What the frontend says about a function that it cannot reverse, the
@@ -518,7 +804,7 @@ final class Emitter{
 		auto key=format("%s|%s",cast(void*)env,cast(void*)e);
 		if(auto p=key in reverseMemo) return *p;
 		// A gate is undone where it is, by the gate that undoes it.
-		if(auto s=shapeOf(unwrap(ce.e))) if(gateName(s.fd)) return reverseMemo[key]=null;
+		if(auto s=shapeOf(unwrap(ce.e))) if(!s.isSet&&gateName(s.fd)) return reverseMemo[key]=null;
 		Expression[] r;
 		try r=lowerReverse(de,ce);
 		catch(ReverseFailure f){ auto fe=new FailExp(f.msg,f.said); fe.loc=de.loc; fe.type=unit; r=[fe]; }
@@ -562,6 +848,7 @@ final class Emitter{
 			}
 			unsupported(ce,"function value whose function is not known where it is used");
 		}
+		if(s.isSet) unsupported(ce,"call of one of several functions that runs backwards");
 		auto fd=s.fd,ft=fd.ftype;
 		if(!fd.scope_||!ft||ft.captureAnnotation>CaptureAnnotation.const_||ft.annotation<Annotation.mfree) fail();
 		auto rs=reversedShape(s);
@@ -674,20 +961,20 @@ final class Emitter{
 		auto pt=rtIn(inst.env,p.vtype);
 		if(isUnit(pt)||typeLike(pt)){ skip=true; return CTy.init; }
 		if(isFunTy(pt)){
-			auto sh=inst.env.fnOf(p);
+			auto sh=heldIn(inst.env,p,null);
 			if(!sh) unsupported(at,"parameter that is a function, in a function that is not called with a known one");
-			skip=fieldsOf(sh).length==0;
+			skip=!carries(sh);
 			return fnTy(sh);
 		}
 		// (The functions inside a tuple or an array that it is given: see `resolveTarget`.)
 		auto saved=shapeSource;
-		shapeSource=(long[] place)=>inst.env.partOf(p,placeKey(place));
+		shapeSource=(long[] place)=>heldIn(inst.env,p,place);
 		scope(exit) shapeSource=saved;
 		return ctyIn(inst.env,pt,at);
 	}
 	Shape retShape(Inst inst){
 		explore(inst);
-		return inst.ret;
+		return inst.ret is Env.top?null:inst.ret;
 	}
 	// What a closure carries at run time: the variables that its function
 	// uses from around it, as they were when it was made. A captured type is
@@ -695,8 +982,37 @@ final class Emitter{
 	static struct Field{ Declaration d; CTy t; bool q; } // q: a quantum variable, or a function that holds one
 	Field[][int] fieldTable;
 	bool[int] fieldBusy;
+	bool[int] boxed; // sets whose functions are kept apart from the value, see `fieldsOf`
+	// One of the functions of a value that is one of several, as it is read.
+	string altOf(Shape set,string v,size_t k){
+		fieldsOf(set);
+		return set.id in boxed?format("(*(%s).c%s)",v,k):format("(%s).c%s",v,k);
+	}
 	Field[] fieldsOf(Shape s){
 		if(auto p=s.id in fieldTable) return *p;
+		if(s.isSet){
+			// One of several functions: which, and what each of them holds.
+			// One of them can hold a value that is one of these functions
+			// itself (`f = λ(x)⇒f(x)⊕c` in a loop: a function that holds
+			// the function that the variable was before): then what the
+			// functions hold is kept apart from the value, not inside it.
+			if(s.id in fieldBusy){ boxed[s.id]=true; return []; }
+			fieldBusy[s.id]=true;
+			foreach(a;s.alts){
+				if(a.id in fieldBusy){ boxed[s.id]=true; continue; }
+				fieldsOf(a);
+			}
+			immutable box=(s.id in boxed)!is null;
+			auto decl=format("struct C%s { int tag;",s.id);
+			foreach(i,a;s.alts) decl~=format(" C%s%s c%s;",a.id,box?"*":"",i);
+			foreach(i,a;s.alts){
+				if(box) decl~=format(" static C%s of%s(C%s v){ C%s r; r.tag=%s; r.c%s=new C%s; *r.c%s=v; return r; }",s.id,i,a.id,s.id,i,i,a.id,i);
+				else decl~=format(" static C%s of%s(C%s v){ C%s r; r.tag=%s; r.c%s=v; return r; }",s.id,i,a.id,s.id,i,i);
+			}
+			structDecls~=decl~" }";
+			fieldBusy.remove(s.id);
+			return fieldTable[s.id]=[];
+		}
 		if(s.id in fieldBusy) unsupported(s.fd,"functions that hold one another");
 		fieldBusy[s.id]=true;
 		Field[] fields;
@@ -720,21 +1036,21 @@ final class Emitter{
 				auto de=definingEnv(g);
 				if(!de) unsupported(s.fd,"function that is used outside the function it is defined in");
 				auto inner=shapeFor(g,de);
-				if(fieldsOf(inner).length) fields~=Field(d,fnTy(inner),holdsQuantum(inner)&&g.ftype&&isQuantum(g.ftype));
+				if(carries(inner)) fields~=Field(d,fnTy(inner),holdsQuantum(inner)&&g.ftype&&isQuantum(g.ftype));
 				continue;
 			}
 			auto type=rt(typeForDecl(d));
 			if(type is null) unsupported(s.fd,"captured variable `"~d.getName~"` without a type");
 			if(typeLike(type)) continue;
 			if(isFunTy(type)){
-				auto inner=env.fnOf(d);
+				auto inner=heldAt(d,null);
 				if(!inner) unsupported(s.fd,"captured function `"~d.getName~"` that is not known where it is used");
-				if(fieldsOf(inner).length) fields~=Field(d,fnTy(inner),holdsQuantum(inner)&&isQuantum(type));
+				if(carries(inner)) fields~=Field(d,fnTy(inner),holdsQuantum(inner)&&isQuantum(type));
 				continue;
 			}
 			// (The functions inside a tuple or an array that is captured are those of the variable.)
 			auto savedSource=shapeSource;
-			shapeSource=(long[] place)=>env.partOf(d,placeKey(place));
+			shapeSource=(long[] place)=>heldAt(d,place);
 			scope(exit) shapeSource=savedSource;
 			fields~=Field(d,cty(type,s.fd),isQuantum(type));
 		}
@@ -751,7 +1067,17 @@ final class Emitter{
 	bool hasCtx(Inst inst){ return !inst.merged&&fieldsOf(inst.shape).length!=0; }
 	// Whether the body of a function consumes what it holds of a variable (else it holds a copy).
 	static bool consumedCapture(Shape s,Declaration d){ return s.fd&&d in s.fd.captures&&s.fd.isConsumedCapture(d); }
-	bool holdsQuantum(Shape s){ return fieldsOf(s).any!(f=>f.q); }
+	bool[int] holdsBusy;
+	bool holdsQuantum(Shape s){
+		if(s.isSet){
+			// (A function that is being looked at, or a set that is: what else it holds decides.)
+			if(s.id in holdsBusy) return false;
+			holdsBusy[s.id]=true;
+			scope(exit) holdsBusy.remove(s.id);
+			return s.alts.any!(a=>a.id in fieldBusy?false:holdsQuantum(a));
+		}
+		return fieldsOf(s).any!(f=>f.q);
+	}
 	// A closure of a shape, made here: its captures as they are now.
 	string closureValue(Shape s,Expression at){
 		string[] vals;
@@ -1004,15 +1330,17 @@ final class Emitter{
 		if(auto ta=cast(TypeAnnotationExp)e) return shapeAt(ta.e,place);
 		if(auto oe=cast(OpenExp)e) return shapeAt(oe.e,place);
 		if(auto le=cast(LetExp)e) return shapeAt(le.e,place);
+		if(auto ho=cast(HoldExp)e) return shapeAt(ho.body,place);
+		if(auto he=cast(HeldExp)e) return shapeAt(he.owner.held,place);
 		Shape among(Expression[] es,long[] rest){
-			// (Every element of a literal: one function, or it is not known.)
-			Shape r=null;
+			// (Every element of a literal: one function, or one of those that the elements are.)
+			Shape r=Env.none;
 			foreach(x;es){
 				auto s=shapeAt(x,rest);
-				if(!s||(r&&r !is s)) return null;
-				r=s;
+				if(!s) return null;
+				r=join(r,s);
 			}
-			return r;
+			return known(r);
 		}
 		Expression[] elements=null;
 		bool literal=false;
@@ -1024,11 +1352,13 @@ final class Emitter{
 		}
 		if(auto id=cast(Identifier)e){
 			if(!id.meaning) return null;
-			if(auto s=env.partOf(id.meaning,placeKey(place))) return s;
+			if(auto s=heldAt(id.meaning,place)) return s;
 			if(id.meaning.scope_&&cast(TopScope)id.meaning.scope_) if(auto init=id.getInitializer()) if(init !is e) return shapeAt(init,place);
 			return null;
 		}
 		if(auto ie=cast(IndexExp)e) return shapeAtIndex(ie,place);
+		// (Two arrays put together: at every component, what either holds at every component.)
+		if(auto cat=cast(CatExp)e) if(place[0]<0) return known(join2(shapeAt(cat.e1,place),shapeAt(cat.e2,place)));
 		if(auto se=cast(SliceExp)e){
 			if(arrayLike(ty(se.e))&&place[0]<0) return shapeAt(se.e,place);
 			BigInt l;
@@ -1036,6 +1366,7 @@ final class Emitter{
 			return null;
 		}
 		if(auto ce=cast(CallExp)e){
+			if(auto d=dispatch(ce)) return shapeAt(d,place);
 			auto t=target(ce);
 			if(t.inst) return retShapeAt(t.inst,place);
 			if(t.fd){
@@ -1047,8 +1378,7 @@ final class Emitter{
 		}
 		if(auto ie=cast(IteExp)e){
 			static Expression last(CompoundExp c){ return c&&c.s.length?c.s[$-1]:null; }
-			auto a=shapeAt(last(ie.then),place),b=shapeAt(last(ie.othw),place);
-			return a is b?a:null;
+			return known(join2(shapeAt(last(ie.then),place),shapeAt(last(ie.othw),place)));
 		}
 		if(auto vfe=cast(VectorForExp)e){
 			if(!vfe.fd) return null;
@@ -1057,22 +1387,110 @@ final class Emitter{
 		}
 		return null;
 	}
+	// Which function a variable holds, or which function is at a place of
+	// what it holds. A variable is a declaration at every place where it is
+	// defined, and the frontend records how the declarations of one
+	// variable hang together: one inside a branch or a loop is split from
+	// the one around and holds what that one holds; one after the blocks
+	// of a condition, or after a loop, is merged from what each way there
+	// leaves (for a loop, what its body leaves and what was there before,
+	// for no round at all). What a loop does not record is that its body
+	// starts again with what it left: `backEdges` binds that. So a variable
+	// holds what it was bound to, what it was split from and what it was
+	// merged from, all of it: one function, one of several (`join`), or
+	// none that is known (`Env.top`). What is not known yet, null, does not
+	// count here: nothing is known of a variable until its definition has
+	// been looked at, and a way into a variable that stays unknown is
+	// refused where it is translated (a definition needs to know how its
+	// value is laid out, and so does the end of a block: `convertFunctions`).
+	// The declarations of one variable can lay its value out differently (a vector of a length that
+	// is written out keeps each component for itself; as an array, which
+	// it is in a loop that appends to it, it keeps one function for all
+	// components), so the place is taken as it is meant: one component
+	// where the declaration keeps one function for all of them, every
+	// component where it keeps each for itself (then it is one of the
+	// functions that the components are).
+	Shape lookAt(Declaration d,long[] place,int depth=0){
+		if(!d) return null;
+		if(depth>256) return Env.top;
+		auto r=ownAt(d,place);
+		if(r is Env.top) return r;
+		foreach(m;d.mergedFrom){
+			auto x=lookAt(m,place,depth+1);
+			if(x is null) continue;
+			r=join(r,x);
+			if(r is Env.top) return r;
+		}
+		if(d.splitFrom){
+			auto x=lookAt(d.splitFrom,place,depth+1);
+			if(x !is null) r=join(r,x);
+		}
+		return r;
+	}
+	Shape ownAt(Declaration d,long[] place){
+		if(!place.length){
+			if(auto own=env.own(d,null)) return own;
+			// (A function that is defined is that function: also as a variable after the block that defines it.)
+			if(auto fd=cast(FunctionDef)d) if(auto de=definingEnv(fd)) return shapeFor(fd,de);
+			return null;
+		}
+		auto dt=typeForDecl(d);
+		if(!dt) return env.own(d,placeKey(place));
+		Shape rec(Expression t,long[] rest,long[] prefix){
+			if(!rest.length) return prefix.length?env.own(d,placeKey(prefix)):env.own(d,null);
+			for(;t;){
+				if(auto ct=cast(ClassicalTy)t) t=ct.inner;
+				else if(auto ut=cast(UnionTy)t) t=ut.cod;
+				else break;
+			}
+			if(!t) return null;
+			if(arrayLike(t)){
+				Expression next=null;
+				if(auto at_=cast(ArrayTy)t) next=at_.next;
+				else if(auto vt=cast(VectorTy)t) next=vt.next;
+				return rec(next,rest[1..$],prefix~-1L);
+			}
+			auto tt=t.isTupleTy();
+			if(!tt) return null;
+			if(rest[0]>=0) return rest[0]<tt.length?rec(tt[cast(size_t)rest[0]],rest[1..$],prefix~rest[0]):null;
+			Shape r=Env.none;
+			foreach(i;0..tt.length){
+				auto x=rec(tt[i],rest[1..$],prefix~cast(long)i);
+				if(!x) return null;
+				r=join(r,x);
+				if(r is Env.top) return r;
+			}
+			return r;
+		}
+		return rec(rt(dt),place,null);
+	}
+	// (`layoutOf`: while a component of a variable is written, the variable is laid out as its new declaration.)
+	Declaration[Declaration] layoutOf;
+	Shape heldAt(Declaration d,long[] place){
+		if(auto nd=d in layoutOf) d=*nd;
+		return known(lookAt(d,place));
+	}
+	Shape heldIn(Env e,Declaration d,long[] place){
+		auto saved=env; env=e;
+		scope(exit) env=saved;
+		return heldAt(d,place);
+	}
 	// The function at a place of a component that is picked by an index.
 	Shape shapeAtIndex(IndexExp ie,long[] place){
 		auto at_=ty(ie.e);
 		if(arrayLike(at_)) return shapeAt(ie.e,-1L~place);
 		BigInt k;
 		if(constValue(ie.a,k)&&k>=0&&k<64) return shapeAt(ie.e,k.toLong()~place);
-		// (Any component of a tuple: the same function in each, or it is not known.)
+		// (Any component of a tuple: one of the functions that the components are.)
 		auto tt=at_?unclassical(at_).isTupleTy():null;
 		if(!tt||!tt.length) return null;
 		Shape r=null;
 		foreach(i;0..tt.length){
 			auto s=shapeAt(ie.e,cast(long)i~place);
-			if(!s||(r&&r !is s)) return null;
-			r=s;
+			if(!s) return null;
+			r=join(r,s);
 		}
-		return r;
+		return known(r);
 	}
 	Shape retShapeAt(Inst inst,long[] place){
 		explore(inst);
@@ -1321,6 +1739,7 @@ final class Emitter{
 		if(!e) return;
 		// A definition that runs a function backwards is what it stands for.
 		if(auto ls=loweredReverse(e)){ foreach(x;ls) walk(x,visit); return; }
+		if(auto ce=cast(CallExp)e) if(auto d=dispatch(ce)){ walk(d,visit); return; }
 		visit(e);
 		if(auto we=cast(WithExp)e){ walk(we.trans,visit); walk(we.bdy,visit); walk(we.itrans,visit); return; }
 		foreach(x;e.components) walk(x,visit);
@@ -1377,6 +1796,7 @@ final class Emitter{
 			foreach(i,x;parts) bindPattern(x,rhs,place~(all?-1L:cast(long)i));
 			return;
 		}
+		if(cast(IndexExp)lhs||cast(SliceExp)lhs){ bindComponent(lhs,rhs,place); return; }
 		auto id=cast(Identifier)lhs;
 		if(!id||!id.meaning) return;
 		// (An assignment makes a new variable of the name: the function
@@ -1386,46 +1806,182 @@ final class Emitter{
 		auto vd=cast(VarDecl)decl;
 		auto lt=vd&&vd.vtype?vty(vd):ty(lhs);
 		if(!lt) return;
+		boundInLoop~=decl;
 		if(isFunTy(lt)){
-			if(auto sh=shapeAt(rhs,place)) env.fns[decl]=sh;
+			bindFn(decl,shapeAt(rhs,place));
 			return;
 		}
 		// Functions inside a tuple or an array: which is where.
 		long[][] places;
 		fnPlaces(lt,null,places);
-		foreach(p;places) if(auto sh=shapeAt(rhs,place~p)) env.parts[decl][placeKey(p)]=sh;
+		foreach(p;places) bindPart(decl,placeKey(p),shapeAt(rhs,place~p));
 	}
-	// A function variable that the branches of a conditional or the rounds of
-	// a loop leave continues as what they left, if that is one function.
-	void bindMerged(Scope sc){
+	// A statement that writes a component is, to the frontend, a block that
+	// takes the component out, changes it and puts it back: the variable
+	// that it is put back into is a new declaration of the variable that it
+	// was taken out of (by name, as the frontend finds them).
+	Declaration[Declaration] withReplaced(WithExp we){
+		Declaration[Declaration] r;
+		if(!we.trans||!we.itrans) return r;
+		static Identifier baseOf(Expression x){
+			while(auto ta=cast(TypeAnnotationExp)x) x=ta.e;
+			if(!cast(IndexExp)x&&!cast(SliceExp)x) return null;
+			for(;;){
+				if(auto ie=cast(IndexExp)x) x=ie.e;
+				else if(auto se=cast(SliceExp)x) x=se.e;
+				else break;
+			}
+			auto id=cast(Identifier)x;
+			return id&&id.meaning?id:null;
+		}
+		Declaration[string] olds;
+		foreach(e;we.trans.s) if(auto de=cast(DefineExp)e) if(auto b=baseOf(de.e2)) if(b.meaning.getName !in olds) olds[b.meaning.getName]=b.meaning;
+		foreach(e;we.itrans.s) if(auto de=cast(DefineExp)e) if(auto b=baseOf(de.e1)) if(auto o=b.meaning.getName in olds) if(*o !is b.meaning) r[b.meaning]=*o;
+		foreach(x;we.replacements) if(x.previous&&x.new_) r[x.new_]=x.previous;
+		return r;
+	}
+	// A component of a variable is written: the variable is a new
+	// declaration from there on, which holds what the one before held,
+	// except at the component, which holds what it is given. The component
+	// is a place of its own if the indices down to it are written out and
+	// the variable keeps each component for itself; otherwise every
+	// component that it can be may hold what is written, beside what it held.
+	Declaration[Declaration] replacedFrom;
+	void bindComponent(Expression lhs,Expression rhs,long[] place){
+		Expression[] chain;
+		Expression x=lhs;
+		for(;;){
+			if(auto ie=cast(IndexExp)x){ chain~=x; x=ie.e; }
+			else if(auto se=cast(SliceExp)x){ chain~=x; x=se.e; }
+			else break;
+		}
+		auto base=cast(Identifier)x;
+		if(!base||!base.meaning) return;
+		Declaration now=base.meaning, was=null;
+		if(auto nd=base.meaning in replaced){ was=base.meaning; now=*nd; }
+		else if(auto pd=base.meaning in replacedFrom) was=*pd;
+		auto nt=typeForDecl(now);
+		if(!nt||!holdsFunctions(rt(nt))) return;
+		// Where the component is, in the layout of the new declaration.
+		long[][] prefixes=[[]];
+		long[] within=null; // where what goes to a component is, in the value that is written
+		bool exact=true;
+		Expression t=rt(nt);
+		foreach_reverse(c;chain){
+			for(;t;){
+				if(auto ct=cast(ClassicalTy)t) t=ct.inner;
+				else if(auto ut=cast(UnionTy)t) t=ut.cod;
+				else break;
+			}
+			if(!t) return;
+			immutable slice=cast(SliceExp)c!is null;
+			if(slice) within~=-1L;
+			if(arrayLike(t)){
+				foreach(ref p;prefixes) p=p~-1L;
+				exact=false;
+				if(!slice){ if(auto at_=cast(ArrayTy)t) t=at_.next; else if(auto vt=cast(VectorTy)t) t=vt.next; }
+				continue;
+			}
+			auto tt=t.isTupleTy();
+			if(!tt||!tt.length) return;
+			BigInt k;
+			auto ie=cast(IndexExp)c;
+			if(ie&&constValue(ie.a,k)&&k>=0&&k<tt.length){
+				foreach(ref p;prefixes) p=p~k.toLong();
+				t=tt[cast(size_t)k.toLong()];
+				continue;
+			}
+			// (Any of the components.)
+			long[][] more;
+			foreach(p;prefixes) foreach(i;0..tt.length) more~=p~cast(long)i;
+			prefixes=more;
+			exact=false;
+			if(!slice) t=tt[0];
+		}
+		long[][] places;
+		fnPlaces(rt(nt),null,places);
+		static bool under(long[] pl,long[] prefix){ return pl.length>=prefix.length&&pl[0..prefix.length]==prefix; }
+		// What the variable held stays, unless it is just the component that is written.
+		if(was) foreach(pl;places){
+			if(exact&&prefixes.any!(p=>under(pl,p))) continue;
+			bindPart(now,placeKey(pl),lookAt(was,pl));
+		}
+		foreach(pl;places) foreach(p;prefixes) if(under(pl,p)){
+			auto inner=pl[p.length..$];
+			auto sh=inner.length||within.length||place.length?shapeAt(rhs,place~within~inner):shapeOf(rhs);
+			bindPart(now,placeKey(pl),sh);
+		}
+		boundInLoop~=now;
+	}
+	// The body of a loop starts again with what it left: a variable that the
+	// body changes is, at the start of the body, what it was before the
+	// loop or what the body left, and that is what the variable is after
+	// the loop (the declaration that the one at the end of the body is
+	// merged into). The declaration at the start of the body is the one
+	// that was split from the variable before the loop, into the scope of
+	// the body.
+	void backEdges(CompoundExp bdy){
+		auto sc=bdy?bdy.blscope_:null;
 		if(!sc) return;
-		foreach(merged;sc.mergedVars) if(merged.mergedInto){
-			auto sh=env.fnOf(merged);
-			// A function that a block defines is a variable after the block.
-			if(!sh) for(auto d=merged;d;d=d.splitFrom) if(auto fd=cast(FunctionDef)d){
-				if(auto de=definingEnv(fd)) sh=shapeFor(fd,de);
-				break;
-			}
-			if(sh){
-				if(auto p=merged.mergedInto in env.fns){ if(*p !is sh) env.fns.remove(merged.mergedInto); }
-				else env.fns[merged.mergedInto]=sh;
-			}
-			// The functions inside a tuple or an array, place by place.
-			auto mt=typeForDecl(merged.mergedInto);
-			if(!mt||isFunTy(rt(mt))) continue;
+		foreach(merged;sc.mergedVars) if(merged.mergedInto) foreach(head;sc.splitVars){
+			if(head is merged||head.getName!=merged.getName) continue;
+			auto after=merged.mergedInto;
+			auto mt=typeForDecl(after);
+			if(!mt) continue;
+			auto t=rt(mt);
+			if(isFunTy(t)){ bindFn(head,lookAt(after,null)); continue; }
 			long[][] places;
-			fnPlaces(rt(mt),null,places);
-			foreach(pl;places){
-				auto key=placeKey(pl);
-				auto ps=env.partOf(merged,key);
-				if(!ps) continue;
-				if(auto have=merged.mergedInto in env.parts){
-					if(auto q=key in *have){ if(*q !is ps) (*have).remove(key); continue; }
-				}
-				env.parts[merged.mergedInto][key]=ps;
-			}
+			fnPlaces(t,null,places);
+			foreach(pl;places) bindPart(head,placeKey(pl),lookAt(after,pl));
 		}
 	}
+	// The body of a `do`-`while` loop runs before anything decides, so what
+	// the variable is after the loop is what the body left, and the
+	// frontend splits that into the scope of the exit: a declaration there
+	// that was split from what the body left pairs what the body left with
+	// the declaration at the start of the body, by name.
+	Declaration[2][] doWhilePairs(DoWhileExp dw){
+		Declaration[2][] r;
+		auto sc=dw.bdy?dw.bdy.blscope_:null;
+		if(!sc||!dw.exitScope) return r;
+		foreach(x;dw.exitScope.splitVars) if(x.splitFrom) foreach(head;sc.splitVars){
+			if(head is x.splitFrom||head.getName!=x.getName) continue;
+			r~=[x.splitFrom,head];
+		}
+		return r;
+	}
+	void backEdgesDoWhile(DoWhileExp dw){
+		auto sc=dw.bdy?dw.bdy.blscope_:null;
+		if(!sc) return;
+		auto pairs=doWhilePairs(dw);
+		foreach(pr;pairs){
+			auto left=pr[0], head=pr[1];
+			auto mt=typeForDecl(head);
+			if(!mt) continue;
+			auto t=rt(mt);
+			if(isFunTy(t)){ bindFn(head,lookAt(left,null)); continue; }
+			long[][] places;
+			fnPlaces(t,null,places);
+			foreach(pl;places) bindPart(head,placeKey(pl),lookAt(left,pl));
+		}
+		// A variable that holds functions, that the body defines anew and
+		// that is not there after the loop: it is not known what the body
+		// starts again with.
+		foreach(head;sc.splitVars){
+			if(pairs.any!(pr=>pr[1] is head)) continue;
+			auto mt=typeForDecl(head);
+			if(!mt) continue;
+			auto t=rt(mt);
+			long[][] places;
+			if(!isFunTy(t)){ fnPlaces(t,null,places); if(!places.length) continue; }
+			bool anew=false;
+			foreach(d;boundInLoop) if(d !is head&&d.getName==head.getName) anew=true;
+			if(!anew) continue;
+			if(isFunTy(t)) bindFn(head,Env.top);
+			else foreach(pl;places) bindPart(head,placeKey(pl),Env.top);
+		}
+	}
+	Declaration[] boundInLoop;
 	// The statements of an instance in the order they run: which functions
 	// its variables hold, what it calls and what function it returns. The
 	// body of a function defined inside is looked at where that is called.
@@ -1437,6 +1993,10 @@ final class Emitter{
 			scan(de.e2,inst);
 			// A gate that is undone is a gate.
 			if(cast(CallExp)bare(de.e1)) effectMemo[inst]|=1;
+			auto savedFrom=replacedFrom;
+			replacedFrom=replacedFrom.dup;
+			foreach(r;de.replacements) if(r.previous&&r.new_) replacedFrom[r.new_]=r.previous;
+			scope(exit) replacedFrom=savedFrom;
 			bindPattern(de.e1,de.e2);
 			return;
 		}
@@ -1449,10 +2009,33 @@ final class Emitter{
 			bindPattern(ae.e1,ae.e2);
 			return;
 		}
+		// An array that gets components appended holds, at every component,
+		// what it held and what the components that are appended hold.
+		if(auto ce=cast(CatAssignExp)e){
+			scan(ce.e1,inst); scan(ce.e2,inst);
+			foreach(r;ce.replacements) if(r.previous&&r.new_){
+				auto nt=typeForDecl(r.new_), ot=typeForDecl(r.previous);
+				if(!nt||!ot||!holdsFunctions(rt(nt))) continue;
+				long[][] places;
+				fnPlaces(rt(nt),null,places);
+				foreach(pl;places){
+					bindPart(r.new_,placeKey(pl),lookAt(r.previous,pl));
+					bindPart(r.new_,placeKey(pl),shapeAt(ce.e2,pl[0]<0?pl:-1L~pl[1..$]));
+				}
+				boundInLoop~=r.new_;
+			}
+			return;
+		}
 		if(auto re=cast(ReturnExp)e){
 			scan(re.e,inst);
-			if(re.e&&isFunTy(ty(re.e))) inst.ret=shapeOf(re.e);
-			else if(re.e&&re.e.type){
+			if(re.e&&isFunTy(ty(re.e))){
+				// (One of the functions that it returns.)
+				auto j=join(inst.ret,shapeOf(re.e));
+				if(j !is inst.ret){
+					if(frozen) unsupported(re,"function that turns out to be returned after the calls were translated");
+					inst.ret=j; changed=true;
+				}
+			}else if(re.e&&re.e.type){
 				// The functions inside a tuple or an array that is returned.
 				long[][] places;
 				fnPlaces(ty(re.e),null,places);
@@ -1460,16 +2043,21 @@ final class Emitter{
 					auto key=placeKey(pl);
 					auto sh=shapeAt(re.e,pl);
 					if(!sh){ inst.retClash[key]=true; continue; }
-					if(auto have=key in inst.retParts){ if(*have !is sh) inst.retClash[key]=true; }
-					else inst.retParts[key]=sh;
+					auto j=join(inst.retParts.get(key,null),sh);
+					if(j is Env.top){ inst.retClash[key]=true; continue; }
+					if(j !is inst.retParts.get(key,null)){
+						if(frozen) unsupported(re,"function that turns out to be returned after the calls were translated");
+						inst.retParts[key]=j; changed=true;
+					}
 				}
 			}
 			return;
 		}
 		if(auto ce=cast(CallExp)e){
+			if(auto d=dispatch(ce)){ scan(d,inst); return; }
 			scan(ce.e,inst); scan(ce.arg,inst);
 			// (What is left of a function that was called for the only time is that function.)
-			if(ce.newFunctionVar) if(auto sh=shapeOf(ce.e)) env.fns[ce.newFunctionVar]=sh;
+			if(ce.newFunctionVar) bindFn(ce.newFunctionVar,shapeOf(ce.e));
 			auto t=target(ce);
 			if(t.inst){ callGraph[inst]~=t.inst; explore(t.inst); }
 			else if(t.fd) effectMemo[inst]|=gateName(t.fd)?1:measures(t.fd)?2:0;
@@ -1481,12 +2069,32 @@ final class Emitter{
 			if(vfe.fd){ auto ci=instanceOf(vfe.fd); callGraph[inst]~=ci; explore(ci); }
 			return;
 		}
-		if(auto we=cast(WithExp)e){ scan(we.trans,inst); scan(we.bdy,inst); scan(we.itrans,inst); return; }
+		if(auto we=cast(WithExp)e){
+			scan(we.trans,inst); scan(we.bdy,inst);
+			// (A component that was taken out is written back: the variable is a new declaration from there on.)
+			auto savedFrom=replacedFrom;
+			replacedFrom=replacedFrom.dup;
+			foreach(now,was;withReplaced(we)) replacedFrom[now]=was;
+			scope(exit) replacedFrom=savedFrom;
+			scan(we.itrans,inst);
+			return;
+		}
 		// (A block that gives a value: the frontend does not list its statements among its components.)
 		if(auto le=cast(LetExp)e){ scan(le.s,inst); scan(le.e,inst); return; }
+		// A loop: its body starts again with what it left.
+		CompoundExp bdy=null;
+		if(auto fe=cast(ForExp)e) bdy=fe.bdy;
+		else if(auto we=cast(WhileExp)e) bdy=we.bdy;
+		else if(auto re=cast(RepeatExp)e) bdy=re.bdy;
+		auto dw=cast(DoWhileExp)e;
+		auto savedBound=boundInLoop;
+		if(dw) boundInLoop=null;
 		foreach(x;e.components) scan(x,inst);
-		if(auto ce=cast(CompoundExp)e) bindMerged(ce.blscope_);
-		if(auto dw=cast(DoWhileExp)e) bindMerged(dw.exitScope);
+		if(bdy) backEdges(bdy);
+		if(dw){
+			backEdgesDoWhile(dw);
+			boundInLoop=savedBound~boundInLoop;
+		}
 	}
 	int effect(Inst inst){
 		explore(inst);
@@ -1759,11 +2367,6 @@ final class Emitter{
 		}
 		auto base=cast(Identifier)x;
 		if(!base||!base.meaning) return;
-		auto prior=cast(void*)base in priorType;
-		if(!prior) return;
-		auto name=base.meaning.getName;
-		auto t=cty(ty(base),base), f=cty(*prior,base);
-		immutable fq=branch&&isQuantum(*prior), tq=branch&&isQuantum(ty(base));
 		long[2][] path;
 		bool whole=true;
 		foreach_reverse(i,c;chain){
@@ -1776,6 +2379,33 @@ final class Emitter{
 			whole=false;
 			break;
 		}
+		// A variable that holds functions holds, from here on, what its new
+		// declaration holds (see `bindComponent`): the value moves to where
+		// that is kept, and the component is written there.
+		{
+			Declaration was=null, now=null;
+			if(auto nd=base.meaning in replaced){ was=base.meaning; now=*nd; }
+			else if(auto pd=base.meaning in replacedFrom){ was=*pd; now=base.meaning; }
+			if(was&&now) if(auto nt=typeForDecl(now)) if(holdsFunctions(rt(nt))){
+				auto ot=typeForDecl(was);
+				CTy ff,tt;
+				if(!ot||!declCTy(now,rt(nt),tt)||!declCTy(was,rt(ot),ff)) unsupported(lhs,"component of a variable that holds functions that are not known");
+				layoutOf[was]=now;
+				if(ff.key()==tt.key()) return;
+				if(branch&&(isQuantum(rt(nt))||isQuantum(rt(ot)))) unsupported(lhs,"component of a quantum variable that holds functions, written with another function");
+				auto vname=base.meaning.getName;
+				auto fk=slotKey(vname,ff);
+				if(fk !in locals&&fk !in enclosing) return;
+				auto v=relayout(local(vname,ff,false),ff,tt,path,whole,lhs);
+				line(local(vname,tt,true)~" = "~v~";");
+				return;
+			}
+		}
+		auto prior=cast(void*)base in priorType;
+		if(!prior) return;
+		auto name=base.meaning.getName;
+		auto t=cty(ty(base),base), f=cty(*prior,base);
+		immutable fq=branch&&isQuantum(*prior), tq=branch&&isQuantum(ty(base));
 		if(!fq&&!tq){
 			// A classical variable, or any variable of a function that runs
 			// once per basis state: it moves to where a value of the new
@@ -1847,6 +2477,7 @@ final class Emitter{
 	void walkLive(Expression e,scope void delegate(Expression) visit){
 		if(!e) return;
 		if(auto ls=loweredReverse(e)){ foreach(x;ls) walkLive(x,visit); return; }
+		if(cast(void*)e !in lifted) if(auto ce=cast(CallExp)e) if(auto d=dispatch(ce)){ walkLive(d,visit); return; }
 		visit(e);
 		if(cast(void*)e in lifted) return;
 		if(auto we=cast(WithExp)e){ walkLive(we.trans,visit); walkLive(we.bdy,visit); walkLive(we.itrans,visit); return; }
@@ -1871,6 +2502,8 @@ final class Emitter{
 		if(!ce) return 0;
 		// (A gate, a measurement or a call that is handed what cannot be never happens.)
 		if(ce.arg&&ce.arg.type&&cast(BottomTy)unclassical(ty(ce.arg))) return 0;
+		// (One of several functions: a conditional value, not an effect of its own.)
+		if(dispatch(ce)) return 0;
 		auto t=target(ce);
 		if(!t.fd) return 0;
 		if(gateName(t.fd)) return 1;
@@ -1905,6 +2538,28 @@ final class Emitter{
 	void lift(Expression e){
 		if(!branch||kernel!is null||e is null) return;
 		if(cast(void*)e in lifted||!unlifted(e)) return;
+		if(auto dce=cast(CallExp)e) if(auto d=dispatch(dce)){
+			lift(d);
+			if(auto l=cast(void*)d in lifted) lifted[cast(void*)e]=*l;
+			return;
+		}
+		if(auto ho=cast(HoldExp)e){
+			// What is held is computed, with its effects, before what follows it.
+			lift(ho.held);
+			if(isQuantum(ty(ho.held))&&mentionsQuantum(ho.held)) unsupported(e,"call of one of several functions that a quantum value picks");
+			auto ht=cty(ty(ho.held),ho.held);
+			auto tmp=freshLocal(ht);
+			line(tmp~" = "~expr(ho.held)~";");
+			heldCode[cast(void*)ho]=tmp;
+			lift(ho.body);
+			if(auto l=cast(void*)ho.body in lifted) lifted[cast(void*)e]=*l;
+			else{
+				// (Nothing in it had an effect after all: it is computed where it is used, with what was held.)
+				auto bt=cty(ty(ho.body),ho.body);
+				lifted[cast(void*)e]=Lifted(expr(ho.body),false,bt);
+			}
+			return;
+		}
 		if(auto fe=cast(ForgetExp)e){
 			// `forget` where a value is asked for: it is done, and gives `()`.
 			bstmt(fe);
@@ -2409,7 +3064,7 @@ final class Emitter{
 		// it still holds, under the name that the frontend gives that.
 		if(auto ce=cast(CallExp)e) if(branch&&ce.newFunctionVar){
 			foreach(x;e.components) events(x,keys,live);
-			if(auto sh=env.fnOf(ce.newFunctionVar)) if(holdsQuantum(sh)&&isQuantum(rt(typeForDecl(ce.newFunctionVar)))){
+			if(auto sh=heldAt(ce.newFunctionVar,null)) if(holdsQuantum(sh)&&isQuantum(rt(typeForDecl(ce.newFunctionVar)))){
 				auto key=treeKey(ce.newFunctionVar.getName,fnTy(sh));
 				treeKeys[key]=true;
 				keys~=key; live~=true;
@@ -2427,7 +3082,7 @@ final class Emitter{
 			Shape sh=null;
 			bool q=false;
 			if(auto fd=cast(FunctionDef)d){ if(auto de=definingEnv(fd)) if(fd.body_){ sh=shapeFor(fd,de); q=fd.ftype&&isQuantum(fd.ftype); } }
-			else if(auto fv=cast(VarDecl)d){ if(fv.vtype&&isFunTy(vty(fv))){ sh=env.fnOf(fv); q=isQuantum(vty(fv)); } }
+			else if(auto fv=cast(VarDecl)d){ if(fv.vtype&&isFunTy(vty(fv))){ sh=heldAt(fv,null); q=isQuantum(vty(fv)); } }
 			if(sh){
 				if(!q||!holdsQuantum(sh)) return null;
 				auto key=treeKey(d.getName,fnTy(sh));
@@ -2830,6 +3485,8 @@ final class Emitter{
 			}
 		}
 		auto ce=cast(CallExp)rhs;
+		// (A call of one of several functions is a conditional value: see `dispatch`.)
+		if(ce&&dispatch(ce)) ce=null;
 		auto tg=ce?target(ce):Target.init;
 		auto fd=tg.fd;
 		if(fd&&isTree(lhs)&&tg.inst&&needsBranch(tg.inst)&&isQuantum(codOf(tg.inst))){
@@ -3273,6 +3930,7 @@ final class Emitter{
 	void breturn(ReturnExp re){
 		Expression rhs=bare(re.e);
 		auto ce=cast(CallExp)rhs;
+		if(ce&&dispatch(ce)) ce=null;
 		auto tg=ce?target(ce):Target.init;
 		// Each block of a quantum condition returns for its own rows only:
 		// see `returningIte`.
@@ -3525,7 +4183,8 @@ final class Emitter{
 			locals[src]="const("~from.elems[0].cname()~")[] "~src~";";
 			line(src~" = "~code~";");
 			line(format("slqCheckLength(%s,%s);",src,to.elems.length));
-			foreach(i,x;to.elems) line(format("%s.f%s = %s;",dst,i,coerce(format("slqAt(%s,%s)",src,i),from.elems[0],x,at,explicit)));
+			// (The elements are read through a view that also takes a table of the program; what is read is a value of its own.)
+			foreach(i,x;to.elems) line(format("%s.f%s = %s;",dst,i,coerce(format("(cast(%s)slqAt(%s,%s))",from.elems[0].cname(),src,i),from.elems[0],x,at,explicit)));
 			return dst;
 		}
 		if(from.kind==K.array&&to.kind==K.array){
@@ -3534,7 +4193,7 @@ final class Emitter{
 			line(src~" = "~code~";");
 			line(format("%s = new %s[%s.length];",dst,to.elems[0].cname(),src));
 			line(format("foreach (%s; 0..%s.length) {",i,src)); indent++;
-			line(format("%s[%s] = %s;",dst,i,coerce(format("%s[%s]",src,i),from.elems[0],to.elems[0],at,explicit)));
+			line(format("%s[%s] = %s;",dst,i,coerce(format("(cast(%s)%s[%s])",from.elems[0].cname(),src,i),from.elems[0],to.elems[0],at,explicit)));
 			indent--; line("}");
 			return dst;
 		}
@@ -3546,6 +4205,7 @@ final class Emitter{
 			if(to.kind==K.array&&to.elems[0].key()==bit.key()) return code2;
 			return coerce(code2,bits,to,at,explicit);
 		}
+		if(from.kind==K.fn&&to.kind==K.fn) return widen(code,shapeList[from.fn],shapeList[to.fn],at);
 		unsupported(at,format("conversion from %s to %s",from.key(),to.key()));
 		assert(0);
 	}
@@ -3554,11 +4214,52 @@ final class Emitter{
 	// The conversions that the frontend records where control flow joins: a
 	// variable that the branches left with different types continues with
 	// their join, and the simulator converts it at the end of each branch.
+	// Whether values of a type have functions in them.
+	bool holdsFunctions(Expression t){
+		if(!t) return false;
+		if(isFunTy(t)) return true;
+		long[][] places;
+		fnPlaces(t,null,places);
+		return places.length!=0;
+	}
+	// How a variable is laid out as one of its declarations: the functions
+	// in it are those that the declaration holds. False if that is not known.
+	bool declCTy(Declaration d,Expression type,out CTy r){
+		auto saved=shapeSource;
+		shapeSource=(long[] place)=>heldAt(d,place);
+		scope(exit) shapeSource=saved;
+		try r=cty(type,null); catch(Unsupported){ return false; }
+		return true;
+	}
+	// A variable that holds functions goes on as another declaration, after
+	// a block or where a loop starts, which can hold more functions than
+	// the one before: the value moves to where a value of the new
+	// declaration is kept, and says there which function it is.
+	bool functionsDiffer(Declaration was,Declaration now,Expression from,Expression to){
+		CTy f,t;
+		// (What is known afterwards and not known before is refused: see `convertFunctions`.)
+		return declCTy(now,to,t)&&(!declCTy(was,from,f)||f.key()!=t.key());
+	}
+	void convertFunctions(Declaration was,Declaration now,Expression from,Expression to,Expression at){
+		CTy f,t;
+		// (Not known what it holds afterwards: every use of it is refused.)
+		if(!declCTy(now,to,t)) return;
+		if(!declCTy(was,from,f)) unsupported(at,"variable `"~was.getName~"` that holds a function that is not known, where its block ends");
+		if(f.key()==t.key()) return;
+		bool anyQ(CTy x){
+			if(x.kind==K.fn) return fnQ(x);
+			if(x.kind==K.tuple||x.kind==K.array) return x.elems.any!(y=>anyQ(y));
+			return false;
+		}
+		if(branch&&(isQuantum(from)||isQuantum(to)||anyQ(f)||anyQ(t))) unsupported(at,"quantum variable `"~was.getName~"` that holds one of several functions");
+		convertVariable(was.getName,from,to,f,t,at,false);
+	}
 	bool needsClose(Scope sc){
 		if(!sc) return false;
 		foreach(merged;sc.mergedVars) if(merged.mergedInto){
 			auto from=rt(typeForDecl(merged)),to=rt(typeForDecl(merged.mergedInto));
 			if(!from||!to) continue;
+			if(holdsFunctions(to)){ if(functionsDiffer(merged,merged.mergedInto,from,to)) return true; continue; }
 			try{
 				auto f=cty(from,null),t=cty(to,null);
 				if((branch&&isQuantum(from))!=(branch&&isQuantum(to))) return true;
@@ -3580,7 +4281,9 @@ final class Emitter{
 		}
 		foreach(merged;sc.mergedVars) if(merged.mergedInto){
 			auto from=rt(typeForDecl(merged)),to=rt(typeForDecl(merged.mergedInto));
-			if(!from||!to||(onlyWider&&from==to)) continue;
+			if(!from||!to) continue;
+			if(holdsFunctions(to)){ convertFunctions(merged,merged.mergedInto,from,to,null); continue; }
+			if(onlyWider&&from==to) continue;
 			CTy f,t;
 			try{ f=cty(from,null); t=cty(to,null); }catch(Exception){ continue; }
 			convertVariable(merged.getName,from,to,f,t,null,true);
@@ -3597,6 +4300,15 @@ final class Emitter{
 			// The simulator leaves the value as it is here; it only moves to
 			// the slot of the wider type.
 			convertVariable(c[0].getName,from,to,f,t,bdy,false);
+		}
+		// A variable that holds functions and that the body changes is, in
+		// the body, what it was before or what the body leaves (see `backEdges`).
+		foreach(merged;bs.mergedVars) if(merged.mergedInto) foreach(head;bs.splitVars){
+			if(head is merged||head.getName!=merged.getName||!head.splitFrom) continue;
+			auto type=typeForDecl(head);
+			if(!type||!holdsFunctions(rt(type))) continue;
+			auto before=typeForDecl(head.splitFrom);
+			convertFunctions(head.splitFrom,head,before?rt(before):rt(type),rt(type),bdy);
 		}
 	}
 	void convertVariable(string name,Expression from,Expression to,CTy f,CTy t,Expression at,bool explicit){
@@ -3665,8 +4377,9 @@ final class Emitter{
 		}
 		if(slotClass(f)==slotClass(t)&&!(explicit&&(t.kind==K.real_||t.kind==K.cplx))) return;
 		auto key=slotKey(name,f);
-		// (A type with one value, as of `ys := ()` before a loop that appends to `ys`: nothing was stored for it.)
-		immutable single=f.kind==K.tuple&&!f.elems.length&&!f.never;
+		// (A type with one value, as of `ys := ()` before a loop that appends to `ys`: nothing was stored for it.
+		// Nor for a function that holds nothing.)
+		immutable single=(f.kind==K.tuple&&!f.elems.length&&!f.never)||(f.kind==K.fn&&!carries(shapeList[f.fn]));
 		if(!single&&key !in locals&&key !in enclosing) return; // never held this representation here
 		auto src=single?f.cname()~"()":local(name,f,false);
 		line(local(name,t,true)~" = "~coerce(src,f,t,at,explicit)~";");
@@ -3949,7 +4662,9 @@ final class Emitter{
 			if(t.kind==K.fn&&t.fn>=0&&t.fn<shapeList.length){
 				if(t.fn in seen) return false;
 				seen[t.fn]=true;
-				return fieldsOf(shapeList[t.fn]).any!(f=>rec(f.t));
+				auto sh=shapeList[t.fn];
+				if(sh.isSet) return sh.alts.any!(a=>rec(fnTy(a)));
+				return fieldsOf(sh).any!(f=>rec(f.t));
 			}
 			return false;
 		}
@@ -4091,7 +4806,7 @@ final class Emitter{
 			// A type with one value: nothing was stored for it.
 			auto it=cty(ty(e),e);
 			if(it.kind==K.tuple&&!it.elems.length) return it.cname()~"()";
-			if(it.kind==K.fn&&!fieldsOf(shapeList[it.fn]).length) return it.cname()~"()";
+			if(it.kind==K.fn&&!carries(shapeList[it.fn])) return it.cname()~"()";
 			return readLocal(id.meaning.getName,it,isQuantum(ty(e)));
 		}
 		if(auto le=cast(LambdaExp)e){
@@ -4473,7 +5188,37 @@ final class Emitter{
 			return format("slqCount(%s,%sL)",expr(fe.e),ft.kind==K.tuple?ft.elems.length:ft.bits);
 		}
 		if(auto vfe=cast(VectorForExp)e) return comprehension(vfe);
-		if(auto ce=cast(CallExp)e) return call(ce);
+		if(auto ce=cast(CallExp)e){
+			if(auto d=dispatch(ce)) return expr(d);
+			return call(ce);
+		}
+		if(auto nc=cast(NoCallExp)e){
+			if(branch&&isQuantum(ty(e))) unsupported(e,"call of a function that is not there, for a quantum value");
+			line("cast(void)("~expr(nc.f)~");");
+			return format("slqNoFunction!(%s)()",cty(ty(e),e).cname());
+		}
+		// What is computed once for what follows it (see `dispatch`).
+		if(auto ho=cast(HoldExp)e){
+			auto ht=cty(ty(ho.held),ho.held);
+			auto tmp=freshLocal(ht);
+			line(tmp~" = "~expr(ho.held)~";");
+			heldCode[cast(void*)ho]=tmp;
+			return expr(ho.body);
+		}
+		if(auto he=cast(HeldExp)e){
+			auto code=cast(void*)he.owner in heldCode;
+			if(!code) unsupported(e,"value that was not computed where it is used");
+			return *code;
+		}
+		// One of several functions, as one of them: what that one holds.
+		if(auto ae=cast(AltExp)e){
+			auto st=cty(ty(ae.f),ae.f);
+			auto sh=st.kind==K.fn?shapeList[st.fn]:null;
+			if(!sh||ae.k>=sh.alts.length) unsupported(e,"function that is not one of several here");
+			if(carriesNothing(sh.alts[ae.k])) return format("C%s()",sh.alts[ae.k].id);
+			return altOf(sh,expr(ae.f),ae.k);
+		}
+		if(auto te=cast(TagExp)e) return format("(cast(long)((%s).tag==%s))",expr(te.f),te.k);
 		unsupported(e,"expression");
 		assert(0);
 	}
@@ -5134,10 +5879,13 @@ final class Emitter{
 		if(auto id=cast(Identifier)lhs){
 			Expression type=ty(lhs);
 			if(id.meaning) if(auto nd=id.meaning in replaced) if(auto vd=cast(VarDecl)*nd) if(vd.vtype) type=vty(vd);
-			// (A function that is assigned: the new variable of the name is that function.)
-			Shape assigned=null;
-			if(id.meaning&&isFunTy(type)) if(auto nd=id.meaning in replaced) assigned=env.fnOf(*nd);
-			auto t=assigned?fnTy(assigned):cty(type,lhs);
+			// (What holds functions is laid out by the functions that the variable holds from here on:
+			// the new variable of the name, where a variable is assigned.)
+			Declaration holder=id.meaning;
+			if(id.meaning) if(auto nd=id.meaning in replaced) holder=*nd;
+			CTy t;
+			if(holder&&holdsFunctions(type)){ if(!declCTy(holder,type,t)) unsupported(lhs,"type "~type.toString()); }
+			else t=cty(type,lhs);
 			auto name=id.meaning?id.meaning.getName:id.name;
 			bool q=isQuantum(type);
 			if(q&&branch&&(t.kind==K.mod||t.kind==K.wide)){ writeLocal(name,t,q,coerce(value,vt,t,lhs)); return; }
@@ -5606,6 +6354,7 @@ final class Emitter{
 		if(isFunTy(ty(fe.var))){
 			auto sa=shapeOf(fe.var),sb=shapeOf(fe.val);
 			if(!sa||!sb) unsupported(fe,"forget of a function that is not known where it is forgotten");
+			if(sa.isSet||sb.isSet) unsupported(fe,"forget of one of several functions");
 			if(!fieldsOf(sa).length) return "false";
 			if(sa !is sb){
 				auto a=freshLocal(fnTy(sa)), b=freshLocal(fnTy(sb));
@@ -5736,6 +6485,10 @@ final class Emitter{
 			return;
 		}
 		if(auto de=cast(DefineExp)e){
+			auto savedFrom=replacedFrom, savedLayout=layoutOf;
+			replacedFrom=replacedFrom.dup;
+			foreach(r;de.replacements) if(r.previous&&r.new_) replacedFrom[r.new_]=r.previous;
+			scope(exit){ replacedFrom=savedFrom; layoutOf=savedLayout; }
 			if(de.isSwap){ swapStmt(de); return; }
 			auto v=openWitnesses(e,de.witnesses,de.opened,texpr(de.e2),cty(ty(de.e2),de.e2),de.e2);
 			assign(de.e1,v,cty(ty(de.e2),de.e2),true);
@@ -5743,10 +6496,10 @@ final class Emitter{
 		}
 		if(auto ae=cast(AssignExp)e){
 			auto v=openWitnesses(e,ae.witnesses,ae.opened,texpr(ae.e2),cty(ty(ae.e2),ae.e2),ae.e2);
-			auto saved=replaced;
+			auto saved=replaced, savedLayout=layoutOf;
 			replaced=null;
 			foreach(r;ae.replacements) replaced[r.previous]=r.new_;
-			scope(exit) replaced=saved;
+			scope(exit){ replaced=saved; layoutOf=savedLayout; }
 			assign(ae.e1,v,cty(ty(ae.e2),ae.e2),true);
 			return;
 		}
@@ -5767,6 +6520,10 @@ final class Emitter{
 			notePrior(we);
 			stmt(we.trans);
 			if(!failed) stmt(we.bdy);
+			auto savedFrom=replacedFrom;
+			replacedFrom=replacedFrom.dup;
+			foreach(now,was;withReplaced(we)) replacedFrom[now]=was;
+			scope(exit) replacedFrom=savedFrom;
 			if(!failed) stmt(we.itrans);
 			return;
 		}
@@ -5858,6 +6615,18 @@ final class Emitter{
 				foreach(d;ds) if(auto key=declColumn(d)){ line(ended(key)); line("qCheckDistinct();"); }
 			}
 			loopEntry(dw.bdy);
+			// (A variable that holds functions and that the body changes: see `backEdgesDoWhile`.)
+			auto fnPairs=doWhilePairs(dw);
+			void headConversions(bool entry){
+				foreach(pr;fnPairs){
+					auto head=pr[1], from=entry?head.splitFrom:pr[0];
+					if(!from) continue;
+					auto ht=typeForDecl(head), ft=typeForDecl(from);
+					if(!ht||!ft||!holdsFunctions(rt(ht))) continue;
+					convertFunctions(from,head,rt(ft),rt(ht),dw);
+				}
+			}
+			headConversions(true);
 			auto lsc=dw.bdy.blscope_;
 			line("for (;;) {"); indent++;
 			if(lsc) forget(lsc.forgottenVarsOnEntry);
@@ -5885,6 +6654,7 @@ final class Emitter{
 			line("}");
 			if(!failed) block(dw.reset);
 			failed=false;
+			headConversions(false);
 			if(lsc) forget(lsc.forgottenVars);
 			closeScope(lsc);
 			indent--;
@@ -5907,8 +6677,16 @@ final class Emitter{
 			if(!id||!id.meaning) unsupported(e,"concatenating assignment");
 			// The array can get a wider type with what is appended.
 			Expression newType=ty(ce.e1);
-			foreach(r;ce.replacements) if(r.previous is id.meaning) if(auto nd=cast(VarDecl)r.new_) if(nd.vtype) newType=vty(nd);
-			auto t=cty(newType,ce.e1),old=cty(ty(ce.e1),ce.e1);
+			Declaration longer_=null;
+			foreach(r;ce.replacements) if(r.previous is id.meaning){
+				longer_=r.new_;
+				if(auto nd=cast(VarDecl)r.new_) if(nd.vtype) newType=vty(nd);
+			}
+			CTy t,old;
+			if(holdsFunctions(newType)){
+				// (Functions: the longer array holds what the variable holds from here on.)
+				if(!longer_||!declCTy(longer_,newType,t)||!declCTy(id.meaning,ty(ce.e1),old)) unsupported(e,"type "~newType.toString());
+			}else{ t=cty(newType,ce.e1); old=cty(ty(ce.e1),ce.e1); }
 			auto name=id.meaning.getName;
 			if(t.kind!=K.array){
 				// A tuple or a vector of bits: the variable is the longer value from here on.
@@ -5956,6 +6734,21 @@ final class Emitter{
 		done[inst]=true;
 		pending~=inst;
 	}
+	// (For work on slq2d itself: a declaration with what it was split from
+	// and merged from, each numbered by when it was first shown.)
+	int[void*] declNumbers;
+	string declGraph(Declaration d,int depth=0){
+		if(!d) return "-";
+		bool seen=(cast(void*)d in declNumbers)!is null;
+		if(!seen) declNumbers[cast(void*)d]=cast(int)declNumbers.length;
+		auto r=format("#%s",declNumbers[cast(void*)d]);
+		if(seen||depth>6) return r;
+		if(d.splitFrom) r~=format(" splitFrom(%s)%s",declGraph(d.splitFrom,depth+1),d.loopExitSplit?"!exit":"");
+		if(d.mergedFrom.length) r~=format(" mergedFrom(%s)",d.mergedFrom.map!(m=>declGraph(m,depth+1)).join("; "));
+		if(d.mergedInto) r~=format(" mergedInto(%s)",declGraph(d.mergedInto,depth+1));
+		if(d.supersededBy) r~=format(" supersededBy(%s)",declGraph(d.supersededBy,depth+1));
+		return r;
+	}
 	void emit(Inst inst){
 		auto fd=inst.fd;
 		// For work on slq2d itself: SLQ2D_SHOW=1 prints each function as the
@@ -5966,8 +6759,18 @@ final class Emitter{
 			void show(Expression x,int depth){
 				if(!x) return;
 				string pad; foreach(i;0..depth) pad~="  ";
-				if(auto id=cast(Identifier)x) stderr.writeln("//   ",pad,"name `",id.name,"` means `",id.meaning?id.meaning.getName:"?","`: ",id.type?id.type.toString():"?",id.constLookup?" const":"",id.implicitDup?" dup":"",id.byRef?" byRef":"");
-				else stderr.writeln("//   ",pad,typeid(x).name.split(".")[$-1]," `",shorten(x.toString()),"`: ",x.type?x.type.toString():"?",x.constLookup?" const":"",x.implicitDup?" dup":"",x.byRef?" byRef":"");
+				if(auto id=cast(Identifier)x) stderr.writeln("//   ",pad,"name `",id.name,"` means `",id.meaning?id.meaning.getName:"?","`: ",id.type?id.type.toString():"?",id.constLookup?" const":"",id.implicitDup?" dup":"",id.byRef?" byRef":"",
+					id.meaning&&id.type&&(isFunTy(id.type)||id.type.isTupleTy()||cast(ArrayTy)id.type||cast(VectorTy)id.type)?"   "~declGraph(id.meaning):"");
+				else{
+					string reps;
+					void show2(AAssignExp.Replacement[] rs){ foreach(r;rs) reps~=format("  replaces(%s by %s)",declGraph(r.previous),declGraph(r.new_)); }
+					if(auto we=cast(WithExp)x) show2(we.replacements);
+					if(auto de=cast(DefineExp)x) show2(de.replacements);
+					if(auto ae=cast(AAssignExp)x) show2(ae.replacements);
+					if(auto ie=cast(IndexExp)x) show2(ie.replacements);
+					if(auto se=cast(SliceExp)x) show2(se.replacements);
+					stderr.writeln("//   ",pad,typeid(x).name.split(".")[$-1]," `",shorten(x.toString()),"`: ",x.type?x.type.toString():"?",x.constLookup?" const":"",x.implicitDup?" dup":"",x.byRef?" byRef":"",reps);
+				}
 				if(auto we=cast(WithExp)x){ show(we.trans,depth+1); show(we.bdy,depth+1); show(we.itrans,depth+1); return; }
 				foreach(y;x.components) show(y,depth+1);
 			}
@@ -6087,7 +6890,7 @@ final class Emitter{
 		// of them runs, and can fail.
 		void typeEffects(Expression t){
 			if(!t) return;
-			if(auto ce=cast(CallExp)t) if(ce.type&&!isTypeTy(ty(ce))&&!isFunTy(ty(ce))){
+			if(auto ce=cast(CallExp)t) if(ce.type&&!isTypeTy(ty(ce))&&!isFunTy(ty(ce))&&!dispatch(ce)){
 				auto tg=target(ce);
 				if(tg.inst&&tg.fd&&!inPrelude(tg.fd)){ line("cast(void)("~expr(ce)~");"); return; }
 			}
@@ -6155,6 +6958,7 @@ final class Emitter{
 	// The simulator puts functions of one definition in the order of what
 	// they hold: variable by variable, the variables in the order of their names.
 	string lessClosure(Shape s,string a,string b){
+		if(s.isSet) unsupported(null,"order of functions that are one of several");
 		auto fields=fieldsOf(s);
 		auto order=iota(fields.length).array;
 		order.sort!((i,j)=>fields[i].d.getName<fields[j].d.getName);
@@ -6165,7 +6969,7 @@ final class Emitter{
 			auto f=fields[i];
 			auto fa=format("%s.f%s",a,i), fb=format("%s.f%s",b,i);
 			auto savedSource=shapeSource;
-			shapeSource=(long[] place)=>env.partOf(f.d,placeKey(place));
+			shapeSource=(long[] place)=>heldAt(f.d,place);
 			scope(exit) shapeSource=savedSource;
 			auto lt=f.t.kind==K.fn?lessClosure(shapeList[f.t.fn],fa,fb):lessCode(rt(typeForDecl(f.d)),fa,fb);
 			r=format("(%s||(%s==%s&&%s))",lt,fa,fb,r);
@@ -6207,6 +7011,18 @@ final class Emitter{
 		return pt&&pt.captureAnnotation==CaptureAnnotation.spent;
 	}
 	string printClosure(Shape s,string v,bool spent=false){
+		if(s.isSet){
+			// One of several functions: the one that it is. (In a function
+			// of its own: one of the functions may hold such a value again.)
+			auto name=format("slqPrintSet%s%s",s.id,spent?"s":"");
+			if(name !in widenings){
+				widenings[name]="";
+				auto code=format("void %s(C%s v){ switch(v.tag){",name,s.id);
+				foreach(i,a;s.alts) code~=format(" case %s: { %s } break;",i,printClosure(a,altOf(s,"v",i),spent));
+				widenings[name]=code~" default: assert(0); } }";
+			}
+			return format("%s(%s);",name,v);
+		}
 		auto text=s.fd.toString();
 		if(text.startsWith("def ")) text=text[4..$];
 		auto code="slqPut("~dString("⟨"~text)~");";
@@ -6239,14 +7055,14 @@ final class Emitter{
 					continue;
 				}
 				if(isFunTy(type)){
-					auto inner=env.fnOf(d);
+					auto inner=heldAt(d,null);
 					if(!inner) unsupported(s.fd,"function value whose function is not known where it is used");
 					auto field=at(d);
 					code~=printClosure(inner,field?field:format("C%s()",inner.id));
 					continue;
 				}
 				auto savedSource=shapeSource;
-				shapeSource=(long[] place)=>env.partOf(d,placeKey(place));
+				shapeSource=(long[] place)=>heldAt(d,place);
 				scope(exit) shapeSource=savedSource;
 				code~=printer(type,at(d));
 			}
@@ -6650,6 +7466,8 @@ bool slqSameU64(long u,long s){ return s>=0&&u==s; }
 long slqNSub(long a,long b){ if(a<b) slqFail("result of sub is negative"); return a-b; }
 long slqNSubU(long a,long b){ if(cast(ulong)a<cast(ulong)b) slqFail("result of sub is negative"); return a-b; }
 // A copy that shares nothing with the original, where Silq duplicates a value.
+// A call of a function that is not there: what would have given the function has failed before.
+T slqNoFunction(T)(){ slqFail("call of a function that is not there"); assert(0); }
 auto slqDup(T)(T v){
 	import std.traits : Unqual;
 	static if(is(T==E[],E)){
@@ -10928,7 +11746,18 @@ int main(string[] args){
 			foreach(p;fd.params) if(p.vtype&&(Emitter.typeLike(p.vtype)||Emitter.isFunTy(p.vtype))) unsupported(fd,"parameter that is a type or a function, in a function that is not called");
 			return em.instanceOf(fd);
 		}
-		foreach(fd;entries~roots) if(em.effect(top(fd))&1) em.hasGates=true;
+		// Which functions the variables hold is found over the whole program
+		// first, round after round until nothing is added: a loop can give
+		// a variable a function that a statement before it in the loop
+		// calls, and a function can be given back by a function that is
+		// looked at later.
+		for(int round=0;;round++){
+			em.newRound();
+			foreach(fd;entries~roots) if(em.effect(top(fd))&1) em.hasGates=true;
+			if(!em.changed) break;
+			if(round>64) unsupported(null,"functions as values that do not settle");
+		}
+		em.frozen=true;
 		string[] names;
 		foreach(i,fd;entries){
 			auto inst=top(fd);
@@ -10968,7 +11797,7 @@ int main(string[] args){
 			em.pending=em.pending[1..$];
 			em.emit(inst);
 		}
-		program=em.structDecls.join("\n")~"\n"~em.globalDecls.join("\n")~"\n"~em.bodies.join("")~program;
+		program=em.structDecls.join("\n")~"\n"~em.widenings.byValue.array.sort.join("\n")~"\n"~em.globalDecls.join("\n")~"\n"~em.bodies.join("")~program;
 		// A D program that is only written out, of functions that are only
 		// translated (`--emit-d` with `--root`s and nothing to run), is a
 		// module for another program, which has the `main`.

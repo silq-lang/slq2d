@@ -409,6 +409,31 @@ class ProbeTests(unittest.TestCase):
         calls = [f"p{i}()" for i in range(1, 7)] + ["p7(3)"] + [f"p{i}()" for i in range(8, 14)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["places.slq"], calls, "places")
 
+    def test_values_that_are_one_of_several_functions(self):
+        # A function that a condition picks, that one of two returns gives,
+        # that a variable holds after a block or a loop changed it, that is a
+        # component of an array or a tuple beside other functions. Loops that
+        # give a variable another function than it had were translated wrongly
+        # before these were probes (r4 and r8 to r13, d3, k1, k2), and so were
+        # conditions inside conditions (m1, m2).
+        calls = ["r1(true)", "r1(false)", "r2(true)", "r2(false)", "r3(true)", "r3(false)", "r4(0)", "r4(2)", "r5(true)", "r6(false)",
+                 "r7(true)", "r7(false)", "r8(0)", "r8(1)", "r8(2)", "r8(3)", "r9(0)", "r9(2)", "r10(0)", "r10(3)", "r11(0)", "r11(2)",
+                 "r12(0)", "r12(1)", "r12(2)", "r12(3)", "r13(0)", "r13(3)", "w1(3)", "w1(0)", "w2(3)", "w3(3)", "w3(0)", "w4(true)",
+                 "w4(false)", "d1(3)", "d1(0)", "d2(1)", "d2(4)", "d3(1)", "d3(3)", "d4(1)", "d4(3)",
+                 "b1(true)", "b1(false)", "b2(true)", "b2(false)", "b3(1)", "b3(0)", "b4(2)", "b4(0)", "b5(0)", "b5(3)", "b6(3)", "b7(1)",
+                 "b8(true)", "b8(false)", "b9(true)", "b9(false)", "b10(1)", "b11(true)", "b11(false)", "b12(1)", "b13(1)",
+                 "c1(1)", "c2(1)", "c2(0)", "c3(1)", "c3(0)", "c4(true)", "c4(false)", "c5(2)", "c5(0)", "c7(1)", "c7(0)",
+                 "m1(false,true)", "m1(true,true)", "m1(false,false)", "m2(true,true)", "m2(false,true)",
+                 "k1(0)", "k1(1)", "k1(3)", "k2(0)", "k2(2)", "k3(0)", "k3(1)", "k3(3)", "k4(0)", "k4(3)", "k5(0)", "k5(4)"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["several.slq"], calls, "several")
+        # In a function that works on a superposition: gates, functions
+        # without gates and functions with gates, picked by what is classical.
+        calls = ["g1(0)", "g1(1)", "g2(0)", "g2(1)", "g2(2)", "g2(3)", "g3(2)", "g4(1)", "g4(3)", "g5(true)", "g5(false)", "g7(2)", "g7(4)"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["pickgates.slq"], calls, "pickgates")
+        # A transform that loops put together from functions, each round
+        # around what the round before made.
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["composed.slq"], ["run(1)", "run(5)"], "composed")
+
     def test_the_type_without_values(self):
         # ⊥: expressions that fail or do not end. Where the program does not
         # get to them, they only have to be translated; where it does, the
@@ -509,8 +534,8 @@ class ProbeTests(unittest.TestCase):
         cases = {
             "early": ("def f(const x:𝔹){ y:=H(1:𝔹); for i in 0..2 { if x { return y; } y:=X(y); } return y; }\n"
                       "def early(){ x:=H(0:𝔹); y:=f(x); return (x,y); }\n", "return under a quantum condition"),
-            "held": ("def held(){ c:=measure(H(0:𝔹)); f:=(x:!ℕ)⇒x+1; g:=(x:!ℕ)⇒x+2; h:=if c then f else g; return h(1); }\n",
-                     "type"),
+            "held": ("def either(c:!𝔹){ x:=0:𝔹; y:=H(0:𝔹); f:=if c then ((a:𝔹)⇒CNOT(y,a)) else ((a:𝔹)⇒X(a)); x:=f(x); return (x,y); }\n"
+                     "def held()⇒either(true);\n", "one of several functions that hold quantum variables"),
         }
         for entry, (text, reason) in cases.items():
             with self.subTest(entry=entry):

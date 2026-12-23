@@ -1,0 +1,10 @@
+// One of several functions in a function that works on a superposition: gates,
+// functions without gates and functions with gates, picked by what is classical.
+def I(x:𝔹)⇒x;
+def g1(i:!ℕ){ q:=H(0:𝔹); q:=[X,Z][i](q); return H(q); }
+def g2(p:!ℕ){ x:=H(0:𝔹); y:=[I,X,Y,Z][p](x); return H(y); }
+def g3(n:!ℕ){ xs:=vector(n,0:𝔹); for j in 0..n { xs[j]:=H(xs[j]); } for j in 0..2·n { xs[j%n]:=[X,Z][j div n](xs[j%n]); } for j in 0..n { xs[j]:=H(xs[j]); } return xs; }
+def applyP(p:!ℕ)(x:𝔹)⇒[I,X,Y,Z][p](x);
+def g4(p:!ℕ){ x:=H(0:𝔹); x:=applyP(p)(x); return H(x); }
+def g5(c:!𝔹){ x:=H(0:𝔹); f:=if c then H else X; return f(x); }
+def g7(n:!ℕ){ fs:=[H,X,H,Z]; q:=0:𝔹; for i in 0..n { q:=fs[i](q); } return q; }
