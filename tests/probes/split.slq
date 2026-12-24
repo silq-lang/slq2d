@@ -1,0 +1,16 @@
+// Blocks that run on a part of the state by itself, after gates on a state that has a row for every value of its bits:
+// the part has other rows, and where a gate finds the two of a pair is another place.
+def h(x:uint[3])mfree{ x[1]:=H(x[1]); return x; }
+def r(x:uint[3])mfree{ x[1]:=H(x[1]); x[2]:=rotX(0.3,x[2]); return x; }
+def g(y:𝔹,x:uint[3])mfree{ y:=H(y); if x[2] { y:=X(y); } y:=rotY(0.7,y); x[0]:=rotY(1.1,x[0]); return (y,x); }
+def all(x:uint[3])mfree{ for i in 0..3 { x[i]:=H(x[i]); } x[0]:=rotX(1,x[0]); x[1]:=rotY(0.4,x[1]); return x; }
+def s1(){ x:=all(0:uint[3]); q:=H(0:𝔹); x[0]:=rotX(0.2,x[0]); x[0]:=rotY(0.6,x[0]); if q { x:=h(x); } return (x,q); }
+def s2(){ x:=all(0:uint[3]); q:=H(0:𝔹); x[0]:=rotX(0.2,x[0]); x[0]:=rotY(0.6,x[0]); if ¬q { x:=r(x); } x[2]:=H(x[2]); return (x,q); }
+def s3(){ q:=H(0:𝔹); x:=all(0:uint[3]); x[0]:=rotX(0.2,x[0]); x[0]:=rotY(0.6,x[0]); if q { x:=r(x); } else { x:=h(x); } q:=H(q); return (x,q); }
+def s4(){ x:=all(0:uint[3]); q:=H(0:𝔹); x[0]:=rotX(0.2,x[0]); x[0]:=rotY(0.6,x[0]); if q { x:=r(x); } else { x:=h(x); } q:=H(q); return (x,q); }
+def s5(){ x:=all(0:uint[3]); q:=H(0:𝔹); y:=0:𝔹; x[0]:=rotX(0.2,x[0]); x[0]:=rotY(0.6,x[0]); if q { (y,x):=g(y,x); } return (x,q,y); }
+def s6(){ x:=all(0:uint[3]); q:=H(0:𝔹); p:=H(0:𝔹); x[0]:=rotX(0.2,x[0]); x[0]:=rotY(0.6,x[0]); if q { x:=h(x); if p { x:=r(x); } x:=h(x); } return (x,q,p); }
+def s7(){ x:=all(0:uint[3]); q:=H(0:𝔹); p:=H(0:𝔹); x[0]:=rotX(0.2,x[0]); x[0]:=rotY(0.6,x[0]); if q&&p { x:=h(x); } else { x:=r(x); } return (x,q,p); }
+def s8(){ x:=all(0:uint[3]); q:=H(0:𝔹); x[0]:=rotX(0.2,x[0]); x[0]:=rotY(0.6,x[0]); if q { x:=h(x); } if q { x:=h(x); } q:=H(q); x[0]:=rotY(-0.6,x[0]); x[0]:=rotX(-0.2,x[0]); return (x,q); }
+def s9(){ x:=all(0:uint[3]); q:=0:𝔹; x[0]:=rotX(0.2,x[0]); x[0]:=rotY(0.6,x[0]); if q { x:=h(x); } if ¬q { x:=r(x); } return (x,q); }
+def s10(){ x:=all(0:uint[3]); q:=1:𝔹; x[0]:=rotX(0.2,x[0]); x[0]:=rotY(0.6,x[0]); if q { x:=h(x); } if ¬q { x:=r(x); } q:=H(q); if q { x:=r(x); } return (x,q); }

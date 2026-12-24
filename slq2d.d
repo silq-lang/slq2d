@@ -17069,6 +17069,7 @@ void qFork(Col c,int where){
 	auto outer=qCurrent;
 	qProfile("states apart");
 	qPlain();
+	qFullLost();
 	QFork f;
 	f.cond=c; f.one=where!=0; f.phantom=qPhantom; f.poisoned=qPoisoned;
 	if(!c.isLive){ qSetLive(c,true); f.made=true; }

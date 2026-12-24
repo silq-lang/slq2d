@@ -355,6 +355,10 @@ class ProbeTests(unittest.TestCase):
         self.superposed("gates.slq", [f"b{k}()" for k in range(1, 28) if k not in (25, *fails)], "gates")
         differential.compare_failures(self, self.tools, PROBES, "gates.slq", [(f"b{k}()", "index out of bounds") for k in fails])
 
+    def test_parts_of_a_full_state(self):
+        # A block that runs on a part of the state by itself: that has other rows, and has to be looked at anew.
+        self.superposed("split.slq", [f"s{k}()" for k in range(1, 11)], "split")
+
     def test_widths_and_lengths_that_are_known(self):
         # A function has an instance for the widths that it is called with, or one for all of them.
         from unittest import mock
