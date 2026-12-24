@@ -1,0 +1,19 @@
+// A Fourier transform of 1 on n qubits, and its inverse.
+def QFT[n:!ℕ](ψ: uint[n])mfree: uint[n]{
+	for k in 0..n div 2 {
+		(ψ[k],ψ[n-k-1]) := (ψ[n-k-1],ψ[k]);
+	}
+	for k in 0..n {
+		ψ[k] := H(ψ[k]);
+		for l in k+1..n {
+			if ψ[l] && ψ[k] { phase(π·2^(-(l-k))); }
+		}
+	}
+	return ψ;
+}
+def main(n:!ℕ){
+	x := 1:uint[n];
+	x := QFT(x);
+	x := reverse(QFT[n])(x);
+	return measure(x);
+}

@@ -1,0 +1,19 @@
+// Grover's search for 12345 mod 2^n among n qubits, so many rounds.
+def groverDiffusion[n:!ℕ](cand: uint[n])mfree: uint[n]{
+	for k in 0..n { cand[k] := H(cand[k]); }
+	if cand≠0 { phase(π); }
+	for k in 0..n { cand[k] := H(cand[k]); }
+	return cand;
+}
+def grover[n:!ℕ](f: const uint[n] !→lifted 𝔹, rounds:!ℕ){
+	cand := 0:uint[n];
+	for k in 0..n { cand[k] := H(cand[k]); }
+	repeat rounds {
+		if f(cand) { phase(π); }
+		cand := groverDiffusion(cand);
+	}
+	return measure(cand);
+}
+def main(n:!ℕ,rounds:!ℕ){
+	return grover[n](λ(const x:uint[n])lifted⇒x=((12345%2^n) as !uint[n]), rounds);
+}

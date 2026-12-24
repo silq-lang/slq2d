@@ -449,6 +449,9 @@ class ProbeTests(unittest.TestCase):
     def test_comprehensions_over_what_is_classical_in_a_quantum_variable(self):
         self.superposed("elements.slq", [f"e{k}()" for k in range(1, 12)], "elements")
 
+    def test_loops_with_a_step(self):
+        # One that is written out makes a plain loop, as when a loop is run backwards.
+        self.superposed("steps.slq", [f"s{k}()" for k in range(1, 17)], "steps")
     def test_real_numbers_that_are_exact(self):
         # `1^(1/2)` is the number 1 and not 1.0, and an annotation `x:!ℝ` leaves a number of this type what it is.
         self.superposed("exactreals.slq", [f"x{k}()" for k in range(1, 20)], "exactreals")
@@ -1012,6 +1015,15 @@ class ProbeTests(unittest.TestCase):
                                       stderr=subprocess.PIPE, timeout=300, check=False, env={**os.environ, "SLQ_CHECK": "1"})
                 self.assertEqual(reference.returncode, 0, reference.stderr)
                 self.assertEqual((ours.returncode, ours.stdout, ours.stderr), (reference.returncode, reference.stdout, reference.stderr))
+
+    def test_random_circuits_have_the_same_amplitudes(self):
+        # Circuits that tests/random_circuits.py makes up: whatever waits, on one thread or several, they are those of the
+        # simulator, or, in larger states, those when every gate is done at once.
+        import random_circuits
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number, qubits in [(1, 8), (2, 8), (3, 8), (4, 8), (5, 8), (1, 13), (1, 16), (2, 16)]:
+            with self.subTest(batch=number, qubits=qubits):
+                self.assertEqual(random_circuits.compare(silq, slq2d, number, qubits), [])
 
     def test_random_measurements_match_the_interpreter(self):
         # Programs that tests/random_measurements.py makes up: whatever was measured, the state that is left is the simulator's.

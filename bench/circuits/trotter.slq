@@ -1,0 +1,11 @@
+// A chain of spins: a transverse field and a coupling of neighbours, step by step.
+def step[n:!ℕ](x:𝔹^n,dt:!ℝ)mfree:𝔹^n{
+	for i in 0..n { x[i]:=rotX(2·dt,x[i]); }
+	for i in 0..n sub 1 { if x[i]≠x[i+1] { phase(dt); } else { phase(-dt); } }
+	return x;
+}
+def main(n:!ℕ,steps:!ℕ){
+	x:=vector(n,0:𝔹);
+	for i in 0..steps { x:=step(x,0.1); }
+	return measure(x).length;
+}

@@ -1,0 +1,11 @@
+// Controlled X along a chain, a phase on each qubit and H on each qubit, round after round, on n qubits.
+def main(n:!ℕ,rounds:!ℕ){
+	qs:=vector(n,0:𝔹);
+	for i in 0..n { qs[i]:=H(qs[i]); }
+	repeat rounds {
+		for i in 0..n sub 1 { if qs[i] { qs[i+1]:=X(qs[i+1]); } }
+		for i in 0..n { if qs[i] { phase(π/4); } }
+		for i in 0..n { qs[i]:=H(qs[i]); }
+	}
+	return measure(qs).length;
+}

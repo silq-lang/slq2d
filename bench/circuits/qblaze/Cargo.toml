@@ -1,0 +1,13 @@
+[package]
+name = "circuits"
+version = "0.1.0"
+edition = "2021"
+
+# The same circuits as ../*.slq, written out gate by gate for qblaze.
+[dependencies]
+qblaze = { git = "https://github.com/insait-institute/qblaze", rev = "50ad62834b0eeaeed48d7e25145a2afb0058ca8e" }
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "fat"

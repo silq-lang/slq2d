@@ -1425,6 +1425,14 @@ final class Emitter{
 		catch(Beyond){ return false; }
 	}
 	static void beyond(){ throw new Beyond; }
+	// An integer that is made of numbers that are known, as that number: `12345%2^n` in a function that is emitted for
+	// this `n`, which would find it out for every row, if it is called for each.
+	Expression foldedOf(ABinaryExp e){
+		if(!knownWidths||!e.type||!e.type.isClassical()||!isInteger(e)||cast(AAssignExp)e||cty(ty(e),e).word()) return null;
+		BigInt v;
+		if(any(e,x=>cast(Identifier)x&&!cast(FunctionDef)(cast(Identifier)x).meaning&&!constantOf(x)||cast(LetExp)x)||!calculated(e,v)) return null;
+		return v<=-(BigInt(1)<<62)||v>=(BigInt(1)<<62)?null:numberExp(v,e);
+	}
 	// A number as a value of the type, if that is one of integers or truth values.
 	BigInt calcAs(Expression t,BigInt v){
 		t=t?unclassical(t):null;
@@ -1550,12 +1558,13 @@ final class Emitter{
 		if(auto re=cast(RepeatExp)e){ auto n=calc(re.num,c); for(auto i=BigInt(0);i<n;i+=1){ calcRun(re.bdy,c); if(c.returned) return; } return; }
 		if(auto fe=cast(ForExp)e){
 			auto r=fe.aggr.isRange();
-			if(!r||!r.left||!r.right||r.step||fe.pattern) beyond();
+			immutable by=r?literalStep(r.step):0;
+			if(!r||!r.left||!r.right||by!=1&&by!=-1||fe.pattern) beyond();
 			auto lo=calc(r.left,c), hi=calc(r.right,c);
-			if(r.leftExclusive) lo+=1;
-			if(r.rightExclusive) hi-=1;
+			if(r.leftExclusive) lo+=by;
+			if(r.rightExclusive) hi-=by;
 			auto name=fe.loopVar?fe.loopVar.getName:null;
-			for(auto i=lo;i<=hi;i+=1){ if(name.length) c.vars[name]=i; calcRun(fe.bdy,c); if(c.returned) return; }
+			for(auto i=lo;by>0?i<=hi:i>=hi;i+=by){ if(name.length) c.vars[name]=i; calcRun(fe.bdy,c); if(c.returned) return; }
 			return;
 		}
 		if(auto we=cast(WithExp)e){ foreach(x;[we.trans,we.bdy,we.itrans]) if(x&&!c.returned) calcRun(x,c); return; }
@@ -1616,13 +1625,14 @@ final class Emitter{
 		bool computed, holds;
 		if(auto fe=cast(ForExp)e){
 			auto r=fe.aggr.isRange();
-			if(!r||!r.left||!r.right||r.step) return false;
+			immutable by=r?literalStep(r.step):0;
+			if(!r||!r.left||!r.right||by!=1&&by!=-1) return false;
 			BigInt lo, hi;
 			auto a=constantOf(r.left,&computed), b=constantOf(r.right,&computed);
 			if(!knownWidths||!a||!b||!isInteger(r.left)||!isInteger(r.right)||!constValue(a,lo)||!constValue(b,hi)) return false;
-			if(r.leftExclusive) lo+=1;
-			if(r.rightExclusive) hi-=1;
-			if(lo<=hi) return false;
+			if(r.leftExclusive) lo+=by;
+			if(r.rightExclusive) hi-=by;
+			if(by>0?lo<=hi:lo>=hi) return false;
 			loopEntry(fe.bdy);
 			return true;
 		}
@@ -6017,7 +6027,7 @@ final class Emitter{
 			line(name~"(0,qn);");
 			return;
 		}
-		if(!once) line((kernelSure?"qRowsSure(&":"qRows(&")~name~","~mask~");");
+		if(!once) line("qRows(&"~name~","~mask~");");
 		foreach(l;after) line(l);
 		foreach(l;afterwards) line(l);
 		foreach(n;defined){ auto said=numbers.get(n,["0",null]); valueHas(n,said[0],said[1]); }
@@ -6043,13 +6053,7 @@ final class Emitter{
 				if(a<b&&(a==0||l[a-1]!='.'&&l[a-1]!=']')) columns[l[a..b]]=true;
 				i=b+1;
 			}
-			// Every name in the line.
-			for(size_t i=0;i<l.length;){
-				if(!part(l[i])){ if(l[i]=='"') while(++i<l.length&&l[i]!='"') if(l[i]=='\\') i++; i++; continue; }
-				immutable a=i;
-				while(i<l.length&&part(l[i])) i++;
-				if(a==0||l[a-1]!='.') names[l[a..i]]=true;
-			}
+			namesIn(l,names);
 			if(l.canFind("qTurnRow")||l.canFind("qTurnParts")) amplitudes=true;
 		}
 		void replace(string what,string now){ foreach(ref l;body_) l=exchanged(l,what,now); leave=exchanged(leave,what,now); }
@@ -6082,7 +6086,7 @@ final class Emitter{
 			head~=format("auto z_%s = %s;",n,n);
 			replace(n,"z_"~n);
 		}
-		if(amplitudes) head~=stretch?"auto y_re = b_re.ptr, y_im = b_im.ptr;":"auto y_A = qAmpsNow();";
+		if(amplitudes) head~=stretch?"auto y_re = b_re, y_im = b_im;":"auto y_A = qAmpsNow();";
 		return head;
 	}
 	// How often a line of code has a name, or what starts with one, and the line with something else for it.
@@ -6383,6 +6387,7 @@ final class Emitter{
 		scope(exit) if(branches(e)) madeAs=null;
 		if(standsFor(e)) return;
 		if(neverUpdate(e)) return;
+		if(mayWait(e)) return;
 		if(auto ce=cast(CompoundExp)e){ bcompound(ce); return; }
 		if(auto ce=cast(CommaExp)e){ traced(ce.e1); bstmt(ce.e1); traced(ce.e2); bstmt(ce.e2); return; }
 		if(auto ho=cast(HoldExp)e) if(ho.type is unit){
@@ -6664,6 +6669,249 @@ final class Emitter{
 		}else line(format("qGate(slqRef\x02(%s,%s,%s),1,%s,%s);",where,index,site(ie.loc),matrix,mask));
 		return true;
 	}
+	// ---- Gates that may wait ----
+	// A gate on one bit of a variable, `x[i] := H(x[i])`, `y := X(y)`, or a phase, which is done where some other bits are
+	// what a condition says: `if a[k] && ¬b { … }`. In a state in which gates wait it can wait with them (see "Full
+	// states" in the runtime), and nobody has to write down for which rows the condition holds.
+	static struct Place{ // a bit of a variable
+		string column;     // in D
+		string word;       // the code for the bit of the word, or null if the column is 0 or 1
+		int bits;          // of the word, and whether the last one is a sign
+		bool signed;
+		string there;      // what has to hold for it to be there, or null
+	}
+	static struct Circuit{ Place at; string matrix; string[] when; string there; bool phase; string turns; }
+	// An index, an angle or the like that is computed from classical values by itself.
+	bool plainly(Expression e){ return !mentionsQuantum(e)&&!hasEffect(e)&&!any(e,z=>cast(LetExp)z||cast(CallExp)z||cast(IteExp)z||cast(VectorForExp)z); }
+	bool placeOf(Expression x,ref Place p){
+		x=bare(x);
+		if(cast(void*)x in lifted||!x.type||!isQuantum(ty(x))) return false;
+		if(auto id=cast(Identifier)x){
+			auto t=cty(ty(id),id);
+			if(!isQVar(id)||!isColumn(id)||t.kind!=K.scalar||t.bits!=1) return false;
+			p=Place(columnOf(id),null,1);
+			return true;
+		}
+		auto ie=cast(IndexExp)x;
+		auto v=ie?cast(Identifier)ie.e:null;
+		if(!v||!ie.a||!v.meaning||!isQVar(v)||cast(void*)v in lifted||!plainly(ie.a)||!isInteger(ie.a)) return false;
+		auto t=cty(ty(v),v), et=cty(ty(ie),ie);
+		if(!isColumn(v)||et.kind!=K.scalar||et.bits!=1||!(t.kind==K.scalar||t.kind==K.bits)||t.bits<2||!sure(ie.a)) return false;
+		auto w=smallWord(ie.a);
+		if(!w) return false;
+		p=Place(columnOf(v),"("~w~")",t.bits,t.kind==K.scalar&&t.signed);
+		if(!within(ie.a,t.bits)) p.there=format("cast(ulong)%s<%s",p.word,t.bits);
+		return true;
+	}
+	// Its parts in an argument list: the column, which bit, and what is another in the word for another bit.
+	static string placeCode(Place p){
+		if(!p.word) return p.column~",0,1,true";
+		return format("%s,cast(uint)%s,qFlipOf(cast(uint)%s,%s,%s),false",p.column,p.word,p.word,p.bits,p.signed);
+	}
+	// A condition that says what single bits have to be.
+	// (`first`: one of these bits.)
+	bool bitsOf(Expression e,bool holds,ref string[] when,ref string there,ref Place first){
+		e=bare(e);
+		void also(string x){ if(x) there~=(there.length?" && ":"")~x; }
+		if(auto be=cast(AndThenExp)e) return holds&&bitsOf(be.e1,true,when,there,first)&&bitsOf(be.e2,true,when,there,first);
+		if(auto be=cast(AndExp)e) return holds&&bitsOf(be.e1,true,when,there,first)&&bitsOf(be.e2,true,when,there,first);
+		if(auto be=cast(OrElseExp)e) return !holds&&bitsOf(be.e1,false,when,there,first)&&bitsOf(be.e2,false,when,there,first);
+		if(auto ne=cast(UNotExp)e) return bitsOf(ne.e,!holds,when,there,first);
+		Place p;
+		if(placeOf(e,p)){
+			auto one=p.word?format("1UL<<%s",p.word):"1";
+			when~=format("QIf(%s,%s,%s)",p.column,one,holds?one:"0");
+			also(p.there);
+			if(!first.column) first=p;
+			return true;
+		}
+		auto eq=cast(EqExp)e, ne=cast(NeqExp)e;
+		if(!eq&&!ne) return false;
+		auto be=cast(ABinaryExp)e;
+		auto a=be.e1, b=be.e2;
+		if(!mentionsQuantum(a)) swap(a,b);
+		if(mentionsQuantum(b)||!plainly(b)||!sure(b)) return false;
+		immutable same=holds==(eq!is null);
+		BigInt v;
+		auto at=cty(ty(a),a);
+		if(at.kind==K.scalar&&at.bits==1){
+			// A bit against a number that is written out.
+			if(!constValue(b,v)||v!=0&&v!=1) return false;
+			return bitsOf(a,same==(v==1),when,there,first);
+		}
+		// All bits of a number.
+		auto id=cast(Identifier)bare(a);
+		if(!same||!id||!isQVar(id)||!isColumn(id)||cast(void*)id in lifted||at.kind!=K.scalar||at.bits>62) return false;
+		auto w=smallWord(b);
+		auto range=integerSpan(b);
+		if(!w||!range.known) return false;
+		auto lo=at.signed?-(BigInt(1)<<(at.bits-1)):BigInt(0), hi=at.signed?(BigInt(1)<<(at.bits-1))-1:(BigInt(1)<<at.bits)-1;
+		if(range.lo<lo||range.hi>hi) return false;
+		auto mask=format("%sUL",(1UL<<at.bits)-1);
+		when~=format("QIf(%s,%s,cast(ulong)(%s)&%s)",columnOf(id),mask,w,mask);
+		if(!first.column) first=Place(columnOf(id),"(0L)",at.bits,at.signed);
+		return true;
+	}
+	// `if x[i]≠x[j] { phase(φ); } else { phase(ψ); }`, or another condition that one bit decides, or two: what is to be
+	// called for the factors.
+	bool turnsOf(IteExp ie,ref Circuit c){
+		Expression[2] angles;
+		if(hasEffect(ie.cond)||!phasesOnly(ie,angles)) return false;
+		foreach(a;angles) if(a&&!plainly(a)) return false;
+		if(!sure(ie.cond)) return false;
+		Place[] places;
+		Expression[] bits;
+		size_t[] which;
+		bool look(Expression e){
+			e=bare(e);
+			if(!mentionsQuantum(e)) return plainly(e);
+			Place p;
+			if(placeOf(e,p)){
+				if(cty(ty(e),e).signed) return false; // (0 or -1)
+				size_t k=0;
+				while(k<places.length&&places[k]!=p) k++;
+				if(k==places.length) places~=p;
+				bits~=e; which~=k;
+				return places.length<=2;
+			}
+			if(auto x=cast(UNotExp)e) return look(x.e);
+			if(cast(AndThenExp)e||cast(AndExp)e||cast(OrElseExp)e||cast(OrExp)e||cast(EqExp)e||cast(NeqExp)e||cast(BitXorExp)e||cast(BitAndExp)e||cast(BitOrExp)e){
+				auto x=cast(ABinaryExp)e;
+				return look(x.e1)&&look(x.e2);
+			}
+			return false;
+		}
+		if(!look(ie.cond)||!places.length) return false;
+		foreach(k,x;bits) lifted[cast(void*)x]=Lifted(which[k]?"qv":"qu",false,cty(ty(x),x));
+		immutable before=lines.length;
+		auto holds=truth(expr(ie.cond),ie.cond);
+		foreach(x;bits) lifted.remove(cast(void*)x);
+		// (What comes before the value, as for `||`, belongs to it here.)
+		auto first=lines[before..$].dup;
+		lines=lines[0..before];
+		c.there=places.map!(p=>p.there).filter!(x=>x.length).join(" && ");
+		c.turns=format("(%s,%s,(long qu,long qv)%s,%s,%s)",placeCode(places[0]),places.length>1?placeCode(places[1]):"null,0,0,false",
+			first.length?format("{\n%-(%s\n%)\nreturn (%s)!=0; }",first,holds):format("=>(%s)!=0",holds),angles[0]?"qTurn("~realCode(angles[0])~")":"Amp(1,0)",angles[1]?"qTurn("~realCode(angles[1])~")":"Amp(1,0)");
+		c.phase=true;
+		return true;
+	}
+	// What a statement does, if it is one gate on a bit.
+	bool gateOf(Expression e,ref Circuit c){
+		static Expression only(Expression e){
+			for(;;){
+				auto ce=cast(CompoundExp)e;
+				if(!ce||ce.s.length!=1) return e;
+				e=ce.s[0];
+			}
+		}
+		e=only(e);
+		if(!e) return false;
+		if(auto ie=cast(IteExp)e){
+			if(!isQuantum(ty(ie.cond))) return false;
+			if(!c.when.length&&turnsOf(ie,c)) return true;
+			if(ie.othw&&ie.othw.s.length||needsClose(ie.then.blscope_)||ie.othw&&needsClose(ie.othw.blscope_)) return false;
+			Place first;
+			if(!bitsOf(ie.cond,true,c.when,c.there,first)) return false;
+			// (A phase turns all rows for which the condition holds: a factor on either side of one of its bits.)
+			auto pe=cast(CallExp)bare(only(ie.then));
+			auto pf=pe&&!dispatch(pe)?calleeFd(pe):null;
+			if(pf&&gateName(pf)=="P"){
+				if(c.at.column||!plainly(pe.arg)) return false;
+				c.at=first; c.at.there=null; c.phase=true;
+				c.matrix=format("qTurnAll(qTurn(%s))",realCode(pe.arg));
+				return true;
+			}
+			return gateOf(ie.then,c);
+		}
+		bool gate(string g,Expression angle){
+			if(g=="rX"||g=="rY"||g=="rZ"){ if(!angle||!plainly(angle)) return false; c.matrix=format("qRot%s(%s)",g[1..$],realCode(angle)); }
+			else if(g=="X"||g=="Y"||g=="Z"||g=="H") c.matrix="q"~g;
+			else return false;
+			return true;
+		}
+		// A call of a gate: which one, its angle and what it is applied to.
+		bool call(Expression x,ref string g,ref Expression angle,ref Expression operand){
+			auto ce=cast(CallExp)bare(x);
+			if(!ce||dispatch(ce)) return false;
+			auto fd=calleeFd(ce);
+			if(!fd) return false;
+			g=gateName(fd);
+			if(!g&&preludeBuiltin(fd)=="X") g="X";
+			if(!g||g=="P") return false;
+			operand=ce.arg; angle=null;
+			if(g=="rX"||g=="rY"||g=="rZ"){
+				auto tpl=cast(TupleExp)ce.arg;
+				if(!tpl||tpl.e.length!=2) return false;
+				angle=tpl.e[0]; operand=tpl.e[1];
+			}
+			return true;
+		}
+		static string nameOf(Expression x){ auto id=cast(Identifier)bare(x); return id&&id.meaning?id.meaning.getName:null; }
+		string g; Expression angle, operand;
+		if(auto we=cast(WithExp)e){
+			// `x[i] := G(x[i])`, as the frontend takes it apart.
+			auto take=cast(DefineExp)only(we.trans), act=cast(DefineExp)only(we.bdy), back=cast(DefineExp)only(we.itrans);
+			if(!take||!act||!back||take.isSwap||act.isSwap||back.isSwap||take.witnesses.length||act.witnesses.length||back.witnesses.length) return false;
+			auto ie=cast(IndexExp)take.e2, je=cast(IndexExp)back.e1;
+			auto tmp=nameOf(take.e1);
+			if(!ie||!je||!tmp||!nameOf(ie.e)||nameOf(ie.e)!=nameOf(je.e)||!call(act.e2,g,angle,operand)) return false;
+			if(nameOf(operand)!=tmp||nameOf(act.e1)!=tmp||nameOf(back.e2)!=tmp) return false;
+			if(!isQVar(cast(Identifier)bare(je.e))||cty(ty(ie.e),ie.e).key()!=cty(ty(je.e),je.e).key()) return false;
+			if(!placeOf(ie,c.at)||!gate(g,angle)) return false;
+		}else if(auto de=cast(DefineExp)e){
+			// `x := G(x)`.
+			if(de.isSwap||de.witnesses.length||!call(de.e2,g,angle,operand)) return false;
+			if(!nameOf(operand)||nameOf(de.e1)!=nameOf(operand)||!isQVar(cast(Identifier)bare(de.e1))||!isColumn(bare(de.e1))) return false;
+			if(!placeOf(operand,c.at)||!gate(g,angle)) return false;
+		}else if(auto ae=cast(XorAssignExp)e){
+			// `x[i] ⊕= y`, where `y` is a bit or a condition on bits.
+			if(!isBoolTy(unclassical(ty(ae.e1)))||!placeOf(ae.e1,c.at)) return false;
+			BigInt v;
+			if(constValue(ae.e2,v)){ if(v!=1) return false; }
+			else{ Place first; if(!isQuantum(ty(ae.e2))||!bitsOf(ae.e2,true,c.when,c.there,first)) return false; }
+			c.matrix="qX";
+		}else return false;
+		if(c.at.there) c.there~=(c.there.length?" && ":"")~c.at.there;
+		return true;
+	}
+	static string circuitCode(string how,Circuit c){ return format("%s(%s,%s%-(%s%))",how,placeCode(c.at),c.matrix,c.when.map!(x=>","~x)); }
+	// Such a statement: the usual way only if it cannot wait.
+	Expression usually; // this one goes the usual way
+	bool mayWait(Expression e){
+		if(e is usually||tracing||kernel !is null||stretch||!roundsKnown||mask!="null"||apart) return false;
+		if(auto ie=cast(IteExp)e){ if(!isQuantum(ty(ie.cond))) return false; }
+		else if(!cast(WithExp)e&&!cast(DefineExp)e&&!cast(XorAssignExp)e) return false;
+		Circuit c;
+		immutable before=lines.length;
+		if(!gateOf(e,c)||!c.turns&&!c.when.length&&c.matrix!="qX"){ lines=lines[0..before]; return false; } // (other gates ask by themselves)
+		auto there=c.there.length?"&&"~c.there:"";
+		if(c.turns) line(format("if(qMayWait()%s){ qTurnBits%s; qTurned(); }else{",there,c.turns));
+		else line(format("if(qMayWait()%s&&%s) %s else{",there,circuitCode("qOweIf",c),c.phase?"qTurned();":"{}"));
+		indent++;
+		auto saved=usually;
+		usually=e;
+		scope(exit) usually=saved;
+		bstmt(e);
+		indent--; line("}");
+		return true;
+	}
+	// A loop that consists of such statements, each by itself, for a state in which gates wait; nothing if one is something else.
+	bool gatesOnly(Expression loop){
+		auto before=lines, locals_=locals.dup;
+		bool all=true;
+		void each(Expression e){
+			if(!all||roundsOf(e,&each)) return;
+			Circuit c;
+			if(!gateOf(e,c)||c.there.length){ all=false; return; }
+			line(c.turns?"qTurnBits"~c.turns~";":circuitCode("qGateIf",c)~";");
+			if(c.phase) line("qTurned();");
+		}
+		line("if(qMayWait()&&qFindFull()){"); indent++;
+		each(loop);
+		indent--; line("}else{");
+		if(!all){ lines=before; locals=locals_; }
+		return all;
+	}
 	// `if c { phase(φ); }`, as an oracle has it, also with a phase in the other
 	// block: one loop over the rows that computes the condition and turns the
 	// amplitude, instead of one that writes down for which rows it holds and
@@ -6681,15 +6929,14 @@ final class Emitter{
 			line(format("%s = qTurn(%s);",tmp,realCode(a)));
 			factors[k]=tmp;
 		}
-		turnRows(ie,factors);
+		// (One that cannot fail can wait, for all that is to be done to amplitudes in the meantime: see `perStretch`.)
+		if(roundsKnown&&!hasEffect(ie.cond)&&!closesInside(ie.cond)&&sure(ie.cond)) perStretch((){ turnRows(ie,factors); },true,true,null,null);
+		else turnRows(ie,factors);
 		flags(ie.cond);
 		line("qTurned();");
 		return true;
 	}
-	bool kernelSure; // it cannot fail, and changes nothing but amplitudes
 	void turnRows(IteExp ie,string[2] factors){
-		kernelSure=!stretch&&!hasEffect(ie.cond)&&!closesInside(ie.cond)&&sure(ie.cond);
-		scope(exit) kernelSure=false;
 		kernelBlock((){
 			auto c=truth(expr(ie.cond),ie.cond);
 			auto now=stretch?"Parts":"Row", what=stretch?"y_re[qi],y_im[qi]":"y_A[qi]";
@@ -6735,6 +6982,10 @@ final class Emitter{
 		loopEntered=before;
 		loopEntry(bdy);
 		loopEntered=bdy;
+		// (Gates on single bits, and factors that one or two decide, wait with others in a state in which gates do: then each goes by itself.)
+		immutable gates=mask=="null"&&!apart&&gatesOnly(loop);
+		if(gates) indent++;
+		scope(success) if(gates){ indent--; line("}"); }
 		string table, next;
 		if(phases){
 			table=format("t%s",tmpCounter++);
@@ -6747,11 +6998,16 @@ final class Emitter{
 			}
 			angles(loop);
 		}
-		auto name=format("k%s",kernelCounter++);
-		auto outerLocals=locals, outerLines=lines;
-		locals=outerLocals.dup; lines=null; indent++; stretch=true; stretchWrites=null; stretchColumns=null;
-		{
-			scope(exit){ stretch=false; indent--; }
+		// (Nor is there a need to look at any row if there is no round, or no phase where that is all that the rounds do.)
+		string some=null;
+		if(phases&&!others) some=table~".length";
+		else if(auto fe=cast(ForExp)loop){
+			auto r=fe.aggr.isRange();
+			auto from=smallWord(r.left), to=smallWord(r.right);
+			immutable by=literalStep(r.step);
+			if(from&&to&&(by==1||by==-1)) some=format("%s %s%s %s%s",from,by>0?"<":">",r.rightExclusive?"":"=",to,!r.leftExclusive?"":by>0?"-1":"+1");
+		}
+		perStretch((){
 			if(phases){ next=format("t%s",tmpCounter++); locals[next]="size_t "~next~";"; line(next~" = 0;"); }
 			void emit(Expression e){
 				if(roundsOf(e,&emit)) return;
@@ -6770,31 +7026,63 @@ final class Emitter{
 				perRow(e);
 			}
 			emit(loop);
+		},phases!=0,phases!=0&&others==0,some,table);
+		if(phases) line("qTurned();");
+		return true;
+	}
+	// What `emitBody` emits, stretch by stretch: statements per row that
+	// cannot fail, one after the other. One that `waits` changes nothing but
+	// amplitudes. If the state is one in which gates wait, it waits as well,
+	// and goes over the rows with them. So it is a function on its own, which
+	// has what it uses of this one as arguments: the variables can have other
+	// values by then. (`some`: whether there is anything to do; `table`: what holds the factors.)
+	void perStretch(scope void delegate() emitBody,bool phases,bool waits,string some,string table){
+		auto name=format("k%s",kernelCounter++);
+		auto outerLocals=locals, outerLines=lines;
+		locals=outerLocals.dup; lines=null; indent++; stretch=true; stretchWrites=null; stretchColumns=null;
+		{
+			scope(exit){ stretch=false; indent--; }
+			emitBody();
 		}
 		auto body_=lines, inner=locals;
 		locals=outerLocals; lines=outerLines;
 		foreach(k;stretchWrites.keys.sort()) line("qNeed("~k~","~mask~");");
-		line("void "~name~"(size_t qlo,size_t qhi){");
 		// (What the loops count with is each stretch's own.)
-		foreach(k;inner.keys.sort()) if(inner[k].length&&(k !in outerLocals||body_.any!(l=>assigns(l,k)))) line("\t"~inner[k]);
+		string[] own;
+		foreach(k;inner.keys.sort()) if(inner[k].length&&(k !in outerLocals||body_.any!(l=>assigns(l,k)))) own~=k;
+		string[] uses;
+		if(waits){
+			enforce(!stretchWrites.length,"slq2d: internal error: a statement that waits and writes a column");
+			bool[string] names;
+			foreach(l;body_) namesIn(l,names);
+			foreach(k;stretchColumns.byKey) names[k]=true;
+			foreach(k;names.keys.sort()) if(!own.canFind(k)&&(k in outerLocals||k in columns||k in stretchColumns||k=="ctx")) uses~=k;
+			line(format("static void %s(%-(%s,%))(%-(%s%),size_t qlo,size_t qhi){",name,iota(uses.length).map!(i=>format("A%s",i)),iota(uses.length).map!(i=>format("%sA%s %s",i?", ":"",i,uses[i]))));
+		}else line("void "~name~"(size_t qlo,size_t qhi){");
+		foreach(k;own) line("\t"~inner[k]);
 		line("\timmutable qn = qhi-qlo;");
-		foreach(k;stretchColumns.keys.sort()) line(format("\talign(64) long[qMost] b_%s = void; qTake(b_%s.ptr,%s.v,qlo,qn);",k,k,k));
-		if(phases) line("\talign(64) double[qMost] b_re = void, b_im = void; qTakeAmps(b_re.ptr,b_im.ptr,qlo,qn);");
+		foreach(k;stretchColumns.keys.sort()) line(format("\talign(64) long[qMost] b_%s = void; qTake(b_%s.ptr,%s,qlo,qn);",k,k,k));
+		if(phases) line("\talign(64) double[qMost] a_re = void, a_im = void; double* b_re = a_re.ptr, b_im = a_im.ptr; qTakeAmps(b_re,b_im,qlo,qn);");
 		lines~=body_;
-		foreach(k;stretchWrites.keys.sort()) if(k in stretchColumns) line(format("\tqGiveBack(b_%s.ptr,%s.v,qlo,qn);",k,k));
-		if(phases) line("\tqGiveAmps(b_re.ptr,b_im.ptr,qlo,qn);");
+		foreach(k;stretchWrites.keys.sort()) if(k in stretchColumns) line(format("\tqGiveBack(b_%s.ptr,%s,qlo,qn);",k,k));
+		if(phases) line("\tqGiveAmps(b_re,b_im,qlo,qn);");
 		line("}");
-		// (Nor is there a need to look at any row if there is no round, or no phase where that is all that the rounds do.)
-		string some=null;
-		if(phases&&!others) some=table~".length";
-		else if(auto fe=cast(ForExp)loop){
-			auto r=fe.aggr.isRange();
-			auto from=smallWord(r.left), to=smallWord(r.right);
-			if(from&&to) some=format("%s %s %s%s",from,r.rightExclusive?"<":"<=",to,r.leftExclusive?"-1":"");
+		auto when=some?"if ("~some~") ":"";
+		if(!waits) line(when~"qRowsByStretch(&"~name~","~mask~");");
+		else{
+			auto call=format("qRowsLater!%s(%s%-(%s%))",name,mask,uses.map!(u=>","~u));
+			line(table?when~"{ if("~call~") "~table~" = null; }":when~call~";");
 		}
-		line((some?"if ("~some~") ":"")~"qRowsByStretch(&"~name~","~mask~");");
-		if(phases) line("qTurned();");
-		return true;
+	}
+	// Every name in a line of D.
+	static void namesIn(string l,ref bool[string] names){
+		static bool part(char c){ return c=='_'||c>='0'&&c<='9'||c>='a'&&c<='z'||c>='A'&&c<='Z'||c>=0x80; }
+		for(size_t i=0;i<l.length;){
+			if(!part(l[i])){ if(l[i]=='"') while(++i<l.length&&l[i]!='"') if(l[i]=='\\') i++; i++; continue; }
+			immutable a=i;
+			while(i<l.length&&part(l[i])) i++;
+			if(a==0||l[a-1]!='.') names[l[a..i]]=true;
+		}
 	}
 	// What only says which statements are done, and how often; and a `forget`
 	// of a counter, which does nothing.
@@ -6827,7 +7115,8 @@ final class Emitter{
 		if(auto fe=cast(ForExp)e){
 			auto r=fe.aggr.isRange();
 			auto a=span(r.left), b=span(r.right);
-			return (b.hi>a.lo?cast(double)b.hi-a.lo:0)*rounds(fe.bdy);
+			immutable by=literalStep(r.step);
+			return (by<0?a.hi>b.lo?(cast(double)a.hi-b.lo)/-by:0:b.hi>a.lo?(cast(double)b.hi-a.lo)/by:0)*rounds(fe.bdy);
 		}
 		if(auto re=cast(RepeatExp)e){ auto n=span(re.num); return (n.hi>0?cast(double)n.hi:0)*rounds(re.bdy); }
 		if(auto ie=cast(IteExp)e) if(!isQuantum(ty(ie.cond))) return rounds(ie.then)+(ie.othw?rounds(ie.othw):0);
@@ -6865,7 +7154,7 @@ final class Emitter{
 	// be small, where the counter is known to be in it; false of other loops.
 	bool withCounter(ForExp fe,scope bool delegate() holds){
 		auto r=fe.aggr.isRange();
-		if(!r||!r.left||!r.right||r.step||!fe.var||fe.pattern) return false;
+		if(!r||!r.left||!r.right||!literalStep(r.step)||!fe.var||fe.pattern) return false;
 		foreach(x;[r.left,r.right]) if(mentionsQuantum(x)||!span(x).known||!sure(x)) return false;
 		auto defs=definitions();
 		if(!defs||!defs.plainCounter(fe)) return false;
@@ -6893,10 +7182,10 @@ final class Emitter{
 		bool place(Expression x){
 			x=bare(x);
 			if(auto tpl=cast(TupleExp)x) return tpl.e.all!(y=>place(y));
-			if(!x.type||!isQuantum(ty(x))) return false;
+			if(!x.type||!isQuantum(ty(x))&&!insideCalls) return false;
 			return (cast(Identifier)x||cast(IndexExp)x)&&sure(x);
 		}
-		if(auto id=cast(Identifier)e) return id.meaning&&!cast(FunctionDef)id.meaning&&word(id)&&(isColumn(id)||!isQuantum(ty(id)));
+		if(auto id=cast(Identifier)e) return id.meaning&&!cast(FunctionDef)id.meaning&&word(id)&&(insideCalls||isColumn(id)||!isQuantum(ty(id)));
 		if(auto ta=cast(TypeAnnotationExp)e){
 			if(!sure(ta.e)||!word(ta.e)) return false;
 			auto to=cty(ty(ta),ta);
@@ -6915,7 +7204,8 @@ final class Emitter{
 			auto fd=dispatch(ce)?null:calleeFd(ce);
 			if(!fd||!ce.arg) return false;
 			auto prim=preludeBuiltin(fd);
-			return (prim=="X"||prim=="dup")&&sure(ce.arg)&&word(ce.arg);
+			if(prim=="X"||prim=="dup") return sure(ce.arg)&&word(ce.arg);
+			return !prim.length&&!inPrelude(fd)&&surelyReturns(ce);
 		}
 		if(cast(DefineExp)e){
 			auto de=cast(DefineExp)e;
@@ -6933,6 +7223,7 @@ final class Emitter{
 		if(auto fe=cast(ForgetExp)e) return !fe.val;
 		if(auto ie=cast(IteExp)e) return sure(ie.cond)&&word(ie.cond)&&sure(ie.then)&&sure(ie.othw);
 		if(auto be=cast(ABinaryExp)e){
+			if(foldedOf(be)) return true;
 			if(!sure(be.e1)||!sure(be.e2)||!word(be.e1)||!word(be.e2)) return false;
 			if(cast(AddExp)e||cast(SubExp)e||cast(MulExp)e||cast(BitOrExp)e||cast(BitXorExp)e||cast(BitAndExp)e) return word(e);
 			if(cast(NSubExp)e){ auto a=span(be.e1), b=span(be.e2); return a.known&&b.known&&a.lo>=b.hi&&word(e); }
@@ -6940,6 +7231,24 @@ final class Emitter{
 			if(cast(EqExp)e||cast(NeqExp)e||cast(LtExp)e||cast(LeExp)e||cast(GtExp)e||cast(GeExp)e||cast(AndThenExp)e||cast(OrElseExp)e) return true;
 		}
 		return false;
+	}
+	// Whether that holds for a call of a function of the program, as it does if all that its body does is of this kind.
+	int insideCalls; // so many calls are around what is asked about: there, a quantum variable is a word like another
+	bool surelyReturns(CallExp ce){
+		auto t=target(ce);
+		auto inst=t.inst;
+		if(!inst||!t.fd||insideCalls>=4||t.packed||t.given.length||saysCalls(t.fd)||needsBranch(inst)||holdsQuantum(inst.shape)||hasEffect(ce)) return false;
+		auto fd=inst.merged?templateBody(inst.fd):inst.fd;
+		if(!fd||!fd.body_||!fd.body_.s.length||fd.body_.blscope_&&needsClose(fd.body_.blscope_)||!retCTy(inst,ce).word()) return false;
+		foreach(x;t.args) if(!x||!x.type||!sure(x)||!(isInteger(x)&&span(x).known||cty(ty(x),x).word())) return false;
+		// In there other things are known, and of the arguments nothing.
+		auto savedCur=cur; auto savedEnv=env; auto savedMemo=spanMemo; auto savedNamed=spanOfName; auto savedLoops=loopsAround;
+		insideCalls++;
+		scope(exit){ insideCalls--; cur=savedCur; env=savedEnv; spanMemo=savedMemo; spanOfName=savedNamed; loopsAround=savedLoops; }
+		cur=inst; env=inst.env; spanMemo=null; spanOfName=null; loopsAround=null;
+		foreach(x;fd.body_.s[0..$-1]) if(!sure(x)) return false;
+		auto re=cast(ReturnExp)fd.body_.s[$-1];
+		return re&&re.e&&re.e.type&&sure(re.e)&&(isInteger(re.e)&&span(re.e).known||cty(ty(re.e),re.e).word());
 	}
 	// Whether a block under a quantum condition can run where the rows are, on
 	// those of the condition alone: all it does is change variables in place.
@@ -9138,6 +9447,7 @@ final class Emitter{
 	Span newSpan(Expression e){
 		BigInt v;
 		if(cast(TypeAnnotationExp)e is null&&constValue(e,v)) return spanOf(v,v);
+		if(auto be=cast(ABinaryExp)e) if(auto known=foldedOf(be)) if(constValue(known,v)) return spanOf(v,v);
 		auto t=ty(e);
 		while(auto ct=cast(ClassicalTy)t) t=ct.inner;
 		if(isBoolTy(t)||isFixedIntTy(t)){
@@ -9232,6 +9542,7 @@ final class Emitter{
 	bool[Inst] entered;      // called from outside too
 	bool settling;           // `settleSpans` asks
 	Span parameterSpan(Inst inst,int k){
+		if(insideCalls) return Span.init; // (what is asked about is another function, and what is known of its parameters can change)
 		if(auto p=inst in assumed) if(auto q=k in *p) return *q;
 		return Span.init;
 	}
@@ -9364,15 +9675,41 @@ final class Emitter{
 		}
 		return spanOfName[name]=r;
 	}
+	// The step of a range, if it is written out: 1 where there is none, 0 where it is anything else, or not small.
+	static long literalStep(Expression step){
+		if(!step) return 1;
+		bool minus=false;
+		for(;;){
+			if(auto ta=cast(TypeAnnotationExp)step){ step=ta.e; continue; }
+			if(auto um=cast(UMinusExp)step){ minus=!minus; step=um.e; continue; }
+			break;
+		}
+		auto le=cast(LiteralExp)step;
+		if(!le) return 0;
+		auto c=le.asIntegerConstant();
+		if(!c) return 0;
+		auto v=BigInt(text(c.get()));
+		if(v<=0||v>1<<20) return 0;
+		return minus?-v.toLong():v.toLong();
+	}
 	Span spanOfCounter(ForExp fe){
 		auto r=fe.aggr.isRange();
-		if(!r||!r.left||!r.right||r.step) return Span.init;
+		if(!r||!r.left||!r.right) return Span.init;
+		immutable by=literalStep(r.step);
+		if(!by) return Span.init;
 		auto here=loopsAround;
 		auto name=Definitions.counterName(fe);
 		if(name in here){ loopsAround=here.dup; loopsAround.remove(name); }
 		scope(exit) loopsAround=here;
 		auto lo=integerSpan(r.left),hi=integerSpan(r.right);
 		if(!lo.known) return Span.init;
+		if(r.step){
+			// (It goes on from the left bound, or from the first number behind it that the step gets to.)
+			if(!hi.known) return Span.init;
+			auto a=by>0?BigInt(lo.lo)+(r.leftExclusive?1:0):BigInt(hi.lo)+(r.rightExclusive?1:0);
+			auto b=by>0?BigInt(hi.hi)-(r.rightExclusive?1:0):BigInt(lo.hi)-(r.leftExclusive?1:0);
+			return by>0?spanOf(a,max(a,b)):spanOf(min(a,b),b);
+		}
 		auto first=BigInt(lo.lo)+(r.leftExclusive?1:0);
 		auto last=hi.known?BigInt(hi.hi)-(r.rightExclusive?1:0):BigInt(lo.hi)+mostRounds;
 		return spanOf(first,max(first,last));
@@ -10840,6 +11177,7 @@ final class Emitter{
 			}
 			return code;
 		}
+		if(auto be=cast(ABinaryExp)e) if(auto known=foldedOf(be)) return expr(known);
 		if(auto x=cast(AddExp)e) return binop(e,"slqAdd",x.e1,x.e2);
 		if(auto x=cast(SubExp)e) return binop(e,"slqSub",x.e1,x.e2);
 		if(auto x=cast(MulExp)e) return binop(e,"slqMul",x.e1,x.e2);
@@ -11281,7 +11619,19 @@ final class Emitter{
 		auto lo=code(r.left);
 		auto i=fresh(), n=fresh();
 		auto c=Rounds(i);
-		if(r.step){
+		immutable each=r.step?literalStep(r.step):0;
+		if(each&&integerSpan(r.left).known&&integerSpan(r.right).known&&spanOfCounter(fe).known){
+			// A step that is written out, from and to small numbers: as when a loop is run backwards.
+			line(format("%s = %s;",i,known(r.left,lo)));
+			line(format("%s = %s;",n,known(r.right,code(r.right))));
+			if(each==1||each==-1){ if(r.leftExclusive) line(each>0?i~"++;":i~"--;"); }
+			else line(format("%s = slqRangeStart(%s,%s,%s,%s,%s);",i,i,n,each,r.leftExclusive,r.rightExclusive));
+			if(entry) entry();
+			c.goesOn=format("%s %s%s %s",i,each>0?"<":">",r.rightExclusive?"":"=",n);
+			c.next=each==1?i~"++":each==-1?i~"--":format("%s += %s",i,each);
+			line(format("for (; %s; %s) {",c.goesOn,c.next));
+			c.number=tiny(i);
+		}else if(r.step){
 			auto from=freshLocal(z), scale=freshLocal(z), by=fresh();
 			line(format("%s = %s;",from,lo));
 			auto step=code(r.step);
@@ -16383,7 +16733,7 @@ void qReset(){
 	qN=1; qN0=1; qA[0]=Amp(1.0,0.0);
 	foreach(c;qOwner) if(c !is null){ c.slot=size_t.max; c.isLive=false; }
 	qOwner=null; qKey=null; qPart=null; qFix=null; qConst=null; qDirty[]=QOrder.init; qLoose=false;
-	qScale=[Amp(1,0),Amp(1,0)]; qGhost=false; qLazy.on=false; qPaired=false; qOwed=0; qFullLost();
+	qScale=[Amp(1,0),Amp(1,0)]; qGhost=false; qLazy.on=false; qPaired=false; qOwed=0; qDense=false; qFullLost();
 	// States that a failure left waiting.
 	foreach(ref f;qForks) qGive(f.other.buf,f.other.bytes);
 	qForks=null; qWaits=0; qPhantom=false; qPoisoned=false;
@@ -16432,7 +16782,7 @@ void qRealProduct(){
 }
 // Writes the second run out.
 void qReal(){
-	if(qOwed) qPay();
+	if(qOwed||qDense) qPay();
 	if(!qGhost) return;
 	qGhost=false;
 	if(qLazy.on){ qRealProduct(); return; }
@@ -16568,7 +16918,7 @@ bool qShortBlocks(size_t columns){
 // it had the same value throughout each run.
 void qSetLive(Col c,bool on){
 	if(c.isLive==on) return;
-	if(qOwed) qPay();
+	if(qOwed||qDense) qPay();
 	qFullLost();
 	if(on){
 		// The rows have to be told apart without it, or its values have to
@@ -16659,6 +17009,8 @@ void qConfigure(){
 	if(auto e=getenv("SLQ_BUCKET_ROWS")) qBucketRows=strtoul(e,null,10);
 	if(auto e=getenv("SLQ_PROFILE")) qProfiling=e[0]!='0'&&e[0]!=0;
 	if(auto e=getenv("SLQ_FULL_ROWS")){ qFullFrom=strtoul(e,null,10); if(!qFullFrom) qFullFrom=size_t.max; }
+	if(auto e=getenv("SLQ_PASS_BITS")){ qPassMost=cast(uint)strtoul(e,null,10); if(qPassMost<1||qPassMost>qPassBits) qPassMost=qPassBits; qRough=true; }
+	if(auto e=getenv("SLQ_DENSE_ROWS")){ qDenseFrom=strtoul(e,null,10); if(!qDenseFrom) qDenseFrom=size_t.max; }
 	if(auto e=getenv("SLQ_CHECK")){ qChecking=e[0]!='0'&&e[0]!=0; qTracing=e[0]=='2'; }
 	if(getenv("SLQ_STREAM")||getenv("SLQ_SORT")) qAuto=false;
 	if(auto e=getenv("SLQ_STREAM")){
@@ -18104,7 +18456,7 @@ void qVerify(string where,bool strict=true,bool whole=false){
 		if(qPart !is null&&!qPart.isLive) fprintf(stderr," runs by a column that is not live");
 		fprintf(stderr,", out of order %d %d%s%s%s\n",qDirty[0]?cast(int)qDirty[0].from+1:0,qDirty[1]?cast(int)qDirty[1].from+1:0,qGhost?", second run not written".ptr:"".ptr,qPhantom?", phantom".ptr:"".ptr,qForks.length?", apart".ptr:"".ptr);
 	}
-	if(qGhost||qLazy.on||qBuf is null) return;
+	if(qGhost||qLazy.on||qDense||qBuf is null) return;
 	import core.stdc.stdlib : abort;
 	void fail(string what,size_t row){
 		fprintf(stderr,"slq2d: SLQ_CHECK: %.*s: %.*s at row %llu of %llu (first run: %llu)\n",cast(int)where.length,where.ptr,cast(int)what.length,what.ptr,cast(ulong)row,cast(ulong)n,cast(ulong)n0);
@@ -18861,20 +19213,10 @@ void qRowsOf(scope void delegate(size_t,size_t) rows,Col mask){
 // holds together, and then over the next ones.
 enum qMost=512; // so many rows
 void qRowsByStretch(scope void delegate(size_t,size_t) rows,Col mask){
-	qRowsSure((size_t a,size_t b){
+	qRows((size_t a,size_t b){
 		for(size_t x=a;x<b;x+=qMost) rows(x,x+qMost<b?x+qMost:b);
 	},mask);
 }
-// A statement that cannot fail in any row.
-void qRowsSure(scope void delegate(size_t,size_t) rows,Col mask){
-	if(qOwed&&mask is null) qPay(rows);
-	else qRows(rows,mask);
-}
-// A stretch of a column, and of the amplitudes, as an array, and back.
-void qTake(V)(long* to,V from,size_t lo,size_t n){ foreach(i;0..n) to[i]=from[lo+i]; }
-void qGiveBack(V)(const(long)* from,V to,size_t lo,size_t n){ foreach(i;0..n) to[lo+i]=from[i]; }
-void qTakeAmps(double* re,double* im,size_t lo,size_t n){ auto a=qAmpsNow(); foreach(i;0..n){ immutable x=a[lo+i]; re[i]=x.re; im[i]=x.im; } }
-void qGiveAmps(const(double)* re,const(double)* im,size_t lo,size_t n){ auto a=qAmpsNow(); foreach(i;0..n) a[lo+i]=Amp(re[i],im[i]); }
 // Gives the rows of a mask the same value in a column.
 void qFill(Col c,long v,Col mask){
 	qNeed(c,mask);
@@ -18942,6 +19284,8 @@ Col qClear(Col storage){
 immutable double[8] qH=[0.70710678118654752440,0, 0.70710678118654752440,0, 0.70710678118654752440,0, -0.70710678118654752440,0];
 immutable double[8] qY=[0,0, 0,-1, 0,1, 0,0];
 immutable double[8] qZ=[1,0, 0,0, 0,0, -1,0];
+immutable double[8] qX=[0,0, 1,0, 1,0, 0,0];
+double[8] qTurnAll(Amp f){ return [f.re,f.im, 0,0, 0,0, f.re,f.im]; }
 double[8] qRotX(double phi){ immutable c=cos(0.5*phi), s=sin(0.5*phi); return [c,0, 0,-s, 0,-s, c,0]; }
 double[8] qRotY(double phi){ immutable c=cos(0.5*phi), s=sin(0.5*phi); return [c,0, -s,0, s,0, c,0]; }
 double[8] qRotZ(double phi){ immutable c=cos(0.5*phi), s=sin(0.5*phi); return [c,-s, 0,0, 0,0, c,s]; }
@@ -19185,10 +19529,103 @@ long qMeasureCol(Col c,bool on=false){
 		if(on) qOutcome(c,r);
 		return r;
 	}
+	if(qOwed||qDense){
+		qPay(true);
+		if(qDense){ immutable r=qMeasureDense(c); qConst=c; qConstValue=r; return r; }
+	}
 	qReal();
 	auto v=c.v;
 	immutable r=qMeasureBy!(long,i=>v[i])();
 	qConst=c; qConstValue=r;
+	return r;
+}
+// While only the amplitudes of a full state are there: the number of a row says what is in it, and only those that stay
+// are written.
+long qMeasureDense(Col c){
+	import std.random : uniform01;
+	import core.bitop : bsf, bsr, popcnt;
+	qGatesHere=0;
+	immutable n=qN, st=qStride, as=qSlots, lumps=(n+qLump-1)/qLump;
+	immutable uint bits=bsr(n);
+	auto src=qBuf;
+	auto sums=new double[lumps];
+	qCount(n,0);
+	qShare(lumps,n,(lo,hi){
+		foreach(k;lo..hi){ auto re=qAmpsAt(src,k*qLump); sums[k]=qNorms(re,re+qImApart,n-k*qLump<qLump?n-k*qLump:qLump); }
+	});
+	double total=0;
+	foreach(s;sums) total+=s;
+	double x=uniform01()*total;
+	size_t k=0;
+	while(k+1<lumps&&x>=sums[k]){ x-=sums[k]; k++; }
+	size_t pick=k*qLump;
+	{
+		auto re=qAmpsAt(src,pick), im=re+qImApart;
+		foreach(i;0..n-pick<qLump?n-pick:qLump){
+			immutable q=re[i]*re[i]+im[i]*im[i];
+			if(q>0){ pick=k*qLump+i; if(x<q) break; }
+			x-=q;
+		}
+	}
+	// The bits of the number that are in the column decide which rows stay; the others say which of them a row is.
+	size_t mine=0;
+	uint[64] gaps, others;
+	uint g=0, m=0;
+	foreach(b;0..bits) if(qFullCol[b] is c){ mine|=size_t(1)<<b; gaps[g++]=b; }else others[m++]=b;
+	if(!mine) return qDenseRow[c.slot];
+	auto first=new long[as];
+	first[]=qDenseRow[0..as];
+	for(size_t left=pick&mine;left;left&=left-1){ immutable b=bsf(left); first[qFullCol[b].slot]^=cast(long)qFullFlip[b]; }
+	immutable value=first[c.slot], rows=size_t(1)<<m;
+	immutable uint low=m<9?m:9;
+	auto near=new long[as<<low];
+	auto where=new size_t[size_t(1)<<low];
+	foreach(b;0..low) foreach(j;0..size_t(1)<<low) if(j>>b&1){ near[(qFullCol[others[b]].slot<<low)+j]^=cast(long)qFullFlip[others[b]]; where[j]|=size_t(1)<<others[b]; }
+	qRoom(rows);
+	auto dst=qOld;
+	immutable pieces=rows>>low;
+	auto kept=new double[pieces];
+	qCount(rows,rows);
+	qShare(pieces,rows,(lo,hi){
+		auto words=new long[as];
+		foreach(t;lo..hi){
+			size_t from=pick&mine;
+			words[]=first[];
+			foreach(b;low..m) if(t>>(b-low)&1){ words[qFullCol[others[b]].slot]^=cast(long)qFullFlip[others[b]]; from|=size_t(1)<<others[b]; }
+			auto d=dst+(t<<low)*st;
+			double s=0;
+			foreach(j;0..size_t(1)<<low){
+				auto re=qAmpsAt(src,from|where[j]);
+				foreach(q;0..as) d[q]=words[q]^near[(q<<low)+j];
+				*cast(Amp*)(d+as)=Amp(re[0],re[qImApart]);
+				s+=re[0]*re[0]+re[qImApart]*re[qImApart];
+				d+=st;
+			}
+			kept[t]=s;
+		}
+	});
+	double sum=0;
+	foreach(s;kept) sum+=s;
+	qDense=false;
+	qFlip(rows,0);
+	immutable scale=sqrt(total/sum);
+	foreach(ref f;qScale){ f.re*=scale; f.im*=scale; }
+	return value;
+}
+double qNorms(const(double)* re,const(double)* im,size_t n){
+	double r=0;
+	version(LDC) if(!(n&15)){
+		alias V=Lanes!8;
+		V a=0, b=0, c=0, d=0;
+		for(size_t i=0;i<n;i+=16){
+			const V x=*cast(const(V)*)(re+i), y=*cast(const(V)*)(im+i), z=*cast(const(V)*)(re+i+8), w=*cast(const(V)*)(im+i+8);
+			a+=x*x; b+=y*y; c+=z*z; d+=w*w;
+		}
+		a+=b; c+=d; a+=c;
+		foreach(k;0..8) r+=a.array[k];
+		return r;
+	}
+	foreach(i;0..n) r+=re[i]*re[i]+im[i]*im[i];
 	return r;
 }
 // The column that told the runs apart need not have a place, and says 0 in the rows that stand for a second run which was
@@ -19244,7 +19681,7 @@ long qMeasurePart(){
 void qGate(Col c,long tm,const double[8] m,Col mask){
 	if(tm!=1) slqFail("gate on one bit of a wider value");
 	c.bit=true;
-	if(mask is null&&qOwe(c,1,m)) return;
+	if(mask is null&&qOwe(c,1,m,true)) return;
 	immutable diag=m[2]==0&&m[3]==0&&m[4]==0&&m[5]==0, anti=m[0]==0&&m[1]==0&&m[6]==0&&m[7]==0;
 	if(diag||anti){
 		qProfile("gates without pairing");
@@ -19347,7 +19784,7 @@ void qGate(Col c,long tm,const double[8] m,Col mask){
 // with the bit in its place. So there is nothing to sort, as there would be
 // if the bit were taken out of the word and put back.
 void qGateBit(Col w,uint shift,ulong flip,const double[8] m,Col mask){
-	if(mask is null&&qOwe(w,flip,m)) return;
+	if(mask is null&&qOwe(w,flip,m,false)) return;
 	immutable diag=m[2]==0&&m[3]==0&&m[4]==0&&m[5]==0, anti=m[0]==0&&m[1]==0&&m[6]==0&&m[7]==0;
 	immutable masked=mask !is null;
 	if(diag||anti){
@@ -19583,7 +20020,7 @@ void qGateInRun(Col c,uint shift,ulong flip,const double[8] m,Col mask,bool qubi
 	// (A qubit that is a copy of one that was used up tells rows apart from here on.)
 	if(!c.isLive) qSetLive(c,true);
 	qRunsJoined();
-	if(mask is null&&(qFindFull()||qFillUp())&&qOwe(c,flip,m)) return;
+	if(mask is null&&(qFindFull()||qFillUp())&&qOwe(c,flip,m,qubit)) return;
 	qGatesHere++;
 	qGateAlone(c,shift,flip,m,mask,qubit);
 }
@@ -19628,26 +20065,27 @@ void qGateBlocks(bool single)(Col c,size_t at,uint shift,ulong flip,const double
 	if(whole){ qPart=c; qN0=first; qFullLost(); }
 	qVerify("a gate in one run",false);
 }
-// ---- Full states ----
+// ---- Full states, and what waits ----
 // Once each of n bits has been through a gate, a state often has a row for
 // everything that those bits can be. It is full: in order, the number of a row
 // says what the bits are, and rows that differ in one bit are as far apart as
-// that bit of the number counts. So the gates on these bits change nothing but
-// amplitudes, and no row has to be looked at for that; and as gates on
-// different bits can go in any order, they wait until something else wants the
-// state, and then go together: a pass takes 1024 rows at a time, those that
-// agree on all but ten bits, and does all the gates on these ten where the
-// processor has the numbers at hand, instead of a pass over all rows for each.
+// that bit of the number counts. So a gate on one of these bits changes
+// nothing but amplitudes, and one on a bit that is the same in all rows makes
+// a full state of twice as many of them, as a rule.
+// In such a state, gates wait until something else wants the state, and so do
+// statements per row that change nothing but amplitudes and cannot fail. Then
+// they go together, in passes: a pass takes up to 2^14 rows at a time, those
+// that agree on all but fourteen bits, and does what waits for these bits, one
+// after the other, in arrays of amplitudes that the processor has at hand. In a
+// small state that saves looking for the rows that belong together. In one
+// that is larger than the caches, reading and writing the rows is what takes
+// the time, and it is done once then and not for each gate.
 __gshared bool qFull, qNotFull;  // whether the state is known to be full, or not to be
 __gshared Col[64] qFullCol;      // the column that a bit of the number of a row is in,
 __gshared ulong[64] qFullFlip;   // and what is another in it for another bit
-// So many rows at least. (Rounded, a product of all gates of a pass is not
-// always what one gate after the other gives. In a state that somebody may
-// look at as a whole the last digit is to be that of the simulator.)
-__gshared size_t qFullFrom=4096;
-__gshared ulong qOwed;           // the bits for which a gate waits,
-__gshared double[8][64] qOwedGates; // and these gates
-void qFullLost(){ qFull=false; qNotFull=false; }
+__gshared uint qFullNews;        // so many bits behind these are the same in all rows, and gates on them wait
+__gshared size_t qFullFrom=16;   // rows, at least
+void qFullLost(){ qFull=false; qNotFull=false; qFullNews=0; }
 // Finds out whether the state is full. It has to be one run in order.
 bool qFindFull(){
 	import core.bitop : bsr;
@@ -19659,7 +20097,9 @@ bool qFindFull(){
 	const(long)* first=qBuf;
 	bool no(){ qNotFull=true; return false; }
 	// If it is, these rows differ from the first one in one bit each (or in the sign of a number, with all bits above it).
-	auto varies=new ulong[key.length];
+	ulong[64] room=void;
+	auto varies=room[0..key.length];
+	varies[]=0;
 	foreach(b;0..bits){
 		auto row=first+(size_t(1)<<b)*st;
 		size_t at=size_t.max;
@@ -19775,252 +20215,1833 @@ bool qFillUp(){
 	qFlip(all,0);
 	return qFull=true;
 }
-// Leaves a gate for later, if the state is full and the bit is one of those.
-bool qOwe(Col c,ulong flip,const double[8] m){
-	if(!qFull) return false;
-	import core.bitop : bsr;
-	immutable uint bits=bsr(qN);
-	foreach(b;0..bits) if(qFullFlip[b]==flip&&qFullCol[b] is c){
-		if(qChecking){ qFull=false; qNotFull=false; if(!qFindFull()||qFullFlip[b]!=flip||qFullCol[b] !is c) slqFail("SLQ_CHECK: a state that is said to be full is not"); }
-		if(!(qOwed>>b&1)){ qOwed|=1UL<<b; qOwedGates[b]=m; return true; }
-		// (After the one that waits already.)
-		double[8] both=void;
-		foreach(t;0..2) foreach(f;0..2){
-			immutable x=qTimes(qEntry(m,t,0),qEntry(qOwedGates[b],0,f)), y=qTimes(qEntry(m,t,1),qEntry(qOwedGates[b],1,f));
-			both[2*(2*t+f)]=x.re+y.re; both[2*(2*t+f)+1]=x.im+y.im;
-		}
-		qOwedGates[b]=both;
-		return true;
+// One that waits: a gate on one of these bits, or a statement per row.
+struct QTask{
+	uint bit;
+	uint pair;         // `qNoBit`, or another bit: they decide on a factor, and `m` has those for 00, 01, 10 and 11
+	bool qubit;        // the column is 0 or 1
+	bool whole;        // a factor of 1 counts, too: it can change the sign of a 0, as it does if the gate is done at once
+	double[8] m;
+	ulong care, value; // these bits decide whether the gate is done to a row, and what they have to be for that
+	void delegate(size_t,size_t) rows;
+}
+struct QIf{ Col c; ulong mask, value; } // a condition: what these bits of a word have to be
+enum uint qNoBit=uint.max;
+__gshared QTask[1024] qTasks;
+__gshared uint qOwed;   // how many wait
+__gshared bool qAtOnce; // nothing is left for later
+// Leaves a gate for later, if the state is full and the bit is one that can wait. (`when`: for some of the rows only.)
+bool qOwe(Col c,ulong flip,const double[8] m,bool qubit,scope QIf[] when...){
+	import core.bitop : bsf, bsr;
+	if(!qMoreRoom()||!c.isLive) return false;
+	immutable uint bits=bsr(qN), known=bits+qFullNews;
+	immutable diag=m[2]==0&&m[3]==0&&m[4]==0&&m[5]==0, pairs=!diag&&(m[0]!=0||m[1]!=0||m[6]!=0||m[7]!=0);
+	uint b=0;
+	while(b<known&&!(qFullCol[b] is c&&qFullFlip[b]==flip)) b++;
+	if(b==known){
+		// (A bit that nothing is known about is the same in all rows. If a gate made it another in some, the state would not be full any more.)
+		if(known>=48||when.length&&!diag) return false;
+		foreach(k;0..known) if(qFullCol[k] is c&&(qFullFlip[k]&flip)) return false;
 	}
+	ulong care=0, value=0;
+	foreach(ref w;when){
+		if(!w.c.isLive) return false;
+		ulong left=w.mask;
+		foreach(k;0..known) if(qFullCol[k] is w.c&&(left&qFullFlip[k])){
+			immutable low=qFullFlip[k]&-qFullFlip[k], one=1UL<<k;
+			if(!(left&low)) return false;
+			if((care&one)&&((value&one)!=0)!=((w.value&low)!=0)) return true; // (never)
+			care|=one; if(w.value&low) value|=one;
+			left&=~qFullFlip[k];
+		}
+		// What is the same in all rows says once whether it is done.
+		if((cast(ulong)qFirstRow()[w.c.slot]^w.value)&left) return true;
+	}
+	if((care>>b&1)&&!diag) return false;
+	qCheckFull();
+	double[8] f=m;
+	if(diag&&b==known){
+		// (What this bit decides it decides for all rows.)
+		immutable k=qFirstBit(c,flip)?6:0;
+		f=qTurnAll(Amp(m[k],m[k+1]));
+		b=care?bsf(care):0;
+	}
+	if(b==known){ qFullCol[b]=c; qFullFlip[b]=flip; qFullNews++; }
+	if(!diag&&c is qConst) qConst=null;
+	if(pairs&&!qUnit(qScale[0])){
+		// What is owed to all amplitudes goes into the matrix, or comes before a gate for some of the rows, as it does if these are done at once.
+		if(when.length) qTasks[qOwed++]=QTask(0,qNoBit,false,true,qTurnAll(qScale[0]),0,0,null);
+		else foreach(k;0..4){ immutable x=qTimes(Amp(m[2*k],m[2*k+1]),qScale[0]); f[2*k]=x.re; f[2*k+1]=x.im; }
+		qScale[0]=Amp(1,0);
+	}
+	qTasks[qOwed++]=QTask(b,qNoBit,qubit,true,f,care,value,null);
+	return true;
+}
+// Whether something can wait at all; sees to it that there is room for two tasks more.
+bool qMoreRoom(){
+	if(qAtOnce) return false;
+	if(qOwed+2>qTasks.length) qPay(true);
+	return qFull;
+}
+void qCheckFull(){
+	if(!qChecking||qOwed||qDense) return;
+	qFull=false; qNotFull=false;
+	if(!qFindFull()) slqFail("SLQ_CHECK: a state that is said to be full is not");
+}
+bool qFirstBit(Col c,ulong flip){ return (cast(ulong)qFirstRow()[c.slot]&flip&-flip)!=0; }
+// Factors that one known bit decides, as a matrix, or two.
+void qOweTurns(uint a,uint b,const double[8] m){
+	import core.bitop : bsr;
+	qCheckFull();
+	if(qOwed&&!qExactly(bsr(qN)+qFullNews)){
+		auto last=&qTasks[qOwed-1];
+		if(last.rows is null&&last.bit==a&&last.pair==b&&!last.care&&(b!=qNoBit||last.m[2]==0&&last.m[3]==0&&last.m[4]==0&&last.m[5]==0)){
+			foreach(k;0..4){ immutable x=qTimes(Amp(last.m[2*k],last.m[2*k+1]),Amp(m[2*k],m[2*k+1])); last.m[2*k]=x.re; last.m[2*k+1]=x.im; }
+			return;
+		}
+	}
+	qTasks[qOwed++]=QTask(a,b,false,false,m,0,0,null);
+}
+// `if x[i]≠x[j] { phase(φ); } else { phase(ψ); }`, or another condition on one bit or on two (`b` is null, or the other one):
+// the factors for 00, 01, 10 and 11.
+void qTurnBits(Col a,uint shiftA,ulong flipA,bool qubitA,Col b,uint shiftB,ulong flipB,bool qubitB,scope bool delegate(long,long) holds,Amp yes,Amp no){
+	Amp[4] f;
+	foreach(k,ref x;f) x=holds(k>>1,k&1)?yes:no;
+	qTurnTwo(a,shiftA,flipA,b,shiftB,flipB,f);
+}
+void qTurnTwo(Col a,uint shiftA,ulong flipA,Col b,uint shiftB,ulong flipB,ref const Amp[4] f){
+	if(!qPhantom&&(qOwed||qMayWait()&&qFindFull())&&qOweBits(a,flipA,b,flipB,f)) return;
+	qReal();
+	qWrites=false;
+	immutable n=qN;
+	immutable bool[4] plain=[qUnit(f[0]),qUnit(f[1]),qUnit(f[2]),qUnit(f[3])];
+	auto x=qRead(a), y=b is null?Read.init:qRead(b);
+	immutable two=b !is null;
+	qCount(n,n);
+	qChunks(n,(lo,hi){
+		foreach(i;lo..hi){
+			immutable k=(x[i]>>shiftA&1)*2+(two?y[i]>>shiftB&1:0);
+			if(!plain[k]) qA[i]=qTimes(qA[i],f[k]);
+		}
+	});
+}
+bool qOweBits(Col a,ulong flipA,Col b,ulong flipB,ref const Amp[4] f){
+	import core.bitop : bsr;
+	if(!qMoreRoom()||!a.isLive||b !is null&&!b.isLive) return false;
+	immutable uint known=bsr(qN)+qFullNews;
+	// Which known bit it is; `known` if it is the same in all rows.
+	uint of(Col c,ulong flip){
+		foreach(k;0..known) if(qFullCol[k] is c){
+			if(qFullFlip[k]==flip) return k;
+			if(qFullFlip[k]&flip) return qNoBit;
+		}
+		return known;
+	}
+	uint x=of(a,flipA), y=b is null?known:of(b,flipB);
+	if(x==qNoBit||y==qNoBit) return false;
+	Amp[4] g=f;
+	immutable bool ones=x==known&&qFirstBit(a,flipA), onesB=b !is null&&y==known&&qFirstBit(b,flipB);
+	if(x==known){ g[0..2]=ones?f[2..4]:f[0..2]; g[2..4]=g[0..2]; }
+	if(y==known){ immutable k=onesB?1:0; g=[g[k],g[k],g[2+k],g[2+k]]; }
+	else if(x==y) g=[g[0],g[0],g[3],g[3]];
+	if(x==known&&y==known) x=0; // (all rows get the same)
+	else if(x==known){ g=[g[0],g[0],g[1],g[1]]; x=y; y=known; }
+	if(y==known||y==x) qOweTurns(x,qNoBit,[g[0].re,g[0].im,0,0,0,0,g[2].re,g[2].im]);
+	else qOweTurns(x,y,[g[0].re,g[0].im,g[1].re,g[1].im,g[2].re,g[2].im,g[3].re,g[3].im]);
+	return true;
+}
+// Whether it is worth asking.
+pragma(inline,true) bool qMayWait(){ return qOwed||qN>=qFullFrom&&!qNotFull; }
+// The same where a condition decides for each row, `if x[i]&&¬y { x[j]:=X(x[j]); }`: whether it can wait.
+bool qOweIf(Col c,uint shift,ulong flip,bool qubit,const double[8] m,scope QIf[] when...){
+	return !qPhantom&&(qOwed||qN>=qFullFrom&&qFindFull())&&qOwe(c,flip,m,qubit,when);
+}
+// And as a statement of its own, now if it cannot wait.
+void qGateIf(Col c,uint shift,ulong flip,bool qubit,const double[8] m,scope QIf[] when...){
+	if(qMayWait()&&qOweIf(c,shift,flip,qubit,m,when)) return;
+	immutable diag=m[2]==0&&m[3]==0&&m[4]==0&&m[5]==0, swap=m==qX;
+	if(!when.length&&!swap){ if(qubit) qGate(c,1,m,null); else qGateBit(c,shift,flip,m,null); return; }
+	Col mask=null;
+	scope(exit) if(mask !is null) qRelease(mask);
+	if(!diag&&!swap) mask=qNew();
+	if(diag) qReal(); else qNeed(swap?c:mask,null);
+	qWrites=false;
+	immutable n=qN;
+	static struct Asked{ Read of; ulong mask, value; }
+	Asked[] asked;
+	foreach(w;when) asked~=Asked(qRead(w.c),w.mask,w.value);
+	auto to=diag?View.init:swap?c.v:mask.v;
+	auto own=diag?qRead(c):Read.init;
+	qCount(n,n);
+	qChunks(n,(lo,hi){
+		foreach(i;lo..hi){
+			bool holds=true;
+			foreach(ref a;asked) holds&=((cast(ulong)a.of[i]^a.value)&a.mask)==0;
+			if(swap){ if(holds) to[i]^=cast(long)flip; }
+			else if(diag){ if(holds) qA[i]=qTimes(qA[i],own[i]>>shift&1?Amp(m[6],m[7]):Amp(m[0],m[1])); }
+			else to[i]=holds;
+		}
+	});
+	if(mask !is null){ if(qubit) qGate(c,1,m,mask); else qGateBit(c,shift,flip,m,mask); }
+}
+// And a statement per row, which has to be one that changes nothing but
+// amplitudes and cannot fail. It is called for places in a block (see `qHere`).
+bool qOweRows(void delegate(size_t,size_t) rows){
+	if(qOwed==qTasks.length) qPay(true);
+	if(qAtOnce||qPhantom||!qOwed&&(qN<qFullFrom||!qFindFull())) return false;
+	auto t=&qTasks[qOwed++];
+	t.bit=0; t.pair=qNoBit; t.rows=rows; t.care=t.value=0;
+	return true;
+}
+// Such a statement with what it uses of the function around it, so that it can wait.
+struct QHeld(alias statement,T...){
+	T of;
+	void rows(size_t lo,size_t hi){ statement(of,lo,hi); }
+	void all(size_t lo,size_t hi){ for(size_t x=lo;x<hi;x+=qMost) statement(of,x,x+qMost<hi?x+qMost:hi); }
+}
+bool qRowsLater(alias statement,T...)(Col mask,T of){
+	if(mask is null&&!qAtOnce&&(qOwed||qN>=qFullFrom&&!qNotFull)){
+		auto h=new QHeld!(statement,T)(of);
+		if(qOweRows(&h.rows)) return true;
+	}
+	auto h=QHeld!(statement,T)(of);
+	qRows(&h.all,mask);
 	return false;
 }
-enum uint qOweBits=10;               // so many bits at a time,
-enum uint qOweRun=4;                 // of which the lowest are at least so many: rows that lie together
-// What such a gate is, for which of the operations there is no need: with a
-// matrix like that of H the two amplitudes are added and subtracted, and the
-// factor of all of them together is kept for the end.
-enum QKind{ any, real_, turnX, sums, factors }
-struct QOwed{ uint at; QKind kind; double[8] m; }
-// The bits of `left` that one pass can do in rows that agree on all but some
-// of the lowest `bits` bits: the lowest `low` of them, and up to 10-low others.
+// What a gate is, for which of the operations there is no need.
+enum QKind{ any, ones, tanX, tanY, swap, factors, turns }
+struct QStep{
+	QKind kind;                // (`ones`: [[1,1],[1,-1]], of which the number that belongs to it is kept for the end; `tanX` and `tanY`:
+	                           // the same for a rotation, [[1,-it],[-it,1]] or [[1,-t],[t,1]]; `turns`: factors that two bits decide, at most)
+	bool never;                // a condition that holds for no row
+	bool whole;                // a factor of 1 counts, too
+	uint together, top;        // so many steps from here on are gates on different bits, of which this is the highest
+	int at=-1;                 // the bit of a place that the gate is on,
+	int outer=-1;              // or the bit of the number of a row: a factor that is the same for all rows of a block
+	int at2=-1, outer2=-1;     // the same for the other one of two bits that decide on a factor
+	QTurns* many;              // or factors that any number of bits decide
+	double[8] m;               // (one for all rows is the first of these)
+	size_t care, value;        // a condition: the bits of a place that decide, and what they have to be,
+	size_t outerCare, outerValue; // and those of the number of the row
+	double least;              // an amplitude whose norm is less than that is nothing
+	void delegate(size_t,size_t) rows; // or a statement
+}
+QKind qKindOf(ref const double[8] m){
+	if(m[2]==0&&m[3]==0&&m[4]==0&&m[5]==0) return QKind.factors;
+	return m==qX?QKind.swap:QKind.any;
+}
+bool qReals(ref const double[8] m){ return m[1]==0&&m[3]==0&&m[5]==0&&m[7]==0; }
+bool qTurnsX(ref const double[8] m){ return m[1]==0&&m[7]==0&&m[2]==0&&m[4]==0; }
+// A pass: what of the state is a block, and what is done to each.
+enum uint qPassBits=14, qFarBits=qPassBits-9;
+__gshared uint qPassMost=qPassBits; // (fewer for tests of what several passes do)
+// Rounding depends on the order of what is done and on how. In a small state, of which somebody may look at every digit,
+// every gate is done by itself and as it is without waiting. A state of 2^12 rows or more, or one that becomes that large, is
+// not looked at like that: gates change places in it, and what they have in common is done once.
+enum uint qExactBits=12;
+__gshared bool qExact, qRough;      // the former for the passes that are done now; the latter: never (for tests of the others)
+bool qExactly(uint known){ return known<qExactBits&&!qRough; }
+enum size_t qPassRows=size_t(1)<<qPassBits;
 struct QPass{
-	uint low, highs;
-	uint[qOweBits-qOweRun] high;
-	ulong now;
-	QOwed[qOweBits] gates;
-	size_t count;
-	double factor=1;
-	bool last;
+	uint bits;                 // a block has 2^bits places
+	uint low, old;             // the lowest `low` bits of a place are the lowest of the number of a row, those up to `old` others of it, and the rest have been the same in all rows so far
+	uint[qPassBits] number;    // which bit of the number a bit of a place is, below `old`
+	uint[qPassBits] id;        // and which of those that are known
+	size_t start;              // the values that the new ones had
+	double factor;             // for all amplitudes, at the end,
+	Amp phase;                 // and what is owed to them all after it
+	uint count;
+	QStep[qTasks.length] steps, held;
+	uint gates, statements;    // how many there are
+	QStep[] raw; uint rawCount; // the steps as they come, if parts of a block can go through them one after the other: then
+	QStep[] planned;           // these are the steps, `grown` of them for the block as a whole, and after that
+	uint grown;                // in
+	QRound[] rounds; uint roundCount; // these rounds, with bits of a place in a part
+	QTurns*[] turns; uint turned; // room for what `many` is, and how much of it is used
+	size_t[1<<qPassBits] apart; // where the stretches of rows are that belong to a block
+	long[] near, far;          // what is another in a column at a place than in the first row of its block: 512 per column for the lowest nine bits, 32 for the others
+	QPart[] parts; bool[] stale; // room for what is left of each block
+	uint[qPassBits] gaps;      // the bits of the number that are in a block, in order (`old` of them),
+	uint[qPassBits] gapsAfter; // and those that are in what is left of it
+	size_t[1<<qPassBits] inRun, runAt, runPlace; // see `QWhere`
 }
-QPass qNextPass(ref ulong left,uint bits){
-	import core.bitop : popcnt;
-	QPass p;
-	immutable uint room=bits<qOweBits?bits:qOweBits;
-	// So that as many gates as possible go in one pass.
-	uint low=room, most=0;
-	for(uint c=room;c==room||c>=qOweRun;c--){
-		immutable below=popcnt(left&((1UL<<c)-1)), above=popcnt(left>>c), r=room-c;
-		immutable sum=below+(above<r?above:r);
-		if(sum>most){ most=sum; low=c; }
-		if(c==0) break;
-	}
-	foreach(b;low..bits) if((left>>b&1)&&p.highs<room-low) p.high[p.highs++]=b;
-	// (Room that is left goes to rows that lie together.)
-	while(low+p.highs<room&&!(p.highs&&p.high[0]==low)) low++;
-	p.low=low;
-	p.now=left&((1UL<<low)-1);
-	foreach(b;p.high[0..p.highs]) p.now|=1UL<<b;
-	left&=~p.now;
-	void gate(uint at,ref const double[8] m){
-		QOwed g;
-		g.at=at; g.m=m;
-		immutable real_=m[1]==0&&m[3]==0&&m[5]==0&&m[7]==0;
-		if(real_&&m[0]==m[2]&&m[0]==m[4]&&m[0]==-m[6]&&m[0]!=0){ g.kind=QKind.sums; p.factor*=m[0]; }
-		else if(m[2]==0&&m[3]==0&&m[4]==0&&m[5]==0) g.kind=QKind.factors;
-		else if(real_) g.kind=QKind.real_;
-		else if(m[1]==0&&m[7]==0&&m[2]==0&&m[4]==0) g.kind=QKind.turnX;
-		p.gates[p.count++]=g;
-	}
-	foreach(b;0..low) if(p.now>>b&1) gate(b,qOwedGates[b]);
-	foreach(a,h;p.high[0..p.highs]) gate(low+cast(uint)a,qOwedGates[h]);
-	return p;
+// A block does not fit into the first-level cache. So its steps are put into rounds: in each, the places are taken in parts
+// that agree on all but ten bits, and one part after the other goes through all steps that these bits allow.
+enum uint qPartBits=10, qPartNear=4, qPlaceFrom=48; // (from this bit on, the number of a part has the bits that its places agree on)
+struct QRound{
+	uint bits, low;            // of the bits of a place that differ in a part, so many are the lowest ones
+	uint from, upto;           // its steps
+	uint[qPartBits] gaps;      // these bits, in order
+	size_t[1<<(qPartBits-qPartNear)] apart; // where the stretches of a part begin
 }
-// What the gates that wait make of the state. Those on the bits that count
-// least are done piece by piece of the state that the second-level cache holds,
-// and a statement per row that changes amplitudes and cannot fail, `then`,
-// goes over each piece while it is there.
-void qPay(scope void delegate(size_t,size_t) then=null){
-	import core.bitop : bsr, bsf;
-	import core.atomic : atomicLoad;
-	auto outer=qCurrent;
-	qProfile("gate");
-	immutable all=qOwed;
-	qOwed=0;
-	if(!(all&(all-1))){
-		// (One alone: as it would have been done at once.)
-		immutable b=bsf(all);
-		immutable double[8] m=qOwedGates[b];
-		immutable flip=qFullFlip[b];
-		qGateAlone(qFullCol[b],bsf(flip),flip,m,null,qFullCol[b].bit);
-		qProfile(outer);
-		if(then !is null) qRows(then,null);
-		return;
+// (In memory that the collector does not go through, as is all that belongs to it.)
+__gshared QPass* qPassAt;
+@property ref QPass qPass(){ return *qPassAt; }
+// More room; what is in it is lost.
+void qMore(T)(ref T[] a,size_t n,bool keep=false){
+	import core.stdc.stdlib : realloc, free, malloc;
+	if(a.length>=n) return;
+	immutable k=n>2*a.length?n:2*a.length;
+	auto p=cast(T*)(keep?realloc(a.ptr,k*T.sizeof):malloc(k*T.sizeof));
+	if(!p) slqFail("out of memory");
+	if(!keep) free(a.ptr);
+	a=p[0..k];
+}
+void qPassNew(){
+	import core.stdc.stdlib : calloc;
+	qPassAt=cast(QPass*)calloc(1,QPass.sizeof);
+	if(!qPassAt) slqFail("out of memory");
+}
+// What a task asks for and what it changes, as bits.
+struct QNeeds{ ulong asks, changes; }
+QNeeds qNeedsOf(ref const QTask t){
+	if(t.rows !is null) return QNeeds(ulong.max,0);
+	immutable one=1UL<<t.bit;
+	if(t.pair!=qNoBit) return QNeeds(one|1UL<<t.pair,0);
+	return qKindOf(t.m)==QKind.factors?QNeeds(t.care|one,0):QNeeds(t.care,one);
+}
+// Which bits a pass should have in a block besides those that are `free`, `room` at most, and `olds` of those that are not
+// the same in all rows: with which it can do the most gates. One bit after the other: the one that makes the most of them
+// possible, or without `search` the one of the first gate that has to wait.
+ulong qWhichBits(scope const(QNeeds)[] needs,ulong free,ulong varied,uint room,uint olds,bool search){
+	ulong all=0;
+	foreach(ref t;needs) all|=t.changes;
+	ulong first; // the bit of the first one that has to wait
+	uint gates(ulong with_){
+		ulong asked=0, changed=0;
+		uint r=0;
+		first=0;
+		foreach(ref t;needs){
+			if((t.changes&(asked|changed|~with_))|(t.asks&changed)){
+				if(!first) first=t.changes;
+				asked|=t.asks; changed|=t.changes;
+				if((all&~changed)==0) break;
+			}else r+=t.changes!=0;
+		}
+		return r;
 	}
-	immutable uint bits=bsr(qN);
-	if(!qThreads) qInit();
-	immutable rows=qChunk/8*7/(qStride*8);
-	uint near=rows<2?1:bsr(rows);
-	if(near<qOweBits) near=qOweBits;
-	if(near>bits) near=bits;
-	auto left=all&(near<64?(1UL<<near)-1:ulong.max), far=all&~left;
-	shared bool gone=false;
-	bool through=false; // `then` has been over the rows
-	void go(uint within,QPass[] passes,bool near){
-		if(!passes.length) return;
-		immutable pieces=qN>>within;
-		if(near&&pieces>1&&(passes.length>1||then !is null)){
-			// (Several passes over a piece, then the next one.)
-			immutable times=passes.length+(then !is null);
-			qCount(qN*times,qN*times);
-			qShare(pieces,qN,(a,b){
-				qRunBit=0;
-				foreach(k;a..b){
-					foreach(ref p;passes) qPayPass(k<<within,within,p,0,qPassBlocks(within,p),gone);
-					if(then !is null) then(k<<within,(k+1)<<within);
+	ulong r=free;
+	uint most=gates(r);
+	while(room){
+		ulong best=first;
+		if(!best) break;
+		if(best&varied&&!olds) best=0;
+		if(search||!best){
+			most=best?gates(r|best):most;
+			for(ulong left=all&~r&~best&(olds?ulong.max:~varied);left;left&=left-1){
+				immutable one=left&-left;
+				immutable g=gates(r|one);
+				if(g>most){ most=g; best=one; }
+			}
+			if(!best) break;
+		}
+		if(best&varied) olds--;
+		r|=best; room--;
+		gates(r);
+	}
+	return r;
+}
+// A matrix as a number of norm 1 times one with real numbers in it, or with real and imaginary ones, if it is that.
+void qTakePhase(ref double[8] m,ref Amp phase){
+	immutable k=m[0]*m[0]+m[1]*m[1]>1e-20?0:2;
+	immutable r=sqrt(m[k]*m[k]+m[k+1]*m[k+1]);
+	immutable u=Amp(m[k]/r,m[k+1]/r);
+	double[8] w;
+	foreach(j;0..4){
+		auto x=qTimes(Amp(m[2*j],m[2*j+1]),Amp(u.re,-u.im));
+		if(fabs(x.im)<4e-16*fabs(x.re)) x.im=0;
+		if(fabs(x.re)<4e-16*fabs(x.im)) x.re=0;
+		w[2*j]=x.re; w[2*j+1]=x.im;
+	}
+	if(qReals(w)||qTurnsX(w)){ m=w; phase=qTimes(phase,u); }
+}
+// A factor that one bit decides, or two, whichever way that is written.
+bool qTurnsOf(ref const QTask t,ref QStep s){
+	import core.bitop : bsf, popcnt;
+	immutable same=t.m[0]==t.m[6]&&t.m[1]==t.m[7];
+	immutable who=same?t.care:t.care|1UL<<t.bit;
+	immutable uint count=popcnt(who);
+	if(count>2) return false;
+	immutable uint a=count?bsf(who):t.bit, b=count==2?bsf(who&(who-1)):qNoBit;
+	foreach(k;0..4){
+		immutable ulong is_=(k&2?1UL<<a:0)|(k&1&&b!=qNoBit?1UL<<b:0);
+		immutable j=same||!(is_>>t.bit&1)?0:6;
+		immutable bool holds=(is_&t.care)==t.value;
+		s.m[2*k]=holds?t.m[j]:1; s.m[2*k+1]=holds?t.m[j+1]:0;
+	}
+	s.at=cast(int)a; s.at2=b==qNoBit?-1:cast(int)b;
+	return true;
+}
+// Plans the next pass; `done` says which of the tasks are done, and those that
+// the pass does are among them after it. `now`: which bit of the number of a
+// row a known bit is, or -1 if it is the same in all. `once`: the only gates are
+// one on each bit that is the same in all rows; the others are left for the next pass.
+void qPlanPass(uint count,ref bool[qTasks.length] done,ref const int[64] now,uint bits,bool once){
+	import core.bitop : popcnt, bsr;
+	auto p=qPassAt;
+	immutable uint few=qPassMost>=8?4:qPassMost/2, near=bits<few?bits:few; // rows that lie together are always in one block
+	uint most=qPassMost;
+	// (As many blocks as keep all threads busy: that many bits have to be left, of those that are not the same in all rows.)
+	uint olds=most;
+	if(qThreads>1&&qWide(qN)){ immutable uint some=bsr(qThreads)+3; while(olds>8&&bits<olds+some) olds--; }
+	ulong free=0, varied=0;
+	foreach(id;0..64) if(now[id]>=0){ varied|=1UL<<id; if(now[id]<near) free|=1UL<<id; }
+	QNeeds[256] needs=void;
+	uint some_=0;
+	foreach(i;0..count) if(!done[i]){ needs[some_++]=qNeedsOf(qTasks[i]); if(some_==needs.length) break; }
+	immutable mine_=qWhichBits(needs[0..some_],free,varied,most-near,olds-near,qN>=size_t(1)<<16);
+	// One that is left for a later pass holds up those behind it that it could not change places with: those that change a
+	// bit which the other one asks for or changes. (A statement asks for all; what only turns amplitudes changes none.)
+	ulong chosen=0, asked=0, changed=0; // (of those that are left)
+	uint[64] lastUse;
+	uint[qPassBits] news;
+	uint newBits=0;
+	p.count=0; p.factor=1; p.phase=Amp(1,0);
+	foreach(i;0..count) if(!done[i]){
+		auto t=&qTasks[i];
+		auto s=&p.steps[p.count];
+		immutable one=1UL<<t.bit;
+		immutable two=t.rows is null&&t.pair!=qNoBit;
+		immutable kind=t.rows !is null?QKind.factors:two?QKind.turns:qKindOf(t.m), turns=kind>=QKind.factors;
+		immutable asks=t.rows !is null?ulong.max:turns?t.care|one|(two?1UL<<t.pair:0):t.care, changes=turns?0:one;
+		bool can=!(changes&(asked|changed))&&!(asks&changed);
+		if(can&&!turns){
+			if(!(mine_&one)||once&&((chosen&one)||now[t.bit]>=0||t.care)) can=false;
+			else if(!(chosen&one)){ chosen|=one; if(now[t.bit]<0) news[newBits++]=t.bit; }
+			if(can) lastUse[t.bit]=i;
+		}
+		if(!can){ asked|=asks; changed|=changes; continue; }
+		s.never=false; s.whole=t.whole&&qExact; s.many=null; s.care=s.value=s.outerCare=s.outerValue=0;
+		s.kind=kind; s.rows=t.rows; s.at=cast(int)t.bit; s.at2=two?cast(int)t.pair:-1; // (which bit of a place: below)
+		if(two){ s.m=t.m; }
+		else if(t.rows is null&&turns&&!qExact&&qTurnsOf(*t,*s)) s.kind=QKind.turns;
+		else if(t.rows is null){
+			s.m=t.m;
+			s.care=t.care; s.value=t.value; // (as known bits: below as those of a place and of a number)
+			if(!qExact&&!t.care&&kind==QKind.any&&p.factor>1e-60){
+				if(!qReals(s.m)&&!qTurnsX(s.m)) qTakePhase(s.m,p.phase);
+				immutable f=s.m[0];
+				immutable reals=qReals(s.m);
+				if(s.m==qX) s.kind=QKind.swap;
+				else if(reals&&f==s.m[2]&&f==s.m[4]&&f==-s.m[6]){ s.kind=QKind.ones; p.factor*=f; foreach(k,ref x;s.m) x=k&1?0:k==6?-1:1; }
+				else if((reals||qTurnsX(s.m))&&f==s.m[6]&&f*f>0.2){
+					s.kind=reals?QKind.tanY:QKind.tanX;
+					p.factor*=f;
+					foreach(ref x;s.m[2..6]) x/=f;
+					s.m[0]=s.m[6]=1;
 				}
-			});
-			through=true;
-			return;
+			}
+			s.least=1e-30/(p.factor*p.factor);
 		}
-		foreach(ref p;passes){
-			immutable blocks=qPassBlocks(within,p);
-			qCount(qN,qN);
-			qShare(pieces*blocks,qN,(a,b){
-				for(auto x=a;x<b;){ immutable k=x/blocks, lo=x%blocks, hi=lo+(b-x)<blocks?lo+(b-x):blocks; qPayPass(k<<within,within,p,lo,hi,gone); x+=hi-lo; }
-			});
+		p.count++; done[i]=true;
+	}
+	// The bits of a place.
+	ulong mine=0; // of the number of a row
+	uint[64] idOf;
+	foreach(id;0..64) if(now[id]>=0){ idOf[now[id]]=id; if(chosen>>id&1) mine|=1UL<<now[id]; }
+	uint low=near;
+	while(low<bits&&low<qLumpBits&&((mine>>low&1)||low<9&&low+popcnt(mine>>low)+newBits<most&&low+popcnt(mine>>low)<olds)) low++;
+	uint k=0;
+	foreach(b;0..low) p.number[k++]=b;
+	// (The one of which the last gate comes first is the highest: it can be the same for a whole block after that.)
+	immutable from=k;
+	foreach(b;low..bits) if(mine>>b&1){
+		uint at=k++;
+		while(at>from&&lastUse[idOf[p.number[at-1]]]<lastUse[idOf[b]]){ p.number[at]=p.number[at-1]; at--; }
+		p.number[at]=b;
+	}
+	p.low=low; p.old=k;
+	foreach(a;0..k) p.id[a]=idOf[p.number[a]];
+	foreach(id;news[0..newBits]) p.id[k++]=id;
+	p.bits=k;
+	// What the gates are on: a bit of a place, or a factor for a whole block.
+	int[64] placeOf=-1;
+	foreach(a;0..p.bits) placeOf[p.id[a]]=cast(int)a;
+	p.start=0;
+	auto first=qFirstRow();
+	bool valueOf(uint id){ return (cast(ulong)first[qFullCol[id].slot]&(qFullFlip[id]&-qFullFlip[id]))!=0; }
+	foreach(a;p.old..p.bits) if(valueOf(p.id[a])) p.start|=size_t(1)<<a;
+	foreach(ref s;p.steps[0..p.count]) if(s.rows is null){
+		immutable id=s.at;
+		if(s.kind==QKind.turns){
+			// (A bit that is the same in all rows decides once.)
+			int[2] ids=[s.at,s.at2];
+			foreach(q;0..2) if(ids[q]>=0&&placeOf[ids[q]]<0&&now[ids[q]]<0){
+				immutable of=valueOf(ids[q])?1:0;
+				immutable was=s.m;
+				foreach(j;0..4){ immutable w=q?j&2|of:of<<1|j&1; s.m[2*j]=was[2*w]; s.m[2*j+1]=was[2*w+1]; }
+				ids[q]=-1;
+			}
+			s.at=s.outer=s.at2=s.outer2=-1;
+			if(ids[0]>=0){ s.at=placeOf[ids[0]]; if(s.at<0) s.outer=now[ids[0]]; }
+			if(ids[1]>=0){ s.at2=placeOf[ids[1]]; if(s.at2<0) s.outer2=now[ids[1]]; }
+			if(!qExact&&(s.m[0]!=1||s.m[1]!=0)){
+				// (The first of the factors is for all rows: that is owed to them after the pass.)
+				immutable f=Amp(s.m[0],s.m[1]);
+				p.phase=qTimes(p.phase,f);
+				foreach(j;1..4){ immutable x=s.m[2*j]==f.re&&s.m[2*j+1]==f.im?Amp(1,0):qTimes(Amp(s.m[2*j],s.m[2*j+1]),Amp(f.re,-f.im)); s.m[2*j]=x.re; s.m[2*j+1]=x.im; }
+				s.m[0]=1; s.m[1]=0;
+			}
+			continue;
 		}
-	}
-	QPass[] passes, others;
-	while(left) passes~=qNextPass(left,near);
-	while(far) others~=qNextPass(far,bits);
-	(passes.length?passes:others)[$-1].last=true;
-	go(bits,others,false);
-	go(near,passes,true);
-	if(atomicLoad(gone)) qCompact();
-	qVerify("gates that waited",false);
-	qProfile(outer);
-	if(then !is null&&!through) qRows(then,null);
-}
-size_t qPassBlocks(uint bits,ref const QPass p){ return size_t(1)<<(bits-p.low-p.highs); }
-void qPayPass(size_t from,uint bits,ref const QPass p,size_t first,size_t end,ref shared bool gone){
-	if(qStride==3) qPayPassOf!3(from,p,first,end,gone);
-	else if(qStride==4) qPayPassOf!4(from,p,first,end,gone);
-	else qPayPassOf!0(from,p,first,end,gone);
-}
-void qPayPassOf(int words)(size_t from,ref const QPass p,size_t first,size_t end,ref shared bool gone){
-	import core.atomic : atomicStore;
-	static if(words){ enum size_t st=words, as=words-2; }else{ immutable st=qStride, as=qSlots; }
-	immutable low=p.low, run=size_t(1)<<low, runs=size_t(1)<<p.highs, factor=p.factor, last=p.last;
-	auto base=cast(double*)(qBuf+as+from*st);
-	size_t[1<<(qOweBits-qOweRun)] apart=void;
-	foreach(j;0..runs){ apart[j]=0; foreach(a,h;p.high[0..p.highs]) if(j>>a&1) apart[j]|=size_t(1)<<h; }
-	align(64) double[1<<qOweBits] re=void, im=void;
-	bool none=false;
-	foreach(t;first..end){
-		size_t at=t<<low;
-		foreach(h;p.high[0..p.highs]){ immutable below=at&((size_t(1)<<h)-1); at=(at^below)<<1|below; }
-		foreach(j;0..runs){
-			auto r=base+(at|apart[j])*st;
-			auto x=re.ptr+(j<<low), y=im.ptr+(j<<low);
-			foreach(i;0..run){ x[i]=r[i*st]; y[i]=r[i*st+1]; }
-		}
-		foreach(ref g;p.gates[0..p.count]) qTurnPairs(re.ptr,im.ptr,run*runs,g);
-		if(factor!=1) foreach(i;0..run*runs){ re[i]*=factor; im[i]*=factor; }
-		if(last){
-			// (A row whose amplitude is nothing goes.)
-			size_t here=0;
-			foreach(i;0..run*runs) here+=re[i]*re[i]+im[i]*im[i]>1e-30;
-			none|=here!=run*runs;
-		}
-		foreach(j;0..runs){
-			auto r=base+(at|apart[j])*st;
-			auto x=re.ptr+(j<<low), y=im.ptr+(j<<low);
-			foreach(i;0..run){ r[i*st]=x[i]; r[i*st+1]=y[i]; }
-		}
-	}
-	if(none) atomicStore(gone,true);
-}
-// A gate on one bit of the number of an amplitude, for n of them.
-void qTurnPairs(double* re,double* im,size_t n,ref const QOwed g){
-	if(n>=16) switch(g.at){
-		case 0: version(LDC){ return qTurnPairsBy!0(re,im,n,g); }else break;
-		case 1: version(LDC){ return qTurnPairsBy!1(re,im,n,g); }else break;
-		case 2: version(LDC){ return qTurnPairsBy!2(re,im,n,g); }else break;
-		default: return qTurnPairsBy!3(re,im,n,g);
-	}
-	immutable d=size_t(1)<<g.at;
-	const m=g.m;
-	immutable bool sums=g.kind==QKind.sums;
-	for(size_t i=0;i<n;i+=2*d) foreach(j;i..i+d){
-		immutable pr=re[j], pi=im[j], qr=re[j+d], qi=im[j+d];
-		if(sums){ re[j]=pr+qr; im[j]=pi+qi; re[j+d]=pr-qr; im[j+d]=pi-qi; continue; }
-		re[j]=pr*m[0]-pi*m[1]+(qr*m[2]-qi*m[3]); im[j]=pr*m[1]+pi*m[0]+(qr*m[3]+qi*m[2]);
-		re[j+d]=pr*m[4]-pi*m[5]+(qr*m[6]-qi*m[7]); im[j+d]=pr*m[5]+pi*m[4]+(qr*m[7]+qi*m[6]);
-	}
-}
-// Eight pairs at a time. If the two of a pair are less than eight apart
-// (`at` is below 3), they are sorted into two vectors first, and back after.
-void qTurnPairsBy(int at)(double* re,double* im,size_t n,ref const QOwed g){
-	alias V=Lanes!8;
-	const m=g.m;
-	static if(at<3){
-		import ldc.simd : shufflevector;
-		static if(at==0){ alias one=shufflevector!(V,0,2,4,6,8,10,12,14), two=shufflevector!(V,1,3,5,7,9,11,13,15), low=shufflevector!(V,0,8,1,9,2,10,3,11), high=shufflevector!(V,4,12,5,13,6,14,7,15); }
-		else static if(at==1){ alias one=shufflevector!(V,0,1,4,5,8,9,12,13), two=shufflevector!(V,2,3,6,7,10,11,14,15), low=shufflevector!(V,0,1,8,9,2,3,10,11), high=shufflevector!(V,4,5,12,13,6,7,14,15); }
-		else{ alias one=shufflevector!(V,0,1,2,3,8,9,10,11), two=shufflevector!(V,4,5,6,7,12,13,14,15), low=one, high=two; }
-	}
-	pragma(inline,true) void each(alias op)(){
-		static if(at<3) for(size_t i=0;i<n;i+=16){
-			auto r=cast(V*)(re+i), s=cast(V*)(im+i);
-			const V r0=r[0], r1=r[1], s0=s[0], s1=s[1];
-			V a=one(r0,r1), b=one(s0,s1), c=two(r0,r1), e=two(s0,s1);
-			op(a,b,c,e);
-			r[0]=low(a,c); r[1]=high(a,c); s[0]=low(b,e); s[1]=high(b,e);
-		}else{
-			immutable d=size_t(1)<<g.at;
-			for(size_t i=0;i<n;i+=2*d) for(size_t j=i;j<i+d;j+=8){
-				auto r=cast(V*)(re+j), s=cast(V*)(im+j), t=cast(V*)(re+j+d), u=cast(V*)(im+j+d);
-				V a=*r, b=*s, c=*t, e=*u;
-				op(a,b,c,e);
-				*r=a; *s=b; *t=c; *u=e;
+		if(auto care=s.care){
+			import core.bitop : bsf;
+			immutable value=s.value;
+			s.care=s.value=0;
+			for(;care;care&=care-1){
+				immutable c=bsf(care);
+				immutable bool is_=(value>>c&1)!=0;
+				if(placeOf[c]>=0){ s.care|=size_t(1)<<placeOf[c]; if(is_) s.value|=size_t(1)<<placeOf[c]; }
+				else if(now[c]>=0){ s.outerCare|=size_t(1)<<now[c]; if(is_) s.outerValue|=size_t(1)<<now[c]; }
+				else if(valueOf(c)!=is_) s.never=true;
 			}
 		}
+		s.at=placeOf[id]; s.outer=-1;
+		if(s.at>=0) continue;
+		if(now[id]>=0) s.outer=now[id];
+		else if(valueOf(id)){ s.m[0]=s.m[6]; s.m[1]=s.m[7]; }
 	}
-	final switch(g.kind){
-		case QKind.sums:
-			each!((ref V a,ref V b,ref V c,ref V e){ const V p=a, q=b; a=p+c; b=q+e; c=p-c; e=q-e; })();
-			return;
-		case QKind.real_:
-			const V r0=m[0], r1=m[2], r2=m[4], r3=m[6];
-			each!((ref V a,ref V b,ref V c,ref V e){ const V p=a, q=b; a=p*r0+c*r1; b=q*r0+e*r1; c=p*r2+c*r3; e=q*r2+e*r3; })();
-			return;
-		case QKind.turnX:
-			const V t0=m[0], t1=m[3], t2=m[5], t3=m[6];
-			each!((ref V a,ref V b,ref V c,ref V e){ const V p=a, q=b, x=c, y=e; a=p*t0-y*t1; b=q*t0+x*t1; c=x*t3-q*t2; e=y*t3+p*t2; })();
-			return;
-		case QKind.factors:
-			const V f0=m[0], f1=m[1], f2=m[6], f3=m[7];
-			each!((ref V a,ref V b,ref V c,ref V e){ const V p=a, q=b, x=c, y=e; a=p*f0-q*f1; b=p*f1+q*f0; c=x*f2-y*f3; e=x*f3+y*f2; })();
-			return;
-		case QKind.any:
-			const V m0=m[0], m1=m[1], m2=m[2], m3=m[3], m4=m[4], m5=m[5], m6=m[6], m7=m[7];
-			each!((ref V a,ref V b,ref V c,ref V e){
-				const V p=a, q=b, x=c, y=e;
-				a=p*m0-q*m1+(x*m2-y*m3); b=p*m1+q*m0+(x*m3+y*m2);
-				c=p*m4-q*m5+(x*m6-y*m7); e=p*m5+q*m4+(x*m7+y*m6);
-			})();
-			return;
+	p.turned=0; p.roundCount=0; p.grown=0;
+	p.rawCount=0;
+	if(!qExact&&p.bits>qPartBits&&p.count>3){
+		// (Until the first gates on the bits that have been the same in all rows are done, a block is smaller.)
+		size_t seen=0;
+		foreach(i,ref s;p.steps[0..p.count]) if(s.rows is null&&s.kind<QKind.factors&&s.at>=p.old&&!(seen>>s.at&1)){ seen|=size_t(1)<<s.at; p.grown=cast(uint)i+1; }
+		if(p.grown+4<=p.count){ qMore(p.raw,p.count); p.rawCount=p.count; p.raw[0..p.count]=p.steps[0..p.count]; }
 	}
+	p.gates=0; p.statements=0;
+	foreach(ref s;p.steps[0..p.count]) if(s.rows is null) p.gates++; else p.statements++;
+	if(!qExact) p.count=qTurnTogether(p,p.steps[0..p.count],p.bits);
+	qGatesTogether(p.steps[0..p.count],p.old);
+	// Where the rows of a block are, and what a place says about the columns.
+	foreach(j;0..size_t(1)<<(p.old-p.low)){
+		p.apart[j]=0;
+		foreach(a;p.low..p.old) if(j>>(a-p.low)&1) p.apart[j]|=size_t(1)<<p.number[a];
+	}
+	immutable slots=qSlots;
+	qMore(p.near,slots*512); qMore(p.far,slots<<qFarBits);
+	foreach(slot;0..slots){
+		// (Twice as many for each bit, from the place where all are 0 on.)
+		long n0=0, f0=0;
+		foreach(a;0..p.bits) if((p.start>>a&1)&&qFullCol[p.id[a]].slot==slot) (a<9?n0:f0)^=cast(long)qFullFlip[p.id[a]];
+		auto near_=p.near.ptr+slot*512, far_=p.far.ptr+(slot<<qFarBits);
+		near_[0]=n0; far_[0]=f0;
+		foreach(a;0..p.bits){
+			immutable flip=qFullCol[p.id[a]].slot==slot?cast(long)qFullFlip[p.id[a]]:0;
+			auto to=a<9?near_:far_;
+			immutable size_t n=size_t(1)<<(a<9?a:a-9);
+			foreach(j;0..n) to[n+j]=to[j]^flip;
+		}
+	}
+}
+// Factors that bits decide change places with each other, with statements per row, and with gates on other bits: those that
+// come before a gate on one of their bits go together, right before it.
+uint qTurnTogether(QPass* p,QStep[] steps,uint bits){
+	uint made=0, kept=0;
+	size_t about=0;  // the bits of a place that those which are kept ask for
+	double work=0;   // to how much of the rows they do something
+	void give(){
+		if(!kept) return;
+		if(work>1){
+			if(p.turned==p.turns.length){ immutable had=p.turns.length; qMore(p.turns,had+1,true); foreach(ref x;p.turns[had..$]) x=null; }
+			if(!p.turns[p.turned]) p.turns[p.turned]=qTurnsNew();
+			auto t=p.turns[p.turned++];
+			t.clear(bits);
+			foreach(ref s;p.held[0..kept]) t.add(s);
+			t.ready();
+			auto s=&steps[made++];
+			*s=QStep.init; s.kind=QKind.turns; s.many=t;
+		}else foreach(ref s;p.held[0..kept]) steps[made++]=s;
+		kept=0; about=0; work=0;
+	}
+	foreach(i;0..steps.length){
+		auto s=&steps[i];
+		if(s.kind==QKind.turns){
+			foreach(k;0..4) if(s.m[2*k]!=1||s.m[2*k+1]!=0) work+=0.25;
+			if(s.at>=0) about|=size_t(1)<<s.at;
+			if(s.at2>=0) about|=size_t(1)<<s.at2;
+			p.held[kept++]=*s;
+			continue;
+		}
+		if(s.rows is null&&s.kind!=QKind.factors&&(about>>s.at&1)) give();
+		if(made!=i) steps[made]=*s;
+		made++;
+	}
+	give();
+	return made;
+}
+// Gates on different bits that follow one another: in the order of their bits, and as many as there are. (`old`: on bits below that.)
+void qGatesTogether(QStep[] steps,uint old){
+	foreach(ref s;steps) s.together=1;
+	version(LDC) if(!qExact) for(size_t i=0;i<steps.length;){
+		static bool plain(ref const QStep s){ return s.rows is null&&s.at>=0&&!s.care&&!s.outerCare&&!s.never&&s.kind<QKind.swap; }
+		size_t e=i, on=0;
+		while(e<steps.length&&plain(steps[e])&&!(on>>steps[e].at&1)&&steps[e].at<old){ on|=size_t(1)<<steps[e].at; e++; }
+		if(e-i<2){ i=e>i?e:i+1; continue; }
+		foreach(a;i+1..e) for(size_t b=a;b>i&&steps[b-1].at>steps[b].at;b--){ auto t=steps[b]; steps[b]=steps[b-1]; steps[b-1]=t; }
+		steps[i].together=cast(uint)(e-i); steps[i].top=steps[e-1].at;
+		i=e;
+	}
+}
+// Puts the steps of a pass into rounds. Which can change places is said by the bits, as for the passes.
+void qPlanRounds(QPass* p){
+	import core.bitop : bsf, popcnt;
+	static QNeeds needsOf(ref const QStep s){
+		if(s.rows !is null) return QNeeds(ulong.max,0);
+		immutable at=s.at>=0?1UL<<s.at:0;
+		if(s.kind==QKind.turns) return QNeeds(at|(s.at2>=0?1UL<<s.at2:0),0);
+		return s.kind==QKind.factors?QNeeds(s.care|at,0):QNeeds(s.care,at);
+	}
+	immutable uint count=p.rawCount;
+	qMore(p.planned,count);
+	auto raw=p.raw[0..count];
+	p.planned[0..p.grown]=raw[0..p.grown];
+	bool[qTasks.length] gone=void;
+	uint first=p.grown, made=p.grown;
+	foreach(i;first..count) gone[i]=raw[i].never;
+	p.grown=qTurnTogether(p,p.planned[0..p.grown],p.bits);
+	qGatesTogether(p.planned[0..p.grown],p.old);
+	for(;;){
+		while(first<count&&gone[first]) first++;
+		if(first==count) break;
+		QNeeds[256] needs=void;
+		uint n=0;
+		foreach(i;first..count) if(!gone[i]){ needs[n++]=needsOf(raw[i]); if(n==needs.length) break; }
+		// (A statement per row wants the places of a part as they lie: the lowest bits.)
+		enum ulong lowest=(1UL<<qPartBits)-1, near=(1UL<<qPartNear)-1;
+		ulong mine=raw[first].rows !is null?lowest:qWhichBits(needs[0..n],near,0,qPartBits-qPartNear,0,true);
+		foreach(b;0..p.bits) if(popcnt(mine)<qPartBits) mine|=1UL<<b;
+		if(p.roundCount==p.rounds.length) qMore(p.rounds,p.roundCount+1,true);
+		auto r=&p.rounds[p.roundCount++];
+		int[qPassBits] at=-1;
+		r.bits=0; r.low=0;
+		foreach(b;0..p.bits) if(mine>>b&1){ if(r.low==b&&r.low==r.bits) r.low++; at[b]=r.bits; r.gaps[r.bits++]=b; }
+		foreach(j;0..size_t(1)<<(r.bits-r.low)){
+			r.apart[j]=0;
+			foreach(b;r.low..r.bits) if(j>>(b-r.low)&1) r.apart[j]|=size_t(1)<<r.gaps[b];
+		}
+		r.from=made;
+		ulong asked=0, changed=0;
+		foreach(i;first..count) if(!gone[i]){
+			auto s=&raw[i];
+			immutable t=needsOf(*s);
+			if((t.changes&(asked|changed|~mine))||(t.asks&changed)||s.rows !is null&&r.low<r.bits){ asked|=t.asks; changed|=t.changes; continue; }
+			gone[i]=true;
+			auto to=&p.planned[made++];
+			*to=*s;
+			to.care=to.value=0;
+			for(size_t c=s.care;c;c&=c-1){
+				immutable b=bsf(c);
+				immutable bool is_=(s.value>>b&1)!=0;
+				if(at[b]>=0){ to.care|=size_t(1)<<at[b]; if(is_) to.value|=size_t(1)<<at[b]; }
+				else{ to.outerCare|=1UL<<(qPlaceFrom+b); if(is_) to.outerValue|=1UL<<(qPlaceFrom+b); }
+			}
+			if(s.at>=0){ to.at=at[s.at]; if(to.at<0) to.outer=qPlaceFrom+s.at; }
+			if(s.at2>=0){ to.at2=at[s.at2]; if(to.at2<0) to.outer2=qPlaceFrom+s.at2; }
+		}
+		made=r.from+qTurnTogether(p,p.planned[r.from..made],r.bits);
+		r.upto=made;
+		qGatesTogether(p.planned[r.from..made],r.bits);
+	}
+}
+// A block, all of whose places are there, goes through its rounds.
+void qDoRounds(size_t number,const(long)* row,double* re,double* im){
+	const p=qPassAt;
+	immutable size=size_t(1)<<p.bits;
+	align(64) double[1<<qPartBits] a=void, b=void;
+	foreach(ref r;p.rounds[0..p.roundCount]){
+		auto steps=p.planned[r.from..r.upto];
+		immutable n=size_t(1)<<r.bits, run=size_t(1)<<r.low;
+		if(run==n){
+			for(size_t q=0;q<size;q+=n){
+				qHere=QHere(row,re,im);
+				qDoSteps(steps,number|q<<qPlaceFrom,re+q,im+q,r.bits,q);
+			}
+			continue;
+		}
+		foreach(t;0..size>>r.bits){
+			immutable q=qSpread(t,r.gaps[0..r.bits]);
+			foreach(j;0..n>>r.low){ qMove(a.ptr+(j<<r.low),re+(q|r.apart[j]),run); qMove(b.ptr+(j<<r.low),im+(q|r.apart[j]),run); }
+			qDoSteps(steps,number|q<<qPlaceFrom,a.ptr,b.ptr,r.bits,0);
+			foreach(j;0..n>>r.low){ qMove(re+(q|r.apart[j]),a.ptr+(j<<r.low),run); qMove(im+(q|r.apart[j]),b.ptr+(j<<r.low),run); }
+		}
+	}
+}
+// The steps of a round for one part. (`place`: where that begins in its block, for the statements per row.)
+void qDoSteps(const(QStep)[] steps,size_t number,double* re,double* im,uint bits,size_t place){
+	immutable n=size_t(1)<<bits;
+	for(size_t q=0;q<steps.length;q++){
+		const s=&steps[q];
+		if(s.together>1){ qTurnMany(re,im,n,steps[q..q+s.together]); q+=s.together-1; }
+		else if(s.rows !is null){
+			qInBlock=true;
+			for(size_t x=place;x<place+n;x+=qMost) s.rows(x,x+qMost<place+n?x+qMost:place+n);
+			qInBlock=false;
+		}else if(s.kind==QKind.turns){ if(s.many) s.many.turn(number,re,im,0,bits); else qTurnStep(*s,number,re,im,0,bits); }
+		else if((number&s.outerCare)!=s.outerValue) continue;
+		else if(s.kind==QKind.factors) qTurnFactors(*s,number,re,im,0,bits);
+		else if(s.care) qTurnSome(re,im,n,*s,s.care,s.value);
+		else qTurnPairs(re,im,n,*s,false);
+	}
+}
+// The product of them. For a place in a block it is a number for its lowest
+// six bits, times one for the others, times what there is for pairs of a low
+// and a high one. So there is a table of 64 numbers for all that the high bits
+// of such pairs can be, if these are few, or it is made for each 64 places.
+// What the bits of the number of a row decide is put into that for each block.
+enum uint qLowBits=6, qLowPlaces=1<<qLowBits, qHighPlaces=1<<(qPassBits-qLowBits);
+struct QTurns{
+	static struct Table{ align(64) double[qLowPlaces] re, im; }
+	Table[8] low;                             // for the lowest six bits; one for each combination of
+	uint crossing, kinds;                     // these high ones, `kinds` in all, or 0 if there are more than fit
+	bool[8] plain; bool plainHigh;            // all are 1
+	ubyte[qHighPlaces] which;
+	align(64) double[qHighPlaces] highRe, highIm;
+	Amp[qLowBits][qHighPlaces] across;        // or what the high ones make of each low one that is 1
+	// What all of that is made of: factors for bits that are 1, and for two of them that are.
+	uint bits, own_;
+	Amp[qPassBits] own;
+	uint[qPassBits] with_;                    // bits below this one that it has a factor with
+	Amp[qPassBits][qPassBits] both;
+	ulong outerOwn_;                          // the same for bits of the number of a row
+	Amp[64] outerOwn;
+	ulong[qPassBits] outerWith_;
+	Amp[64][qPassBits] outerWith;
+	static struct Pair{ ulong of; Amp f; }
+	Pair[] pairs; uint outerPairs;
+	void clear(uint bits_){ bits=bits_; own_=0; outerOwn_=0; outerPairs=0; with_[]=0; outerWith_[]=0; }
+	static void times(T)(ref T set,uint k,ref Amp at,Amp f){
+		if(qUnit(f)) return;
+		if(set>>k&1) at=qTimes(at,f); else{ at=f; set|=cast(T)(T(1)<<k); }
+	}
+	void add(ref const QStep s){
+		static Amp not(Amp a){ return Amp(a.re,-a.im); } // (its inverse, as its norm is 1)
+		// (That for 00 is 1.)
+		immutable Amp b=Amp(s.m[2],s.m[3]), a=Amp(s.m[4],s.m[5]), c=qTimes(qTimes(Amp(s.m[6],s.m[7]),not(a)),not(b));
+		if(s.at>=0) times(own_,s.at,own[s.at],a); else if(s.outer>=0) times(outerOwn_,s.outer,outerOwn[s.outer],a);
+		if(s.at2>=0) times(own_,s.at2,own[s.at2],b); else if(s.outer2>=0) times(outerOwn_,s.outer2,outerOwn[s.outer2],b);
+		if(s.at>=0&&s.at2>=0){ immutable h=s.at>s.at2?s.at:s.at2, l=s.at>s.at2?s.at2:s.at; times(with_[h],l,both[h][l],c); }
+		else if(s.at>=0&&s.outer2>=0) times(outerWith_[s.at],s.outer2,outerWith[s.at][s.outer2],c);
+		else if(s.at2>=0&&s.outer>=0) times(outerWith_[s.at2],s.outer,outerWith[s.at2][s.outer],c);
+		else if(s.outer>=0&&s.outer2>=0&&!qUnit(c)){
+			qMore(pairs,outerPairs+1,true);
+			pairs[outerPairs++]=Pair(1UL<<s.outer|1UL<<s.outer2,c);
+		}
+	}
+	// (Twice as many numbers: the same again, times a factor each, and that by bit for bit as well.)
+	private static void product(double* re,double* im,uint bits,uint own_,const(Amp)* own,scope const(uint)* with_,uint shift,scope const(Amp[qPassBits])* both){
+		double[qHighPlaces] a=void, b=void;
+		foreach(i;0..bits){
+			immutable n=size_t(1)<<i, others=with_[i]>>shift&((1u<<i)-1);
+			immutable f=own_>>i&1?own[i]:Amp(1,0);
+			if(!others){ foreach(l;0..n){ re[n+l]=re[l]*f.re-im[l]*f.im; im[n+l]=re[l]*f.im+im[l]*f.re; } continue; }
+			a[0]=f.re; b[0]=f.im;
+			foreach(j;0..i){
+				immutable m=size_t(1)<<j;
+				immutable g=others>>j&1?both[i][shift+j]:Amp(1,0);
+				foreach(l;0..m){ a[m+l]=a[l]*g.re-b[l]*g.im; b[m+l]=a[l]*g.im+b[l]*g.re; }
+			}
+			foreach(l;0..n){ re[n+l]=re[l]*a[l]-im[l]*b[l]; im[n+l]=re[l]*b[l]+im[l]*a[l]; }
+		}
+	}
+	// (From the first number on: twice as many for each of the bits, those that are 1 times `f`.)
+	private static void powers(double* re,double* im,uint bits,uint set,scope const(Amp)* f){
+		foreach(i;0..bits){
+			immutable n=size_t(1)<<i;
+			if(!(set>>i&1)){ foreach(l;0..n){ re[n+l]=re[l]; im[n+l]=im[l]; } continue; }
+			immutable x=f[i].re, y=f[i].im;
+			foreach(l;0..n){ re[n+l]=re[l]*x-im[l]*y; im[n+l]=re[l]*y+im[l]*x; }
+		}
+	}
+	private static void multiply(double* re,double* im,scope const(double)* x,scope const(double)* y,size_t n){
+		foreach(l;0..n){ immutable a=re[l]*x[l]-im[l]*y[l]; im[l]=re[l]*y[l]+im[l]*x[l]; re[l]=a; }
+	}
+	void ready(){
+		import core.bitop : popcnt;
+		immutable uint few=bits<qLowBits?bits:qLowBits, more=bits-few, lows=(1u<<few)-1;
+		low[0].re[0]=1; low[0].im[0]=0;
+		product(low[0].re.ptr,low[0].im.ptr,few,own_&lows,own.ptr,with_.ptr,0,both.ptr);
+		highRe[0]=1; highIm[0]=0;
+		product(highRe.ptr,highIm.ptr,more,own_>>few,own.ptr+few,with_.ptr+few,few,both.ptr+few);
+		plain[0]=!(own_&lows); plainHigh=!(own_>>few);
+		foreach(i;0..few) if(with_[i]) plain[0]=false;
+		crossing=0;
+		foreach(i;few..bits){ if(with_[i]&lows) crossing|=1u<<(i-few); if(with_[i]&~lows) plainHigh=false; }
+		immutable uint count=popcnt(crossing);
+		kinds=count<=3?1u<<count:0;
+		Amp[qLowBits] f;
+		uint of(uint set){ // what these high bits make of the low ones
+			uint is_=0;
+			foreach(i;few..bits) if(set>>(i-few)&1) foreach(l;0..few) if(with_[i]>>l&1) times(is_,l,f[l],both[i][l]);
+			return is_;
+		}
+		foreach(h;0..1u<<more){
+			uint k=0, at=0;
+			foreach(i;0..more) if(crossing>>i&1){ if(h>>i&1) k|=1u<<at; at++; }
+			if(!kinds){
+				immutable is_=of(h&crossing);
+				foreach(l;0..qLowBits) across[h][l]=is_>>l&1?f[l]:Amp(1,0);
+				continue;
+			}
+			which[h]=cast(ubyte)k;
+			if(!k||(h&~crossing)) continue; // (each once)
+			low[k].re[0]=1; low[k].im[0]=0;
+			powers(low[k].re.ptr,low[k].im.ptr,few,of(h),f.ptr);
+			if(!plain[0]) multiply(low[k].re.ptr,low[k].im.ptr,low[0].re.ptr,low[0].im.ptr,1u<<few);
+			plain[k]=false;
+		}
+	}
+	// To the places from `start` on, 2^now of them, of a block of which the first row has this number.
+	void turn(size_t number,double* re,double* im,size_t start,uint now) const{
+		import core.bitop : bsf;
+		Amp c=Amp(1,0);
+		for(size_t left=number&outerOwn_;left;left&=left-1) c=qTimes(c,outerOwn[bsf(left)]);
+		foreach(ref x;pairs[0..outerPairs]) if((number&x.of)==x.of) c=qTimes(c,x.f);
+		Amp[qPassBits] f=void;
+		uint moved=0;
+		foreach(i;0..bits){ for(size_t left=number&outerWith_[i];left;left&=left-1) times(moved,i,f[i],outerWith[i][bsf(left)]); }
+		immutable uint few=bits<qLowBits?bits:qLowBits, lows=(1u<<few)-1;
+		align(64) double[qHighPlaces] hr=void, hi=void;
+		const(double)* ar=highRe.ptr, ai=highIm.ptr;
+		bool plainNow=plainHigh;
+		if((moved>>few)||!qUnit(c)){
+			hr[0]=c.re; hi[0]=c.im;
+			powers(hr.ptr,hi.ptr,bits-few,moved>>few,f.ptr+few);
+			if(!plainHigh) multiply(hr.ptr,hi.ptr,highRe.ptr,highIm.ptr,size_t(1)<<(bits-few));
+			ar=hr.ptr; ai=hi.ptr; plainNow=false;
+		}
+		Table[8] mine=void;
+		const(Table)* tables=low.ptr;
+		bool[8] plainLow=plain;
+		if(kinds&&(moved&lows)){
+			Table own=void;
+			own.re[0]=1; own.im[0]=0;
+			powers(own.re.ptr,own.im.ptr,few,moved&lows,f.ptr);
+			foreach(k;0..kinds){ mine[k]=own; if(!plain[k]) multiply(mine[k].re.ptr,mine[k].im.ptr,low[k].re.ptr,low[k].im.ptr,1u<<few); plainLow[k]=false; }
+			tables=mine.ptr;
+		}
+		immutable end=start+(size_t(1)<<now);
+		for(size_t x=start;x<end;){
+			immutable h=x>>qLowBits, l=x&(qLowPlaces-1), n=qLowPlaces-l<end-x?qLowPlaces-l:end-x;
+			if(kinds||!(h&crossing)&&!(moved&lows)){
+				immutable k=kinds?which[h]:0;
+				auto t=tables+k;
+				qTurnStretch(re+x,im+x,plainLow[k]?null:t.re.ptr+l,t.im.ptr+l,ar[h],ai[h],n);
+			}else{
+				auto t=&mine[0];
+				t.re[0]=ar[h]; t.im[0]=ai[h];
+				Amp[qLowBits] g=across[h];
+				foreach(i;0..few) if(moved>>i&1) g[i]=qTimes(g[i],f[i]);
+				powers(t.re.ptr,t.im.ptr,few,lows,g.ptr);
+				if(!plain[0]) multiply(t.re.ptr,t.im.ptr,low[0].re.ptr,low[0].im.ptr,1u<<few);
+				qTurnStretch(re+x,im+x,t.re.ptr+l,t.im.ptr+l,1,0,n);
+			}
+			x+=n;
+		}
+	}
+}
+QTurns* qTurnsNew(){
+	import core.stdc.stdlib : malloc;
+	auto p=malloc(QTurns.sizeof+64);
+	if(!p) slqFail("out of memory");
+	auto t=cast(QTurns*)((cast(size_t)p+63)&~size_t(63));
+	*t=QTurns.init;
+	return t;
+}
+// n amplitudes, each times a number of its own, unless there are none, and one for all.
+void qTurnStretch(double* re,double* im,const(double)* x,const(double)* y,double f,double g,size_t n){
+	immutable bool same=f==1&&g==0;
+	if(!x&&same) return;
+	version(LDC) if(n>=8){
+		alias V=Lanes!8;
+		const V fr=f, fi=g;
+		pragma(inline,true) void all(bool each,bool one)(){
+			for(size_t i=0;i<n;i+=8){
+				auto a=cast(V*)(re+i), b=cast(V*)(im+i);
+				V p=*a, q=*b;
+				static if(each){ const V u=*cast(const(V)*)(x+i), v=*cast(const(V)*)(y+i); const V t=qMulAdd!8(p,u,-(q*v)); q=qMulAdd!8(p,v,q*u); p=t; }
+				static if(one){ const V s=qMulAdd!8(p,fr,-(q*fi)); q=qMulAdd!8(p,fi,q*fr); p=s; }
+				*a=p; *b=q;
+			}
+		}
+		if(!x) all!(false,true)(); else if(same) all!(true,false)(); else all!(true,true)();
+		return;
+	}
+	foreach(i;0..n){
+		if(x) qTurnParts(re[i],im[i],Amp(x[i],y[i]));
+		if(!same) qTurnParts(re[i],im[i],Amp(f,g));
+	}
+}
+// The factors of one bit, for the places for which a condition on others holds.
+void qTurnFactors(ref const QStep s,size_t number,double* re,double* im,size_t start,uint bits){
+	// (It is the same in all of the block, or not.)
+	immutable inside=(size_t(1)<<bits)-1;
+	immutable bool varies=s.at>=0&&s.at<bits, set=s.at>=0?(start>>s.at&1)!=0:s.outer>=0&&(number>>s.outer&1)!=0;
+	if(s.m[0]==s.m[6]&&s.m[1]==s.m[7]){ qTurnWhere(re+start,im+start,size_t(1)<<bits,s.care&inside,s.value&inside,Amp(s.m[0],s.m[1])); return; }
+	foreach(uint side;0..2) if(varies||side==set){
+		immutable f=side?Amp(s.m[6],s.m[7]):Amp(s.m[0],s.m[1]);
+		immutable own=varies?size_t(1)<<s.at:0;
+		if(!qUnit(f)||s.whole) qTurnWhere(re+start,im+start,size_t(1)<<bits,s.care&inside|own,s.value&inside|(side?own:0),f);
+	}
+}
+// The factor of a single one of them, for what its bits can be in a block.
+void qTurnStep(ref const QStep s,size_t number,double* re,double* im,size_t start,uint bits){
+	immutable inside=(size_t(1)<<bits)-1;
+	int[2] free=[-1,-1]; // the bits of a place that are not the same in all of it
+	uint fixed=0;        // the others: their part of the number of a factor
+	foreach(k;0..2){
+		immutable at=k?s.at2:s.at, outer=k?s.outer2:s.outer;
+		if(at>=0&&at<bits) free[k]=at;
+		else if(at>=0?(start>>at&1)!=0:outer>=0&&(number>>outer&1)!=0) fixed|=k?1:2;
+	}
+	foreach(uint x;0..free[0]>=0?2:1) foreach(uint y;0..free[1]>=0?2:1){
+		immutable j=fixed|x<<1|y;
+		immutable f=Amp(s.m[2*j],s.m[2*j+1]);
+		if(qUnit(f)) continue;
+		size_t care=0, value=0;
+		if(free[0]>=0){ care|=size_t(1)<<free[0]; if(x) value|=size_t(1)<<free[0]; }
+		if(free[1]>=0){ care|=size_t(1)<<free[1]; if(y) value|=size_t(1)<<free[1]; }
+		qTurnWhere(re+start,im+start,inside+1,care,value,f);
+	}
+}
+// The block that a thread is at, for the statements per row in it: they are
+// called for places, and take the columns and the amplitudes from here.
+struct QHere{ const(long)* row; double* re, im; }
+QHere qHere; bool qInBlock; // per thread
+// A stretch of a column, and of the amplitudes, as an array, and back.
+void qTake(long* to,Col c,size_t lo,size_t n){
+	if(qInBlock){
+		immutable s=c.slot, x=qHere.row[s]^qPass.far[(s<<qFarBits)+(lo>>9)];
+		auto near=qPass.near.ptr+s*512+(lo&511);
+		foreach(i;0..n) to[i]=x^near[i];
+		return;
+	}
+	auto from=c.v;
+	foreach(i;0..n) to[i]=from[lo+i];
+}
+void qGiveBack(const(long)* from,Col c,size_t lo,size_t n){ auto to=c.v; foreach(i;0..n) to[lo+i]=from[i]; }
+// (`re` and `im` have room for them, but are elsewhere if they are arrays already.)
+void qTakeAmps(ref double* re,ref double* im,size_t lo,size_t n){
+	if(qInBlock){ re=qHere.re+lo; im=qHere.im+lo; return; }
+	auto a=qAmpsNow();
+	foreach(i;0..n){ immutable x=a[lo+i]; re[i]=x.re; im[i]=x.im; }
+}
+void qGiveAmps(const(double)* re,const(double)* im,size_t lo,size_t n){
+	if(qInBlock) return;
+	auto a=qAmpsNow();
+	foreach(i;0..n) a[lo+i]=Amp(re[i],im[i]);
+}
+// While one pass follows another the rows need not be there: the amplitudes
+// alone say what a full state is, in the order of the rows. That is two thirds
+// of what a pass has to read and write otherwise, or less if there are more
+// columns. The rows are written when something else wants the state.
+// For every 4096 rows there are the real parts, then the imaginary ones, and
+// a little that is left free behind each: rows that a power of two is between
+// would all have to be in the same few places of a cache otherwise, and would be gone
+// from there when a pass writes what it has read.
+__gshared bool qDense;
+__gshared long[] qDenseRow; // the columns of the row in which all bits that differ are 0
+enum uint qLumpBits=12;
+enum size_t qLump=size_t(1)<<qLumpBits, qImApart=qLump+24;
+pragma(inline,true) double* qAmpsAt(long* p,size_t i){ return cast(double*)p+(i/qLump)*(2*qImApart)+i%qLump; } // (the imaginary part is `qImApart` further)
+void qRowsAgain(){
+	if(!qDense) return;
+	import core.bitop : bsr;
+	auto outer=qCurrent;
+	qProfile("gate");
+	immutable n=qN, st=qStride, as=qSlots;
+	immutable uint bits=bsr(n), low=bits<9?bits:9;
+	auto src=qBuf;
+	auto near=new long[as<<low];
+	foreach(b;0..low) foreach(j;0..size_t(1)<<low) if(j>>b&1) near[(qFullCol[b].slot<<low)+j]^=cast(long)qFullFlip[b];
+	immutable full=qFull;
+	qRoom(n);
+	auto dst=qOld;
+	qCount(n,n);
+	qShare(n>>low,n,(lo,hi){
+		auto words=new long[as];
+		foreach(t;lo..hi){
+			immutable from=t<<low;
+			words[]=qDenseRow[0..as];
+			foreach(b;low..bits) if(from>>b&1) words[qFullCol[b].slot]^=cast(long)qFullFlip[b];
+			auto d=dst+from*st;
+			auto re=qAmpsAt(src,from), im=re+qImApart;
+			if(as==1) foreach(i;0..size_t(1)<<low){
+				d[0]=words[0]^near[i];
+				(cast(double*)d)[1]=re[i]; (cast(double*)d)[2]=im[i];
+				d+=3;
+			}else foreach(i;0..size_t(1)<<low){
+				foreach(q;0..as) d[q]=words[q]^near[(q<<low)+i];
+				(cast(double*)(d+as))[0]=re[i]; (cast(double*)(d+as))[1]=im[i];
+				d+=st;
+			}
+		}
+	});
+	qDense=false;
+	qFlip(n,0);
+	qFull=full;
+	qProfile(outer);
+}
+// The columns of the first row, where there are rows and where there are none.
+pragma(inline,true) const(long)* qFirstRow(){ return qDense?qDenseRow.ptr:qBuf; }
+// What there is of a block when all is done: rows at the 2^bits places from
+// `start` on, and nothing at the others; `rows` says how many of these have an amplitude.
+struct QPart{ size_t start; uint bits; size_t rows; }
+// While the first blocks of a pass go through it as a whole: how large they are on the way, on the average. If gates bring
+// amplitudes together so that there is nothing left in much of a block, that is better than rounds, which go through all of it.
+__gshared bool qTrying; __gshared double qTriedWork=0;
+bool qTryBlocks(){ qTrying=qPassAt.rawCount!=0; qTriedWork=0; return qTrying; }
+void qTriedBlocks(uint count){ if(qTrying&&qTriedWork>0.6*count) qPlanRounds(qPassAt); qTrying=false; }
+// Does all that a pass does to a block. `number`: that of its first row, and `row`: the columns of it. The amplitudes
+// are in `re` and `im` after that, and there already if they `lie` there.
+QPart qDoBlock(size_t number,const(long)* row,double* re,double* im,bool lie=false){
+	const p=qPassAt;
+	immutable run=size_t(1)<<p.low;
+	size_t start=p.start;
+	uint bits=p.old;
+	if(!lie){
+		void take(int words)(){
+			static if(words) enum size_t st=words; else immutable st=qStride;
+			foreach(j;0..size_t(1)<<(p.old-p.low)){
+				auto r=cast(const(double)*)(row+p.apart[j]*st+st-2);
+				auto x=re+start+(j<<p.low), y=im+start+(j<<p.low);
+				if(run<16){ foreach(i;0..run){ x[i]=r[i*st]; y[i]=r[i*st+1]; } continue; }
+				for(size_t i=0;i<run;i+=16) foreach(k;i..i+16){ x[k]=r[k*st]; y[k]=r[k*st+1]; }
+			}
+		}
+		if(qDense){
+			foreach(j;0..size_t(1)<<(p.old-p.low)){
+				immutable to=start+(j<<p.low);
+				auto from=qAmpsAt(qBuf,number+p.apart[j]);
+				qMove(re+to,from,run); qMove(im+to,from+qImApart,run);
+			}
+		}else if(qStride==3) take!3(); else if(qStride==4) take!4(); else take!0();
+	}
+	// Leaves out halves in which nothing is left.
+	void narrow(){
+		bool some(size_t at,size_t n){ foreach(i;at..at+n) if(re[i]!=0||im[i]!=0) return true; return false; }
+		while(bits){
+			immutable half=size_t(1)<<(bits-1);
+			immutable a=some(start,half), b=some(start+half,half);
+			if(a==b) return;
+			bits--; if(b) start+=half;
+		}
+	}
+	void both(uint upto){
+		// (Bits that have been the same in the whole block, and will not be.)
+		while(bits<upto){
+			immutable n=size_t(1)<<bits;
+			re[start^n..(start^n)+n]=0; im[start^n..(start^n)+n]=0;
+			start&=~n; bits++;
+		}
+	}
+	const steps=p.roundCount?p.planned[0..p.grown]:p.steps[0..p.count];
+	double work=0;
+	for(size_t q=0;q<steps.length;q++){
+		const s=&steps[q];
+		if(qTrying) work+=cast(double)(size_t(1)<<bits);
+		if(s.together>1&&s.top<bits){
+			// Gates on different bits, one after the other: together, those on the lower bits piece by piece.
+			qTurnMany(re+start,im+start,size_t(1)<<bits,steps[q..q+s.together]);
+			q+=s.together-1;
+			if(steps[q].at+1==bits) narrow();
+			continue;
+		}
+		if(s.rows !is null){
+			qHere=QHere(row,re,im); qInBlock=true;
+			immutable end=start+(size_t(1)<<bits);
+			for(size_t x=start;x<end;x+=qMost) s.rows(x,x+qMost<end?x+qMost:end);
+			qInBlock=false;
+			continue;
+		}
+		if(s.kind==QKind.turns){
+			if(s.many) s.many.turn(number,re,im,start,bits); else qTurnStep(*s,number,re,im,start,bits);
+			continue;
+		}
+		if(s.never||(number&s.outerCare)!=s.outerValue) continue;
+		// What the condition says about bits that are the same in all of the block.
+		{ immutable same=s.care>>bits<<bits; if((start&same)!=(s.value&same)) continue; }
+		if(s.kind==QKind.factors){ qTurnFactors(*s,number,re,im,start,bits); continue; }
+		if(s.care){
+			both(s.at+1);
+			immutable inside=(size_t(1)<<bits)-1;
+			if(qExact&&s.kind!=QKind.swap) qTurnExactly(re+start,im+start,size_t(1)<<bits,*s,s.care&inside,s.value&inside);
+			else qTurnSome(re+start,im+start,size_t(1)<<bits,*s,s.care&inside,s.value&inside);
+			continue;
+		}
+		if(s.at>=bits){
+			both(s.at);
+			immutable left=qTurnFresh(re,im,start,bits,*s);
+			start&=~(size_t(1)<<bits); bits++;
+			if(left!=3) narrow();
+			continue;
+		}
+		// (Whether anything is left of a half counts for the highest bit, which can be left out then.)
+		immutable high=s.at+1==bits;
+		immutable left=qExact&&s.kind!=QKind.swap?qTurnExactly(re+start,im+start,size_t(1)<<bits,*s,0,0):qTurnPairs(re+start,im+start,size_t(1)<<bits,*s,high);
+		if(left!=3&&high) narrow();
+	}
+	if(p.roundCount){ both(p.bits); qDoRounds(number,row,re,im); }
+	if(qTrying) qTriedWork+=work/steps.length/(size_t(1)<<p.bits);
+	immutable rows=qFinish(re+start,im+start,size_t(1)<<bits,p.factor);
+	if(rows!=size_t(1)<<bits) narrow();
+	return QPart(start,bits,rows);
+}
+pragma(inline,true) void qMove(double* to,const(double)* from,size_t n){
+	static if(is(__vector(double[8]))){
+		if(!(n&7)){ alias V=__vector(double[8]); for(size_t i=0;i<n;i+=8) *cast(V*)(to+i)=*cast(const(V)*)(from+i); return; }
+	}
+	to[0..n]=from[0..n];
+}
+// Puts bits that are 0 into a number, at the places given, the lowest first.
+pragma(inline,true) size_t qSpread(size_t x,const(uint)[] gaps){
+	foreach(h;gaps){ immutable below=x&((size_t(1)<<h)-1); x=(x^below)<<1|below; }
+	return x;
+}
+// Where the rows go of which `want` is what is left of each block, in the order in which the bits count.
+struct QWhere{
+	int[64] now;              // which bit of the number of a row each of the known bits is then
+	const(uint)[] gaps;       // the bits of the number that are in a block
+	uint run;                 // so many of the lowest are: rows that lie together, 2^run of them (as many as their amplitudes do, at most),
+	const(size_t)[] inRun;    // their places from the first of them on, and
+	bool plain;               // whether these are 0, 1, 2, …;
+	const(size_t)[] runAt, runPlace; // and where such stretches begin, as rows and as places
+}
+QWhere qWhereTo(ref const int[64] now,QPart want){
+	import core.bitop : bsr;
+	auto p=qPassAt;
+	QWhere w;
+	w.now=-1;
+	static struct B{ size_t col; uint bit; int place; uint id; }
+	B[64] all;
+	size_t m=0;
+	void add(uint id,int place){
+		auto x=B(qPlaceOf(qFullCol[id]),bsr(qFullFlip[id]),place,id);
+		size_t at=m++;
+		while(at&&(all[at-1].col<x.col||all[at-1].col==x.col&&all[at-1].bit>x.bit)){ all[at]=all[at-1]; at--; }
+		all[at]=x;
+	}
+	foreach(uint id;0..64) if(now[id]>=0){
+		bool inside=false;
+		foreach(a;0..p.old) if(p.id[a]==id) inside=true;
+		if(!inside) add(id,-1);
+	}
+	foreach(a;0..want.bits) add(p.id[a],cast(int)a);
+	uint g=0;
+	foreach(b;0..m){ w.now[all[b].id]=cast(int)b; if(all[b].place>=0) p.gapsAfter[g++]=cast(uint)b; }
+	uint len=0;
+	while(len<m&&len<qLumpBits&&all[len].place>=0) len++;
+	auto inRun=p.inRun[0..size_t(1)<<len], runAt=p.runAt[0..size_t(1)<<(want.bits-len)], runPlace=p.runPlace[0..size_t(1)<<(want.bits-len)];
+	foreach(i,ref x;inRun){ x=0; foreach(b;0..len) if(i>>b&1) x|=size_t(1)<<all[b].place; }
+	foreach(i;0..runAt.length){
+		uint b=0;
+		runAt[i]=0; runPlace[i]=want.start;
+		foreach(q;len..m) if(all[q].place>=0){ if(i>>b&1){ runAt[i]|=size_t(1)<<q; runPlace[i]|=size_t(1)<<all[q].place; } b++; }
+	}
+	w.gaps=p.gapsAfter[0..g]; w.run=len; w.inRun=inRun; w.runAt=runAt; w.runPlace=runPlace;
+	w.plain=true;
+	foreach(b;0..len) if(all[b].place!=b) w.plain=false;
+	return w;
+}
+// The bits of a place that all rows of two parts of a block agree on, and what these are.
+QPart qBoth(QPart a,QPart b){
+	while(a.bits<b.bits||(a.start>>a.bits)!=(b.start>>a.bits)) a.bits++;
+	a.start=a.start>>a.bits<<a.bits;
+	return a;
+}
+// Does the pass that is planned, and says which bits the numbers of the rows
+// have now; `dense`: only the amplitudes are written. It does not do it, and
+// says so, if the rows would be many more than there are and most of them would go again.
+bool qDoPass(ref int[64] now,ref bool holes,bool dense){
+	import core.bitop : bsr;
+	import core.atomic : atomicLoad, atomicStore;
+	auto p=qPassAt;
+	immutable st=qStride, as=qSlots, n=qN, was=qDense;
+	immutable uint bits=bsr(n);
+	immutable blocks=n>>p.old, news=p.bits-p.old, size=size_t(1)<<p.bits, run=size_t(1)<<p.low;
+	uint k=0;
+	foreach(b;0..bits) foreach(a;0..p.old) if(p.number[a]==b) p.gaps[k++]=b;
+	const gaps=p.gaps[0..k];
+	// The columns of a row by its number: they are there, or are put into `words`.
+	Col[64] cols; ulong[64] flips;
+	foreach(id;0..64) if(now[id]>=0){ cols[now[id]]=qFullCol[id]; flips[now[id]]=qFullFlip[id]; }
+	auto src=qBuf;
+	const(long)* rowOf(size_t number,long* words){
+		if(!was) return src+number*st;
+		words[0..as]=qDenseRow[0..as];
+		for(size_t left=number;left;left&=left-1){ import core.bitop : bsf; immutable b=bsf(left); words[cols[b].slot]^=cast(long)flips[b]; }
+		return words;
+	}
+	shared bool gone=false; // there is a row without an amplitude
+	if(!news&&was==dense){
+		// The amplitudes change where they are. What is left of each block is noted. If that is the same of all of them, it
+		// is put together after that, and nobody has to write what is gone; as soon as one is seen to be another, it is written.
+		qMore(p.parts,blocks); qMore(p.stale,blocks);
+		auto parts=p.parts[0..blocks]; auto stale=p.stale[0..blocks];
+		stale[]=false;
+		shared bool less=false, other=false;
+		void gone_(size_t number,QPart part){
+			for(size_t at=0;at<size;at+=run){
+				immutable a=at>part.start?at:part.start, end=part.start+(size_t(1)<<part.bits), b=at+run<end?at+run:end;
+				// (Of the stretch from `at` on, those before a and from b on.)
+				foreach(k;0..2){
+					immutable x=k==0?at:a<b?b:at+run, y=k==0?a<b?a:at+run:at+run;
+					if(x>=y) continue;
+					immutable to=number+p.apart[at>>p.low]+(x-at);
+					if(was){ auto r=qAmpsAt(src,to); r[0..y-x]=0; r[qImApart..qImApart+y-x]=0; }
+					else foreach(i;0..y-x) *cast(Amp*)(src+(to+i)*st+as)=Amp(0,0);
+				}
+			}
+		}
+		void one(size_t t,bool next,double* re,double* im,long* words){
+			immutable number=qSpread(t,gaps);
+			auto row=rowOf(number,words);
+			if(was&&p.old==p.low&&run>=16){
+				// (All rows of a block lie together: nothing has to be taken anywhere.)
+				auto all=qAmpsAt(src,number);
+				immutable part=qDoBlock(number,row,all,all+qImApart,true);
+				parts[t]=part;
+				if(part.rows!=size_t(1)<<part.bits) atomicStore(gone,true);
+				if(part.bits!=p.bits) atomicStore(less,true);
+				return;
+			}
+			immutable part=qDoBlock(number,row,re,im);
+			parts[t]=part;
+			if(part.rows!=size_t(1)<<part.bits) atomicStore(gone,true);
+			if(next&&(part.bits!=parts[t-1].bits||part.start!=parts[t-1].start)) atomicStore(other,true);
+			if(part.bits!=p.bits){
+				atomicStore(less,true);
+				if(atomicLoad(other)) gone_(number,part); else stale[t]=true;
+			}
+			immutable end=part.start+(size_t(1)<<part.bits);
+			void put(int words)(){
+				static if(words) enum size_t w=words; else immutable w=st;
+				for(size_t at=part.start;at<end;){
+					// (A stretch of rows that lie together, or the piece of one that is left.)
+					immutable from=at&(run-1), upto=end-at<run-from?end-at:run-from;
+					auto x=re+at, y=im+at;
+					if(was){
+						auto to=qAmpsAt(src,number+p.apart[at>>p.low]+from);
+						qMove(to,x,upto); qMove(to+qImApart,y,upto);
+					}else{
+						auto r=cast(double*)(row+(p.apart[at>>p.low]+from)*w+w-2);
+						foreach(i;0..upto){ r[i*w]=x[i]; r[i*w+1]=y[i]; }
+					}
+					at+=upto;
+				}
+			}
+			if(st==3) put!3(); else if(st==4) put!4(); else put!0();
+		}
+		qCount(n,n);
+		size_t begin=0; // (the first one is tried)
+		if(blocks>3&&qTryBlocks()){
+			align(64) double[qPassRows] re=void, im=void;
+			long[64] words=void;
+			one(0,false,re.ptr,im.ptr,words.ptr);
+			qTriedBlocks(1);
+			begin=1;
+		}
+		qShare(blocks-begin,n,(lo,hi){
+			align(64) double[qPassRows] re=void, im=void;
+			long[64] words=void;
+			foreach(t;lo+begin..hi+begin) one(t,t>lo+begin,re.ptr,im.ptr,words.ptr);
+		});
+		if(!atomicLoad(less)){ holes=atomicLoad(gone); return true; }
+		auto want=parts[0];
+		foreach(ref x;parts[1..$]) want=qBoth(want,x);
+		// The place of a row in its block, as a number of rows after the first.
+		pragma(inline,true) size_t after(size_t j){ return p.apart[j>>p.low]+(j&(run-1)); }
+		if(want.bits<p.bits){
+			// There are bits that are the same in all rows that are left: these are put together.
+			auto w=qWhereTo(now,want);
+			immutable total=blocks<<want.bits;
+			qRoom(total);
+			auto dst=qOld;
+			qCount(total,total);
+			qShare(blocks,total,(lo,hi){
+				foreach(t;lo..hi){
+					immutable number=qSpread(t,gaps), base=qSpread(t,w.gaps);
+					immutable part=parts[t], end=part.start+(size_t(1)<<part.bits);
+					if(part.bits!=want.bits) atomicStore(gone,true);
+					foreach(r,at;w.runAt) foreach(i,x;w.inRun){
+						immutable j=w.runPlace[r]|x, to=base+at+i;
+						immutable bool there=j>=part.start&&j<end;
+						if(was){ auto f=qAmpsAt(src,number+after(j)), x1=qAmpsAt(dst,to); x1[0]=there?f[0]:0; x1[qImApart]=there?f[qImApart]:0; continue; }
+						auto d=dst+to*st;
+						qPut(d,src+(number+after(j))*st,st);
+						if(!there) *cast(Amp*)(d+as)=Amp(0,0);
+					}
+				}
+			});
+			if(was) foreach(q;0..as) qDenseRow[q]^=p.near[q*512+(want.start&511)]^p.far[(q<<qFarBits)+(want.start>>9)];
+			now=w.now;
+			qFlip(total,0);
+		}else{
+			// What is gone from a block can still be there.
+			atomicStore(gone,true);
+			size_t left=0;
+			foreach(x;stale) left+=x;
+			if(left) qShare(blocks,left<<p.bits,(lo,hi){ foreach(t;lo..hi) if(stale[t]) gone_(qSpread(t,gaps),parts[t]); });
+		}
+		holes=atomicLoad(gone);
+		return true;
+	}
+	// To another place, as there will be more rows, if bits differ now that were the same, or as there are no rows any
+	// more, or again. A few of the blocks say what will be left of them all.
+	static struct Tried{ size_t t; QPart part; double* re, im; }
+	Tried[3] tried;
+	uint tries=0;
+	{
+		static __gshared double[] room;
+		if(!room.length) room=new double[6*qPassRows+8];
+		auto at=cast(double*)((cast(size_t)room.ptr+63)&~size_t(63));
+		immutable size_t[3] some=[0,blocks-1,blocks*5/8];
+		long[64] words=void;
+		if(blocks>7) qTryBlocks();
+		foreach(i,t;some) if(i<blocks){
+			auto x=&tried[tries++];
+			x.t=t; x.re=at+2*i*qPassRows; x.im=at+(2*i+1)*qPassRows;
+			immutable number=qSpread(t,gaps);
+			x.part=qDoBlock(number,rowOf(number,words.ptr),x.re,x.im);
+		}
+		qTriedBlocks(tries);
+	}
+	auto want=tried[0].part;
+	size_t some=0;
+	foreach(ref x;tried[0..tries]){ want=qBoth(want,x.part); some+=x.part.rows; }
+	if(news&&some*4<size_t(tries)<<want.bits&&want.bits>p.old) return false;
+	for(;;){
+		immutable width=size_t(1)<<want.bits, total=blocks<<want.bits;
+		auto w=qWhereTo(now,want);
+		qRoom(total);
+		auto dst=qOld;
+		immutable len=size_t(1)<<w.run;
+		shared bool other=false;
+		void give(int words)(const(long)* row,size_t t,double* re,double* im,QPart part){
+			static if(words) enum size_t s=words; else immutable s=st;
+			if(part.rows!=width) atomicStore(gone,true);
+			if(part.bits!=want.bits){
+				re[want.start..part.start]=0; im[want.start..part.start]=0;
+				immutable end=part.start+(size_t(1)<<part.bits);
+				re[end..want.start+width]=0; im[end..want.start+width]=0;
+			}
+			immutable base=qSpread(t,w.gaps);
+			auto near=p.near.ptr, far=p.far.ptr;
+			foreach(r,at;w.runAt){
+				immutable where=w.runPlace[r];
+				if(dense){
+					auto x=qAmpsAt(dst,base+at), y=x+qImApart;
+					if(w.plain&&len>=8){ qMove(x,re+where,len); qMove(y,im+where,len); }
+					else foreach(i,j;w.inRun){ x[i]=re[where|j]; y[i]=im[where|j]; }
+					continue;
+				}
+				auto d=dst+(base+at)*s;
+				foreach(i;w.inRun){
+					immutable j=where|i;
+					static if(words==3) d[0]=row[0]^near[j&511]^far[j>>9];
+					else foreach(q;0..s-2) d[q]=row[q]^near[q*512+(j&511)]^far[(q<<qFarBits)+(j>>9)];
+					auto amp=cast(double*)(d+s-2);
+					amp[0]=re[j]; amp[1]=im[j];
+					d+=s;
+				}
+			}
+		}
+		void giveOne(const(long)* row,size_t t,double* re,double* im,QPart part){
+			if(st==3) give!3(row,t,re,im,part);
+			else if(st==4) give!4(row,t,re,im,part);
+			else give!0(row,t,re,im,part);
+		}
+		qCount(n,total);
+		{
+			long[64] words=void;
+			foreach(ref x;tried[0..tries]) giveOne(rowOf(qSpread(x.t,gaps),words.ptr),x.t,x.re,x.im,x.part);
+		}
+		if(blocks>tries) qShare(blocks,total>n?total:n,(lo,hi){
+			align(64) double[qPassRows] re=void, im=void;
+			long[64] words=void;
+			foreach(t;lo..hi){
+				if(t==0||t==blocks-1||t==blocks*5/8) continue; // (the ones that were tried)
+				if(atomicLoad(other)) return;
+				immutable number=qSpread(t,gaps);
+				auto row=rowOf(number,words.ptr);
+				immutable part=qDoBlock(number,row,re.ptr,im.ptr);
+				if(part.bits>want.bits||(part.start>>want.bits)!=(want.start>>want.bits)){ atomicStore(other,true); return; }
+				giveOne(row,t,re.ptr,im.ptr,part);
+			}
+		});
+		if(atomicLoad(other)){
+			// (Not all are like those. The rows are what they were.)
+			if(news) return false;
+			want=QPart(0,p.bits,0);
+			continue;
+		}
+		if(dense){
+			long[64] words=void;
+			auto first=rowOf(0,words.ptr);
+			if(qDenseRow.length<as) qDenseRow=new long[as+8];
+			foreach(q;0..as) qDenseRow[q]=first[q]^p.near[q*512+(want.start&511)]^p.far[(q<<qFarBits)+(want.start>>9)];
+		}
+		now=w.now;
+		holes=atomicLoad(gone);
+		qDense=false;
+		qFlip(total,0);
+		qDense=dense;
+		return true;
+	}
+}
+// (SLQ_CHECK=2: what a pass does, or that it was not done.)
+void qPassSays(bool done,size_t before,bool was){
+	if(!qTracing) return;
+	fprintf(stderr,"slq2d: a pass%s: %llu %s, then %llu %s; blocks of %u bits, the lowest %u, %u others, %u new; %u gates and %u statements in %u rounds\n",done?"".ptr:" that was not done".ptr,
+		cast(ulong)before,was?"amplitudes".ptr:"rows".ptr,cast(ulong)qN,qDense?"amplitudes".ptr:"rows".ptr,qPass.bits,qPass.low,qPass.old-qPass.low,qPass.bits-qPass.old,qPass.gates,qPass.statements,qPass.roundCount);
+}
+// Does what waits, and sees to it that the rows are there; `more`: only as there is no room for more that waits.
+void qPay(bool more=false){
+	import core.bitop : bsr;
+	immutable count=qOwed;
+	if(!count){ if(!more) qRowsAgain(); return; }
+	auto outer=qCurrent;
+	qProfile("gate");
+	if(!qThreads) qInit();
+	if(!qPassAt) qPassNew();
+	qOwed=0;
+	immutable uint had=bsr(qN), known=had+qFullNews;
+	qFullNews=0;
+	qExact=qExactly(known);
+	int[64] now=-1;
+	foreach(b;0..had) now[b]=b;
+	bool[qTasks.length] done;
+	bool holes=false;
+	size_t first=0;
+	while(first<count){
+		immutable before=done;
+		bool pass(bool once){
+			immutable n=qN, was=qDense;
+			qPlanPass(count,done,now,bsr(n),once);
+			// (Only the amplitudes if another pass follows, and the state is large.)
+			bool rest=more;
+			if(!rest) foreach(i;first..count) if(!done[i]){ rest=true; break; }
+			immutable r=qPass.gates+qPass.statements&&(!qPass.count||qDoPass(now,holes,rest&&n<<(qPass.bits-qPass.old)>=qDenseFrom&&qSlots<=64)); // (with `once` there can be nothing that it may do; and what is the same for all rows takes no pass)
+			qPassSays(r,n,was);
+			if(!r) done=before;
+			else if(!qUnit(qPass.phase)) qScale[0]=qTimes(qScale[0],qPass.phase);
+			return r;
+		}
+		if(!pass(false)&&!pass(true)) break;
+		while(first<count&&done[first]) first++;
+	}
+	// The known bits, those that differ first, in the order in which they count.
+	Col[64] cols=qFullCol; immutable ulong[64] flips=qFullFlip;
+	void inOrder(){ foreach(id;0..known) if(now[id]>=0){ qFullCol[now[id]]=cols[id]; qFullFlip[now[id]]=flips[id]; } }
+	if(first==count){
+		foreach(ref t;qTasks[0..count]) t.rows=null;
+		inOrder();
+		qFull=true; qNotFull=false;
+		if(!more||holes||qN<qDenseFrom) qRowsAgain();
+		if(holes) qCompact(); // (which also says that the state is not full any more)
+		else if(qN<2||qN<qFullFrom) qFullLost();
+		qVerify("what waited",false);
+		qProfile(outer);
+		return;
+	}
+	// The others one after the other, as they would have been done at once. (Behind the first one some may wait again.)
+	static struct Rest{ QTask t; Col c, d; ulong flip, flip2; QIf[] when; }
+	Rest[] rest;
+	foreach(i;first..count) if(!done[i]){
+		auto r=Rest(qTasks[i],cols[qTasks[i].bit],null,flips[qTasks[i].bit]);
+		if(r.t.rows is null&&r.t.pair!=qNoBit){ r.d=cols[r.t.pair]; r.flip2=flips[r.t.pair]; }
+		if(r.t.rows is null) foreach(k;0..known) if(r.t.care>>k&1){
+			immutable low=flips[k]&-flips[k];
+			r.when~=QIf(cols[k],low,r.t.value>>k&1?low:0);
+		}
+		rest~=r;
+	}
+	foreach(ref t;qTasks[0..count]) t.rows=null;
+	inOrder();
+	qRowsAgain();
+	if(holes) qCompact();
+	qFullLost();
+	foreach(i,ref r;rest){
+		import core.bitop : bsf;
+		qAtOnce=i==0;
+		scope(exit) qAtOnce=false;
+		if(r.t.rows !is null){
+			auto rows=r.t.rows;
+			if(!qOweRows(rows)) qRowsOf((lo,hi){ for(size_t x=lo;x<hi;x+=qMost) rows(x,x+qMost<hi?x+qMost:hi); },null);
+		}else if(r.d !is null){
+			Amp[4] f;
+			foreach(k,ref x;f) x=Amp(r.t.m[2*k],r.t.m[2*k+1]);
+			qTurnTwo(r.c,cast(uint)bsf(r.flip),r.flip,r.d,cast(uint)bsf(r.flip2),r.flip2,f);
+		}else qGateIf(r.c,cast(uint)bsf(r.flip),r.flip,r.t.qubit,r.t.m,r.when);
+	}
+	qPay(more);
+	qProfile(outer);
+}
+__gshared size_t qDenseFrom=1<<14; // rows, at least
+// Eight numbers at a time. Two places that differ in one of the lowest three bits are in one of these vectors.
+version(LDC){
+	alias V8=Lanes!8, M8=__vector(ulong[8]);
+	// a·b+c, rounded once if the processor can do that.
+	pragma(LDC_intrinsic,"llvm.fmuladd.v8f64") Lanes!8 qMulAdd8(Lanes!8,Lanes!8,Lanes!8) pure nothrow @nogc @safe;
+	pragma(LDC_intrinsic,"llvm.fmuladd.v4f64") Lanes!4 qMulAdd4(Lanes!4,Lanes!4,Lanes!4) pure nothrow @nogc @safe;
+	template qMulAdd(int N){ static if(N==8) alias qMulAdd=qMulAdd8; else alias qMulAdd=qMulAdd4; }
+	// As many numbers as a register holds: loops with many of them at hand go by that.
+	static if(__traits(targetHasFeature,"avx512f")) enum int qLanes=8; else enum int qLanes=4;
+	// Those of a vector that a mask is for; the others are 0.
+	// (By reference: LDC 1.42 and 1.43 crash where a vector of 64 bytes that is computed is an argument by value.)
+	pragma(inline,true) V8 qOnly()(auto ref const V8 a,auto ref const M8 m){ return cast(V8)(cast(M8)a&m); }
+	M8 qLanesOf(size_t care,size_t value){ M8 r; foreach(k;0..8) r.array[k]=(k&care&7)==(value&7)?-1L:0; return r; }
+	// Of each pair in a vector, for the bit `at`: the one where it is 0, twice, and the one where it is 1.
+	template qPairOf(int at,int which){
+		import ldc.simd : shufflevector;
+		enum int b=1<<at, w=which<<at;
+		alias qPairOf=shufflevector!(V8,0&~b|w,1&~b|w,2&~b|w,3&~b|w,4&~b|w,5&~b|w,6&~b|w,7&~b|w);
+	}
+}
+// What a gate makes of the amplitudes of n places, a power of two: of pairs
+// that differ in one bit. If it `looks`, one that comes out as nothing is 0,
+// as its row would go, and it says in which of the two halves something is left: 1, 2, or 3 for both.
+uint qTurnPairs(double* re,double* im,size_t n,ref const QStep g,bool looks){
+	version(LDC) if(n>=8){
+		static foreach(at;0..3) if(g.at==at) return qTurnInPairs!at(re,im,n,g,0,0,looks?g.least:-1);
+		switch(g.kind){
+			static foreach(k;[QKind.ones,QKind.tanX,QKind.tanY,QKind.swap]) case k: return looks?qTurnPairsBy!(k,true)(re,im,n,g):qTurnPairsBy!(k,false)(re,im,n,g);
+			default: return qTurnPairsBy!(QKind.any,true)(re,im,n,g);
+		}
+	}
+	return qTurnOneByOne(re,im,n,g,0,0,looks?g.least:-1);
+}
+// The same for the pairs only whose places are `value` in the bits `care`.
+void qTurnSome(double* re,double* im,size_t n,ref const QStep g,size_t care,size_t value){
+	version(LDC) if(n>=8){
+		static foreach(at;0..3) if(g.at==at){ qTurnInPairs!at(re,im,n,g,care,value,-1); return; }
+		const m=g.m;
+		immutable d=size_t(1)<<g.at;
+		const on=qLanesOf(care,value), off=~on;
+		// (From one place that has these bits to the next one.)
+		immutable is_=value&~size_t(7), skip=care&~size_t(7)|d;
+		pragma(inline,true) void put(V8* to,ref const V8 now,ref const V8 was){ *to=cast(V8)(cast(M8)now&on|cast(M8)was&off); }
+		immutable swap=g.kind==QKind.swap;
+		const V8 m0=m[0], m1=m[1], m2=m[2], m3=m[3], m4=m[4], m5=m[5], m6=m[6], m7=m[7];
+		for(size_t j=is_;j<n;j=((j|skip)+8)&~skip|is_){
+			auto r=cast(V8*)(re+j), s=cast(V8*)(im+j), t=cast(V8*)(re+j+d), u=cast(V8*)(im+j+d);
+			const V8 p=*r, q=*s, x=*t, y=*u;
+			if(swap){
+				if(care&7){ put(r,x,p); put(s,y,q); put(t,p,x); put(u,q,y); }else{ *r=x; *s=y; *t=p; *u=q; }
+				continue;
+			}
+			const V8 a=p*m0-q*m1+x*m2-y*m3, b=p*m1+q*m0+x*m3+y*m2, c=p*m4-q*m5+x*m6-y*m7, e=p*m5+q*m4+x*m7+y*m6;
+			put(r,a,p); put(s,b,q); put(t,c,x); put(u,e,y);
+		}
+		return;
+	}
+	qTurnOneByOne(re,im,n,g,care,value,-1);
+}
+uint qTurnOneByOne(double* re,double* im,size_t n,ref const QStep g,size_t care,size_t value,double least){
+	immutable d=size_t(1)<<g.at;
+	const m=g.m;
+	uint left=0;
+	for(size_t i=0;i<n;i+=2*d) foreach(j;i..i+d) if((j&care)==value){
+		immutable p=re[j], q=im[j], x=re[j+d], y=im[j+d];
+		immutable a=p*m[0]-q*m[1]+x*m[2]-y*m[3], b=p*m[1]+q*m[0]+x*m[3]+y*m[2];
+		immutable c=p*m[4]-q*m[5]+x*m[6]-y*m[7], e=p*m[5]+q*m[4]+x*m[7]+y*m[6];
+		immutable one=a*a+b*b>least, two=c*c+e*e>least;
+		re[j]=one?a:0; im[j]=one?b:0; re[j+d]=two?c:0; im[j+d]=two?e:0;
+		left|=(one?1:0)|(two?2:0);
+	}
+	return left;
+}
+// In a small state, all of it is what it is if the gate is done at once, to the last digit and the sign of a 0: a row that is
+// not there is 0 here, and its partner is by itself then; and a gate that only moves amplitudes, times a factor, adds nothing.
+uint qTurnExactly(double* re,double* im,size_t n,ref const QStep g,size_t care,size_t value){
+	const m=g.m;
+	immutable moves=m[0]==0&&m[1]==0&&m[6]==0&&m[7]==0;
+	immutable d=size_t(1)<<g.at;
+	uint left=0;
+	version(LDC) if(n>=8){
+		const on=qLanesOf(care,value), off=~on;
+		immutable is_=value&~size_t(7), skip=care&~size_t(7)|(d&~size_t(7));
+		const V8 eps=1e-30;
+		const M8 sign=1UL<<63, none=0;
+		// The numbers that a pair, (p,q) where the bit is 0 and (x,y) where it is 1, is multiplied with for what comes out.
+		static struct Row{ V8 c0, c1, c2, c3; M8 first, second; } // (the sign for that of the two which does not count)
+		static void row(ref Row r,ref const double[8] m,int at,size_t which,bool moves){
+			foreach(k;0..8){
+				immutable own=at<3?k>>at&1:which, i=4*own;
+				r.c0.array[k]=m[i]; r.c1.array[k]=m[i+1]; r.c2.array[k]=m[i+2]; r.c3.array[k]=m[i+3];
+				r.first.array[k]=moves&&own==0?1UL<<63:0; r.second.array[k]=moves&&own==1?1UL<<63:0;
+			}
+		}
+		// The sign for each of the two that is not there. Adding -0 changes nothing, not even the sign of a 0.
+		pragma(inline,true) void missing(ref const V8 p,ref const V8 q,ref M8 r){
+			const M8 some=(cast(M8)p|cast(M8)q)&~sign, there=some>none;
+			r=~there&sign;
+		}
+		pragma(inline,true) M8 make(ref const Row r,ref const V8 p,ref const V8 q,ref const V8 x,ref const V8 y,ref const M8 np,ref const M8 nx,ref V8 a,ref V8 b){
+			const M8 f=np|r.first, s=nx|r.second;
+			const V8 a0=p*r.c0, a1=q*r.c1, a2=x*r.c2, a3=y*r.c3, b0=p*r.c1, b1=q*r.c0, b2=x*r.c3, b3=y*r.c2;
+			const V8 t0=cast(V8)(cast(M8)a0|f), t1=cast(V8)(cast(M8)a1&~f), t2=cast(V8)(cast(M8)a2|s), t3=cast(V8)(cast(M8)a3&~s);
+			const V8 u0=cast(V8)(cast(M8)b0|f), u1=cast(V8)(cast(M8)b1|f), u2=cast(V8)(cast(M8)b2|s), u3=cast(V8)(cast(M8)b3|s);
+			a=t0-t1+t2-t3; b=u0+u1+u2+u3;
+			const V8 norm=a*a+b*b;
+			const M8 there=norm>eps;
+			a=cast(V8)(cast(M8)a&there); b=cast(V8)(cast(M8)b&there);
+			return there;
+		}
+		pragma(inline,true) void put(V8* to,ref const V8 now,ref const V8 was){ *to=cast(V8)(cast(M8)now&on|cast(M8)was&off); }
+		Row zero, one;
+		row(zero,m,g.at,0,moves); row(one,m,g.at,1,moves);
+		M8 l0=0, l1=0;
+		static foreach(at;0..3) if(g.at==at){
+			for(size_t j=is_;j<n;j=((j|skip)+8)&~skip|is_){
+				auto r=cast(V8*)(re+j), s=cast(V8*)(im+j);
+				const V8 v=*r, w=*s;
+				const V8 p=qPairOf!(at,0)(v,v), q=qPairOf!(at,0)(w,w), x=qPairOf!(at,1)(v,v), y=qPairOf!(at,1)(w,w);
+				V8 a=void, b=void;
+				M8 np=void, nx=void;
+				missing(p,q,np); missing(x,y,nx);
+				l0|=make(zero,p,q,x,y,np,nx,a,b);
+				put(r,a,v); put(s,b,w);
+			}
+			foreach(k;0..8) if(l0.array[k]) left|=k>>at&1?2:1;
+			return left;
+		}
+		for(size_t j=is_;j<n;j=((j|skip)+8)&~skip|is_){
+			auto r=cast(V8*)(re+j), s=cast(V8*)(im+j), t=cast(V8*)(re+j+d), u=cast(V8*)(im+j+d);
+			const V8 p=*r, q=*s, x=*t, y=*u;
+			V8 a=void, b=void, c=void, e=void;
+			M8 np=void, nx=void;
+			missing(p,q,np); missing(x,y,nx);
+			l0|=make(zero,p,q,x,y,np,nx,a,b); l1|=make(one,p,q,x,y,np,nx,c,e);
+			put(r,a,p); put(s,b,q); put(t,c,x); put(u,e,y);
+		}
+		foreach(k;0..8) left|=(l0.array[k]?1:0)|(l1.array[k]?2:0);
+		return left;
+	}
+	for(size_t i=0;i<n;i+=2*d) foreach(j;i..i+d) if((j&care)==value){
+		immutable p=re[j], q=im[j], x=re[j+d], y=im[j+d];
+		immutable first=p!=0||q!=0, second=x!=0||y!=0;
+		Amp make(size_t own){
+			immutable k=4*own, one=first&&!(moves&&own==0), two=second&&!(moves&&own==1);
+			immutable s=p*m[k]-q*m[k+1], t=p*m[k+1]+q*m[k];
+			immutable r=one?two?Amp(s+x*m[k+2]-y*m[k+3],t+x*m[k+3]+y*m[k+2]):Amp(s,t):Amp(x*m[k+2]-y*m[k+3],x*m[k+3]+y*m[k+2]);
+			return r.re*r.re+r.im*r.im>1e-30?r:Amp(0,0);
+		}
+		immutable a=make(0), b=make(1);
+		re[j]=a.re; im[j]=a.im; re[j+d]=b.re; im[j+d]=b.im;
+		left|=(a.re!=0||a.im!=0?1:0)|(b.re!=0||b.im!=0?2:0);
+	}
+	return left;
+}
+// A factor for the places that are `value` in the bits `care`.
+void qTurnWhere(double* re,double* im,size_t n,size_t care,size_t value,Amp f){
+	version(LDC) if(n>=8){
+		const V8 fr=f.re, fi=f.im;
+		const on=qLanesOf(care,value), off=~on;
+		immutable far=care&~size_t(7), is_=value&~size_t(7);
+		for(size_t j=is_;j<n;j=((j|far)+8)&~far|is_){
+			auto r=cast(V8*)(re+j), s=cast(V8*)(im+j);
+			const V8 p=*r, q=*s;
+			const V8 a=p*fr-q*fi, b=p*fi+q*fr;
+			*r=cast(V8)(cast(M8)a&on|cast(M8)p&off); *s=cast(V8)(cast(M8)b&on|cast(M8)q&off);
+		}
+		return;
+	}
+	foreach(j;0..n) if((j&care)==value) qTurnParts(re[j],im[j],f);
+}
+// The same where the bit is the same in all places: of the 2^bits from `start`
+// on it makes those for 0 and those for 1.
+uint qTurnFresh(double* re,double* im,size_t start,uint bits,ref const QStep g){
+	immutable double[8] m=g.m;
+	immutable least=g.least;
+	immutable n=size_t(1)<<bits, side=start>>bits&1, base=start&~n, k0=2*side, k1=4+2*side;
+	immutable m0=m[k0], m1=m[k0+1], m2=m[k1], m3=m[k1+1];
+	uint left=0;
+	version(LDC) if(n>=8){
+		const V8 v0=m0, v1=m1, v2=m2, v3=m3, eps=least;
+		M8 one=0, two=0;
+		for(size_t j=0;j<n;j+=8){
+			const V8 x=*cast(V8*)(re+start+j), y=*cast(V8*)(im+start+j);
+			const V8 a=x*v0-y*v1, b=x*v1+y*v0, c=x*v2-y*v3, e=x*v3+y*v2;
+			const M8 s=a*a+b*b>eps, t=c*c+e*e>eps;
+			*cast(V8*)(re+base+j)=qOnly(a,s); *cast(V8*)(im+base+j)=qOnly(b,s);
+			*cast(V8*)(re+base+n+j)=qOnly(c,t); *cast(V8*)(im+base+n+j)=qOnly(e,t);
+			one|=s; two|=t;
+		}
+		foreach(k;0..8) left|=(one.array[k]?1:0)|(two.array[k]?2:0);
+		return left;
+	}
+	foreach(j;0..n){
+		immutable x=re[start+j], y=im[start+j];
+		immutable a=x*m0-y*m1, b=x*m1+y*m0, c=x*m2-y*m3, e=x*m3+y*m2;
+		immutable one=a*a+b*b>least, two=c*c+e*e>least;
+		re[base+j]=one?a:0; im[base+j]=one?b:0; re[base+n+j]=two?c:0; im[base+n+j]=two?e:0;
+		left|=(one?1:0)|(two?2:0);
+	}
+	return left;
+}
+// The end of a pass: all amplitudes times a factor, nothing as 0, and how many are something.
+size_t qFinish(double* re,double* im,size_t n,double f){
+	size_t rows=0;
+	version(LDC) if(n>=8){
+		const V8 all=f, eps=1e-30;
+		M8 some=0;
+		for(size_t i=0;i<n;i+=8){
+			const V8 a=*cast(V8*)(re+i)*all, b=*cast(V8*)(im+i)*all;
+			const M8 s=a*a+b*b>eps;
+			*cast(V8*)(re+i)=qOnly(a,s); *cast(V8*)(im+i)=qOnly(b,s);
+			some-=s;
+		}
+		foreach(k;0..8) rows+=some.array[k];
+		return rows;
+	}
+	foreach(i;0..n){
+		immutable a=re[i]*f, b=im[i]*f, is_=a*a+b*b>1e-30;
+		re[i]=is_?a:0; im[i]=is_?b:0;
+		rows+=is_;
+	}
+	return rows;
+}
+// Gates on different bits, the lowest first, one after the other. Those on the lowest ten go over 1024 places at a time,
+// which the first-level cache holds, and two at a time, so that half as much is loaded and stored.
+version(LDC) void qTurnMany(double* re,double* im,size_t n,const(QStep)[] steps){
+	enum uint few=10;
+	size_t low=0;
+	while(low<steps.length&&steps[low].at<few) low++;
+	immutable piece=n<(size_t(1)<<few)?n:size_t(1)<<few;
+	if(low) for(size_t x=0;x<n;x+=piece) qTurnInTurn(re+x,im+x,piece,steps[0..low]);
+	qTurnInTurn(re,im,n,steps[low..$]);
+}
+else void qTurnMany(double* re,double* im,size_t n,const(QStep)[] steps){ foreach(ref s;steps) qTurnPairs(re,im,n,s,false); }
+version(LDC) void qTurnInTurn(double* re,double* im,size_t n,const(QStep)[] steps){
+	void some(QKind kind)(ref size_t i){
+		if(steps[i].at<3){
+			uint on=0;
+			V8[3] t=void;
+			for(;i<steps.length&&steps[i].at<3&&steps[i].kind==kind;i++){
+				immutable at=steps[i].at;
+				on|=1u<<at;
+				// (What the other one of a pair is multiplied with, for each of the eight.)
+				foreach(k;0..8) t[at].array[k]=kind==QKind.tanX?steps[i].m[k>>at&1?5:3]:kind==QKind.tanY?steps[i].m[k>>at&1?4:2]:k>>at&1?-1:1;
+			}
+			if(on==7){ qTurnInEight!(kind,7)(re,im,n,t); return; }
+			static foreach(b;0..3) if(on>>b&1) qTurnInEight!(kind,1<<b)(re,im,n,t);
+			return;
+		}
+		if(i+1<steps.length&&steps[i+1].kind==kind){ qTurnFour!kind(re,im,n,steps[i],steps[i+1]); i+=2; return; }
+		qTurnPairs(re,im,n,steps[i++],false);
+	}
+	for(size_t i=0;i<steps.length;){
+		if(n<8) qTurnPairs(re,im,n,steps[i++],false);
+		else if(steps[i].kind==QKind.ones) some!(QKind.ones)(i);
+		else if(steps[i].kind==QKind.tanX) some!(QKind.tanX)(i);
+		else if(steps[i].kind==QKind.tanY) some!(QKind.tanY)(i);
+		else qTurnPairs(re,im,n,steps[i++],false);
+	}
+}
+// Two gates of one kind, for places that are `da` and `db` apart, both at least 8.
+version(LDC) void qTurnFour(QKind kind)(double* re,double* im,size_t n,ref const QStep s,ref const QStep t){
+	alias V=Lanes!qLanes;
+	immutable da=size_t(1)<<s.at, db=size_t(1)<<t.at;
+	static if(kind==QKind.ones){
+		foreach(x;[re,im]) for(size_t i=0;i<n;i+=2*db) for(size_t j=i;j<i+db;j+=2*da) for(size_t k=j;k<j+da;k+=qLanes){
+			auto a=cast(V*)(x+k), b=cast(V*)(x+k+da), c=cast(V*)(x+k+db), d=cast(V*)(x+k+da+db);
+			const V p=*a, q=*b, r=*c, o=*d;
+			const V e=p+q, u=p-q, v=r+o, w=r-o;
+			*a=e+v; *b=u+w; *c=e-v; *d=u-w;
+		}
+	}else{
+		enum at0=kind==QKind.tanX?3:2, at1=kind==QKind.tanX?5:4;
+		const V s0=s.m[at0], s1=s.m[at1], t0=t.m[at0], t1=t.m[at1];
+		pragma(inline,true) static void one(ref V a,ref V b,ref V c,ref V e,ref const V f,ref const V g){
+			const V p=a, q=b, x=c, y=e;
+			static if(kind==QKind.tanX){ a=qMulAdd!qLanes(-y,f,p); b=qMulAdd!qLanes(x,f,q); c=qMulAdd!qLanes(-q,g,x); e=qMulAdd!qLanes(p,g,y); }
+			else{ a=qMulAdd!qLanes(x,f,p); b=qMulAdd!qLanes(y,f,q); c=qMulAdd!qLanes(p,g,x); e=qMulAdd!qLanes(q,g,y); }
+		}
+		for(size_t i=0;i<n;i+=2*db) for(size_t j=i;j<i+db;j+=2*da) for(size_t k=j;k<j+da;k+=qLanes){
+			auto x=re+k, y=im+k;
+			V a0=*cast(V*)x, a1=*cast(V*)(x+da), a2=*cast(V*)(x+db), a3=*cast(V*)(x+da+db);
+			V b0=*cast(V*)y, b1=*cast(V*)(y+da), b2=*cast(V*)(y+db), b3=*cast(V*)(y+da+db);
+			one(a0,b0,a1,b1,s0,s1); one(a2,b2,a3,b3,s0,s1);
+			one(a0,b0,a2,b2,t0,t1); one(a1,b1,a3,b3,t0,t1);
+			*cast(V*)x=a0; *cast(V*)(x+da)=a1; *cast(V*)(x+db)=a2; *cast(V*)(x+da+db)=a3;
+			*cast(V*)y=b0; *cast(V*)(y+da)=b1; *cast(V*)(y+db)=b2; *cast(V*)(y+da+db)=b3;
+		}
+	}
+}
+// The same on some of the three lowest bits, where the other one of a pair is in the same vector.
+version(LDC) void qTurnInEight(QKind kind,uint on)(double* re,double* im,size_t n,ref const V8[3] t){
+	import ldc.simd : shufflevector;
+	alias other0=shufflevector!(V8,1,0,3,2,5,4,7,6), other1=shufflevector!(V8,2,3,0,1,6,7,4,5), other2=shufflevector!(V8,4,5,6,7,0,1,2,3);
+	for(size_t i=0;i<n;i+=8){
+		V8 a=*cast(V8*)(re+i), b=*cast(V8*)(im+i);
+		static foreach(k;0..3) static if(on>>k&1){{
+			alias other=mixin("other"~cast(char)('0'+k));
+			const V8 x=other(a,a), y=other(b,b);
+			static if(kind==QKind.ones){ a=x+a*t[k]; b=y+b*t[k]; }
+			else static if(kind==QKind.tanX){ a=qMulAdd8(-y,t[k],a); b=qMulAdd8(x,t[k],b); }
+			else{ a=qMulAdd8(x,t[k],a); b=qMulAdd8(y,t[k],b); }
+		}}
+		*cast(V8*)(re+i)=a; *cast(V8*)(im+i)=b;
+	}
+}
+// And any gate on one of these bits, for the places that are `value` in the bits `care`.
+version(LDC) uint qTurnInPairs(int at)(double* re,double* im,size_t n,ref const QStep g,size_t care,size_t value,double least){
+	if(g.kind==QKind.swap&&least<0){
+		import ldc.simd : shufflevector;
+		enum int b=1<<at;
+		alias other=shufflevector!(V8,0^b,1^b,2^b,3^b,4^b,5^b,6^b,7^b);
+		const on=qLanesOf(care,value), off=~on;
+		immutable far=care&~size_t(7), is_=value&~size_t(7);
+		foreach(z;[re,im]) for(size_t j=is_;j<n;j=((j|far)+8)&~far|is_){
+			const V8 v=*cast(V8*)(z+j), w=other(v,v);
+			*cast(V8*)(z+j)=cast(V8)(cast(M8)w&on|cast(M8)v&off);
+		}
+		return 3;
+	}
+	V8 c0=void, c1=void, c2=void, c3=void;
+	foreach(k;0..8){ immutable i=k>>at&1?4:0; c0.array[k]=g.m[i]; c1.array[k]=g.m[i+1]; c2.array[k]=g.m[i+2]; c3.array[k]=g.m[i+3]; }
+	const on=qLanesOf(care,value), off=~on;
+	immutable far=care&~size_t(7), is_=value&~size_t(7);
+	const V8 eps=least;
+	M8 some=0;
+	for(size_t j=is_;j<n;j=((j|far)+8)&~far|is_){
+		auto r=cast(V8*)(re+j), s=cast(V8*)(im+j);
+		const V8 v=*r, w=*s;
+		const V8 p=qPairOf!(at,0)(v,v), q=qPairOf!(at,0)(w,w), x=qPairOf!(at,1)(v,v), y=qPairOf!(at,1)(w,w);
+		const V8 a=p*c0-q*c1+x*c2-y*c3, b=p*c1+q*c0+x*c3+y*c2;
+		const M8 there=a*a+b*b>eps, now=there&on;
+		some|=there;
+		*r=cast(V8)(cast(M8)a&now|cast(M8)v&off); *s=cast(V8)(cast(M8)b&now|cast(M8)w&off);
+	}
+	uint left=0;
+	foreach(k;0..8) if(some.array[k]) left|=k>>at&1?2:1;
+	return left;
+}
+// Eight pairs at a time, of places that are at least eight apart.
+version(LDC) uint qTurnPairsBy(QKind kind,bool looks)(double* re,double* im,size_t n,ref const QStep g){
+	const m=g.m;
+	const V8 eps=g.least;
+	M8 one=0, two=0;
+	const V8 m0=m[0], m1=m[1], m2=m[2], m3=m[3], m4=m[4], m5=m[5], m6=m[6], m7=m[7];
+	immutable d=size_t(1)<<g.at;
+	for(size_t i=0;i<n;i+=2*d) for(size_t j=i;j<i+d;j+=8){
+		auto r=cast(V8*)(re+j), s=cast(V8*)(im+j), t=cast(V8*)(re+j+d), u=cast(V8*)(im+j+d);
+		const V8 p=*r, q=*s, x=*t, y=*u;
+		static if(kind==QKind.ones){ const V8 a=p+x, b=q+y, c=p-x, e=q-y; }
+		else static if(kind==QKind.swap) alias a=x, b=y, c=p, e=q;
+		else static if(kind==QKind.tanX){ const V8 a=qMulAdd8(-y,m3,p), b=qMulAdd8(x,m3,q), c=qMulAdd8(-q,m5,x), e=qMulAdd8(p,m5,y); }
+		else static if(kind==QKind.tanY){ const V8 a=qMulAdd8(x,m2,p), b=qMulAdd8(y,m2,q), c=qMulAdd8(p,m4,x), e=qMulAdd8(q,m4,y); }
+		else{ const V8 a=p*m0-q*m1+x*m2-y*m3, b=p*m1+q*m0+x*m3+y*m2, c=p*m4-q*m5+x*m6-y*m7, e=p*m5+q*m4+x*m7+y*m6; }
+		static if(looks){
+			const M8 v=a*a+b*b>eps, w=c*c+e*e>eps;
+			one|=v; two|=w;
+			*r=qOnly(a,v); *s=qOnly(b,v); *t=qOnly(c,w); *u=qOnly(e,w);
+		}else{ *r=a; *s=b; *t=c; *u=e; }
+	}
+	uint left=0;
+	static if(looks){ foreach(k;0..8) left|=(one.array[k]?1:0)|(two.array[k]?2:0); return left; }
+	else return 3;
 }
 // One block, or a part of it: what a gate makes of the rows from i to m, where
 // the bit is 0, and from j to e, where it is 1. Counts the rows of either
@@ -20224,7 +22245,7 @@ pragma(inline,true) ulong qFlipOf(uint shift,long n,bool signed){ return signed&
 // those rows becomes the row for 0 and the row for 1, and nothing has to
 // meet. The other rows get the value v in the column.
 void qFresh(Col c,long v,const double[8] m,Col mask){
-	if(qOwed) qPay();
+	if(qOwed||qDense) qPay();
 	qFullLost();
 	qProfile("gate on a fresh qubit");
 	c.bit=true;
@@ -20445,7 +22466,7 @@ long qGateMeasure(Col c,long tm,const double[8] m,Col mask){
 	import std.random : uniform01;
 	if(mask !is null) slqFail("measurement under a quantum condition");
 	if(tm!=1) slqFail("gate on one bit of a wider value");
-	if(qOwed) qPay();
+	if(qOwed||qDense) qPay();
 	qFullLost();
 	c.bit=true;
 	qProfile("measured gate: bringing rows together");
@@ -20570,7 +22591,7 @@ long qFreshMeasure(long v,const double[8] m){
 // In order, two such rows are neighbours in a run or meet between the runs.
 void qCheckDistinct(){
 	import core.atomic : atomicLoad, atomicStore;
-	if(qOwed) qPay();
+	if(qOwed||qDense) qPay();
 	immutable n=qN;
 	if(n<2){ qLoose=false; return; }
 	if(qPhantom) return;

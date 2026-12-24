@@ -1,0 +1,19 @@
+// Loops with a step, from either end.
+def s1(){ r:=[]:!ℤ[]; for i in 0..2..7 { r~=[i]; } for i in [0..2..8] { r~=[i]; } for i in (0..2..7) { r~=[i]; } for i in (0..2..8] { r~=[i]; } return r; }
+def s2(){ r:=[]:!ℤ[]; for i in 7..-2..0 { r~=[i]; } for i in [7..-2..0] { r~=[i]; } for i in (7..-2..0) { r~=[i]; } for i in (7..-2..0] { r~=[i]; } return r; }
+def s3(){ r:=[]:!ℤ[]; for i in 7..-1..0 { r~=[i]; } for i in [7..-1..0] { r~=[i]; } for i in (7..-1..0) { r~=[i]; } for i in (7..-1..0] { r~=[i]; } return r; }
+def s4(){ r:=[]:!ℤ[]; for i in 3..-1..3 { r~=[i]; } for i in [3..-1..3] { r~=[i]; } for i in 2..-1..5 { r~=[i]; } for i in 5..1..2 { r~=[i]; } for i in 2..1..5 { r~=[i]; } for i in (2..1..5] { r~=[i]; } return r; }
+def s5(){ x:=0:uint[5]; for i in [4..-1..0] { x[i]:=H(x[i]); } for i in [4..-1..1] { if x[i] { phase(π/(i+1)); } } for i in 0..2..5 { x[i]:=H(x[i]); } return x; }
+def s6(){ x:=0:uint[5]; for i in 0..5 { x[i]:=H(x[i]); } for i in [4..-1..1] { if x[i] { x[i-1]:=X(x[i-1]); } } for i in 1..3..5 { if x[i] { x[i-1]:=X(x[i-1]); } } x[2]:=H(x[2]); return x; }
+def s7_f[n:!ℕ](x:uint[n])mfree{ for i in 0..n { x[i]:=H(x[i]); for j in i+1..n { if x[i]&&x[j] { phase(π/2^(j-i)); } } } return x; }
+def s7(){ x:=5:uint[5]; x:=s7_f(x); x:=reverse(s7_f[5])(x); return x; }
+def s8(){ x:=5:uint[5]; x:=reverse(s8_f[5])(x); return x; }
+def s8_f[n:!ℕ](x:uint[n])mfree{ for i in 0..n { x[i]:=H(x[i]); for j in i+1..n { if x[i]&&x[j] { phase(π/2^(j-i)); } } } return x; }
+def s9(){ k:=measure(H(0:𝔹)); n:=5+k-k; r:=[]:!ℤ[]; for i in n..-1..0 { r~=[i]; } for i in 0..3..n { r~=[i]; } for i in [n..-3..n-3] { r~=[i]; } return r; }
+def s10(){ s:=2; r:=[]:!ℤ[]; for i in 0..s..9 { r~=[i]; } s=-1; for i in 3..s..0 { r~=[i]; } return r; }
+def s11(){ r:=[]:!ℤ[]; for i in 2^70..-1..2^70-4 { r~=[i-2^70]; } for i in [-3..3..3] { r~=[i]; } return r; }
+def s12(){ return ([i for i in 0..2..7],[i·i for i in [5..-1..0]],[H(0:𝔹) for i in 3..-1..0]); }
+def s13(){ x:=vector(6,0:𝔹); for i in [5..-1..0] { x[i]:=H(x[i]); if i>0 { x[i-1]⊕=x[i]; } } return x; }
+def s14(){ x:=0:uint[4]; y:=0:uint[4]; for i in 0..4 { x[i]:=H(x[i]); } for i in [3..-1..0] { y+=dup(x[i]) as uint[4]; y+=1; } return (x,y); }
+def s15(){ x:=0:uint[6]; for i in 0..6 { x[i]:=H(x[i]); } for i in (5..-1..0) { for j in (i..-1..0] { if x[i]&&x[j] { phase(π/2^(i-j)); } } } for i in (0..2..5] { x[i]:=H(x[i]); } return x; }
+def s16(){ x:=1:!uint[6]; for i in (6..-1..0] { x[i]=X(x[i]); } y:=0; for i in (6..-1..0) { y+=i*x[i]; } for i in (0..-1..6) { y+=100; } return (x,y); }
