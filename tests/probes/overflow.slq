@@ -1,0 +1,48 @@
+// Real and complex numbers that get too large, or are none.
+def v1()⇒tgamma(280);
+def v2(){ v:=tgamma(280); return 1; }
+def v3(){ v:=[tgamma(280),1]; return 1; }
+def v4(){ v:=([tgamma(280),1]:!ℝ^2); return 1; }
+def v5(){ v:=([tgamma(280),1]:!ℝ^2); v[0]=2; return v; }
+def v6(){ v:=exp(1000); return 1; }
+def v7(){ v:=exp(1000); w:=1/v; return w; }
+def v8(){ v:=exp(1000)-exp(1000); return 1; }
+def v9(){ v:=(1e300:!ℝ)*(1e300:!ℝ); return 1; }
+def v10(){ v:=-exp(1000); return v; }
+def v11(){ v:=(exp(1000),2:!ℝ); return 1; }
+def v12(){ v:=(0:!ℝ); w:=1/v; return 1; }
+def v13(){ v:=log(0); return 1; }
+def v14(){ v:=log(-1); return 1; }
+def v15(){ v:=vector(2,exp(800)); return 1; }
+def v16(){ x:=1e200:!ℝ; for i in 0..3 { x*=x; } return 1; }
+def v17(){ x:=exp(900)*1; return 1; }
+def v18()⇒(exp(900)<exp(901),exp(900)==exp(901),min(exp(900),3));
+def v19()⇒(10^400,(10^400:!ℝ)*1,(10^400 as !ℝ));
+def v20()⇒(1/10^400 as !ℝ,sqrt(1/10^400),(10^400/10^399) as !ℝ,sqrt(10^400));
+def v21(){ z:=(1e200:!ℂ)+𝑖; w:=z*z; return 1; }
+def v22(){ z:=cexp(1000+𝑖); return 1; }
+def v23(){ z:=(1:!ℂ)+𝑖; return z/(0:!ℂ); }
+def v24(){ z:=(1:!ℂ)+𝑖; return z/(z-z); }
+def v25(){ z:=(1e200:!ℂ)+1e200·𝑖; return z*z; }
+def v26(){ z:=(-1e200:!ℂ); return z*z*z; }
+def v27(){ z:=(1e200:!ℂ)+𝑖; return z^5; }
+def v28(){ z:=(0:!ℂ); return z^(-1); }
+def v29(){ z:=𝑖-𝑖; return z^(-1); }
+def v30(){ return cfromri(exp(700)*exp(700),0); }
+def v31(){ z:=(1e200:!ℂ)+𝑖; return cabs(z*1e100); }
+def v32(){ z:=clog(0:!ℂ); return z; }
+def v33(){ z:=((1e308:!ℝ) as !ℂ); z+=1e308; return z; }
+def v34(){ x:=1e308:!ℝ; x+=1e308; return x; }
+def v35(){ return (lgamma(1e300),erf(1e300),exp(-1e300),tgamma(170),tgamma(171),tgamma(0.0)); }
+def v36(){ return tgamma(-1); }
+def v37(){ return (exp2(1023),exp2(1024)); }
+def v38(){ return (1e-320:!ℝ,exp(-750),sqrt(1e-320)); }
+def v39(){ return (2:!ℝ)^1024; }
+def v40(){ return ((2:!ℝ)^0.5)^5000; }
+// The place.
+def v41f(z:!ℂ,k:!ℕ):!ℂ{ for i in 0..k { z=z*z; } return z; }
+def v41(){ return v41f(1e10+𝑖,9); }
+def v42f(z:!ℂ,k:!ℕ):!ℂ⇒z^k;
+def v42(){ return v42f(1e10+𝑖,100); }
+def v43(){ z:=(1e308:!ℂ); return -z-z; }
+def v44(){ z:=(1e-308:!ℂ)+𝑖-𝑖; return 1/(z*1e-10); }

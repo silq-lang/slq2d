@@ -25,7 +25,12 @@ of the values that they are handed before they are at their end. Those from
 knows, and those from 40000 on also with vectors of such lengths. Those from
 50000 on do many things to few variables, under conditions inside conditions
 (in every other batch, widths and lengths are computed there as well). Those
-from 60000 on are about arrays that functions are handed, copy and change.
+from 60000 on are about arrays that functions are handed, copy and change (from
+65000 on, names of variables that have gone are given to others), those from
+70000 on about integers that are small, or look like it, and those from 80000
+on about rational, real and complex numbers and residues, and the functions of
+the prelude on them (from 85000 on, also vectors and arrays of them that become
+one another, and unions of these).
 """
 import collections
 import random
@@ -43,6 +48,8 @@ COMPUTED = 30000
 LENGTHS = 40000
 FOCUSED = 50000
 HANDED = 60000
+COUNTED = 70000
+NUMBERS = 80000
 WIDTHS = (1, 2, 3, 4, 8)
 # What the functions of an extended batch can call besides their own.
 LIBRARY = """
@@ -975,8 +982,9 @@ class Handing:
     `w=f(w)` is not used any more after that, in `v:=f(w); return (v,w);` it
     is. What is alive at the end is returned."""
 
-    def __init__(self, rng, name):
-        self.rng, self.name = rng, name
+    def __init__(self, rng, name, again=False):
+        self.rng, self.name, self.again = rng, name, again
+        self.gone = set()  # names of variables of blocks that have ended
         self.number = rng.choice(["!ℕ", "!int[16]", "int[16]", "int[16]", "!ℤ"])
         flat, fixed, nested = ("array",), ("vector",), ("array", ("array",))
         pair = ("tuple", rng.choice([flat, fixed]), rng.choice([flat, fixed, nested]))
@@ -998,7 +1006,13 @@ class Handing:
     def inside(self, t):
         return t[1] if len(t) > 1 else ("number",)
 
-    def fresh(self, prefix="v"):
+    def fresh(self, prefix="v", scope=None):
+        if self.again and scope and self.chance(0.6):
+            free = sorted(self.gone - set(scope.variables) - set(scope.indices))
+            if free:
+                name = self.rng.choice(free)
+                self.gone.discard(name)
+                return name
         self.made += 1
         return f"{prefix}{self.made}"
 
@@ -1078,6 +1092,7 @@ class Handing:
         kinds = ["place"] * 4 + ["dup"] * 3 + ["literal"]
         if depth < 3:
             kinds += ["call"] * 6 + (["parts"] * 3 if t[0] == "tuple" else []) + ["pick"] + (["join", "slice"] if t[0] == "array" else [])
+            kinds += ["fill"] * 3 if self.again and t[0] == "array" and len(t) > 1 else []
         for _ in range(8):
             kind = rng.choice(kinds)
             if kind in ("place", "dup"):
@@ -1093,6 +1108,8 @@ class Handing:
                 return f"(({','.join(self.value(scope, x, depth + 1) for x in t[1:])}):{self.spell(t)})"
             elif kind == "pick":
                 return f"(if {self.condition(scope)} then {self.owned(scope, t, depth + 1)} else {self.owned(scope, t, depth + 1)})"
+            elif kind == "fill":
+                return f"{rng.choice(['array', 'vector'])}({rng.randrange(1, 4)},{self.value(scope, t[1], depth + 1)})"
             elif kind == "join":
                 found = self.places(scope, t)
                 if len(found) > 1:
@@ -1130,8 +1147,9 @@ class Handing:
         kind = rng.choice(["define"] * 4 + ["update"] * 5 + ["change"] * 6 + ["append"] * 2 + ["split"] * 2 + ["join"] * 2 + (["if", "for", "for", "repeat", "while"] if depth else []) + (["return"] if result and depth < 2 else []))
         if kind == "define":
             t = rng.choice(self.types)
-            text = f"{self.fresh()}"
-            made = f"{text}:={self.owned(scope, t, 0)};"
+            given = self.owned(scope, t, 0) if self.again else None
+            text = self.fresh("v", scope)
+            made = f"{text}:={given or self.owned(scope, t, 0)};"
             scope.variables[text] = t
             return made
         if kind == "update":
@@ -1170,7 +1188,7 @@ class Handing:
         if kind == "split":
             found = [t for t in self.types if t[0] == "tuple"]
             t = rng.choice(found)
-            names = [self.fresh("p") for _ in t[1:]]
+            names = [self.fresh("p", scope) for _ in t[1:]]
             made = f"({','.join(names)}):={self.owned(scope, t, 0)};"
             scope.variables.update(zip(names, t[1:]))
             return made
@@ -1195,7 +1213,9 @@ class Handing:
 
         def block(indices=()):
             within = Scope(dict(scope.variables), scope.lent, scope.indices + list(indices))
-            return " ".join(self.statement(within, depth - 1, result) for _ in range(rng.randrange(1, 4)))
+            text = " ".join(self.statement(within, depth - 1, result) for _ in range(rng.randrange(1, 4)))
+            self.gone |= set(within.variables) - set(scope.variables)
+            return text
         if kind == "if":
             return f"if {self.condition(scope)} {{ {block()} }} else {{ {block() if self.chance(0.7) else ''} }}"
         if kind == "for":
@@ -1208,6 +1228,7 @@ class Handing:
 
     def function(self, k):
         rng = self.rng
+        self.gone = set()
         result = rng.choice(self.types)
         parameters = [rng.choice(self.types + [result] * 3) for _ in range(rng.choice([1, 1, 2, 2, 3]))] + [("index",)]
         names = [f"a{j}" for j in range(len(parameters) - 1)] + ["k"]
@@ -1250,6 +1271,497 @@ class Handing:
         return lines
 
 
+class Counting:
+    """Functions that count: loops of all kinds, integers of any size that are
+    small most of the time and sometimes just not, a few names that are used
+    again and again for counters, variables and parameters, and parameters
+    that are given few different numbers or a single one."""
+
+    NAMES = "ijknmsx"
+    EDGES = (7, 8, 15, 16, 31, 32, 47, 48, 56, 61, 61, 62, 62, 62, 63, 64, 100)
+    WORDS = ("!int[8]", "!uint[8]", "!int[32]", "!uint[32]", "!int[62]", "!uint[62]", "!int[63]", "!int[64]", "!uint[64]")
+    MOST = 1500  # rounds of all loops in one call, about
+
+    def __init__(self, rng, name):
+        self.rng, self.name = rng, name
+        self.functions = []  # name, types of the parameters, type of the result, rounds
+        self.rounds = 0      # so far, in the function that is being made
+        self.load = 1        # those of the loops around, multiplied
+        self.bounded = set()  # what a `while` counts with
+
+    def chance(self, p):
+        return self.rng.random() < p
+
+    def literal(self):
+        rng = self.rng
+        if self.chance(0.75):
+            return str(rng.choice([rng.randrange(1, 10), rng.randrange(10), rng.randrange(300)]))
+        b = rng.choice(self.EDGES)
+        return rng.choice([str((1 << b) + rng.choice([-1, 0, 1])), str(1 << b), f"2^{b}", f"(2^{b}+{rng.randrange(4)})", f"(2^{b} sub {rng.randrange(4)})"])
+
+    def named(self, scope, types):
+        return [n for n, t in scope.items() if t in types]
+
+    def number(self, scope, depth=0, natural=True):
+        """An expression of type !ℕ, or of !ℤ if it need not be `natural`."""
+        rng = self.rng
+        kinds = ["literal"] * 2 + ["variable"] * 7
+        if depth < 3:
+            kinds += ["add"] * 4 + ["times"] * 2 + ["rem"] * 4 + ["quotient"] * 4 + ["sub"] + ["pick"] * 2 + ["entry"] * 2 + ["length"] + ["call"] * 4 + ["word"] * 2 + ["let"]
+            kinds += [] if natural else ["minus"] * 4 + ["negative"] * 2
+        deeper = lambda n=natural: self.number(scope, depth + 1, n)
+        for _ in range(12):
+            kind = rng.choice(kinds)
+            if kind == "variable":
+                found = self.named(scope, ("!ℕ", "!𝔹") if natural else ("!ℕ", "!𝔹", "!ℤ", "!ℤ"))
+                if found:
+                    return rng.choice(found)
+            elif kind == "add":
+                return f"({deeper()}+{deeper()})"
+            elif kind == "times":
+                return f"({deeper()}*{rng.choice([deeper(), str(rng.randrange(2, 9))])})"
+            elif kind in ("rem", "quotient"):
+                by = rng.choice([str(rng.randrange(1, 12)), str(1 << rng.randrange(1, 9)), f"({deeper(True)}+1)", f"({deeper(True)}%{rng.randrange(1, 9)}+1)"])
+                if self.chance(0.05):  # (which can be 0)
+                    by = rng.choice([self.literal(), deeper(True)])
+                return f"({deeper()}{'%' if kind == 'rem' else ' div '}{by})"
+            elif kind == "sub":
+                a = deeper(True)
+                less = [f"({a} div {rng.randrange(1, 5)})", f"{a}%{rng.randrange(1, 9)}"]
+                return f"({a} sub {rng.choice(less if self.chance(0.9) else [self.literal(), deeper(True)])})"
+            elif kind == "minus":
+                return f"({deeper()}-{deeper()})"
+            elif kind == "negative":
+                return f"(-{deeper()})"
+            elif kind == "pick":
+                return f"(if {self.condition(scope, depth + 1)} then {deeper()} else {deeper()})"
+            elif kind == "entry":
+                found = self.named(scope, ("!ℕ[]",) if natural else ("!ℕ[]", "!ℤ[]"))
+                if found:
+                    a = rng.choice(found)
+                    return f"{a}[{self.place(scope, a, depth + 1)}]"
+            elif kind == "length":
+                found = self.named(scope, ("!ℕ[]", "!ℤ[]"))
+                if found:
+                    return f"{rng.choice(found)}.length"
+            elif kind == "word":
+                found = [(n, t) for n, t in scope.items() if t in self.WORDS and (not natural or t.startswith("!u"))]
+                if found:
+                    n, t = rng.choice(found)
+                    return f"({n} as {'!ℕ' if t.startswith('!u') else '!ℤ'})"
+            elif kind == "call":
+                found = [f for f in self.functions if (f[2] == "!ℕ" or not natural and f[2] == "!ℤ") and self.rounds + self.load * f[3] <= self.MOST]
+                if found:
+                    return self.call(scope, rng.choice(found), depth + 1)
+            elif kind == "let":
+                name = self.unused(scope)
+                if name:
+                    given = deeper()
+                    return f"(let {name}:={given} in {self.number({**scope, name: '!ℕ' if natural else '!ℤ'}, depth + 1, natural)})"
+            else:
+                break
+        return self.literal()
+
+    def call(self, scope, function, depth):
+        name, parameters, _, rounds = function
+        self.rounds += self.load * rounds
+        # (Often a number that is written out, and often the same.)
+        few = self.chance(0.5)
+        return f"{name}({','.join((self.literal() if few and self.chance(0.7) else self.number(scope, depth, t == '!ℕ')) if t in ('!ℕ', '!ℤ') else self.condition(scope, depth) if t == '!𝔹' else self.word(scope, t, depth) for t in parameters)})"
+
+    def word(self, scope, t, depth):
+        rng = self.rng
+        found = self.named(scope, (t,))
+        if found and self.chance(0.4):
+            return rng.choice(found)
+        if found and self.chance(0.6):
+            a, b = rng.choice(found), rng.choice(found)
+            op = rng.choice(["+", "-", "*", "%", " div ", "+", "-"])
+            return f"({a}{op}{b})" if op in "+-*" else f"({a}{op}({b}{rng.choice(['+', '*', '⊕'])}({rng.randrange(1, 300)}:{t})))"
+        return f"({self.number(scope, depth + 1, self.chance(0.5))} coerce {t})"
+
+    def place(self, scope, a, depth):
+        return self.rng.choice([f"{self.number(scope, depth)}%{a}.length"] * 8 + ["0", f"{a}.length sub 1", str(self.rng.randrange(3))])
+
+    def condition(self, scope, depth=1):
+        natural = self.chance(0.5)
+        op = self.rng.choice(["<", "≤", ">", "≥", "==", "≠"])
+        return f"({self.number(scope, depth + 1, natural)}{op}{self.number(scope, depth + 1, natural)})"
+
+    def unused(self, scope):
+        found = [n for n in self.NAMES if n not in scope]
+        return self.rng.choice(found) if found else None
+
+    def range(self, scope):
+        """What a loop goes through, how many rounds that is at most, and whether it is of natural numbers."""
+        rng = self.rng
+        n = rng.randrange(1, 7)
+        kind = rng.randrange(9)
+        if kind < 3:
+            return f"0..{n}", n, True
+        if kind == 3:
+            return rng.choice([f"-{n}..{n}", f"[-{n}..{n})", f"(-{n}..{n}]"]), 2 * n, False
+        if kind == 4:
+            return f"[{self.number(scope, 2)}%{n}..{n})", n, True
+        if kind == 5:
+            b = rng.choice(self.EDGES)
+            return f"[2^{b} sub {rng.randrange(3)}..2^{b}+{n}{rng.choice(')]')}", n + 3, True
+        if kind == 6:
+            k, start = rng.randrange(2, 5), rng.randrange(9)
+            return f"[{start}..{k}..{start + n * k}{rng.choice(')]')}", n + 1, True
+        if kind == 7:
+            k, start = rng.randrange(1, 5), rng.randrange(9)
+            return f"[{start + n * k}..-{k}..{start}{rng.choice(')]')}", n + 1, False
+        found = self.named(scope, ("!ℕ[]", "!ℤ[]"))
+        return (f"0..{rng.choice(found)}.length" if found else f"0..{n}"), 9, True
+
+    def statement(self, scope, depth, result):
+        rng = self.rng
+        kind = rng.choice(["define"] * 4 + ["update"] * 5 + ["set"] * 3 + ["array"] + (["for"] * 5 + ["while"] * 2 + ["repeat", "if", "if"] if depth else []) + (["return"] if result else []))
+        if kind == "define":
+            name = self.unused(scope)
+            if not name:
+                return ""
+            t = rng.choice(["!ℕ"] * 4 + ["!ℤ"] * 3 + ["!𝔹", rng.choice(self.WORDS)])
+            given = self.condition(scope) if t == "!𝔹" else self.word(scope, t, 1) if t in self.WORDS else f"({self.number(scope, 0, t == '!ℕ')}) as {t}"
+            scope[name] = t
+            return f"{name}:={given};"
+        if kind == "array":
+            name = self.unused(scope)
+            if not name:
+                return ""
+            t = rng.choice(["!ℕ", "!ℤ"])
+            given = f"[{','.join(self.number(scope, 2, t == '!ℕ') for _ in range(rng.randrange(1, 5)))}]:{t}[]"
+            scope[name] = f"{t}[]"
+            return f"{name}:={given};"
+        if kind == "update":
+            found = [n for n in self.named(scope, ("!ℕ", "!ℤ", *self.WORDS)) if n not in self.bounded]
+            if not found:
+                return ""
+            name = rng.choice(found)
+            t = scope[name]
+            if t in self.WORDS:
+                return f"{name}{rng.choice(['=', '+=', '-=', '*='])}{self.word(scope, t, 1)};"
+            natural = t == "!ℕ"
+            op = rng.choice(["=", "=", "=", "+=", "+=", "*=", "%=", "div=", "sub="] + ([] if natural else ["-=", "-="]))
+            if op == "=":
+                # (What a loop multiplies again and again does not grow without end.)
+                return f"{name}=({self.number(scope, 0, natural)}{'%' + rng.choice(['2^70', '2^63', '2^62', '1000']) if self.load > 1 else ''}) as {t};"
+            if op == "*=":
+                return f"{name}*={rng.randrange(1, 9)};"
+            if op in ("%=", "div="):
+                return f"{name} {op} {rng.choice([str(rng.randrange(1, 9)), f'({self.number(scope, 1)}+1)', self.literal()])};"
+            if op == "sub=":
+                return f"{name} sub= {name}%{rng.randrange(1, 9)};" if natural else ""
+            return f"{name}{op}{self.number(scope, 1, natural)};"
+        if kind == "set":
+            found = [n for n in scope if scope[n] in ("!ℕ[]", "!ℤ[]") and n not in self.bounded]
+            if not found:
+                return ""
+            a = rng.choice(found)
+            return f"{a}[{self.place(scope, a, 1)}]{rng.choice(['=', '=', '+='])}{self.number(scope, 1, scope[a] == '!ℕ[]')};"
+        if kind == "return":
+            return f"if {self.condition(scope)} {{ return {self.result(scope, result)}; }}"
+
+        def block(more=(), rounds=1):
+            within = {**scope, **dict(more)}
+            load, self.load = self.load, self.load * rounds
+            text = " ".join(self.statement(within, depth - 1, result) for _ in range(rng.randrange(1, 4)))
+            self.load = load
+            self.rounds += load * rounds
+            return text
+        if kind == "if":
+            return f"if {self.condition(scope)} {{ {block()} }} else {{ {block() if self.chance(0.7) else ''} }}"
+        name = self.unused(scope)
+        text, rounds, natural = self.range(scope)
+        if not name or self.rounds + self.load * rounds * 3 > self.MOST:
+            return ""
+        if kind == "for":
+            return f"for {name} in {text} {{ {block([(name, '!ℕ' if natural else '!ℤ')], rounds)} }}"
+        if kind == "repeat":
+            return f"repeat {rng.randrange(1, 4)} {{ {block((), 3)} }}"
+        bounded = self.bounded
+        self.bounded = bounded | {name}
+        scope[name] = "!ℕ"
+        made = f"{name}:={rng.randrange(3)}:!ℕ; while {name}<{rng.randrange(1, 6)} {{ {name}+=1; {block((), 5)} }}"
+        self.bounded = bounded
+        return made
+
+    def result(self, scope, t):
+        return self.condition(scope) if t == "!𝔹" else self.word(scope, t, 1) if t in self.WORDS else f"({self.number(scope, 0, t == '!ℕ')}) as {t}"
+
+    def function(self, k):
+        rng = self.rng
+        name = f"{self.name}_c{k}"
+        result = rng.choice(["!ℕ"] * 3 + ["!ℤ"] * 2 + ["!𝔹", rng.choice(self.WORDS)])
+        types = [rng.choice(["!ℕ"] * 4 + ["!ℤ"] * 2 + ["!𝔹", rng.choice(self.WORDS)]) for _ in range(rng.choice([1, 1, 2, 2, 3]))]
+        names = rng.sample(self.NAMES, len(types))
+        scope = dict(zip(names, types))
+        self.rounds, self.load, self.bounded = 1, 1, set()
+        body = []
+        # One that calls itself, with a number that gets smaller, and others that stay or do not.
+        if types[0] == "!ℕ" and self.chance(0.3):
+            again = [n if self.chance(0.6) else self.number(scope, 2, t == "!ℕ") if t in ("!ℕ", "!ℤ") else n for n, t in list(scope.items())[1:]]
+            n = names[0]
+            body.append(f"if {n}%8==0 {{ return {self.result(scope, result)}; }}")
+            given = self.unused(scope)
+            body.append(f"{given}:={name}({','.join([f'({n}%8) sub 1', *again])});")
+            scope[given] = result
+            self.rounds, self.load = 8, 8
+        body += [self.statement(scope, 2, result) for _ in range(rng.randrange(1, 5))]
+        body.append(f"return {self.result(scope, result)};")
+        parameters = ",".join(f"{n}:{t}" for n, t in zip(names, types))
+        self.functions.append((name, types, result, self.rounds))
+        return f"def {name}({parameters}):{result}{{ {' '.join(x for x in body if x)} }}"
+
+    def make(self):
+        rng = self.rng
+        lines = [self.function(k) for k in range(rng.randrange(1, 5))]
+        self.rounds, self.load, self.bounded = 1, 1, set()
+        scope = {}
+        body = [self.statement(scope, 2, None) for _ in range(rng.randrange(4, 10))]
+        names = [n for n in scope if self.chance(0.8)] or list(scope)
+        given = names + [self.number(scope, 1, False) for _ in range(rng.randrange(1, 3))]
+        lines.append(f"def {self.name}(){{ {' '.join(x for x in body if x)} return ({','.join(given)}{',' if len(given) == 1 else ''}); }}")
+        return lines
+
+
+class Numbers:
+    """Functions of numbers of all kinds: exact ones and floats, where a value
+    that has the type `!ℝ` can be either, what makes the one of the other, and
+    residues. The types are named by letters: natural numbers, integers,
+    rationals, reals, complex numbers, residues and units modulo `m`, bits, and
+    integers of a width; `[R` is an array of reals, `^R` a pair of them and
+    `(QR` a tuple. With `unions`, `#R` is a vector of reals of some length,
+    `=R` a pair and `~R` an array of something, and arrays become vectors and
+    pairs become arrays: which of them is converted decides what is printed."""
+
+    TYPES = {"N": "!ℕ", "Z": "!ℤ", "Q": "!ℚ", "R": "!ℝ", "C": "!ℂ", "M": "!ℤmod[{}]", "S": "!ℤstar[{}]", "B": "!𝔹", "W": "!int[9]", "U": "!uint[7]"}
+    BELOW = {"N": "N", "Z": "NNZZZ", "Q": "NZQQQQ", "R": "NZQQRRRRR", "C": "ZQRRCCCCC"}  # what can stand for one
+    ONE = ("sqrt", "cbrt", "exp", "exp2", "expm1", "log", "log1p", "log10", "log2", "sin", "asin", "cos", "acos", "tan", "atan", "sinh", "asinh", "cosh", "acosh", "tanh", "atanh", "erf", "erfc", "tgamma", "lgamma", "abs", "abs", "abs")
+    COMPLEX = ("conj", "conj", "cinv", "cexp", "csqrt", "clog", "csin", "ccos", "ctan", "csinh", "ccosh", "ctanh", "cexpm1", "clog1p", "casin", "cacos", "catan", "casinh", "cacosh", "catanh", "cexpi", "csqrt1pm1")
+    KINDS = {"N": ["add", "times", "rem"], "Z": ["add", "minus", "times", "div", "rem", "floor", "floor", "negative", "power"],
+             "Q": ["add", "minus", "times", "over", "over", "negative", "power", "rem"],
+             "R": ["add", "minus", "times", "over", "over", "negative", "power", "root", "function", "function", "two", "two", "complex", "rem"],
+             "C": ["add", "minus", "times", "over", "negative", "power", "function", "function", "make"], "M": ["add", "minus", "times", "negative", "make"],
+             "S": ["times", "over", "power"], "B": ["compare"] * 4, "W": ["add", "minus", "times", "make"], "U": ["add", "minus", "times", "make"]}
+
+    def __init__(self, rng, name, unions=False):
+        self.rng, self.name, self.unions = rng, name, unions
+        self.m = rng.choice([2, 7, 10, 15, 97, 1 << 40])
+        self.functions, self.made, self.loops = [], 0, 0
+        self.fixed = set()
+
+    def chance(self, p):
+        return self.rng.random() < p
+
+    def spell(self, t):
+        if t[0] == "[":
+            return self.spell(t[1:]) + "[]"
+        if t[0] == "^":
+            return self.spell(t[1:]) + "^2"
+        if t[0] in "#=~":
+            return {"#": f"⋃[n:!ℕ]. {self.spell(t[1:])}^n", "=": "⋃[a:*]. a^2", "~": "⋃[a:*]. a[]"}[t[0]]
+        if t[0] == "(":
+            return "(" + "×".join(self.spell(x) for x in t[1:]) + ")"
+        return self.TYPES[t].format(self.m)
+
+    def literal(self, t):
+        rng = self.rng
+        if t[0] in "[^(#=~":
+            return self.value({}, t, 3)
+        if t == "N":
+            return str(rng.choice([rng.randrange(4), rng.randrange(20), rng.randrange(300)]))
+        if t == "Z":
+            return rng.choice(["{}", "(-{})"]).format(rng.randrange(20))
+        if t == "Q":
+            return rng.choice([f"({rng.randrange(1, 20)}/{rng.randrange(1, 9)})", f"(-{rng.randrange(1, 9)}/{rng.randrange(1, 9)})", f"{rng.randrange(9)}.{rng.randrange(100)}", f"{rng.randrange(1, 9)}e-{rng.randrange(1, 4)}"])
+        if t == "R":
+            return rng.choice(["π", f"sqrt({rng.randrange(2, 9)})", f"({rng.randrange(1, 9)}:!ℝ)", f"({self.literal('Q')} as !ℝ)"])
+        if t == "C":
+            return rng.choice(["𝑖", f"({rng.randrange(9)}+{rng.randrange(1, 9)}·𝑖)", f"({self.literal('Q')}+{self.literal('Q')}·𝑖)", f"({rng.randrange(9)}:!ℂ)"])
+        if t == "M":
+            return f"({rng.randrange(-20, 200)} coerce {self.spell(t)})"
+        if t == "S":
+            return f"(1 coerce {self.spell(t)})"
+        if t == "W":
+            return f"({rng.randrange(-256, 256)}:{self.spell(t)})"
+        if t == "U":
+            return f"({rng.randrange(128)}:{self.spell(t)})"
+        return f"({rng.randrange(2)}:!𝔹)"
+
+    def value(self, scope, t, depth=0):
+        """An expression of a type, or of one that can stand for it."""
+        rng = self.rng
+        if t[0] in "[^":
+            found = [n for n, u in scope.items() if u == t]
+            if found and self.chance(0.6):
+                return rng.choice(found)
+            if self.unions and depth < 3 and self.chance(0.5):
+                other = self.value(scope, rng.choice("[^") + t[1:], depth + 1)
+                return f"({other} {'coerce' if t[0] == '^' else rng.choice(['as', 'coerce'])} {self.spell(t)})"
+            return f"([{','.join(self.value(scope, t[1:], depth + 1) for _ in range(2 if t[0] == '^' else rng.randrange(1, 4)))}]:{self.spell(t)})"
+        if t[0] in "#=~":
+            found = [n for n, u in scope.items() if u == t]
+            if found and self.chance(0.6):
+                return rng.choice(found)
+            given = self.value(scope, ("[" if t[0] == "~" and self.chance(0.7) else "^") + t[1:], depth + 1)
+            return f"({given}:{self.spell(t)})"
+        if t[0] == "(":
+            return f"(({','.join(self.value(scope, x, depth + 1) for x in t[1:])}):{self.spell(t)})"
+        given = rng.choice(self.BELOW.get(t, t))
+        if given != t:
+            return self.value(scope, given, depth + 1)
+
+        def go(u=t):
+            return self.value(scope, u, depth + 1)
+        kinds = ["variable"] * 6 + ["literal"] * 2
+        if depth < 3:
+            kinds += ["pick", "entry", "part", "call", "call", "call"] + self.KINDS[t] * 2
+        for _ in range(9):
+            kind = rng.choice(kinds)
+            if kind == "variable":
+                found = [n for n, u in scope.items() if u == t]
+                if found:
+                    return rng.choice(found)
+            elif kind == "literal":
+                return self.literal(t)
+            elif kind == "entry":
+                found = [n for n, u in scope.items() if u in (f"[{t}", f"^{t}", f"#{t}")]
+                if found:
+                    return f"{rng.choice(found)}[{rng.randrange(2) if self.chance(0.3) else 0}]"
+            elif kind == "part":
+                found = [(n, u) for n, u in scope.items() if u[0] == "(" and t in u]
+                if found:
+                    n, u = rng.choice(found)
+                    return f"{n}[{u.index(t) - 1}]"
+            elif kind == "call":
+                found = [f for f in self.functions if f[2] == t]
+                if found:
+                    return self.call(scope, rng.choice(found), depth + 1)
+            elif kind == "pick":
+                return f"(if {go('B')} then {go()} else {go()})"
+            elif kind in ("add", "minus", "times"):
+                return f"({go()}{dict(add='+', minus='-', times='·')[kind]}{go()})"
+            elif kind == "over":
+                by = go()
+                return f"({go()}/{by if self.chance(0.7) or t in 'CS' else f'({by}·{by}+1)'})"
+            elif kind == "div":
+                return f"({go()} div {rng.randrange(1, 9)})"
+            elif kind == "rem":
+                return f"({go()}%{rng.randrange(1, 9)})"
+            elif kind == "negative":
+                return f"(-{go()})"
+            elif kind == "power":
+                return f"{go()}^{rng.randrange(4) if t in 'NZ' or self.chance(0.7) else f'(-{rng.randrange(1, 4)})'}"
+            elif kind == "root":
+                return f"abs({go()})^{rng.choice(['0.5', '(1/3)', '1.5', '(-0.5)', '(2:!ℝ)'])}"
+            elif kind == "floor":
+                return f"{rng.choice(['floor', 'ceil', 'round', 'sign'])}({go('R')})" if self.chance(0.7) else f"({go(rng.choice('QR'))} coerce !ℤ)"
+            elif kind == "function":
+                if t == "C":
+                    return f"{rng.choice(self.COMPLEX)}({go()})"
+                x = go()
+                return f"{rng.choice(self.ONE)}({x if self.chance(0.4) else f'abs({x})' if self.chance(0.5) else f'({x})%1'})"
+            elif kind == "two":
+                if self.chance(0.3):
+                    return f"{rng.choice(['atan2', 'hypot'])}({go()},{go()})"
+                return f"{rng.choice(['min', 'max'])}({','.join(go() for _ in range(rng.randrange(2, 4)))})"
+            elif kind == "complex":
+                return f"{rng.choice(['creal', 'cimag', 'cabs', 'carg'])}({go('C')})"
+            elif kind == "make":
+                return f"(({go('Z')}) coerce {self.spell(t)})" if t in "MWU" else rng.choice(["({}+{}·𝑖)", "cfromri({},{})", "cfromrt({},{})"]).format(go("R"), go("R"))
+            elif kind == "compare":
+                u = rng.choice("NZQRRRCMWU")
+                return f"({go(u)}{rng.choice(['==', '≠'] if u in 'CM' else ['<', '≤', '>', '≥', '==', '≠'])}{go(u)})"
+        return self.literal(t)
+
+    def call(self, scope, function, depth):
+        name, parameters, _ = function
+        return f"{name}({','.join(self.value(scope, t, depth) for t in parameters)})"
+
+    def fresh(self):
+        self.made += 1
+        return f"v{self.made}"
+
+    def some(self):
+        rng = self.rng
+        t = rng.choice("NZQQRRRRCCMSBWU")
+        if self.unions and self.chance(0.6):
+            return rng.choice("[[^^#=~") + rng.choice("QRRRRC")
+        if self.chance(0.2):
+            return rng.choice("[^") + rng.choice("ZQRRRC")
+        return "(" + t + rng.choice("QRC") if self.chance(0.1) else t
+
+    def statement(self, scope, depth, result):
+        rng = self.rng
+        kind = rng.choice(["define"] * 5 + ["update"] * 4 + ["change"] * 3 + ["set"] * 2 + ["print"] + (["assert"] if self.chance(0.1) else []) + (["for", "for", "if", "if"] if depth else []) + (["return"] if result else []))
+        if kind == "define":
+            t = self.some()
+            given = self.value(scope, t)
+            name = self.fresh()
+            scope[name] = t
+            return f"{name}:=({given}){rng.choice([' as ', ' as ', ':'])}{self.spell(t)};" if t in self.BELOW else f"{name}:={given};"
+        if kind in ("update", "change"):
+            found = [(n, t) for n, t in scope.items() if t[0] in "NZQRCMSWU" and n not in self.fixed]
+            if not found:
+                return ""
+            name, t = rng.choice(found)
+            if kind == "update":
+                # (In a loop, exact numbers that are multiplied by themselves again and again would grow without end.)
+                return f"{name}=({self.literal(t) if self.loops and t in 'NZQR' else self.value(scope, t)}) as {self.spell(t)};"
+            by = self.literal(rng.choice(self.BELOW.get(t, t))) if self.loops or self.chance(0.5) else self.value(scope, t, 1)
+            op = rng.choice({"N": ["+=", "*="], "Z": ["+=", "-=", "*="], "M": ["+=", "-=", "*="], "S": ["*=", "/="], "W": ["+=", "-=", "*="], "U": ["+=", "-=", "*="]}.get(t, ["+=", "-=", "*=", "/="]))
+            return f"{name}{op}{by};"
+        if kind == "set":
+            found = [(n, t) for n, t in scope.items() if t[0] in "[^#"]
+            if not found:
+                return ""
+            name, t = rng.choice(found)
+            by = self.literal(t[1:]) if self.loops else self.value(scope, t[1:], 1)
+            return f"{name}[0]{rng.choice(['=', '+=', '-='])}{by};"
+        if kind == "print":
+            return f"print({self.value(scope, self.some(), 1)});"
+        if kind == "assert":
+            return f"assert({self.value(scope, 'B', 1)});"
+        if kind == "return":
+            return f"if {self.value(scope, 'B', 2)} {{ return {self.value(scope, result)}; }}"
+
+        def block(more=()):
+            within = {**scope, **dict(more)}
+            return " ".join(self.statement(within, depth - 1, result) for _ in range(rng.randrange(1, 4)))
+        if kind == "if":
+            return f"if {self.value(scope, 'B', 1)} {{ {block()} }} else {{ {block() if self.chance(0.7) else ''} }}"
+        name = self.fresh()
+        self.loops += 1
+        self.fixed.add(name)
+        text = f"for {name} in 0..{rng.randrange(1, 5)} {{ {block([(name, 'N')])} }}"
+        self.loops -= 1
+        return text
+
+    def function(self, k):
+        rng = self.rng
+        types = [self.some() for _ in range(rng.randrange(1, 4))]
+        result = self.some()
+        scope = {f"a{j}": t for j, t in enumerate(types)}
+        parameters = ",".join(f"{n}:{self.spell(t)}" for n, t in scope.items())
+        body = [self.statement(scope, 1, result) for _ in range(rng.randrange(0, 4))]
+        body.append(f"return {self.value(scope, result)};")
+        name = f"{self.name}_n{k}"
+        self.functions.append((name, types, result))
+        return f"def {name}({parameters}):{self.spell(result)}{{ {' '.join(x for x in body if x)} }}"
+
+    def make(self):
+        rng = self.rng
+        lines = [self.function(k) for k in range(rng.randrange(0, 4))]
+        scope = {}
+        body = [self.statement(scope, 2, None) for _ in range(rng.randrange(3, 9))]
+        names = [n for n in scope if self.chance(0.8)] or list(scope)
+        given = names + [self.value(scope, self.some(), 1) for _ in range(rng.randrange(1, 3))]
+        lines.append(f"def {self.name}(){{ {' '.join(x for x in body if x)} return ({','.join(given)}{',' if len(given) == 1 else ''}); }}")
+        return lines
+
+
 class Scope:
     def __init__(self, variables, lent, indices):
         self.variables, self.lent, self.indices = variables, lent, indices
@@ -1262,8 +1774,12 @@ def computes(number, since):
 
 def batch(number):
     rng = random.Random(number)
+    if number >= NUMBERS:
+        return [Numbers(rng, f"t{k}", number >= NUMBERS + 5000).make() for k in range(PER_BATCH)]
+    if number >= COUNTED:
+        return [Counting(rng, f"t{k}").make() for k in range(PER_BATCH)]
     if number >= HANDED:
-        return [Handing(rng, f"t{k}").make() for k in range(PER_BATCH)]
+        return [Handing(rng, f"t{k}", number >= HANDED + 5000).make() for k in range(PER_BATCH)]
     Ty.lengths = "w{}".format if computes(number, LENGTHS) else str
     extended = number >= EXTENDED
     made = []
@@ -1370,7 +1886,7 @@ def compare(silq, slq2d, number, keep, tally):
 
         def judge(name, ours):
             theirs = reference[name]
-            if message(theirs[1]) != message(ours[1]) or plain(theirs[0]) != plain(ours[0]):
+            if message(theirs[1]) != message(ours[1]) or plain(theirs[0]) != plain(ours[0]) or theirs[2] != ours[2]:
                 different.append((name, theirs, ours))
                 tally["different"] += 1
             else:
@@ -1389,7 +1905,7 @@ def compare(silq, slq2d, number, keep, tally):
         # All in one program; where that does not work, one by one.
         good = [name for name in names if message(reference[name][1]) is None]
         together = run([slq2d, "--no-cache", FLAGS] + [f"--{'and-run' if k else 'run'}={name}({given})" for k, name in enumerate(good)] + ["batch.slq"], work, 600) if good else ("", "", 0)
-        if good and together[2] == 0 and not together[1] and plain(together[0]) == plain("".join(reference[name][0] for name in good)):
+        if good and together[2] == 0 and message(together[1]) is None and plain(together[0]) == plain("".join(reference[name][0] for name in good)):
             tally["identical"] += len(good)
         else:
             for name in good:
@@ -1400,7 +1916,7 @@ def compare(silq, slq2d, number, keep, tally):
         for name, theirs, ours in different:
             print(f"batch {number} {name}: DIFFERENT")
             for who, what in (("silq", theirs), ("slq2d", ours)):
-                print(f"    {who}: {what[0][:300]!r} {what[1][:300]!r}")
+                print(f"    {who}: {what[0][:300]!r} {what[1][:300]!r} {what[2]}")
             if keep:
                 k = int(name[1:])
                 Path(keep, f"r{number}_{name}.slq").write_text("\n".join(library + alive[k]) + "\n")

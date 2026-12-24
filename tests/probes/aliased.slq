@@ -1,0 +1,59 @@
+// One array that is read and used up in the same expression: what is read is
+// what it was. (The simulator gets some of these wrong: see the test.)
+def a1f(const a:!ℕ[],b:!ℕ[]){ b[0]=9; return (a[0],b); }
+def a1(){ w:=[1,2]:!ℕ[]; return a1f(w,w); }
+def a2f(const a:!ℕ[]×!ℕ[],b:!ℕ[]){ b[0]=9; return (a[0][0],b); }
+def a2(){ w:=[1,2]:!ℕ[]; v:=[3]:!ℕ[]; return a2f((w,v),w); }
+def a3f(b:!ℕ[],const a:!ℕ[]){ b[0]=9; return (a[0],b); }
+def a3(){ w:=[1,2]:!ℕ[]; return a3f(w,w); }
+def a4f(b:!ℕ[],const a:!ℕ[]×!ℕ[]){ b[0]=9; return (a[0][0],b); }
+def a4(){ w:=([1,2]:!ℕ[],[3]:!ℕ[]); return a4f(w[0],w); }
+def a5g(b:!ℕ[]){ b[0]=9; return b[1]; }
+def a5f(const a:!ℕ[],k:!ℕ)⇒(a[0],k);
+def a5(){ w:=[1,2]:!ℕ[]; return a5f(w,a5g(w)); }
+def a6g(b:!ℕ[]){ b[0]=9; return b[1]; }
+def a6(){ w:=[1,2]:!ℕ[]; return w[0]+a6g(w)+(if 1==1 then 1 else 2); }
+def a7g(b:!ℕ[]){ b[0]=9; return b; }
+def a7(){ w:=[1,2]:!ℕ[]; v:=(w,a7g(w)); return v; }
+def a8(){ w:=[1,2]:!ℕ[]; def h(b:!ℕ[]){ b[0]=9; return (w[0],b[0]); } return h(w); }
+def a9g(b:!ℕ[]){ b[0]=9; return b; }
+def a9(){ w:=[1,2]:!ℕ[]; return a9g(w)~w; }
+def a10g(b:!ℕ[]){ b[0]=0; b[1]=0; return b[0]; }
+def a10(){ w:=[1,2]:!ℕ[]; return w[a10g(w)]; }
+def a11g(b:!ℕ[][]){ b[0][0]=7; return b; }
+def a11(){ w:=[[1,2],[3]]:!ℕ[][]; return (w[0],a11g(w)); }
+def a12f(const a:!ℕ[]×!ℕ[],b:!ℕ[]){ b[0]=9; return (a[0][0],b); }
+def a12(){ w:=[1,2]:!ℕ[]; v:=[3]:!ℕ[]; return a12f(((w,v):!ℕ[]×!ℕ[]),w); }
+def a13f(const a0:!int[16][]×!int[16]^4,a1:!int[16][],const k:!ℕ):!int[16][]×!int[16]^4{ m6:=dup(a1[1%a1.length]); j5:=3%a1.length; a1[j5]+=m6; v7:=dup(a0); return v7; }
+def a13(){ p45:=[1,2,3]:!int[16][]; p46:=(1,2,3,4):!int[16]^4; v:=a13f(((p45,p46):!int[16][]×!int[16]^4),p45,3); return v; }
+def a14f(const a0:!int[16][]×!int[16]^4,a1:!int[16][],const k:!ℕ):!int[16][]×!int[16]^4{ a1[0]+=5; return dup(a0); }
+def a14(){ v:=([1,2,3]:!int[16][],(1,2,3,4):!int[16]^4); (p45,p46):=dup(v); p45=[p46[1] for x in v[0]]; v=a14f(((p45,p46):!int[16][]×!int[16]^4),p45,3); return v; }
+def a15f(const a0:!int[16][]×!int[16]^4,a1:!int[16][],const k:!ℕ):!int[16][]×!int[16]^4{ a1[0]+=5; return dup(a0); }
+def a15(){ v:=([1,2,3]:!int[16][],(1,2,3,4):!int[16]^4); for i in 0..2 { (p45,p46):=dup(v); p45=[p46[1] for x in v[0]]; v=a15f(((p45,p46):!int[16][]×!int[16]^4),p45,3); } return v; }
+def a16f(const a0:!int[16][]×!int[16]^4,a1:!int[16][],const k:!ℕ):!int[16][]×!int[16]^4{ a1[0]+=5; return dup(a0); }
+def a16(){ v:=([1,2,3]:!int[16][],(1,2,3,4):!int[16]^4); (p45,p46):=dup(v); v=a16f((p45,p46),p45,3); return v; }
+def a17g(b:!ℕ[]){ b[0]=9; return b; }
+def a17(){ w:=[1,2]:!ℕ[]; return w==a17g(w); }
+def a18g(b:!ℕ[]){ b[0]=9; return b; }
+def a18(){ w:=[1,2]:!ℕ[]; return a18g(w)==w; }
+def a19g(b:!ℕ[]){ b[0]=0; return b; }
+def a19(){ w:=[1,2]:!ℕ[]; return w≤a19g(w); }
+def a20g(b:!ℕ[]){ b[0]=9; return 1; }
+def a20(){ w:=[1,2]:!ℕ[]; return w[0..a20g(w)]; }
+def a21g(b:!ℕ[]){ b[0]=9; return b; }
+def a21f(const a:!ℕ[],b:!ℕ[],const c:!ℕ[])⇒(a[0],b[0],c[0]);
+def a21(){ w:=([1,2]:!ℕ[],[3]:!ℕ[]); return a21f(w[0],a21g(w[0]),w[1]); }
+def a22g(b:!ℕ[]){ b[0]=9; return b; }
+def a22f(const a:!ℕ[],b:!ℕ[])⇒(a[0],b[0]);
+def a22(){ (v,w):=([1,2]:!ℕ[],[3]:!ℕ[]); return a22f(v,a22g(w)); }
+def a23raised(const w:!ℕ[])lifted{ n:=dup(w); n[0]+=1; return n; }
+def a23f(const a:!ℕ[],b:!ℕ[])⇒(a[0],b[0]);
+def a23(){ w:=[1,2]:!ℕ[]; return a23f(w,a23raised(a23raised(w))); }
+def a24g(b:!ℕ[]){ b[0]+=1; return b; }
+def a24f(const a:!ℕ[],b:!ℕ[]){ b[0]+=a[0]; return b; }
+def a24(){ w:=[1,2]:!ℕ[]; return a24f(w,a24f(w,a24g(w))); }
+def a25g(b:!ℕ[]){ b[0]=9; return b[0]; }
+def a25(){ w:=[1,2]:!ℕ[]; return if w[0]=1 then a25g(w) else 3; }
+def a26total(const w:!ℕ[])lifted{ s:=0; for x in w { s+=x; } return s; }
+def a26g(b:!ℕ[]){ b[0]=9; return b[0]; }
+def a26(){ w:=[1,2]:!ℕ[]; return a26total(w)+a26g(w); }

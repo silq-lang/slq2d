@@ -1,0 +1,85 @@
+// Which components of a vector or an array of real or complex numbers stay
+// exact: the simulator converts one where its type is not the type asked for,
+// and leaves it alone where it is, whatever its components were given since.
+def k1(){ v:=([4,1/2]:!ℝ^2); if 1==1 { v[0]=3; } return v; }
+def k2(){ v:=([4,1/2]:!ℝ[]); if 1==1 { v[0]=3; } return v; }
+def k3(){ v:=([4,1/2]:!ℝ^2); if 1==1 { v[0]+=1; v[0]=3; } return v; }
+def k4(){ v:=([4,1/2]:!ℝ^2); for i in 0..2 { v[i]=3; } return v; }
+def k5(){ v:=([4,1/2]:!ℝ[]); for i in 0..2 { v[i]=3; } return v; }
+def k6(){ v:=((4,1/2):!ℝ^2); if 1==1 { v[0]=3; } return v; }
+def k7(){ v:=((4,1/2):!ℝ×!ℝ); if 1==1 { v[0]=3; } return v; }
+def k8(){ v:=([4,(4e-3%3)-4]:!ℝ^2); if 1==1 { v[0]=3; } return v; }
+def k9(){ v:=([4,1/2]:!ℝ^2); print(v); if 1==1 { v[0]=3; } return v; }
+def k10(){ v:=([4,1/2]:!ℝ^2); if 1==1 { v[0]=3; } else { } return v; }
+def k11(){ v:=([sqrt(2),1/2]:!ℝ^2); if 1==1 { v[0]=3; } return v; }
+def k12(){ v:=([sqrt(2),sqrt(3)]:!ℝ^2); if 1==1 { v[0]=3; } return v; }
+def k13(){ v:=[sqrt(2),sqrt(3)]; if 1==1 { v[0]=3; } return v; }
+def k14(){ v:=(sqrt(2),sqrt(3)); if 1==1 { v[0]=3; } return v; }
+def k15(){ v:=([(5:!ℂ)/(5+4·𝑖),𝑖]:!ℂ^2); if 1==1 { v[0]=1.5; } return v; }
+def k16(){ v:=([(5:!ℂ)/(5+4·𝑖)+0,𝑖]:!ℂ^2); if 1==1 { v[0]=1.5; } return v; }
+def k17(){ v:=([(5:!ℝ),2]:!ℝ[]); if 1==1 { v[0]=3; } return v; }
+def k18(){ v:=([1/2+1/3,2]:!ℝ^2); if 1==1 { v[0]=3; } return v; }
+// More of it, printed on the way.
+def k19(){ v:=([4,1/2]:!ℝ[]); v[0]=3; print(v); if 1==1 { v[1]=5; print(v); } print(v); w:=v; w[0]=1/3; print(w); if 1==1 { w[1]=7; } return (v,w); }
+def k20(){ v:=([4,1/2]:!ℝ^2); v[0]=3; print(v); if 1==1 { v[1]=5; print(v); } print(v); v[1]=7; print(v); w:=dup(v); if 1==1 { w[0]=1/2; w[1]=2; } return (v,w); }
+// Through functions.
+def k21f(v:!ℝ[]):!ℝ[]{ v[0]=1/2; return v; }
+def k21g(v:!ℝ[]){ v[0]=1/2; if 1==1 { v[1]=3; } return v; }
+def k21h(v:!ℝ^2):!ℝ^2{ v[0]=1/2; if 1==1 { v[1]=3; } return v; }
+def k21(){ v:=[1,2]:!ℝ[]; w:=[1,2]; return (k21f(v),k21f(w),k21g(v),k21g(w),k21h((1,2)),k21h((1:!ℝ,2:!ℝ)),k21f(k21f(v)),k21g(k21f(w))); }
+// Appended.
+def k22(){ v:=[1,2]:!ℝ[]; v~=[1/2]; print(v); if 1==1 { v[0]=3; v~=[7]; } print(v); return v; }
+// Appended to a vector.
+def k23(){ v:=(1:!ℝ,2:!ℝ); v~=(1/2,3); print(v); if 1==1 { v[0]=3; } print(v); return v; }
+// Loops.
+def k24(){ v:=vector(4,0:!ℝ); for i in 0..4 { v[i]=i/2; if i%2==0 { v[i]+=1; } } print(v); for i in 0..2 { v[i]=v[i]*2; } return v; }
+// Complex.
+def k25(){ v:=vector(3,0:!ℂ); v[0]=1; print(v); for i in 0..3 { v[i]+=i; } print(v); if 1==1 { v[1]=1/2; } return v; }
+// While, with a computed length.
+def k26f(n:!ℕ){ v:=vector(n,1/2:!ℝ); i:=0; while i<n { v[i]=i; i+=1; } return v; }
+def k26()⇒(k26f(3),k26f(1));
+// Whole values.
+def k27(){ v:=[1/2,1/3]; w:=v:!ℝ^2; if 1==1 { w=(1,2); } print(w); if 1==1 { w=(1:!ℝ,2:!ℝ); w[0]=1; } return w; }
+// Returned inside.
+def k28f(b:!𝔹):!ℝ^2{ v:=(1:!ℝ,2:!ℝ); if b { v[0]=3; return v; } v[1]=5; return v; }
+def k28()⇒(k28f(1),k28f(0));
+// Results of computations.
+def k29(){ v:=[1,2]~[1/2]; w:=v:!ℝ[]; x:=w[0..2]; x[0]=7; y:=x~w; y[1]=8; return (x,y); }
+// Nested.
+def k30(){ a:=[[1,2],[3]]:!ℝ[][]; a[0][0]=1/2; if 1==1 { a[1][0]=5; } print(a); b:=dup(a[0]); b[1]=9; return (a,b); }
+// Conditional values.
+def k31(){ v:=(1:!ℝ,2:!ℝ); v[0]=3; w:=if v[0]==3 then v else (0,0); if 1==1 { w[1]=1/2; } return w; }
+// Swapped.
+def k32(){ v:=(1:!ℝ,2:!ℝ); v[0]=1/2; (v[0],v[1]):=(v[1],v[0]); if 1==1 { v[0]=7; } return v; }
+// Passed:.
+def k33g(v:!ℝ^3):!ℝ^3{ for i in 1..3 { v[i]=v[i-1]/2; } return v; }
+def k33(){ v:=(1:!ℝ,1:!ℝ,1:!ℝ); v[0]=1; return (v,k33g(v),k33g((1,1,1)),k33g((1:!ℝ,1:!ℝ,1:!ℝ))); }
+// Passed: lent.
+def k34g(const v:!ℝ[]){ w:=dup(v); for i in 1..3 { w[i]=w[i-1]/2; } return w; }
+def k34(){ v:=[1,1,1]:!ℝ[]; v[0]=1; w:=v; return (k34g(w),k34g([1,1,1]),w); }
+// Passed: passed on.
+def k35h(v:!ℝ^3):!ℝ^3{ if v[0]>0 { v[0]=1/3; } return v; }
+def k35g(v:!ℝ^3):!ℝ^3{ v[1]=5; return k35h(v); }
+def k35(){ v:=(1:!ℝ,1:!ℝ,1:!ℝ); v[0]=1; return (k35g(v),k35h(k35h(v)),k35g(k35h((1,2,3)))); }
+// Passed: calls itself.
+def k36f(v:!ℝ^2,n:!ℕ):!ℝ^2{ if n==0 { return v; } if n%2==0 { v[0]=n; } return k36f(v,n sub 1); }
+def k36(){ v:=(1/2:!ℝ,1:!ℝ); v[1]=7; return (k36f(v,3),k36f(v,4),k36f((1,2),4)); }
+// Passed: in one expression.
+def k37f(v:!ℝ^2,w:!ℝ^2):!ℝ^2{ if v[0]==w[0] { v[1]=1/7; } return v; }
+def k37(){ v:=(1:!ℝ,1:!ℝ); v[0]=1; w:=(1,1); return k37f(k37f(v,w),k37f(w,k37f(v,v))); }
+// Passed: no result type.
+def k38f(v:!ℝ^2){ if v[0]>0 { v[1]=1/7; } return v; }
+def k38g(v:!ℂ[]){ for i in 0..v.length { v[i]+=i; } return v; }
+def k38(){ v:=(1:!ℝ,1:!ℝ); v[0]=1; z:=[1,2]:!ℂ[]; z[0]=3; return (k38f(v),k38f((3,4)),k38g(z),k38g([1,2]),k38g(v)); }
+// Passed: inside of a function.
+def k39(){ v:=(1:!ℝ,1:!ℝ); v[0]=1; def f(w:!ℝ^2){ if w[0]>0 { w[1]=v[0]/3; } return w; } def g(){ w:=dup(v); if w[0]>0 { w[1]=1/3; } return w; } return (f(v),f((1,2)),g()); }
+// Passed: more than one, and a tuple as arguments.
+def k40f(a:!ℝ^2,b:!ℚ^2,c:!ℝ[]){ if a[0]>0 { a[0]=b[0]; c[0]=b[1]; } return (a,b,c); }
+def k40(){ a:=(1:!ℝ,2:!ℝ); a[1]=7; c:=[1,2]:!ℝ[]; c[1]=8; return (k40f(a,(1/2,3),c),k40f((1,2),(1/2,3),[5,6])); }
+// Passed: more than one call with prints.
+def k41g(k:!ℕ):!ℕ{ print(k); return k; }
+def k41f(v:!ℝ^2,k:!ℕ){ if k>0 { v[1]=1/7; } return v; }
+def k41(){ v:=(1:!ℝ,1:!ℝ); v[0]=1; return (k41f(v,k41g(1)),k41f((1:!ℝ,2),k41g(2)),k41f(k41f(v,k41g(3)),k41g(4))); }
+// Passed: with gates.
+def k42f(v:!ℝ^2,q:𝔹){ q:=rotX(v[1],q); if v[0]>0 { v[1]=1/7; } return (v,q); }
+def k42(){ v:=(1:!ℝ,1:!ℝ); v[0]=1; (w,q):=k42f(v,0:𝔹); (x,r):=k42f(w,0:𝔹); return (w,x,measure(q)<2,measure(r)<2); }

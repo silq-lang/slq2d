@@ -65,18 +65,18 @@ class CommandLineTests(unittest.TestCase):
             ("--run", "other.slq", "unit.slq"),       # one file at a time
             ("--run", "--repeat=3", "other.slq"),
             ("--check", "--run", "other.slq"),        # the frontend's own check of the functions, then the run
-            # What became of an expression is not in the exit status, on either side.
+            # An expression that does not parse, or does not type.
             ("--run=1+",), ("--run=nope",), ("--run-on=3", "unit.slq"), ("--run-on-each=[1+]", "sum.slq"),
-            ("--run=1", "missing.slq"),               # but a file that cannot be read is
+            ("--run=1", "missing.slq"),               # a file that cannot be read
         ]
         for arguments in cases:
             with self.subTest(arguments=arguments):
                 self.assertEqual(self.run_tool(self.tools.slq2d, *arguments), self.run_tool(self.tools.silq, *arguments))
 
-    def test_a_failed_expression_is_not_in_the_exit_status(self):
+    def test_a_failed_expression_is_in_the_exit_status(self):
         ours = self.run_tool(self.tools.slq2d, "--run=main()", "fails.slq")
         self.assertEqual(ours, self.run_tool(self.tools.silq, "--run=main()", "fails.slq"))
-        self.assertEqual(ours[:2], (0, ""))
+        self.assertEqual(ours[:2], (1, ""))
         self.assertEqual(self.run_tool(self.tools.slq2d, "--run", "fails.slq")[0], 1)
 
     def test_how_states_are_printed(self):
@@ -164,6 +164,16 @@ void main(){
         subprocess.run([compiler, "-of=around", "around.d", "slqmain.d"], cwd=self.work, check=True)
         self.assertEqual(self.run_tool(str(self.work / "around")),
                          (0, "5|division by zero|nomain.slq:2:24: error: division by zero\ndef tenth(n:!ℕ){ return 10 div n; }\n                        ^───────\n", ""))
+        # Also as a header that the D compiler makes of them, which holds the
+        # functions that are put where they are called.
+        apart = self.work / "apart"
+        apart.mkdir()
+        (apart / "slqmain.d").write_text(self.run_tool(self.tools.slq2d, "--emit-d", "--root=counted", "nomain.slq")[1], encoding="utf-8")
+        subprocess.run([compiler, "-c", "-H", "-Hf=slqmain.di", "-of=slqmain.o", "slqmain.d"], cwd=apart, check=True)
+        (apart / "slqmain.d").rename(apart / "gone.d")
+        (apart / "header.d").write_text("import slqmain, std.stdio;\nvoid main(){ write(slq_counted(Z(20)).toString()); }\n", encoding="utf-8")
+        subprocess.run([compiler, "-of=header", "header.d", "slqmain.o"], cwd=apart, check=True)
+        self.assertEqual(self.run_tool(str(apart / "header")), (0, "4", ""))
         binary = self.work / "nothing"
         self.assertEqual(self.run_tool(self.tools.slq2d, f"--exe={binary}", "--root=notmain", "nomain.slq"), (0, "", ""))
         self.assertEqual(self.run_tool(str(binary)), (0, "", ""))

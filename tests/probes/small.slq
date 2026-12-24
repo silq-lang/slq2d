@@ -1,0 +1,171 @@
+// Integers that slq2d knows to be small, or takes for that: what they give has
+// to be what unbounded ones give.
+// A frame.
+def n1(){ n:=10; f:=vector(3*n,0:!ℕ); for i in 0..n { for c in 0..3 { f[3*i+c]=i*100+c; } } return f; }
+// A digest.
+def n2d(const b:!ℕ[]):!ℕ{ g:=2166136261:!ℕ; for i in 0..b.length { g=(g*257+b[i]+1)%4294967296; } return g; }
+def n2()⇒(n2d([1,2,3]),n2d([]),n2d([2^70,5]));
+// One that grows.
+def n3(){ s:=1:!ℕ; for i in 0..70 { s=s*2+i; } t:=0:!ℤ; for i in -5..5 { t=t*1000003+i; } return (s,t); }
+// Given in branches.
+def n4f(k:!ℕ){ n:=5:!ℕ; if k>3 { n=k*1000000000000000000; } else { n=n+k; } m:=if k>2 then 7 else n; return (n,m,n*m); }
+def n4()⇒[n4f(k) for k in 0..6];
+// A loop to a large number that is left early.
+def n5f(n:!ℕ){ for i in 0..n { if i*i>50 { return i; } } return 0; }
+def n5()⇒(n5f(100),n5f(3),n5f(0));
+// A loop from a large number.
+def n6f(a:!ℕ,n:!ℕ){ r:=[]:!ℕ[]; for i in a..a+n { r~=[i*i]; } return r; }
+def n6()⇒(n6f(2^31,2),n6f(2^61,2),n6f(2^62-1,3),n6f(0,3));
+// Minus, sub, div and remainder.
+def n7(){ r:=[]:!ℤ[]; for i in 0..6 { r~=[-i,(i-3) div 2,(i-3)%4,i*(-7) div 4,(i+3) sub i,(5-i)*(i-5)]; } return r; }
+// Sub that fails.
+def n8(){ r:=0; for i in 0..6 { r=3 sub i; } return r; }
+// Words.
+def n9(){ a:=vector(8,0:!int[8]); for i in 0..8 { a[i]=(i*40) as !int[8]; } s:=0:!ℤ; for i in 0..8 { s=s+(a[i] as !ℤ)*(a[7 sub i] as !ℤ); } return (a,s,(a[3] as !ℤ)*1000000); }
+// Uint64.
+def n10(){ x:=2^63 as !uint[64]; y:=0:!ℕ; for i in 0..3 { y=(x as !ℕ)*i+i; } z:=(x as !ℕ)%1000; return (y,z,x>5,(x as !ℕ)>2^62); }
+// Compared.
+def n11f(k:!ℕ){ n:=0; for i in 0..20 { if i<k&&i≠7&&i*2≥k { n=n*3+i; } if i==k { return (n,i); } } return (n,100); }
+def n11()⇒(n11f(3),n11f(9),n11f(2^65),n11f(19));
+// Held by functions.
+def n12(){ fs:=[]:(!ℕ!→lifted !ℕ)[]; for i in 0..4 { k:=i*3; fs~=[λ(x:!ℕ)lifted⇒x*k+i]; } r:=[f(10) for f in fs]; def g(x:!ℕ){ for j in 0..x { if j*j≥x { return j; } } return x; } return (r,g(17),g(0)); }
+// The counter given another value.
+def n13(){ s:=0; for i in 0..5 { i=i*i; s=s+i; } for i in 0..3 { s=s*10+i; } return s; }
+// A constant of the program.
+N:=1000;
+B:=2^61;
+def n14(){ s:=0; for i in 0..3 { s=s+N*i; } t:=B*2-1; u:=B*4; v:=N*N*N*N*N*N*N; return (s,t,u,v); }
+// Quantum.
+def n15(){ x:=0:uint[4]; for i in 0..4 { x[i]:=H(x[i]); } y:=dup(x); for i in 1..4 { y+=((i*5)%7) as uint[4]; } z:=vector(3,0:𝔹); for i in 0..3 { if x[i]&&y[(i*i)%4] { z[i]:=X(z[i]); } } r:=measure(x); s:=measure(y); return (r<16,s<16); }
+// Comprehensions.
+def n16(){ n:=4; a:=[i*i+n for i in 0..n]; b:=[[i*j-3 for j in 1..3] for i in 0..3]; return (a,b,[a[i]*b[i%3][i%2] for i in 0..n]); }
+// While.
+def n17(){ i:=0; s:=0; while i<10 { s+=i*i%7; i+=1; } j:=0; repeat 5 { j=(j+3)%5; s=s*2+j; } return (s,i,j); }
+// Exact limits.
+def n18(){ r:=[]:!ℤ[]; for i in 0..3 { a:=(i+4611686018427387901); b:=(i-4611686018427387903)-1; c:=(i+4611686018427387900)*1; r~=[a,b,c,-a,a+b]; } return r; }
+// Steps.
+def n19(){ r:=[]:!ℤ[]; for i in 0..3..20 { r~=[i*2]; } for i in 10..-3..0 { r~=[i]; } return r; }
+// One name for several things.
+def n20(){ r:=[]:!ℤ[]; for i in 0..3 { r~=[i*10]; } i:=2^70; r~=[i]; for j in 0..2 { i=i+1; r~=[i*j]; } for k in 0..2 { for l in 5..7 { r~=[k*l]; } } return r; }
+// A counter that is given something else inside.
+def n21(){ r:=[]:!ℤ[]; for i in 0..3 { r~=[i]; if i==1 { i=i+2^65; } r~=[i*2]; } for i in 0..2 { for j in 0..2 { i=i*2^40+j; } r~=[i]; } return r; }
+// Used after the loop.
+def n22(){ s:=0; t:=0; for i in 0..4 { s=i*3; t=i*7; } for i in 2^50..2^50+2 { t=t+i; } return (s*2,t,s*t); }
+// Against words.
+def n23f(const a:!int[64][],const b:!uint[64][],n:!ℕ){ r:=[]:!𝔹[]; for i in 0..3 { r~=[i<a[i],i==a[i],a[i]>=i,i<b[i],b[i]==i,a[i]<=n,n==a[i]]; } return r; }
+def n23()⇒(n23f([0:!int[64],(-1):!int[64],9223372036854775807:!int[64]],[0:!uint[64],1:!uint[64],18446744073709551615:!uint[64]],2),n23f([5:!int[64],1:!int[64],(-9223372036854775808):!int[64]],[9223372036854775808:!uint[64],0:!uint[64],2:!uint[64]],2^63),n23f([0:!int[64],0:!int[64],0:!int[64]],[0:!uint[64],0:!uint[64],0:!uint[64]],2^64));
+// Parameters and results.
+def n24small(k:!ℕ)lifted:!ℕ⇒k%10;
+def n24seven()lifted:!ℕ⇒7;
+def n24both(a:!ℕ,b:!ℕ)lifted:!ℕ{ if a>b { return a*b; } return n24seven()+a; }
+def n24big(k:!ℕ)lifted:!ℕ⇒k*2^61;
+def n24(){ r:=[]:!ℕ[]; for i in 0..4 { r~=[n24both(i,n24small(i+7)),n24both(n24small(i),2),n24big(i)]; } return (r,n24both(2^70,3)); }
+// A function that is called by its value too.
+def n25add(k:!ℕ)lifted:!ℕ⇒k+1;
+def n25app(const f:const !ℕ!→lifted !ℕ,k:!ℕ)lifted:!ℕ⇒f(k);
+def n25(){ g:=λ(const k:!ℕ)lifted⇒n25add(k)*3; h:=λ(const k:!ℕ)lifted⇒k; return (n25add(3),n25app(g,2^66),n25app(h,5),n25app(if n25add(1)==2 then g else h,1)); }
+// Recursion.
+def n26fac(n:!ℕ)lifted:!ℕ{ if n==0 { return 1; } return n*n26fac(n sub 1); }
+def n26cnt(n:!ℕ,a:!ℕ)lifted:!ℕ{ if n==0 { return a; } return n26cnt(n sub 1,(a+n)%1000); }
+def n26()⇒(n26fac(30),n26cnt(100,5),[n26fac(i) for i in 0..5]);
+// Under a quantum condition.
+def n27turn(const k:!ℕ,x:uint[4])mfree:uint[4]{ for i in 0..k%4 { x[i]:=X(x[i]); } return x; }
+def n27(){ q:=H(0:𝔹); x:=0:uint[4]; for i in 0..6 { if q { x:=n27turn(i,x); } } for i in 0..3 { if x[i] { q:=X(q); } } return (measure(x)>=0,measure(q)<2); }
+// A parameter that is one number in all calls, and one that is not.
+def n28cell[w:!ℕ,h:!ℕ](i:!ℕ,d:!ℕ)lifted:!ℕ×!ℕ×!ℕ⇒(i%w,i div w,(i*h) div d);
+def n28()⇒([n28cell[8,3](i,5) for i in 6..10],[n28cell[8,3](i,i) for i in 1..3]);
+// As an argument where it is small, and where it is not.
+def n29low(k:!ℕ)lifted:!ℕ⇒k%16+k div 16;
+def n29()⇒(n29low(37),n29low(2^64+5),[n29low(i*2^59) for i in 0..4]);
+// A divisor that is one number, but zero.
+def n30by(n:!ℕ,d:!ℕ)lifted:!ℕ⇒n div d;
+def n30()⇒n30by(5,0);
+// Negative ones.
+def n31f(a:!ℤ)lifted:!ℤ×!ℤ×!ℤ⇒(a div 4,a%4,a*a-a);
+def n31()⇒([n31f(i-3) for i in 0..6],n31f(-2^40));
+// Flags.
+def n32g[on:!𝔹](k:!int[8])lifted:!int[8]{ if on { return k+100; } return k-100; }
+def n32()⇒(n32g[true](100:!int[8]),n32g[false](-100:!int[8]),n32g[true](1:!int[8]));
+// A result that is used as an index.
+def n33place(i:!ℕ)lifted:!ℕ{ if i>2 { return 0; } return i*2; }
+def n33(){ a:=vector(5,0:!ℕ); for i in 0..5 { a[n33place(i)]+=i+1; } return a; }
+// A divisor that a function gives, which can fail.
+def n34w(b:!𝔹):!ℕ{ if b { assert(false); } return 8; }
+def n34(){ c:=[1]; return 37 div n34w(c[0]==1); }
+// The same with numbers.
+def n35f(k:!ℕ,m:!ℕ)⇒37 % (1+(k sub m));
+def n35()⇒n35f(3,5);
+// A loop with a step whose counter has the name of a variable.
+def n36(){ r:=0; for k in 0..1 { i:=3; r+=i; } for i in 0..2..10 { r=r*100+i; } return r; }
+def n37(){ r:=0; for k in 0..1 { i:=3; r+=i; } for i in 10..-3..0 { r=r*100+i; } return r; }
+// Pattern with a type.
+def n38(){ (x:!ℕ):=300; (y:!ℤ,z:!ℕ):=(2^63,5); return (x,y+1,z); }
+// Annotated divisor of a small number.
+def n39f(x:!ℕ)⇒x % ((300:!uint[8]) as !ℕ);
+def n39()⇒n39f(200);
+// A return that converts.
+def n40f():!int[8]{ return 300 as !int[8]; }
+def n40()⇒n40f();
+// A return that converts, coerce.
+def n41f():!ℕ{ return (300 coerce !uint[8]) as !ℕ; }
+def n41()⇒(n41f(),n41f() div 7, 1000 div n41f());
+// Length of a vector of units.
+def n42(){ x:=vector(5,()); return x.length*x.length; }
+// Let in an expression that defines.
+def n43(){ a:=vector(4,1); s:=0; for i in 0..4 { a[i]+=i; s+=a[i]; } while s>0 { i:=s; s=s div 2; a[0]+=i; } return a; }
+// A counter's name as a while variable.
+def n44(){ r:=1; for i in 0..3 { r=r*2+i; } i:=2^70; r+=i; return (r,i); }
+// Reversed loops in with.
+def n45(){ x:=0:uint[8]; with { for i in 0..5 { x+=i as uint[8]; } } do { y:=dup(x); } return (measure(y),measure(x)); }
+// Recursion with a constant argument.
+def n46f(n:!ℕ,k:!ℕ):!ℕ{ if n==0 { return k; } return n46f(n sub 1,k)+n % k; }
+def n46()⇒n46f(20,7);
+// Mutual recursion, one changes it.
+def n47f(n:!ℕ,k:!ℕ):!ℕ{ if n==0 { return k; } return n47g(n sub 1,k)+n % k; }
+def n47g(n:!ℕ,k:!ℕ):!ℕ{ if n==0 { return k; } return n47f(n sub 1,k+1)+n % k; }
+def n47()⇒n47f(20,7);
+// A function value and a direct call.
+def n48f(n:!ℕ):!ℕ⇒n*n;
+def n48app(g:!ℕ!→!ℕ,x:!ℕ)⇒g(x);
+def n48()⇒(n48f(3),n48app(n48f,2^40));
+// A divisor that is zero as a word.
+def n49f(x:!uint[8])⇒x % (256:!uint[8]);
+def n49()⇒n49f(200:!uint[8]);
+// A divisor that is another number as a word.
+def n50f(x:!uint[8])⇒(x div (260:!uint[8]),x % (260:!uint[8]));
+def n50()⇒n50f(200:!uint[8]);
+// Index.
+def n51(){ a:=[1,2,3,4,5]; return a[(258:!uint[8]) as !ℕ]; }
+// Loop bounds.
+def n52(){ r:=0; for i in 0..((259:!uint[8]) as !ℕ) { r=r*10+i+1; } return r; }
+// Exponent.
+def n53f(x:!ℕ)⇒x^((258:!uint[8]) as !ℕ);
+def n53()⇒n53f(3);
+// Signed.
+def n54f(x:!int[8])⇒(x % (130:!int[8]),x div (130:!int[8]));
+def n54()⇒n54f(3:!int[8]);
+// Shift-like.
+def n55f(x:!uint[16])⇒x·(65538:!uint[16]);
+def n55()⇒n55f(3:!uint[16]);
+// Comparison with a wrapped constant.
+def n56f(x:!uint[8])⇒(x<(300:!uint[8]),x==(300:!uint[8]));
+def n56()⇒(n56f(44:!uint[8]),n56f(100:!uint[8]));
+// A type.
+def n57(){ x:=vector((258:!uint[8]) as !ℕ,0:𝔹); return measure(x); }
+// Residues.
+def n58f(x:!ℕ)⇒x % (300 coerce !uint[8]) as !ℕ;
+def n58()⇒n58f(1000);
+// Negative residue.
+def n59f(x:!int[8])⇒x % (-4:!int[8]);
+def n59()⇒n59f(7:!int[8]);
+// A rational.
+def n60f(x:!ℕ)⇒x % (8:!ℚ);
+def n60()⇒n60f(13);
+// A bit.
+def n61f(x:!ℕ)⇒x div (1:!𝔹);
+def n61()⇒n61f(13);
+// Two as a bit.
+def n62f(x:!uint[8])⇒x % ((2 coerce !𝔹) as !uint[8]);
+def n62()⇒n62f(13:!uint[8]);
+// A variable of a block in a type has the name of one of the function.
+def n63(){ n:=2; x:=vector(n,0:𝔹) coerce 𝔹^(let { r:=dup(n); r+=0; } in r); r:=1; forget(x=vector(2,0:𝔹)); return r; }

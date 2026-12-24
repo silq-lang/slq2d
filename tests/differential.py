@@ -39,20 +39,20 @@ def find_tools() -> Tools:
 
 
 def interpret(tools: Tools, cwd: Path, source: str, entry: str, timeout: int = 300) -> str:
-    """Return the interpreter's combined output for `measure(entry())`.
-
-    Its exit status is 0 even for a runtime error, so inspect the text."""
+    """Return the interpreter's combined output for `measure(entry())`."""
     return interpret_expression(tools, cwd, [source], f"measure({entry}())", timeout)
 
 
 def interpret_expression(tools: Tools, cwd: Path, sources: list[str], expression: str, timeout: int = 300) -> str:
-    """Return the combined output of `silq --run=expression sources...`."""
+    """Return the combined output of `silq --run=expression sources...`,
+    without the frontend's warnings, each of which is the message, the line of
+    the source and a line that marks the place in it."""
     result = subprocess.run(
         [tools.silq, f"--run={expression}", *sources],
         cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         timeout=timeout, check=False,
     )
-    return result.stdout
+    return re.sub(r"(?m)^\S+:\d+:\d+: warning: .*\n.*\n *\^─*\n", "", result.stdout)
 
 
 def build(tools: Tools, work: Path, cwd: Path, source: str, entries: list[str], tag: str) -> Path:

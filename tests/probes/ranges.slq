@@ -1,0 +1,33 @@
+// Loops over ranges of every kind, of small numbers and of large ones.
+def r1(){ s:=0; for i in [2^62..2^62+2) { s+=i; } return s; }
+def r2(){ s:=0; for i in [2^63..2^63+2) { s+=i; } return s; }
+def r3(){ s:=0; for i in [2^64..2^64+2] { s+=i; } return s; }
+def r4(){ s:=0; for i in [-2^64..2-2^64] { s+=i; } return s; }
+def r5(){ s:=0; for i in [2^63-2..2^63+2) { s+=i; } return s; }
+def r6(){ s:=0; for i in [2^70..2^65..2^71) { s+=i; } return s; }
+def r7(){ s:=0; for i in [2^70..-2^66..2^69) { s+=i; } return s; }
+def r8(){ s:=0; for i in 0..2^40..2^43 { s+=i; } return s; }
+def r9(){ s:=0; for i in 2^70..5 { s+=i; } return s; }
+// Every kind of end, up, small.
+def r10(){ s:=0; for i in [3..2..11) { s=s*20+i; } for i in (3..2..11) { s=s*20+i; } for i in [3..2..12) { s=s*20+i; } for i in (3..2..12) { s=s*20+i; } return s; }
+// The same, closed at the end.
+def r11(){ s:=0; for i in [3..2..11] { s=s*20+i; } for i in (3..2..11] { s=s*20+i; } for i in [3..2..12] { s=s*20+i; } for i in (3..2..12] { s=s*20+i; } return s; }
+// Down.
+def r12(){ s:=0; for i in [11..-3..2) { s=s*20+i; } for i in (11..-3..2) { s=s*20+i; } for i in [11..-3..1) { s=s*20+i; } for i in (11..-3..1] { s=s*20+i; } for i in [11..-3..2] { s=s*20+i; } return s; }
+// The same, large.
+def r13(){ b:=2^65; s:=0; for i in [b+3..2..b+11) { s=s*20+i; } for i in (b+3..2..b+11) { s=s*20+i; } for i in [b+3..2..b+12) { s=s*20+i; } for i in (b+3..2..b+12) { s=s*20+i; } return s; }
+def r14(){ b:=2^65; s:=0; for i in [b+3..2..b+11] { s=s*20+i; } for i in (b+3..2..b+11] { s=s*20+i; } for i in [b+3..2..b+12] { s=s*20+i; } for i in (b+3..2..b+12] { s=s*20+i; } return s; }
+def r15(){ b:=-2^65; s:=0; for i in [b+11..-3..b+2) { s=s*20+i; } for i in (b+11..-3..b+2) { s=s*20+i; } for i in [b+11..-3..b+1) { s=s*20+i; } for i in (b+11..-3..b+1] { s=s*20+i; } for i in [b+11..-3..b+2] { s=s*20+i; } return s; }
+// Large steps.
+def r16(){ b:=2^65; s:=0; for i in [3..b..3*b) { s=s*20+i; } for i in (3..b..3*b+3) { s=s*20+i; } for i in [3..b..3*b+3] { s=s*20+i; } for i in (3*b+1..-b..1] { s=s*20+i; } for i in [3*b+1..-b..1] { s=s*20+i; } return s; }
+// None.
+def r17(){ b:=2^65; s:=0; for i in [b..2..5) { s+=i; } for i in (5..-2..b) { s+=i; } for i in b..5 { s+=i; } for i in (5..5) { s+=i; } for i in [b..1..b) { s+=1; } for i in [b..1..b] { s+=1; } return s; }
+// Comprehensions.
+def r18(){ b:=2^65; return ([i%100 for i in [b+3..2..b+11)],[i%100 for i in b..b+3],[i for i in [3..2..11)],[i-b for i in (b..b+3)],[i*i for i in 0..5],[i*i for i in (-3..2)]); }
+// Plain ends.
+def r19(){ b:=2^65; s:=0; for i in [b..b+3) { s=s*20+i; } for i in (b..b+3) { s=s*20+i; } for i in (b..b+3] { s=s*20+i; } for i in (2^62-3..2^62+2) { s=s*20+i; } for i in [-2^62-2..-2^62+2) { s=s*20+i; } return s; }
+// Order of failures.
+def r20(){ a:=vector(2,1); for i in [a[0]..a[1] sub 3..a[5]) { a[0]=2; } return a; }
+// Comprehension with captured.
+def r21g(n:!ℕ,k:!ℕ){ return [i*k+n for i in k..n]; }
+def r21()⇒(r21g(5,2),r21g(2^63+2,2^63));

@@ -1,0 +1,38 @@
+// `array` and `vector` of arrays that a function is only lent.
+// The program of the Doom worker.
+def f1twice(const a:!int[32][],n:!ℕ):!int[32][][]{ list:=[]:!int[32][][]; list~=array(2,a[0..n]); return list; }
+def f1(){ return f1twice([7,8]:!int[32][],1); }
+// As a value.
+def f2f(const a:!int[32][],n:!ℕ){ return array(2,a[0..n]); }
+def f2()⇒f2f([7,8]:!int[32][],1);
+// With a vector.
+def f3f(const a:!int[32][],n:!ℕ){ return vector(2,a[0..n]); }
+def f3()⇒f3f([7,8]:!int[32][],1);
+// The whole parameter.
+def f4f(const a:!int[32][]){ x:=array(3,a); y:=vector(2,a); return (x,y); }
+def f4()⇒f4f([7,8]:!int[32][]);
+// A component.
+def f5f(const a:!int[32][][],n:!ℕ){ return (array(2,a[n]),vector(2,a[n][0..n]),array(n,array(2,a[n]))); }
+def f5()⇒f5f([[7,8],[9]]:!int[32][][],1);
+// Of a tuple.
+def f6f(const a:!int[32][]×!ℕ,n:!ℕ){ return (array(2,a[0]),array(2,a),vector(2,a[0][0..n])); }
+def f6()⇒f6f(([7,8]:!int[32][],5),1);
+// In a loop, then changed.
+def f7f(const a:!ℕ[],n:!ℕ){ l:=[]:!ℕ[][]; for i in 0..n { l~=array(i,a[0..i]); } l[0][0]=9; return (l,a.length); }
+def f7()⇒f7f([7,8,9],3);
+// Conditional.
+def f8f(const a:!ℕ[],n:!ℕ){ return array(2,if n==1 then a[0..n] else a); }
+def f8()⇒(f8f([7,8],1),f8f([7,8],2));
+// Reals.
+def f9f(const a:!ℝ[],n:!ℕ){ x:=array(2,a[0..n]); x[0][0]=1/2; return x; }
+def f9()⇒f9f([7,8]:!ℝ[],1);
+// Bits.
+def f10f(const a:!𝔹[],n:!ℕ){ x:=array(2,a[0..n]); x[0][0]=1; return (x,array(2,a)); }
+def f10()⇒f10f([0,0]:!𝔹[],1);
+// Other places where a slice of what is lent goes.
+def f11g(const a:!ℕ[])lifted⇒a.length;
+def f11f(const a:!ℕ[],n:!ℕ){ x:=[a[0..n],a]; y:=(a[0..n],a); z:=[a[0..n]]~[a]; w:=a[0..n]~a[n..a.length]; return (x,y,z,w,f11g(a[0..n]),a[0..n]==a); }
+def f11()⇒f11f([7,8,9],2);
+// Appended.
+def f12f(const a:!ℕ[],n:!ℕ){ x:=[]:!ℕ[][]; x~=[a[0..n]]; x~=[a]; y:=dup(a); y~=a[0..n]; return (x,y); }
+def f12()⇒f12f([7,8,9],2);

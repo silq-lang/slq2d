@@ -1,0 +1,63 @@
+// Copies that are only read, of what a function was lent, and what becomes of them.
+// Components of what is lent, only read.
+def r1f(const w:!ℕ[]×!ℕ[]×!ℕ,k:!ℕ)lifted:!ℕ{ (a,b):=(w[0],w[1]); s:=0; for i in 0..a.length { s+=a[i]*k+b[i%b.length]; } return s; }
+def r1(){ w:=([1,2,3],[4,5],6); return (r1f(w,2),w,r1f(w,3)); }
+// The whole of it.
+def r2f(const w:!ℕ[]×!ℕ[]×!ℕ)lifted:!ℕ{ (a,b,c):=w; return a[0]+b[1]+c; }
+def r2(){ w:=([1,2,3],[4,5],6); return (r2f(w),w); }
+// Returned.
+def r3f(const w:!ℕ[]×!ℕ[])lifted:!ℕ[]{ a:=w[0]; b:=w[1]; if a[0]>b[0] { return a; } return b; }
+def r3(){ w:=([1,2,3],[4,5]); x:=r3f(w); x[0]=9; y:=r3f((w[1],w[0])); y[0]=8; return (x,y,w); }
+// One is changed, the other is not.
+def r4f(const w:!ℕ[]×!ℕ[])lifted:!ℕ[]×!ℕ[]{ (a,b):=(w[0],w[1]); a[0]=b[0]; return (a,b); }
+def r4(){ w:=([1,2,3],[4,5]); (x,y):=r4f(w); x[1]=7; y[1]=8; return (x,y,w); }
+// Given to others.
+def r5g(const a:!ℕ[])lifted:!ℕ[]{ n:=dup(a); n[0]+=1; return n; }
+def r5h(a:!ℕ[]):!ℕ[]{ a[0]+=1; return a; }
+def r5f(const w:!ℕ[]×!ℕ[]):!ℕ[]×!ℕ[]×!ℕ[]{ a:=w[0]; b:=w[1]; x:=r5g(a); y:=r5h(a); z:=r5h(b); return (x,y,z); }
+def r5(){ w:=([1,2,3],[4,5]); return (r5f(w),w,r5f(w)); }
+// Into other values.
+def r6f(const w:!ℕ[][]){ a:=w[0]; l:=[a,w[1]]; l[0][0]=5; t:=(a,a); t[0][1]=6; m:=a; m[2]=7; n:=a~[8]; n[0]=0; return (l,t,m,n,a); }
+def r6(){ w:=[[1,2,3],[4,5]]; return (r6f(w),w); }
+// One after the other.
+def r7f(const w:!ℕ[][],k:!ℕ):!ℕ{ a:=w[0]; s:=0; for i in 0..k { b:=a; s=s*10+b[0]; a=w[i%w.length]; } return s; }
+def r7(){ w:=[[1,2,3],[4,5],[6]]; return (r7f(w,5),w); }
+// Changed later on.
+def r8f(const w:!ℕ[][]):!ℕ[]{ a:=w[0]; s:=a[1]; a=w[1]; a[0]=s; return a; }
+def r8(){ w:=[[1,2,3],[4,5],[6]]; return (r8f(w),w); }
+// Slices and conditions.
+def r9f(const w:!ℕ[],k:!ℕ){ a:=w[1..k]; b:=if k>2 then w else a; c:=a[0..1]; b[0]=9; return (a,b,c); }
+def r9(){ w:=[1,2,3,4]; return (r9f(w,3),r9f(w,2),w); }
+// Held by a function.
+def r10f(const w:!ℕ[][]){ a:=w[0]; g:=(k:!ℕ)↦a[k]+1; h:=()↦a; x:=h(); x[0]=5; return (g(1),x,h()); }
+def r10(){ w:=[[1,2,3],[4,5]]; return (r10f(w),w); }
+// In a function inside.
+def r11(){ w:=[[1,2,3],[4,5]]; def f(k:!ℕ){ a:=w[k]; b:=w[0]; b[0]=7; return (a[0],b,a); } return (f(0),f(1),w); }
+// A table of the program.
+t:=[5,6,7]:!ℕ[];
+def r12f(k:!ℕ){ a:=t; b:=t; b[0]=k; return (a[1],b,a); }
+def r12()⇒(r12f(3),r12f(4),t);
+// Vectors, and arrays as vectors.
+def r13f(const w:!ℕ^3×!ℕ[]){ a:=w[0]; b:=w[1]; c:=a; d:=a:!ℕ[]; d[0]=4; return (a[1]+b[0],c,d,a==w[0]); }
+def r13(){ w:=((1,2,3),[4,5]); return (r13f(w),w); }
+// Real numbers.
+def r14f(const w:!ℝ[]×!ℝ^2){ (a,b):=(w[0],w[1]); if a[0]>0 { b[0]=1/2; } return (a,b,a[0]/3); }
+def r14(){ a:=[1,2]:!ℝ[]; a[0]=1; b:=(1:!ℝ,2:!ℝ); b[1]=3; return (r14f((a,b)),a,b); }
+// Swapped, appended.
+def r15f(const w:!ℕ[][]){ (a,b):=(w[0],w[1]); (a,b):=(b,a); c:=w[0]; c~=[1]; (d,e):=(w[1],w[2]); d[0]+=1; return (a,b,c,d,e); }
+def r15(){ w:=[[1,2,3],[4,5],[6]]; return (r15f(w),w); }
+// Calls itself.
+def r16f(const w:!ℕ[][],k:!ℕ):!ℕ[]{ a:=w[k]; if k==0 { return a; } b:=r16f(w,k sub 1); b[0]+=a[0]; return b; }
+def r16(){ w:=[[1,2,3],[4,5],[6]]; return (r16f(w,2),w); }
+// Measured and forgotten.
+def r17f(const w:!ℕ[][]){ a:=w[0]; b:=measure(a); b[0]=9; c:=w[1]; forget(c=w[1]); return b; }
+def r17(){ w:=[[1,2,3],[4,5],[6]]; return (r17f(w),w); }
+// Comprehensions.
+def r18f(const w:!ℕ[][]){ a:=w[0]; return ([a[i]+1 for i in 0..a.length],[a for i in 0..2],[x*2 for x in a]); }
+def r18(){ w:=[[1,2,3],[4,5],[6]]; (x,y,z):=r18f(w); y[0][0]=7; return (x,y,z,w); }
+// The value of a `let` that only names it: `dup(b)` below, where the frontend forgets `b` after that.
+def r19f(const a:int[16][]×int[16][])lifted:int[16][]×int[16][]{ b:=dup(a); return dup(b); }
+def r19()lifted{ a:=(([1:int[16],2:int[16]]:int[16][]),([4:int[16]]:int[16][])); b:=r19f(a); b[0][0]=7:int[16]; return (a,b); }
+// A function that is turned around uses up what it is lent, in a comparison.
+def r20f(n:!ℕ)⇒vector(let { def f(x:!𝔹^n):!ℕ⇒n; y:=f(vector(n,false)); } in y,7);
+def r20(){ w:=reverse(λ(z:typeof(r20f(2)))qfree⇒z); x:=r20f(2); w(x,dup(x)); return x; }

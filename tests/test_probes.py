@@ -472,6 +472,47 @@ class ProbeTests(unittest.TestCase):
         calls = [f"l{k}()" for k in range(1, 21)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["lent.slq"], calls, "lent")
 
+    def test_arrays_filled_with_what_is_lent(self):
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["filled.slq"], [f"f{k}()" for k in range(1, 13)], "filled")
+
+    def test_what_stays_exact_in_a_vector(self):
+        # `v[0]=3` in a `!ℝ^2` is `3`, until something converts the vector, and then `3.0`.
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["kinds.slq"], [f"k{k}()" for k in range(1, 43)], "kinds")
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["members.slq"], [f"m{k}()" for k in range(1, 44)], "members")
+
+    def test_numbers_that_get_too_large(self):
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["overflow.slq"], ["v31()", "v38()"], "overflow")
+        positive = [(f"v{k}()", "positive floating point overflow") for k in (1, 5, 7, 20, 21, 26, 30, 33, 40, 41, 44)]
+        others = [("v13()", "negative floating point overflow"), ("v43()", "negative floating point overflow"), ("v29()", "division by zero")]
+        differential.compare_failures(self, self.tools, PROBES, "overflow.slq", positive + others + [(f"v{k}()", "invalid argument") for k in (14, 25, 27, 42)])
+
+    def test_conversions_and_operators_between_seldom_types(self):
+        # What cannot be converted, and what has no order or no complement, is refused when it runs.
+        negative, seen = "negative value not representable as a natural number", "is not yet supported"
+        fails = {2: "`>=` for types !ℂ !ℤ " + seen, 18: "`>=` for types !ℂ !ℤ " + seen, 28: "`>=` for types !ℂ !ℤ " + seen,
+                 29: "`<` for types !ℂ !int[8] " + seen, 30: "`>=` for types !uint[70] !ℂ " + seen,
+                 32: "`~` for type !ℚ " + seen, 33: "`~` for type !ℝ " + seen, 34: "`~` for type !ℂ " + seen,
+                 4: "cannot convert `0.333333+0.666667i` to `!ℤ`", 5: "cannot convert `0.333333-1e-20i` to `!ℚ`",
+                 6: "cannot convert `-0-1i` to `!ℝ`", 14: "cannot convert `1e+20+1e-05i` to `!ℤ`", 9: "length mismatch for conversion to vector",
+                 **{k: negative for k in (15, 16, 17, 19, 20, 21, 22, 23, 24, 27)}}
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["converted.slq"],
+                                         [f"c{k}()" for k in range(1, 37) if k not in fails], "converted")
+        differential.compare_failures(self, self.tools, PROBES, "converted.slq", [(f"c{k}()", message) for k, message in fails.items()])
+
+    def test_bits_of_negative_integers(self):
+        # Against Python: the simulator prints `-0` where `&` or `⊕` give -2^(32k).
+        import random
+        import subprocess
+        rng = random.Random(1)
+        values = [sign * (2 ** power + rest) for sign in (1, -1) for power in (0, 1, 31, 32, 33, 63, 64, 96) for rest in (-1, 0, 1)]
+        pairs = [(-2, -4294967295), (-1, 2 ** 64 - 1), (-2 ** 32, -1)] + [(rng.choice(values), rng.choice(values)) for _ in range(200)]
+        operators = {"&": lambda a, b: a & b, "|": lambda a, b: a | b, "⊕": lambda a, b: a ^ b}
+        body = " ".join(f"r~=[a{op}b];" for op in operators)
+        source = f"def main(){{ r:=[]:!ℤ[]; for (a,b) in [{','.join(f'({a},{b})' for a, b in pairs)}]:(!ℤ×!ℤ)[] {{ {body} }} return r; }}\n"
+        (self.work / "negativebits.slq").write_text(source, encoding="utf-8")
+        ran = subprocess.run([self.tools.slq2d, "negativebits.slq"], cwd=self.work, text=True, capture_output=True, check=True)
+        self.assertEqual(ran.stdout.strip(), "[" + ",".join(str(f(a, b)) for a, b in pairs for f in operators.values()) + "]")
+
     def test_tuples_of_components_of_the_same_type(self):
         # `([1,2],[3,4])` is printed as an array of arrays if the lengths in the
         # types come out the same, however these are written.
@@ -488,6 +529,23 @@ class ProbeTests(unittest.TestCase):
         (self.work / "handedclassical.slq").write_text(source.replace("N:=int[32];", "N:=!ℕ;").replace("!N", "N"), encoding="utf-8")
         differential.compare_expressions(self, self.tools, self.work, self.work, ["handedclassical.slq"], calls, "handedclassical")
 
+    def test_components_that_are_arrays(self):
+        # An array that is put into another one is part of two values for the row where that is done, and of none of the next.
+        for settings in ({}, {"SLQ_CHECK": "1", "SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2"}):
+            with self.subTest(settings=settings):
+                differential.compare_expressions(self, self.tools, self.work, PROBES, ["nested.slq"], [f"n{k}()" for k in range(1, 7)], "nested", settings)
+
+    def test_an_array_that_is_read_and_used_up_in_one_expression(self):
+        # In some of these the simulator's function sees what it was lent
+        # change: for those, what comes out is written down here.
+        import subprocess
+        known = {1: "(1,[9,2])", 2: "(1,[9,2])", 5: "[1,2]", 10: "1", 17: "0", 19: "0", 24: "[4,2]"}
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["aliased.slq"], [f"a{k}()" for k in range(1, 27) if k not in known], "aliased")
+        for k, expected in known.items():
+            with self.subTest(call=f"a{k}()"):
+                ran = subprocess.run([self.tools.slq2d, f"--run=a{k}()", "aliased.slq"], cwd=PROBES, text=True, capture_output=True, check=True)
+                self.assertEqual(ran.stdout.strip(), expected)
+
     def test_what_is_not_used_any_more_is_not_copied(self):
         import subprocess
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["copies.slq"], ["rounds(20)", "play(20)", "kept(5)"], "copies")
@@ -497,6 +555,35 @@ class ProbeTests(unittest.TestCase):
                 program = emitted.stdout.partition("\n@slqOwnFrame ")[2]
                 self.assertNotEqual(program, "")
                 self.assertEqual("slqDup(" in program, copies)
+
+    def test_what_is_only_read_is_not_copied(self):
+        # The copy of a component of what a function was lent is one only if something can change one of the two.
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["readonly.slq"], [f"r{k}()" for k in range(1, 21)], "readonly")
+
+    def test_integers_that_are_known_to_be_small(self):
+        # They are computed as words, which has to give what integers of any size give.
+        import subprocess
+        fails = [("n8()", "result of sub is negative"), ("n30()", "division by zero"), ("n34()", "assertion failure"),
+                 ("n35()", "result of sub is negative"), ("n49()", "division by zero")]
+        calls = [f"n{k}()" for k in range(1, 64) if f"n{k}()" not in dict(fails)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["small.slq"], calls, "small")
+        differential.compare_failures(self, self.tools, PROBES, "small.slq", fails)
+        emitted = subprocess.run([self.tools.slq2d, "--emit-d", "--run=n1()", "small.slq"], cwd=PROBES, text=True, capture_output=True, check=True)
+        program = emitted.stdout.partition("\n@slqOwnFrame ")[2]
+        for unbounded in ("slqMul(Z", "slqAdd(Z", "slqRounds("):
+            self.assertNotIn(unbounded, program)
+
+    def test_loops_over_ranges_of_every_kind(self):
+        # Open and closed at either end, with steps up and down, of numbers that a word holds and of others.
+        calls = [f"r{k}()" for k in range(1, 22) if k != 20]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["ranges.slq"], calls, "ranges")
+        differential.compare_failures(self, self.tools, PROBES, "ranges.slq", [("r20()", "result of sub is negative")])
+
+    def test_operands_come_one_after_the_other(self):
+        # Also where a later one is translated to statements, which come before the expression.
+        calls = [f"o{k}()" for k in range(1, 25) if k not in (4, 5)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["operands.slq"], calls, "operands")
+        differential.compare_failures(self, self.tools, PROBES, "operands.slq", [("o4()", "result of sub is negative"), ("o5()", "result of sub is negative")])
 
     def test_literals_and_tables_of_large_numbers(self):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["literals.slq"], [f"b{k}()" for k in range(1, 9)], "literals")
@@ -780,7 +867,7 @@ class ProbeTests(unittest.TestCase):
         silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
         with contextlib.redirect_stdout(said):
             # (Up to 9999, and from each round number on: more of the language each time, see there.)
-            for number in [*range(1, 5), 10001, 10006, 20002, 20010, 20018, 30016, 30020, 40131, 50005, 50006, 50016, 60000, 60004, 60009]:
+            for number in [*range(1, 5), 10001, 10006, 20002, 20010, 20018, 30016, 30020, 40131, 50005, 50006, 50016, 60000, 60004, 60009, 65000, 65001, 70000, 70001, 70002, 80000, 80001, 85000, 85001]:
                 random_programs.compare(silq, slq2d, number, None, tally)
         self.assertEqual([tally[what] for what in ("different", "refused", "frontend trouble")], [0, 0, 0], said.getvalue())
         self.assertGreater(tally["identical"], 320)

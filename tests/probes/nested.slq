@@ -1,0 +1,15 @@
+// Arrays of quantum arrays, of which a component is changed as a whole, in a
+// superposition in which a run has several rows.
+def each(f:𝔹[]!→mfree 𝔹[],x:𝔹[][])mfree:𝔹[][]{ for i in 0..x.length { x[i]:=f(x[i]); } return x; }
+def said(x:𝔹[])mfree:𝔹[]{ print(x.length); return x; }
+def flipped(x:𝔹[])mfree:𝔹[]{ print(x.length); for i in 0..x.length { x[i]:=X(x[i]); } return x; }
+def n1(){ v:=[[1:𝔹]]:𝔹[][]; q:=H(0:𝔹); r:=H(0:𝔹); v:=each(said,v); return (v,q,r); }
+def n2(){ v:=[[1:𝔹,0:𝔹],[1:𝔹],[]:𝔹[]]:𝔹[][]; q:=H(0:𝔹); r:=H(0:𝔹); repeat 2 { v:=each(flipped,v); } v:=each(said,v); return (v,q,r); }
+def n3(){ q:=H(0:𝔹); r:=H(0:𝔹); v:=[[dup(q),dup(r)],[dup(r)]]:𝔹[][]; v:=each(flipped,v); return (v,q,r); }
+// Of tuples with arrays in them.
+def n4f(x:(𝔹[]×𝔹)[])mfree{ for i in 0..x.length { x[i]:=(λ(y:𝔹[]×𝔹)mfree{ (a,b):=y; print(a.length); b:=X(b); return (a,b); })(x[i]); } return x; }
+def n4(){ q:=H(0:𝔹); r:=H(0:𝔹); v:=[([dup(q),1:𝔹],dup(r)),([dup(r)],1:𝔹)]:(𝔹[]×𝔹)[]; v:=n4f(v); return (v,q,r); }
+// A component changes places with another variable.
+def n5(){ q:=H(0:𝔹); r:=H(0:𝔹); v:=[[dup(q)],[dup(r)]]:𝔹[][]; w:=[1:𝔹]:𝔹[]; repeat 3 { (v[0],w):=(w,v[0]); (v[0],v[1]):=(v[1],v[0]); } return (v,w,q,r); }
+// Three deep.
+def n6(){ q:=H(0:𝔹); r:=H(0:𝔹); s:=H(0:𝔹); v:=[[[dup(q)],[dup(r)]],[[dup(s)]]]:𝔹[][][]; v:=(λ(v:𝔹[][][])mfree{ for i in 0..v.length { v[i]:=each(flipped,v[i]); } return v; })(v); return (v,q,r,s); }

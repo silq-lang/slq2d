@@ -69,7 +69,7 @@ def options(path):
     if not match:
         return None
     try:
-        found = shlex.split(match.group(1))
+        found = shlex.split(match.group(1).split("///")[0])  # (behind that: the errors that the line expects)
     except ValueError:
         return None
     return found if any(o.split("=")[0] in RUNS for o in found) else None
@@ -106,7 +106,6 @@ def survey(path):
     elif got_code is None:
         record.update(kind="slq2d timeout")
     elif printed((got_code, got, "")) == printed((code, out, "")):
-        # (A failed `--run=exp` has the exit status 0, too: what counts is that something was said.)
         record.update(kind="identical" if said(got_err) == said(err) else "same output, different error", message=first[:200])
     else:
         # A difference may only mean that the program measures something

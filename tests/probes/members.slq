@@ -1,0 +1,65 @@
+// Which values are converted where the type that is asked for is a union, or an
+// array of numbers becomes a vector: one that has the type already stays as it is.
+def m1f(d:!ℕ):⋃[n:!ℕ]. !ℝ^(n+1){ c:=vector(d+1,1:!ℝ); c[0]=2; return c; }
+def m1()⇒m1f(2);
+def m2f(d:!ℕ):⋃[n:!ℕ]. !ℝ^(n+1){ c:=[1,1/2]:!ℝ[]; c[0]=2; return c coerce !ℝ^2; }
+def m2()⇒m2f(2);
+def m3f(d:!ℕ):⋃[a:*]. a^2{ c:=vector(2,1:!ℝ); c[0]=2; return c; }
+def m3()⇒m3f(2);
+def m4(){ c:=vector(2,1:!ℝ); c[0]=2; u:=c:⋃[n:!ℕ]. !ℝ^n; v:=u; return (u,v,c); }
+def m5(){ c:=vector(2,1:!ℝ); c[0]=2; u:=c:⋃[a:*]. a^2; v:=u; return (v,c); }
+def m6g(u:⋃[n:!ℕ]. !ℝ^n)⇒u;
+def m6(){ c:=vector(2,1:!ℝ); c[0]=2; return (m6g(c),c); }
+def m7g(u:⋃[n:!ℕ]. !ℝ^(n+1)){ u[0]=3; return u; }
+def m7(){ c:=vector(2,1:!ℝ); c[1]=2; return (m7g(c),c); }
+def m8f(d:!ℕ):⋃[n:!ℕ]. (!ℝ^n×!ℕ){ c:=vector(d,1:!ℝ); c[0]=2; return (c,d); }
+def m8()⇒m8f(2);
+def m9f(c:!ℝ[]):⋃[n:!ℕ]. !ℝ^n{ if c.length=2 { return c coerce !ℝ^2; } return c coerce !ℝ^3; }
+def m9(){ c:=[1,2]:!ℝ[]; c[0]=3; d:=[1,2,3]:!ℝ[]; d[1]=5; return (m9f(c),m9f(d)); }
+def m10f(d:!ℕ):⋃[n:!ℕ]. !ℂ^(n+1){ c:=vector(d+1,1:!ℂ); c[0]=2; return c; }
+def m10()⇒m10f(2);
+def m11(){ c:=[1,1/2]:!ℝ[]; c[0]=2; d:=c coerce !ℝ^2; return d; }
+def m12f(d:!ℕ):!ℝ^2{ c:=[1,1/2]:!ℝ[]; c[0]=2; return c coerce !ℝ^2; }
+def m12()⇒m12f(2);
+def m13f(d:!ℕ):!ℝ[]{ c:=[1,1/2]:!ℝ[]; c[0]=2; return c; }
+def m13()⇒m13f(2);
+def m14f(d:!ℕ){ c:=[1,1/2]:!ℝ[]; c[0]=2; return c coerce !ℝ^2; }
+def m14()⇒m14f(2);
+def m15f(d:!ℕ):⋃[n:!ℕ]. !ℝ^n{ c:=[1,1/2]:!ℝ[]; c[0]=2; return c coerce !ℝ^2; }
+def m15()⇒m15f(2);
+def m16f(d:!ℕ){ c:=(1,1/2):!ℝ^2; c[0]=2; return c; }
+def m16()⇒m16f(2);
+def m17(){ c:=vector(2,1:!ℝ); c[0]=2; u:=c:⋃[a:*]. a^2; return u; }
+def m18f(c:!ℝ^2):⋃[a:*]. a^2⇒c;
+def m18(){ c:=vector(2,1:!ℝ); c[0]=2; return m18f(c); }
+def m19f(c:⋃[a:*]. a^2)⇒c;
+def m19(){ c:=vector(2,1:!ℝ); c[0]=2; return m19f(c); }
+def m20f(d:!ℕ):⋃[n:!ℕ]. !ℝ^n{ c:=vector(d,1:!ℝ); c[0]=2; return c coerce !ℝ^2; }
+def m20()⇒m20f(2);
+def m21f(d:!ℕ):⋃[a:*]. a[]{ c:=array(d,1:!ℝ); c[0]=2; return c; }
+def m21()⇒m21f(2);
+def m22(){ c:=[1,1/2]:!ℝ[]; c[0]=2; return c coerce !ℝ^2; }
+def m23(){ c:=[1,2]:!ℝ[]; c[0]=2; return c coerce !ℝ^2; }
+def m24(){ c:=[1/2,1/2]:!ℝ[]; c[0]=2; return c coerce !ℝ^2; }
+def m25(){ x:=[1,1/2]; c:=x:!ℝ[]; c[0]=2; return c coerce !ℝ^2; }
+def m26(){ c:=[1,1.5]:!ℝ[]; c[0]=2; return c coerce !ℝ^2; }
+def m27(){ c:=(1,1/2):!ℝ[]; c[0]=2; return c coerce !ℝ^2; }
+def m28(){ c:=[1,1/2] coerce !ℝ[]; c[0]=2; return c coerce !ℝ^2; }
+def m29(){ c:=[1,1/2] as !ℝ[]; c[0]=2; return c coerce !ℝ^2; }
+def m30(){ c:=[1,1i]:!ℂ[]; c[0]=2; return c coerce !ℂ^2; }
+def m31(){ c:=([1,1/2],3):!ℝ[]×!ℕ; (d,e):=c; d[0]=2; return (d coerce !ℝ^2,e); }
+def m32(){ c:=[1,1/2,3]:!ℝ[]; c[0]=2; return c coerce !ℝ×!ℝ×!ℝ; }
+def m33(){ c:=[1,1/2]:!ℝ[]; c[0]=2; if c.length=2 { c~=[3]; } return c coerce !ℝ^3; }
+def m34(){ c:=[1,1/2]:!ℝ[]; c[0]=2; d:=[c,[1]]:!ℝ[][]; return d; }
+def m35(){ c:=vector(2,1:!ℝ); c[0]=2; u:=c:!ℝ[]; return u; }
+def m36(){ c:=vector(2,1:!ℝ); c[0]=2; u:=c coerce !ℝ^2; return u; }
+def m37(){ c:=vector(2,1:!ℝ); c[0]=2; u:=c:!ℂ^2; return u; }
+def m38(){ c:=vector(2,1:!ℝ); c[0]=2; u:=c:⋃[n:!ℕ]. !ℝ^n; return u; }
+def m39(){ c:=vector(2,1:!ℝ); c[0]=2; u:=c:⋃[a:*]. a^2; u[1]=5; return u; }
+def m40(){ c:=vector(2,1:!ℝ); c[0]=2; u:=c:⋃[a:*][n:!ℕ]. a^n; return u; }
+def m41f(b:!𝔹):⋃[a:*]. a^2{ if b { return (1,2):!ℝ^2; } return (3,4):!ℕ^2; }
+def m41()⇒(m41f(0),m41f(1));
+def m42f(b:!𝔹):⋃[a:*]. a^2{ c:=vector(2,1:!ℝ); c[0]=2; if b { return c; } return (3,4):!ℕ^2; }
+def m42()⇒(m42f(0),m42f(1));
+def m43f(b:!𝔹):⋃[a:*]. a^2{ c:=vector(2,1:!ℂ); c[0]=2; if b { return c; } return (3,4):!ℕ^2; }
+def m43()⇒(m43f(0),m43f(1));
