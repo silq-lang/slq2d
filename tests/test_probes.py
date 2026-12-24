@@ -336,15 +336,16 @@ class ProbeTests(unittest.TestCase):
     def test_union_types_are_opened(self):
         # The witness of a union is known where the frontend makes a value
         # one of the union and opens it in one definition, or it is what the
-        # lengths of the value say; one that neither gives is refused.
+        # lengths of the value say.
         calls = ["u1()", "u2()", "u3()", "u4()", "u5(2)", "u6()", "u7()", "u8()", "u9(2)"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["unions.slq"], calls, "unions")
-        # (Not of a union inside another whose witness it mentions.)
-        text = ("def nested(a:!ℕ,b:!ℕ):⋃[n:!ℕ]. !ℕ^n×⋃[m:!ℕ]. !int[n+m]⇒(vector(a,7:!ℕ),5:!int[a+b]);\n"
-                "def inner(){ (v,x):=nested(2,2); return (v.length,x+6); }\n")
-        (self.work / "inner.slq").write_text(text, encoding="utf-8")
-        with self.assertRaisesRegex(AssertionError, "unsupported.*union witnesses"):
-            differential.build(self.tools, self.work, self.work, "inner.slq", ["inner"], "reject-inner")
+
+    def test_unions_that_bind_one_of_several_types(self):
+        # Which type a value has is known when the program runs: in loops,
+        # arrays and recursion, printed, and with qubits in a function with
+        # gates. And unions inside others whose witness they mention.
+        calls = [f"e{i}()" for i in (1, 2, 3, 4, 5, 6, 8, 9, 10)] + [f"q{i}()" for i in range(1, 8)] + [f"d{i}()" for i in range(1, 8)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["bound.slq"], calls, "bound")
 
     def test_union_values_with_their_witnesses(self):
         # What the lengths of a value do not say is kept beside it: the
@@ -476,6 +477,32 @@ class ProbeTests(unittest.TestCase):
         # types come out the same, however these are written.
         calls = [f"s{k}()" for k in range(1, 39)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["sametypes.slq"], calls, "sametypes")
+
+    def test_values_that_are_handed_over(self):
+        # A function that is given what nobody uses any more changes it in
+        # place. Whatever is still used has to be as it was.
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["handed.slq"], [f"o{k}()" for k in range(1, 34)], "handed")
+        calls = [f"c{k}()" for k in range(1, 21)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["handedparts.slq"], calls, "handedparts")
+        source = (PROBES / "handedparts.slq").read_text(encoding="utf-8")
+        (self.work / "handedclassical.slq").write_text(source.replace("N:=int[32];", "N:=!ℕ;").replace("!N", "N"), encoding="utf-8")
+        differential.compare_expressions(self, self.tools, self.work, self.work, ["handedclassical.slq"], calls, "handedclassical")
+
+    def test_what_is_not_used_any_more_is_not_copied(self):
+        import subprocess
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["copies.slq"], ["rounds(20)", "play(20)", "kept(5)"], "copies")
+        for call, copies in (("rounds(20)", False), ("play(20)", False), ("kept(5)", True)):
+            with self.subTest(call=call):
+                emitted = subprocess.run([self.tools.slq2d, "--emit-d", f"--run={call}", "copies.slq"], cwd=PROBES, text=True, capture_output=True, check=True)
+                program = emitted.stdout.partition("\n@slqOwnFrame ")[2]
+                self.assertNotEqual(program, "")
+                self.assertEqual("slqDup(" in program, copies)
+
+    def test_literals_and_tables_of_large_numbers(self):
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["literals.slq"], [f"b{k}()" for k in range(1, 9)], "literals")
+        # Long tables are written as bits, and need not be the same numbers as those of short ones.
+        calls = [f"t{k}()" for k in range(1, 9)] + ["t9(5)"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["longtables.slq"], calls, "longtables")
 
     def test_quantum_abort(self):
         # `__qabort(τ)`: for where no basis state gets; one that gets there fails.

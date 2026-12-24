@@ -1,0 +1,90 @@
+// Values with arrays in them, handed to functions that copy and change them:
+// whoever goes on using the old one has to find it as it was.
+W:=!int[32]^4×!int[32]^3;
+Q:=int[32]^4×int[32]^3;
+def up(const w:W,const k:!int[32])lifted:W{ (a,b):=dup(w); a[k%4]+=1; b[k%3]-=k; return (a,b); }
+def one(const a:!int[32]^4,const k:!int[32])lifted:!int[32]^4{ n:=dup(a); n[k%4]+=10; return n; }
+def two(const a:!int[32]^4,const b:!int[32]^4)lifted:!int[32]^4{ n:=dup(a); n[0]+=b[0]; n[1]+=b[0]; return n; }
+def sum(const a:!int[32]^4)lifted:!int[32]{ s:=0:!int[32]; for i in 0..4 { s+=a[i]; } return s; }
+def W0()lifted:W⇒((1,2,3,4):!int[32]^4,(5,6,7):!int[32]^3);
+// Used afterwards.
+def o1(){ w:=W0(); v:=up(w,1:!int[32]); return (w,v); }
+// In a loop, the old one read in the next round.
+def o2(){ w:=W0(); s:=0:!int[32]; for i in 0..5 { v:=up(w,i as !int[32]); s+=v[0][1]; if i==3 { w=v; } } return (w,s); }
+// The same value twice.
+def o3(){ a:=(1,2,3,4):!int[32]^4; a=two(a,a); return a; }
+// Read in the same statement, before and after.
+def o4(){ a:=(1,2,3,4):!int[32]^4; b:=(sum(a),one(a,1:!int[32]),sum(a)); return b; }
+// A tuple put together, the variables defined again.
+def o5(){ (a,b):=W0(); for i in 0..6 { (a,b)=up((a,b):W,i as !int[32]); } return (a,b); }
+// The same, one of them used later.
+def o6(){ (a,b):=W0(); (c,d):=up((a,b):W,1:!int[32]); return (a,c,d); }
+// A component of a variable that ends.
+def o7(){ w:=W0(); a:=one(w[0],2:!int[32]); return a; }
+// A component, the other one used later.
+def o8(){ w:=W0(); a:=one(w[0],2:!int[32]); return (a,w[1],w[0]); }
+// In a branch only.
+def o9f(const c:!𝔹)lifted{ w:=W0(); if c { w=up(w,3:!int[32]); } else { v:=up(w,2:!int[32]); w=(v[0],w[1]); } return w; }
+def o9()⇒(o9f(true),o9f(false));
+// While and repeat.
+def o10(){ w:=W0(); v:=dup(w); i:=0:!int[32]; while i<5 { x:=up(w,i); if i==2 { v=x; } else { w=x; } i+=1; } repeat 3 { v=up(v,1:!int[32]); } return (w,v); }
+// A function that is made with it.
+def o11(){ w:=W0(); f:=λ(k:!ℕ)⇒w[0][k]; v:=up(w,1:!int[32]); return (f(0),f(1),v); }
+// A local function.
+def o12(){ w:=W0(); def g(k:!ℕ)⇒w[0][k]; v:=up(w,1:!int[32]); return (g(0),g(1),v); }
+// A comprehension.
+def o13(){ w:=W0(); vs:=[up(w,i as !int[32]) for i in 0..3]; return vs; }
+// Nested calls.
+def o14(){ w:=W0(); v:=up(up(up(w,1:!int[32]),2:!int[32]),3:!int[32]); return v; }
+// Nested, the old one read afterwards.
+def o15(){ w:=W0(); v:=up(up(w,1:!int[32]),w[0][2]); return (v,w); }
+// In a condition.
+def o16(){ a:=(1,2,3,4):!int[32]^4; if sum(one(a,1:!int[32]))>5 { a[1]=3:!int[32]; } if a[0]==1&&sum(one(a,0:!int[32]))>0 { a[0]=7:!int[32]; } b:=one(a,2:!int[32]); return b; }
+// Conditional value.
+def o17(){ a:=(1,2,3,4):!int[32]^4; b:=if sum(a)>5 then one(a,1:!int[32]) else dup(a); c:=if sum(b)>500 then one(b,1:!int[32]) else dup(b); return c; }
+// Arrays of arrays.
+def o18ins(const xs:!ℕ[][],const k:!ℕ)lifted:!ℕ[][]{ n:=dup(xs); n[k]~=[k]; n~=[[k,k]]; return n; }
+def o18(){ xs:=[[1,2],[3]]:!ℕ[][]; ys:=o18ins(xs,1); xs=o18ins(xs,0); zs:=o18ins(ys,2); return (xs,ys,zs); }
+// Handed on.
+def o19deeper(const w:W)lifted:W⇒up(w,1:!int[32]);
+def o19deepest(const w:W)lifted:W{ v:=o19deeper(w); return o19deeper(v); }
+def o19(){ w:=W0(); v:=o19deepest(w); w=o19deepest(w); return (v,w); }
+// Handed on, and used after.
+def o20twice(const w:W)lifted:W×W{ v:=up(w,1:!int[32]); return (v,up(w,2:!int[32])); }
+def o20(){ w:=W0(); (a,b):=o20twice(w); w=a; return (w,b); }
+// Recursion.
+def o21go(const w:W,const n:!int[32])lifted:W{ if n==0 { return dup(w); } return o21go(up(w,n),n-1:!int[32]); }
+def o21(){ w:=W0(); v:=o21go(w,5:!int[32]); return (w,v); }
+// Returned from a loop.
+def o22find(const w:W)lifted:W{ n:=dup(w); for i in 0..5 { m:=up(n,i as !int[32]); if m[0][1]>3 { return m; } n=m; } return n; }
+def o22(){ w:=W0(); return (o22find(w),w); }
+// Slices and concatenation.
+def o23app(const xs:!ℕ[])lifted:!ℕ[]{ n:=dup(xs); n~=[n.length]; return n; }
+def o23(){ xs:=[1,2,3,4]:!ℕ[]; ys:=xs[1..3]:!ℕ[]; zs:=o23app(xs[1..3]); xs=o23app(xs); ws:=o23app(ys)~o23app(ys); return (xs,ys,zs,ws); }
+// The length after it.
+def o24app(const xs:!ℕ[])lifted:!ℕ[]{ n:=dup(xs); n~=[n.length]; return n; }
+def o24(){ xs:=[1,2]:!ℕ[]; ys:=o24app(xs); k:=xs.length; return (ys,k); }
+// Swapped.
+def o25(){ a:=(1,2,3,4):!int[32]^4; b:=(5,6,7,8):!int[32]^4; for i in 0..3 { (a,b)=(one(b,i as !int[32]),one(a,0:!int[32])); } return (a,b); }
+// A type that mentions a component.
+def o26(){ n:=[2,3]:!ℕ[]; m:=n[0]; x:=vector(m,1:!𝔹); n[0]=5; k:=n[0]; y:=vector(k,0:!𝔹); return (x,y,n); }
+// With.
+def o27(){ a:=(1,2,3,4):!int[32]^4; q:=0:𝔹; with { b:=one(a,1:!int[32]); } do { q⊕=b[1]==12; } return (measure(q),a); }
+// Dup of what is not used any more.
+def o28(){ a:=(1,2,3,4):!int[32]^4; b:=dup(a); b[0]=9; c:=dup(b); c[1]=8; return (b,c); }
+// Consumed parameters.
+def o29eat(a:!int[32]^4)lifted:!int[32]^4{ b:=a; b[0]+=100; return b; }
+def o29(){ a:=(1,2,3,4):!int[32]^4; b:=o29eat(a); c:=o29eat(one(a,1:!int[32])); a=o29eat(a); return (a,b,c); }
+// A generic one.
+def o30gen[τ:*](const x:τ[],const y:τ)lifted:τ[]{ n:=dup(x); n[0]=dup(y); return n; }
+def o30(){ xs:=[1,2,3]:!ℕ[]; ys:=o30gen(xs,7); xs=o30gen(xs,8); zs:=o30gen([xs,ys]:!ℕ[][],xs); zs[0][1]=99; return (xs,ys,zs); }
+// A table of the program.
+T:=[1,2,3]:!ℕ[];
+def o31(){ a:=dup(T); a[0]=5; b:=dup(T); return (a,b,T); }
+// One component handed, the whole used in the same call.
+def o32mix(const a:!int[32]^4,const w:W)lifted:!int[32]^4{ n:=dup(a); n[0]+=w[0][0]; n[1]+=w[0][0]; return n; }
+def o32(){ w:=W0(); a:=o32mix(w[0],w); return a; }
+// An assignment of a call in a let, and a return of one.
+def o33(){ w:=W0(); w=o33deepq(w,3:!int[32]); return measure(w); }
+def o33notedq(const w:Q,const k:int[32])lifted:Q{ (a,b):=dup(w); a[0]=k; return (a,b); }
+def o33deepq(const w:Q,const k:int[32])lifted:Q{ n:=dup(w); for i in 0..3 { if k>2 { n=o33notedq(n,k); } if k=i { return n; } } if k=5 { return n; } return o33notedq(n,k-1); }

@@ -1,0 +1,60 @@
+// Union types that bind a type, where a value can be of one of several: which
+// one it is is known when the program runs, like which function a variable
+// holds. (`Counter`: something, what makes the next one of it, and a number.)
+Counter:=⋃[a:*]. !a×(!a!→!a)×(!a!→!ℕ);
+def nat():Counter⇒(0:!ℕ,λ(x:!ℕ)⇒x+1,λ(x:!ℕ)⇒x);
+def bits():Counter⇒((false,true),λ(x:!𝔹^2)⇒(!x[0],x[1]),λ(x:!𝔹^2)⇒(x[0]+x[1]) as !ℕ);
+def list():Counter⇒([]:!ℕ[],λ(x:!ℕ[])⇒x~[x.length],λ(x:!ℕ[])⇒x.length);
+def pick(i:!ℕ):Counter{ if i==0 { return nat(); } else if i==1 { return bits(); } return list(); }
+def run(c:Counter,n:!ℕ){ (v,inc,get):=c; for i in 0..n { v=inc(v); } return get(v); }
+def e1()⇒[run(pick(i),5) for i in 0..3];
+// a variable that is given another one
+def e2(){ c:=nat(); r:=[]:!ℕ[]; for i in 0..3 { c=pick(i); r~=[run(c,i+1)]; } return r; }
+// printed
+def e3(){ return (pick(0),pick(2)); }
+// put back together
+def step(c:Counter):Counter{ (v,inc,get):=c; v=inc(v); return (v,inc,get); }
+def e4(){ c:=pick(1); d:=pick(0); for i in 0..3 { c=step(c); d=step(d); } return (run(c,0),run(d,0)); }
+// in arrays, exchanged
+def e5(){ a:=[nat(),bits(),list()]:Counter[]; (a[0],a[2]):=(a[2],a[0]); return [run(a[i],4) for i in 0..3]; }
+// handed on to a generic function
+def twice[a:*](const f:!a!→!a,x:!a)⇒f(f(x));
+def e6(){ (v,inc,get):=pick(2); w:=twice(inc,v); return get(w); }
+// a union of a type inside another
+def e8(){ a:=[(nat(),1),(bits(),2)]:(Counter×!ℕ)[]; s:=0; for i in 0..2 { (c,n):=a[i]; s+=run(c,3)·n; } return s; }
+// recursion
+def go(c:Counter,n:!ℕ):!ℕ{ if n==0 { return run(c,2); } return go(if n%2==0 then nat() else bits(),n sub 1)+run(c,1); }
+def e9()⇒go(list(),4);
+// of a function
+def both(f:!𝟙!→Counter)⇒run(f(),3);
+def e10()⇒(both(nat),both(list));
+// The same with qubits, in functions with gates.
+Holder:=⋃[a:qtype]. a×(a!→mfree a);
+def one():Holder⇒(H(0:𝔹),λ(x:𝔹)mfree⇒H(x));
+def two():Holder⇒((H(0:𝔹),1:𝔹),λ(x:𝔹^2)mfree{ (a,b):=x; return (b,a); });
+def three():Holder⇒((H(0:𝔹),1:uint[3]),λ(x:𝔹×uint[3])mfree{ if x[0] { x[1]+=2; } return x; });
+def which(i:!ℕ):Holder{ if i==0 { return one(); } if i==1 { return two(); } return three(); }
+def q1(){ r:=[]:!ℕ[]; (x,f):=which(2); x:=f(x); x:=f(x); return x; }
+def q2(){ c:=H(0:𝔹); (x,f):=which(1); if c { x:=f(x); } return (c,x); }
+def q3(){ (x,f):=which(2); x:=f(x); x:=reverse(f)(x); return x; }
+def q4(){ (x,f):=which(1); y:=measure(x); return 1; }
+def q5(){ (x,f):=which(0); (y,g):=which(2); for i in 0..2 { x:=f(x); y:=g(y); } return (x,y); }
+def run_q6(h:Holder,n:!ℕ):Holder{ (x,f):=h; repeat n { x:=f(x); } return (x,f); }
+def q6(){ (x,f):=run_q6(which(2),2); return x; }
+def q7(){ hs:=[which(i) for i in 0..3]; (a,b,c):=hs; (x,f):=c; x:=f(x); (y,g):=a; y:=g(y); (z,h):=b; return (x,y,z); }
+// A union inside another whose witness it mentions.
+def mk(a:!ℕ,b:!ℕ):⋃[n:!ℕ]. !ℕ^n×(⋃[m:!ℕ]. !int[n+m])⇒(vector(a,7:!ℕ),5:!int[a+b]);
+def d1(){ (v,x):=mk(2,3); return (v.length,x+12); }
+def width[n:!ℕ](x:!int[n])⇒n;
+def d2(){ c:=mk(2,3); (v,x):=c; d:=[mk(1,4),mk(2,2)]; (w,y):=d[1]; return (width(x),width(y),c); }
+def show(c:⋃[n:!ℕ]. !ℕ^n×(⋃[m:!ℕ]. !int[n+m])):⋃[n:!ℕ]. !ℕ^n×(⋃[m:!ℕ]. !int[n+m]){ (v,x):=c; print(v.length); return (v,x); }
+def d3(){ (v,x):=show(mk(3,1)); return x+3; }
+def mk_d4(a:!ℕ,b:!ℕ):⋃[n:!ℕ]. !uint[n]×(⋃[m:!ℕ]. !int[n+m])⇒(1:!uint[a],5:!int[a+b]);
+def d4(){ (v,x):=mk_d4(2,3); return (v+3,x+12); }
+def mk_d5(a:!ℕ,b:!ℕ):⋃[n:!ℕ]. !ℕ^n×(⋃[m:!ℕ]. !ℕ^(n+m))⇒(vector(a,7:!ℕ),vector(a+b,5:!ℕ));
+def f[n:!ℕ,m:!ℕ](x:!ℕ^n,y:!ℕ^(n+m))⇒(n,m);
+def d5(){ (v,x):=mk_d5(2,3); return f(v,x); }
+def mk_d6(a:!ℕ,b:!ℕ):⋃[n:!ℕ]. !ℕ^n×(⋃[m:!ℕ]. int[n+m])⇒(vector(a,7:!ℕ),5:int[a+b]);
+def d6(){ (v,x):=mk_d6(2,3); x[0]:=H(x[0]); return (v,x); }
+def mk_d7(a:!ℕ,b:!ℕ):⋃[n:!ℕ]. (!ℕ^n×(⋃[m:!ℕ]. !int[n+m]))[]⇒[(vector(a,7:!ℕ),5:!int[a+b])];
+def d7(){ c:=mk_d7(2,3); (v,x):=c[0]; return (v.length,x+12); }

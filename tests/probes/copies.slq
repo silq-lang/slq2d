@@ -1,0 +1,36 @@
+// Functions that copy what they are given, and callers that do not use it any
+// more: nothing of it is copied. (The test looks at the program in D.)
+S:=1000;
+World:=int[32]^S×int[32]^S×int[32]^S;
+def raised(const w:int[32]^S,const k:int[32])lifted:int[32]^S{ n:=dup(w); n[k]+=1; return n; }
+def rounds(count:!ℕ){
+	w:=vector(S,0:!int[32]);
+	for i in 0..count{ w=measure(raised(w,i as !int[32])):!int[32]^S; }
+	return w[count-1];
+}
+def shifted(const w:World,const k:int[32])lifted:World{
+	(a,b,c):=dup(w);
+	a=raised(a,k);
+	b[k]=a[k];
+	return (a,b,c);
+}
+def stepped(const w:World,const k:int[32])lifted:World{
+	n:=dup(w);
+	if n[0][k]>5{ return shifted(n,k); }
+	n=shifted(n,k);
+	(a,b,c):=n;
+	c=raised(c,a[0]);
+	return shifted((a,b,c):World,k);
+}
+def play(count:!ℕ){
+	w:=(vector(S,1:int[32]),vector(S,2:int[32]),vector(S,3:int[32])):World;
+	for i in 0..count{ w=stepped(w,(i%7) as int[32]); }
+	return measure(w[0][3],w[1][3],w[2][3]);
+}
+// Here the old one is used: it is copied.
+def kept(count:!ℕ){
+	w:=vector(S,0:!int[32]);
+	v:=dup(w);
+	for i in 0..count{ v=measure(raised(w,i as !int[32])):!int[32]^S; }
+	return (v[count-1],w[count-1]);
+}

@@ -1,0 +1,79 @@
+// The same with the components of tuples, some of which are used later. (The
+// test runs this with `!ℕ` for `N` too.)
+N:=int[32];
+A:=N[];
+W:=N[]×N[]×N[];
+def up(const a:A,const k:!ℕ)lifted:A{ n:=dup(a); n[k%n.length]+=10; return n; }
+def two(const a:A,const b:A)lifted:A{ n:=dup(a); n[0]+=b[0]; n[1]+=b[0]; return n; }
+def all(const w:W,const k:!ℕ)lifted:W{ (a,b,c):=dup(w); a[0]+=1; b[0]+=k as N; c[0]+=b[0]; return (a,b,c); }
+def some(const w:W,const a:A)lifted:W{ (x,y,z):=dup(w); x[0]+=a[0]; y[0]+=a[0]; z[0]+=a[0]; return (x,y,z); }
+def W0()lifted:W⇒(([1,2,3],[4,5],[6,7,8]):!N[]×!N[]×!N[]);
+def swap(const w:W)lifted:W{ return (w[1],w[0],w[2]); }
+def half(const w:W,const k:!ℕ)lifted:A×A{ (a,b):=(dup(w[0]),dup(w[1])); x:=w[2][0]; a[0]+=x; b[0]+=w[2][1]; return (a,b); }
+def late(const w:W,const k:!ℕ)lifted:W{ (a,c):=(dup(w[0]),dup(w[2])); b:=up(w[1],k); a[0]+=w[1][0]; return (a,b,c); }
+// A component, then the whole.
+def c1m()lifted{ w:=W0(); a:=up(w[0],1); v:=all(w,2); return (a,v); }
+def c1()⇒measure(c1m());
+// A component, then the others.
+def c2m()lifted{ w:=W0(); a:=up(w[0],1); b:=up(w[1],1); c:=two(w[2],w[1]); return (a,b,c); }
+def c2()⇒measure(c2m());
+// The same component twice.
+def c3m()lifted{ w:=W0(); a:=two(w[0],w[0]); b:=two(w[1],w[2]); return (a,b); }
+def c3()⇒measure(c3m());
+// The whole and a component.
+def c4m()lifted{ w:=W0(); v:=some(w,w[0]); u:=some(v,v[2]); return (v,u); }
+def c4()⇒measure(c4m());
+// In a loop.
+def c5m()lifted{ w:=W0(); s:=0:N; for i in 0..3 { a:=up(w[0],i); s+=a[0]+a[1]; } return (s,w); }
+def c5()⇒measure(c5m());
+// In a loop, defined again.
+def c6m()lifted{ w:=W0(); for i in 0..3 { (a,b,c):=dup(w); a=up(a,i); b=two(b,a); w=(a,b,c):W; } return w; }
+def c6()⇒measure(c6m());
+// Functions that give parts away.
+def c7m()lifted{ w:=W0(); v:=swap(w); (a,b):=half(v,1); u:=late(v,1); v=late(u,0); return (a,b,u,v); }
+def c7()⇒measure(c7m());
+// Handed over, the parts used later in the function.
+def c8m()lifted{ w:=W0(); w=late(w,1); w=late(w,0); w=swap(w); (a,b):=half(w,0); return (a,b); }
+def c8()⇒measure(c8m());
+// Under conditions.
+def c9g(const w:W,const c:!𝔹)lifted:W{ (a,b):=(dup(w[0]),dup(w[1])); if c { a=up(w[2],1); } else { b=two(w[0],w[2]); } return (a,b,dup(w[2])); }
+def c9m()lifted{ w:=W0(); v:=c9g(w,true); u:=c9g(w,false); x:=c9g(c9g(W0(),true),false); return (v,u,x); }
+def c9()⇒measure(c9m());
+// Returned under a condition.
+def c10g(const w:W,const k:!ℕ)lifted:A{ for i in 0..3 { a:=up(w[i%2],i); if i==k { return a; } } return dup(w[2]); }
+def c10m()lifted{ w:=W0(); return (c10g(w,0),c10g(w,1),c10g(w,5),c10g(W0(),1),c10g(W0(),7)); }
+def c10()⇒measure(c10m());
+// Tuples inside tuples.
+def c11h(const p:(A×A)×A)lifted:A{ x:=up(p[0][0],0); y:=two(p[0][1],p[1]); return x~y~p[0][0]; }
+def c11m()lifted{ p:=(([1,2],[3,4]),[5,6]):(!N[]×!N[])×!N[]; a:=c11h(p); q:=dup(p); b:=c11h(q); return (a,b,p); }
+def c11()⇒measure(c11m());
+// A component of what a function gives.
+def c12m()lifted{ w:=W0(); a:=all(w,1)[0]; b:=up(all(w,2)[1],0); c:=two(all(w,3)[2],w[0]); return (a,b,c,w); }
+def c12()⇒measure(c12m());
+// A type that mentions a component.
+def c13m()lifted{ w:=(([2,3],[4]):!ℕ[]×!ℕ[]); x:=vector(w[0][0],1:!ℕ); a:=dup(w[0]); a[0]=5; y:=vector(w[0][0],2:!ℕ); return (x,y,a); }
+def c13()⇒measure(c13m());
+// Classical ones.
+def c14cl(const w:!ℕ[]×!ℕ[][],const k:!ℕ)lifted:!ℕ[]×!ℕ[][]{ (a,b):=w; i:=k%a.length; a[i]+=1; j:=k%b.length; b[j]~=[a[0]]; c:=w[1]; c[0][0]+=100; return (a~c[0],b~c); }
+def c14m()lifted{ w:=(([1,2],[[3],[4]]):!ℕ[]×!ℕ[][]); v:=c14cl(w,1); u:=c14cl(v,0); w=c14cl(u,3); return (w,v,u); }
+def c14()⇒measure(c14m());
+// Assigned into a component.
+def c15m()lifted{ w:=(([1,2],[[3],[4]]):!ℕ[]×!ℕ[][]); a:=w[0]; w[0]=[9,9]; b:=w[1]; w[1][0]=a; a[0]=7; b[1][0]=8; return (w,a,b); }
+def c15()⇒measure(c15m());
+// Two names for one variable's parts.
+def c16m()lifted{ w:=W0(); (a,b,c):=dup(w); x:=two(a,b); y:=two(b,a); z:=two(c,x); a[0]+=1; return (x,y,z,a,w); }
+def c16()⇒measure(c16m());
+// A function that is made with it.
+def c17m()lifted{ w:=W0(); f:=λ(k:!ℕ)lifted⇒dup(w[0][k]); a:=up(w[0],1); b:=up(w[1],0); return (a,b,f(0),f(1)); }
+def c17()⇒measure(c17m());
+// A lent component given on, the whole kept by the caller.
+def c18g(const w:W)lifted:A⇒up(w[0],0);
+def c18h(const w:W)lifted:A×A{ a:=c18g(w); return (a,c18g(w)); }
+def c18m()lifted{ w:=W0(); (a,b):=c18h(w); (c,d):=c18h(W0()); return (a,b,c,d,w); }
+def c18()⇒measure(c18m());
+// Packed and picked.
+def c19m()lifted{ w:=W0(); k:=2:!ℕ; a:=if k=2 then up(w[0],0) else up(w[1],0); b:=if k=3 then dup(w[0]) else dup(w[2]); c:=(λ(x:A)lifted⇒two(x,x))(dup(w[0])); return (a,b,c,w[1]); }
+def c19()⇒measure(c19m());
+// The same component in the arguments, computed before.
+def c20m()lifted{ w:=W0(); w=some(w,up(w[1],0)); a:=two(w[0],up(w[0],0)); b:=two(up(w[1],0),w[1]); return (a,b,w[2]); }
+def c20()⇒measure(c20m());

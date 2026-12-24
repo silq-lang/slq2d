@@ -209,12 +209,12 @@ void main(){
         code, out, err = self.run_tool(self.tools.slq2d, "--trace", "--run", "other.slq")
         self.assertEqual((code, out), (3, ""))
         self.assertIn("--trace is not supported", err)
-        # What slq2d cannot translate: a value of a union that binds a type, of one type or of another.
+        # What slq2d cannot translate: a function that calls itself with another type each time, as often as the program says.
         code, out, err = self.run_tool(self.tools.slq2d, "--run=refused()", "other.slq")
         self.assertEqual((code, out), (3, ""))
         self.assertIn("slq2d: unsupported", err)
-        # (A quantum array from a function with gates was such a case once, and a `return` under a quantum condition inside a loop.)
-        for call in ("ghz(3)", "earlier()"):
+        # (Such cases once: a quantum array from a function with gates, a `return` under a quantum condition inside a loop, a union that binds one of two types.)
+        for call in ("ghz(3)", "earlier()", "either()"):
             self.assertEqual(self.run_tool(self.tools.slq2d, f"--run={call}", "other.slq"), self.run_tool(self.tools.silq, f"--run={call}", "other.slq"))
 
     def test_functions_are_values(self):
