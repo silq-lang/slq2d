@@ -1,0 +1,57 @@
+// Gates on the components of numbers, vectors and arrays, where they are.
+// Every bit of a number, forwards and back.
+def b1(){ x:=5:uint[4]; for i in 0..4 { x[i]:=H(x[i]); } for i in 0..4 { x[i]:=H(x[i]); } return x; }
+// The sign of a signed one.
+def b2(){ x:=(-3):int[4]; x[3]:=H(x[3]); y:=dup(x); x[0]:=H(x[0]); return (x,y); }
+// Under a condition on another bit.
+def b3(){ x:=0:uint[3]; x[0]:=H(x[0]); if x[0] { x[1]:=H(x[1]); } if x[1] { x[2]:=rotY(π/3,x[2]); } return x; }
+// On a condition outside.
+def b4(){ q:=H(0:𝔹); x:=1:uint[3]; if q { x[0]:=H(x[0]); x[2]:=X(x[2]); } else { x[1]:=H(x[1]); } return (q,x); }
+// Gates that do not mix.
+def b5(){ x:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); } x[0]:=Z(x[0]); x[1]:=Y(x[1]); x[2]:=X(x[2]); x[0]:=rotZ(π/4,x[0]); return x; }
+// Rotations by angles that are computed.
+def b6(){ x:=0:uint[3]; for i in 0..3 { x[i]:=rotX(π/(i+2),x[i]); } y:=2; x[y]:=rotY(π/y,x[y]); return x; }
+// A vector of qubits.
+def b7(){ x:=(0,1,0):𝔹^3; for i in 0..3 { x[i]:=H(x[i]); } x[1]:=H(x[1]); return x; }
+// An array whose length is not known.
+def b8f(x:𝔹[])mfree{ for i in 0..x.length { x[i]:=H(x[i]); } return x; }
+def b8(){ x:=[0,1,1]:𝔹[]; x:=b8f(x); if x[0] { x[1]:=H(x[1]); } return x; }
+// Two registers, entangled.
+def b9(){ x:=0:uint[2]; y:=0:uint[2]; for i in 0..2 { x[i]:=H(x[i]); if x[i] { y[i]:=X(y[i]); } } for i in 0..2 { y[i]:=H(y[i]); } return (x,y); }
+// A place that is not there.
+def b10(){ x:=0:uint[2]; x[0]:=H(x[0]); for i in 0..3 { x[i]:=H(x[i]); } return x; }
+// A negative one.
+def b11(){ x:=0:uint[2]; i:=-1; x[i]:=H(x[i]); return x; }
+// Of an array, a place that is not there.
+def b12f(x:𝔹[],i:!ℤ)mfree{ x[i]:=H(x[i]); return x; }
+def b12(){ x:=[0,1]:𝔹[]; return b12f(x,2); }
+// Measured in between.
+def b13(){ x:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); if measure(dup(x[i])) { x[i]:=X(x[i]); } x[i]:=H(x[i]); x[i]:=H(x[i]); } return x; }
+// A gate on a gate.
+def b14(){ x:=0:uint[2]; x[0]:=H(Z(H(x[0]))); x[1]:=H(H(x[1])); return x; }
+// Of a component of a component.
+def b15(){ x:=(0:uint[2],1:uint[2]); x[0][1]:=H(x[0][1]); x[1][0]:=H(x[1][0]); return x; }
+// A condition on the bit itself before.
+def b16(){ x:=0:uint[3]; x[1]:=H(x[1]); if x[1] { phase(π/2); } x[1]:=H(x[1]); return x; }
+// A controlled gate by a comparison of the number.
+def b17(){ x:=0:uint[3]; q:=0:𝔹; for i in 0..3 { x[i]:=H(x[i]); } if x≥5 { q:=X(q); } for i in 0..3 { if q { x[i]:=H(x[i]); } } return (x,q); }
+// Turned around.
+def b18f(x:uint[3])mfree{ for i in 0..3 { x[i]:=H(x[i]); } if x[0] { x[1]:=rotX(π/5,x[1]); } x[2]:=rotZ(π/7,x[2]); if x[1] { x[2]:=rotY(π/3,x[2]); } x[0]:=X(x[0]); return x; }
+def b18(){ x:=6:uint[3]; x:=b18f(x); x:=reverse(b18f)(x); return x; }
+// Residues beside it.
+def b19(){ x:=0:uint[2]; y:=2:ℤmod[7]; for i in 0..2 { x[i]:=H(x[i]); if x[i] { y+=3; } } x[0]:=H(x[0]); return (x,y); }
+// A wide number.
+def b20(){ x:=0:uint[64]; x[63]:=H(x[63]); x[0]:=H(x[0]); if x[63] { x[1]:=H(x[1]); } return x; }
+// A wide signed one.
+def b21(){ x:=0:int[64]; x[63]:=H(x[63]); x[62]:=H(x[62]); if x[63] { x[1]:=H(x[1]); } x[63]:=H(x[63]); return x; }
+// A parity that is made and unmade.
+def b22(){ x:=0:uint[4]; for i in 0..4 { x[i]:=H(x[i]); } p:=0:𝔹; for i in 0..4 { p⊕=x[i]; } if p { phase(π/3); } for i in 0..4 { p⊕=x[i]; } forget(p=0); for i in 0..4 { x[i]:=H(x[i]); } return x; }
+// Components that change places.
+def b23(){ x:=1:uint[3]; x[0]:=H(x[0]); (x[0],x[2]):=(x[2],x[0]); x[1]:=H(x[1]); x[2]:=H(x[2]); return x; }
+// In a function that is given one component.
+def b24g(q:𝔹)mfree{ q:=H(q); q:=rotZ(π/3,q); return H(q); }
+def b24(){ x:=2:uint[3]; for i in 0..3 { x[i]:=b24g(x[i]); } return x; }
+// A number that was classical.
+def b26(){ x:=5:!uint[3]; x[0]:=H(x[0]); x[2]:=H(x[2]); return x; }
+// What is left of one after a measurement.
+def b27(){ x:=0:uint[3]; x[1]:=H(x[1]); x[2]:=H(x[2]); if x[1] { x[0]:=X(x[0]); } if measure(dup(x[1])) { x[1]:=X(x[1]); x[0]:=X(x[0]); } x[0]:=H(x[0]); return x; }

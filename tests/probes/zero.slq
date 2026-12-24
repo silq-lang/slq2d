@@ -1,0 +1,35 @@
+// Conditions that a qubit is 0, and blocks that make states apart by them.
+// A condition that is no qubit but its opposite.
+def a1_f(x:uint[2])mfree{ x[0]:=H(x[0]); x+=1; return x; }
+def a1(){ q:=H(0:𝔹); x:=1:uint[2]; if ¬q { x:=a1_f(x); } return (q,x); }
+// Equal to 0.
+def a2_f(x:uint[2])mfree{ x[0]:=H(x[0]); x+=1; return x; }
+def a2(){ q:=H(0:𝔹); x:=1:uint[2]; for i in 0..3 { if q=0 { x:=a2_f(x); } q:=rotY(1/3,q); } return (q,x); }
+// Not equal to 1, with the other block.
+def a3_f(x:uint[2])mfree{ x[0]:=H(x[0]); x+=1; return x; }
+def a3_g(x:uint[2])mfree{ x[1]:=H(x[1]); return x; }
+def a3(){ q:=H(0:𝔹); x:=1:uint[2]; for i in 0..3 { if q≠1 { x:=a3_f(x); } else { x:=a3_g(x); } q:=H(q); } return (q,x); }
+// A qubit that is not the one the rows are dealt out by.
+def a4_f(x:uint[2])mfree{ x[0]:=H(x[0]); return x; }
+def a4(){ q:=H(0:𝔹); r:=H(0:𝔹); x:=1:uint[2]; if q=0 { x:=a4_f(x); } if ¬r { x:=a4_f(x); } if q { x:=a4_f(x); } return (q,r,x); }
+// New variables in one block.
+def a5_f(x:uint[2])mfree{ x[0]:=H(x[0]); return x; }
+def a5(){ q:=H(0:𝔹); x:=1:uint[2]; y:=0:uint[2]; if ¬q { t:=dup(x); x:=a5_f(x); y+=t; forget(t=1:uint[2]); } else { y+=x; } return (q,x,y); }
+// One inside the other.
+def a6_f(x:uint[2])mfree{ x[0]:=H(x[0]); x+=1; return x; }
+def a6(){ q:=H(0:𝔹); r:=H(0:𝔹); x:=1:uint[2]; if q=0 { if r=0 { x:=a6_f(x); } else { x:=a6_f(a6_f(x)); } } else { if ¬r { x:=a6_f(x); } } return (q,r,x); }
+// The qubit itself changes after it.
+def a7_f(x:𝔹)mfree{ return H(x); }
+def a7(){ q:=H(0:𝔹); x:=1:𝔹; for i in 0..4 { if ¬q { x:=a7_f(x); } q:=X(q); if q { x:=a7_f(x); } q:=H(q); } return (q,x); }
+// The condition holds nowhere.
+def a8_f(x:𝔹)mfree{ return H(x); }
+def a8(){ q:=0:𝔹; x:=1:𝔹; if q { x:=a8_f(x); } if ¬q { x:=a8_f(x); } q:=X(q); if ¬q { x:=a8_f(x); } return (q,x); }
+// A return in a loop.
+def a10_f(const q:𝔹,x:𝔹)mfree{ for i in 0..3 { if q=0 { x:=H(x); return x; } x:=X(x); } return x; }
+def a10(){ q:=H(0:𝔹); x:=a10_f(q,0:𝔹); return (q,x); }
+// Values that a condition picks.
+def a11_f(x:𝔹)mfree{ return H(x); }
+def a11(){ q:=H(0:𝔹); y:=if ¬q then a11_f(0:𝔹) else a11_f(1:𝔹); return (q,y); }
+// Measured afterwards.
+def a13_f(x:uint[2])mfree{ x[0]:=H(x[0]); return x; }
+def a13(){ q:=H(0:𝔹); x:=0:uint[2]; if ¬q { x:=a13_f(x); x:=reverse(a13_f)(x); } else { x:=a13_f(x); x:=reverse(a13_f)(x); } q:=H(q); return (measure(q),x); }

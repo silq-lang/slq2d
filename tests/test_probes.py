@@ -1,6 +1,7 @@
 """Differential tests of slq2d against the Silq interpreter on small probes."""
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import unittest
@@ -339,6 +340,43 @@ class ProbeTests(unittest.TestCase):
         # lengths of the value say.
         calls = ["u1()", "u2()", "u3()", "u4()", "u5(2)", "u6()", "u7()", "u8()", "u9(2)"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["unions.slq"], calls, "unions")
+
+    def superposed(self, source, calls, tag):
+        # As it is; with the checks of the runtime; and with every loop on several threads and every sort through buckets.
+        for settings in ({}, {"SLQ_CHECK": "1"}, {"SLQ_CHECK": "1", "SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2", "SLQ_BUCKET_ROWS": "2"}):
+            with self.subTest(settings=settings):
+                differential.compare_expressions(self, self.tools, self.work, PROBES, [source], calls, tag, settings)
+
+    def test_gates_on_components(self):
+        # The gate acts on the component where it is, and rows meet without having been dealt out for it.
+        fails = [10, 11, 12]
+        self.superposed("gates.slq", [f"b{k}()" for k in range(1, 28) if k not in (25, *fails)], "gates")
+        differential.compare_failures(self, self.tools, PROBES, "gates.slq", [(f"b{k}()", "index out of bounds") for k in fails])
+
+    def test_widths_and_lengths_that_are_known(self):
+        # A function has an instance for the widths that it is called with, or one for all of them.
+        from unittest import mock
+        calls = [f"k{k}()" for k in range(1, 21) if k not in (7, 8, 14)]
+        self.superposed("known.slq", calls, "known")
+        with mock.patch.dict(os.environ, {"SLQ2D_WIDTHS": "0"}):
+            self.superposed("known.slq", calls, "unknown")
+            self.superposed("gates.slq", [f"b{k}()" for k in range(1, 28) if k not in (10, 11, 12, 25)], "gatesunknown")
+
+    def test_conditions_that_a_qubit_is_0(self):
+        # The rows where it is 0 are a state of their own for the block, and are joined with the others again.
+        self.superposed("zero.slq", [f"a{k}()" for k in (1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 13)], "zero")
+
+    def test_what_does_not_run_for_a_width_that_is_known(self):
+        from unittest import mock
+        calls = [f"e{k}()" for k in range(1, 15)]
+        self.superposed("deadcode.slq", calls, "deadcode")
+        with mock.patch.dict(os.environ, {"SLQ2D_WIDTHS": "0"}):
+            self.superposed("deadcode.slq", calls, "deadcodeunknown")
+
+    def test_what_is_used_up_goes_on_where_it_is(self):
+        # `(x,y)` as a result or a variable is the columns of `x` and `y`: whatever had them must not have them any more.
+        calls = [f"m{k}()" for k in range(1, 25) if k not in (7, 20, 22)]
+        self.superposed("moves.slq", calls, "moves")
 
     def test_unions_that_bind_one_of_several_types(self):
         # Which type a value has is known when the program runs: in loops,
