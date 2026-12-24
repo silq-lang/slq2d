@@ -6,7 +6,9 @@
 runs COUNT programs, numbered from FIRST, through the simulator and through
 slq2d and compares what they print, to the last character: every program ends
 with the state of four qubits, an integer, a vector of three qubits, an array
-of qubits and a pair of a qubit and an integer, so nothing is random. A
+of qubits, a pair of a qubit and an integer, and three variables that start
+as classical ones and become quantum when one of the others is added to them,
+somewhere in the program or never; so nothing is random. A
 program is a few statements, each of them a gate on a qubit or on a component,
 a call of a function that applies gates (to a qubit, to the array, to the
 pair), an addition, a phase, or a conditional on a qubit, on two, on a
@@ -41,9 +43,9 @@ def statement(rng, depth, fixed, length, top=False):
     reads, `length` is how long the array is (in a list: a statement of the
     program itself can make it longer)."""
     kinds = ["h", "x", "call", "both", "add", "add under", "temporary", "phase", "rotation", "component", "component under",
-             "array", "array under", "pair", "pair call", "how long"]
+             "array", "array under", "pair", "pair call", "how long", "mix", "mix", "mix", "mix under", "gate on mixed"]
     if depth > 0:
-        kinds += ["if", "if", "if integer", "if two", "if component", "loop", "value", "if array", "if pair"]
+        kinds += ["if", "if", "if integer", "if two", "if component", "loop", "value", "if array", "if pair", "if mixed"]
     if top:
         kinds += ["array call", "longer"]
     kind = rng.choice(kinds)
@@ -72,6 +74,19 @@ def statement(rng, depth, fixed, length, top=False):
     if kind == "if pair":
         then = statements(rng, depth - 1, fixed | {"p"}, rng.randrange(1, 3), length)
         return f"if {rng.choice(['p[0]', 'p[1]==1', 'p[1]<2'])} {{ {then} }}"
+    if kind in ("mix", "mix under", "gate on mixed"):
+        name = rng.choice(["c", "n", "w"])
+        if name not in fixed:
+            index = rng.randrange(0, 2)
+            if kind == "gate on mixed":
+                return {"c": "c:=H(c);", "n": f"n[{index}]:=H(n[{index}]);", "w": f"w[{index}]:=X(w[{index}]);"}[name]
+            first, second = rng.sample(QUBITS, 2)
+            change = {"c": f"c⊕={first};", "n": f"n+=dup({first}) as uint[2];", "w": f"w[{index}]⊕={first};"}[name]
+            return change if kind == "mix" else f"if {second} {{ {change} }}"
+    if kind == "if mixed":
+        condition, name = rng.choice([("c", "c"), ("n==1", "n"), ("n[1]", "n"), ("w[0]", "w"), ("w[1]", "w")])
+        then = statements(rng, depth - 1, fixed | {name}, rng.randrange(1, 3), length)
+        return f"if {condition} {{ {then} }}"
     if kind == "h" and qubit:
         return f"{qubit}:=H({qubit});"
     if kind == "x" and qubit:
@@ -134,9 +149,12 @@ def program(number):
     lines.append("\tv:=vector(3,0:𝔹);")
     lines.append(f"\ta:=[{rng.choice(['H(0:𝔹)', '0:𝔹'])},{rng.choice(['0:𝔹', '1:𝔹'])}]:𝔹[];")
     lines.append(f"\tp:=({rng.choice(['H(0:𝔹)', '1:𝔹'])},{rng.randrange(0, 4)}:uint[2]);")
+    lines.append(f"\tc:={rng.choice(['true', 'false'])};")
+    lines.append(f"\tn:={rng.randrange(0, 4)}:!uint[2];")
+    lines.append("\tw:=[1,0]:!𝔹^2;")
     length = [2]
-    lines += ["\t" + statement(rng, 3, frozenset(), length, True) for _ in range(rng.randrange(3, 8))]
-    lines += ["\treturn (" + ",".join(QUBITS) + ",x,v,a,p);", "}"]
+    lines += ["\t" + statement(rng, 3, frozenset(), length, True) for _ in range(rng.randrange(3, 10))]
+    lines += ["\treturn (" + ",".join(QUBITS) + ",x,v,a,p,c,n,w);", "}"]
     return "\n".join(lines) + "\n"
 
 

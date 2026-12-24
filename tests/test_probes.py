@@ -854,6 +854,13 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual((ours.returncode, ours.stdout), (reference.returncode, reference.stdout))
                 self.assertEqual(ours.stderr.splitlines()[:3], reference.stderr.splitlines()[:3])
 
+    def test_classical_variables_that_become_quantum(self):
+        # `x` counts from `x⊕=y` on: a gate on `y` after it must not add up what differs in `x`.
+        calls = [f"b{k}()" for k in range(1, 30)]
+        for settings in ({}, {"SLQ_CHECK": "1", "SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2"}):
+            with self.subTest(settings=settings):
+                differential.compare_expressions(self, self.tools, self.work, PROBES, ["becomes.slq"], calls, "becomes", settings)
+
     def test_random_conditions_match_the_interpreter(self):
         # Programs that tests/random_conditions.py makes up: conditions on
         # qubits, on components and on an integer around gates, calls and

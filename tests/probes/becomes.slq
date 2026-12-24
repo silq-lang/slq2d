@@ -1,0 +1,30 @@
+// Classical variables that a statement makes quantum, and gates on what they were made from.
+def b1(){ y:=H(0:𝔹); x:=1:!uint[3]; x=(dup(y) as uint[3]); y:=H(y); y:=H(y); return (x,y); }
+def b2(){ y:=H(0:𝔹); x:=true; z:=2; (x,z)=(dup(y),3); y:=H(y); y:=H(y); return (x,y,z); }
+def b3(){ y:=H(0:𝔹); x:=[true,false]:!𝔹[]; x=[dup(y),0:𝔹]:𝔹[]; y:=H(y); y:=H(y); return (x,y); }
+def b4(){ y:=H(0:𝔹); x:=(true,1); x=(dup(y),2); y:=H(y); y:=H(y); return (x,y); }
+def b5(){ y:=H(0:𝔹); x:=true; if y { z:=H(0:𝔹); x=dup(z); z:=H(z); z:=H(z); } else { z:=0:𝔹; } return (x,y,z); }
+def b6(){ y:=H(0:𝔹); x:=true; x=if y then 0:𝔹 else 1:𝔹; y:=H(y); y:=H(y); return (x,y); }
+def b7(){ y:=H(0:𝔹); x:=true; x⊕=y; y:=H(y); y:=H(y); return (x,y); }
+def b8(){ y:=H(0:𝔹); x:=3:!uint[3]; x+=dup(y) as uint[3]; y:=H(y); y:=H(y); return (x,y); }
+def b9(){ y:=H(0:𝔹); x:=(true,2); x[0]=dup(y); y:=H(y); y:=H(y); return (x,y); }
+def b10(){ y:=H(0:𝔹); x:=[1,0,1]:!𝔹^3; x[1]=dup(y); y:=H(y); y:=H(y); return (x,y); }
+def b11(){ y:=H(0:𝔹); x:=[1,0,1]:!𝔹[]; x[1]=dup(y); y:=H(y); y:=H(y); return (x,y); }
+def b12(){ y:=H(0:𝔹); x:=true; if y { x=false; } y:=H(y); y:=H(y); return (x,y); }
+def b13(){ y:=H(0:𝔹); x:=true; z:=false; if y { x=false; z=true; } else { z⊕=x; } y:=H(y); y:=H(y); return (x,y,z); }
+def b14(){ y:=H(0:𝔹); x:=(); x=(dup(y),); y:=H(y); y:=H(y); return (x,y); }
+def b15(){ y:=H(0:𝔹); x:=[]:!𝔹[]; x~=[dup(y)]; y:=H(y); y:=H(y); return (x,y); }
+def b16(){ y:=H(0:𝔹); x:=true; w:=H(0:𝔹); (x,y):=(y,x); w:=H(w); y⊕=x; x:=H(x); x:=H(x); return (x,y,w); }
+def b17(){ y:=H(0:𝔹); x:=true; x=y; x:=H(x); return x; }
+def b18(){ y:=H(0:𝔹); x:=true; w:=H(0:𝔹); x=H(0:𝔹):𝔹; w:=H(w); return (x,y,w); }
+def b19(){ y:=H(0:𝔹); x:=true; w:=H(0:𝔹); v:=H(0:𝔹); x=H(0:𝔹):𝔹; w:=H(w); v:=H(v); if x { y:=X(y); } y:=H(y); return (x,y,w,v); }
+def b20(){ y:=H(0:𝔹); x:=true; x=H(0:𝔹):𝔹; z:=H(0:𝔹); if z { y:=H(y); } return (x,y,z); }
+def b21(){ y:=H(0:𝔹); x:=true; x=dup(y):𝔹; y:=H(y); z:=H(0:𝔹); if z { y:=H(y); } return (x,y,z); }
+def b22(){ y:=H(0:𝔹); x:=true; x=dup(y):𝔹; y:=H(y); y:=H(y); return (x,y); }
+def b23(){ y:=H(0:𝔹); x:=true; w:=0:𝔹; if y { x=H(0:𝔹):𝔹; w:=H(w); w:=H(w); } return (x,y,w); }
+def b24(){ y:=H(0:𝔹); x:=true; w:=0:𝔹; x=H(0:𝔹):𝔹; w:=H(w); w:=H(w); return (x,y,w); }
+def b25(){ y:=H(0:𝔹); x:=1:!uint[2]; w:=0:𝔹; x=(λ(v:𝔹)⇒(v as uint[2]))(H(0:𝔹)); w:=H(w); w:=H(w); return (x,y,w); }
+def b26(){ y:=H(0:𝔹); x:=(true,false); w:=0:𝔹; if y { x=(H(0:𝔹),H(0:𝔹)); w:=H(w); w:=H(w); } return (x,y,w); }
+def b27(){ y:=H(0:𝔹); x:=[true,false]:!𝔹[]; w:=0:𝔹; if y { x[0]=dup(w):𝔹; x[0]:=H(x[0]); w:=H(w); w:=H(w); } return (x,y,w); }
+def b28(){ y:=H(0:𝔹); x:=true; w:=0:𝔹; if y { if w { x=true; } else { x=H(0:𝔹):𝔹; } w:=H(w); w:=H(w); } return (x,y,w); }
+def b29(){ y:=H(0:𝔹); x:=1:!uint[2]; w:=0:𝔹; if y { x+=dup(w) as uint[2]; x[0]:=H(x[0]); w:=H(w); w:=H(w); } return (x,y,w); }

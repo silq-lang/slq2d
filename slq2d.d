@@ -5094,7 +5094,7 @@ final class Emitter{
 		foreach_reverse(i,k;keys) if(k !in seen){ seen[k]=true; if(!live[i]) kernelEnds[k]=true; }
 		kernelBlock((){ sstmt(e); });
 		kernelEnds=null;
-		flags(e);
+		flags(e,kernelWrites);
 	}
 	// `once`: the statement is only for what it computes from the first row,
 	// which is the same in every row (a value of a classical type).
@@ -5416,9 +5416,12 @@ final class Emitter{
 			else if(k !in treeKeys&&k !in trees) line(k~".live=true;");
 		}
 	}
-	void flags(Expression e){
+	// (`written`: the columns that the statement has written row by row. That of a variable which goes on counts from there
+	// on, also where the variable was a classical one before, as `x` is in `x:=true; x=dup(y);` for a qubit `y`.)
+	void flags(Expression e,bool[string] written=null){
 		string[] keys; bool[] live;
 		events(e,keys,live);
+		foreach(k;written.keys.sort()) if(k.startsWith("q_")&&!keys.canFind(k)){ keys~=k; live~=true; }
 		applyEvents(keys,live);
 	}
 	// `lhs := rhs`: what the value consumes, then what the pattern defines.
@@ -5618,7 +5621,7 @@ final class Emitter{
 		}
 		if(!rowwise(e)) unsupported(e,"statement on a superposition");
 		kernelBlock((){ sstmt(e); });
-		flags(e);
+		flags(e,kernelWrites);
 	}
 	// Whether a block under a quantum condition can run where the rows are, on
 	// those of the condition alone: all it does is change variables in place.
