@@ -350,6 +350,12 @@ class ProbeTests(unittest.TestCase):
         self.superposed("gates.slq", [f"b{k}()" for k in range(1, 28) if k not in (25, *fails)], "gates")
         differential.compare_failures(self, self.tools, PROBES, "gates.slq", [(f"b{k}()", "index out of bounds") for k in fails])
 
+    def test_full_states_whose_bits_look_like_a_sign(self):
+        # `f1` and `f5` were wrong where gates wait: the rows of the state differed in bits 2 and up, as if those
+        # were the sign of a number, and the first row had a 1 in bit 2, so that the conditions on that bit were
+        # said of the other rows. (The random circuits of 17 qubits found it, batch 873.)
+        self.superposed("fullbits.slq", [f"f{k}()" for k in range(1, 6)], "fullbits")
+
     def test_parts_of_a_full_state(self):
         # A block that runs on a part of the state by itself: that has other rows, and has to be looked at anew.
         self.superposed("split.slq", [f"s{k}()" for k in range(1, 11)], "split")

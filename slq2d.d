@@ -20878,6 +20878,11 @@ bool qFindFull(){
 		if(at==size_t.max) return no();
 		immutable flip=cast(ulong)(row[key[at]]^first[key[at]]), low=flip&-flip;
 		if(flip!=low&&flip!=~(low-1)||(flip&varies[at])!=0) return no();
+		// What a gate or a condition says of a bit is said of its value, which is the bit of the number of a row
+		// only where it is 0 in the first one. It is if the flip is one bit, or the sign of a number with all bits
+		// above it, in rows that are in order; not where bits that a gate made another together look like a sign
+		// (`z[3]⊕=z[2]; z[4]⊕=z[3]` for a `z:int[5]` that is 12 and -16 then, ...01100 and ...10000).
+		if(cast(ulong)first[key[at]]&low) return no();
 		varies[at]|=flip;
 		qFullCol[b]=qKey[at]; qFullFlip[b]=flip;
 	}

@@ -1,0 +1,54 @@
+// Full states whose bits are not all single bits of a word. In `f1` the rows are 12 to 15 and -16 to -13 after
+// the X under z[3], ...01100 and ...10000: what told them apart looks like the sign of a number, bits 2 and up,
+// but the first row has a 1 where it counts least. Gates on such a state were said of the wrong rows.
+def f1(){
+	z:=-13:int[5];
+	z[0]:=H(z[0]);
+	z[1]:=H(z[1]);
+	z[2]:=H(z[2]);
+	if z[2] { z[3]:=X(z[3]); }
+	if z[3] { z[4]:=X(z[4]); }
+	for i in 0..2 { if ¬z[i+1] { z[i]:=rotX(0.3,z[i]); } }
+	return z;
+}
+// The same where the first row has a 0 there, and where the word has no sign.
+def f2(){
+	z:=3:int[5];
+	z[0]:=H(z[0]);
+	z[1]:=H(z[1]);
+	z[2]:=H(z[2]);
+	if z[2] { z[3]:=X(z[3]); }
+	if z[3] { z[4]:=X(z[4]); }
+	for i in 0..2 { if ¬z[i+1] { z[i]:=rotX(0.3,z[i]); } }
+	return z;
+}
+def f3(){
+	z:=19:uint[5];
+	z[0]:=H(z[0]);
+	z[1]:=H(z[1]);
+	z[2]:=H(z[2]);
+	if z[2] { z[3]:=X(z[3]); }
+	if z[3] { z[4]:=X(z[4]); }
+	for i in 0..2 { if ¬z[i+1] { z[i]:=rotX(0.3,z[i]); } }
+	return z;
+}
+// The sign itself, and a phase that a condition on it decides.
+def f4(){
+	z:=-13:int[5];
+	z[0]:=H(z[0]);
+	z[4]:=H(z[4]);
+	z[1]:=H(z[1]);
+	for i in 0..2 { if ¬z[i+1] { z[i]:=rotX(0.3,z[i]); } }
+	if z[4] { phase(π/3); }
+	return z;
+}
+// The loop of the random circuit that found it.
+def f5(){
+	z:=-13:int[5];
+	z[0]:=H(z[0]);
+	z[1]:=H(z[1]);
+	z[2]:=H(z[2]);
+	for i in 0..5 sub 1 { if z[i] { z[i+1]:=X(z[i+1]); } }
+	for i in 0..5 sub 1 { if z[i]&&z[i+1] { phase(π/8); } if ¬z[i+1] { z[i]:=rotX(0.3,z[i]); } }
+	return z;
+}
