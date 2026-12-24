@@ -60,10 +60,28 @@ class Circuit:
             self.lines.append(rng.choice(rng.choice([
                 [self.gate, self.gate, self.loop, self.phase], [self.controlled, self.controlled, self.chain],
                 [self.two, self.two, self.twos], [self.other]]))())
+        # (Last, so that what comes before is what it was without it.)
+        if rng.random() < 0.35:
+            self.lines.append(self.ancilla())
 
     def text(self, name):
         body = "\n\t".join(self.lines)
         return f"def {name}(){{\n\t{body}\n\treturn ({','.join(r[0] for r in self.registers)},0);\n}}\n"
+
+    def ancilla(self):
+        """A qubit in |−⟩ or |+⟩ that conditions flip, as an oracle has it, with other statements in between; it is undone at the end."""
+        rng, minus = self.rng, self.rng.random() < 0.6
+        lines = [f"anc:=H({'X(0:𝔹)' if minus else '0:𝔹'});"]
+        for _ in range(rng.randint(1, 5)):
+            kind = rng.random()
+            if kind < 0.5:
+                lines.append(f"if {self.condition()} {{ anc:=X(anc); }}")
+            elif kind < 0.6:
+                lines.append("anc:=X(anc);")
+            else:
+                lines.append(rng.choice([self.gate, self.phase, self.controlled, self.loop])())
+        lines.append(f"anc:=H(anc); forget(anc={1 if minus else 0});")
+        return " ".join(lines)
 
     def angle(self):
         return self.rng.choice(["π", "π/2", "π/4", "0.3", "1.7", "-0.9", "π/8"])

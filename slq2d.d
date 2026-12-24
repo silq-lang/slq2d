@@ -251,6 +251,20 @@ final class FailExp: Expression{
 }
 // A statement that fails unless what `as` has classical is the same in the
 // value `e` of every basis state (`classicalize` in qsim.d).
+// Where a block begins or ends whose statements are those of the list it is
+// in (see `Emitter.bcompound`): what ends there.
+final class BlockEdge: Expression{
+	CompoundExp of;
+	bool end;
+	this(CompoundExp of,bool end){ this.of=of; this.end=end; }
+	override BlockEdge copyImpl(CopyArgs args){ return this; }
+	override string toString(){ return end?"}":"{"; }
+	override @property string kind(){ return "edge of a block"; }
+	override Expression evalImpl(){ return this; }
+	mixin VariableFree;
+	override int componentsImpl(scope int delegate(Expression) dg){ return 0; }
+}
+
 final class SameExp: Expression{
 	Expression e,as;
 	this(Expression e,Expression as){ this.e=e; this.as=as; }
@@ -3380,7 +3394,20 @@ final class Emitter{
 		return format("%s(%s,%s)",t.signed?"slqSx":"slqZx",code,t.bits);
 	}
 	// The parameter of a type, evaluated where a value of the type is made.
-	string widthCode(CTy t,Expression at){ return "("~sizeCode(t.param)~").toLong!\"integer width\"()"; }
+	string widthCode(CTy t,Expression at){
+		auto code="("~sizeCode(t.param)~").toLong!\"integer width\"()";
+		// (In a statement per row a width that is made of what is around it, the same for all rows, is computed once,
+		// before the rows: where it is only known when the program runs, it would be computed for every row otherwise.)
+		if(kernel is null||!code.canFind("v_")) return code;
+		if(auto p=code in kernelWidths) return *p;
+		bool[string] names;
+		namesIn(code,names);
+		foreach(nm;names.byKey) if(nm in locals) return code;
+		auto tmp=outside((){ auto tmp=format("t%s",tmpCounter++); locals[tmp]="long "~tmp~";"; line(tmp~" = "~code~";"); return tmp; });
+		kernelWidths[code]=tmp;
+		return tmp;
+	}
+	string[string] kernelWidths; // of the statement per row that is being emitted: what holds them
 	string modCode(CTy t,Expression at){ return sizeCode(t.param); }
 	// `x+=1` for an `x:uint[log₂(n)]` asks for the width again. The function is not called again for that as long as `n` is
 	// what it was: in the simulator, the value knows its width. (So it does not print again either, if it prints.) A
@@ -5919,7 +5946,7 @@ final class Emitter{
 		auto outerAround=kernelAround;
 		kernelAround=Around(outerLocals,outerEnclosing,null,indent+2); kernelSizes=null;
 		scope(exit) kernelAround=outerAround;
-		locals=null; lines=null; enclosing=outerLocals; kernel="qi"; indent+=2; kernelWrites=null; kernelTurns=null; kernelTrees=null; kernelTreeTurns=null; kernelClassical=null; kernelNowClassical=null; kernelProbes=false; kernelAnyRow=false; kernelAfter=null; kernelScratch=null; kernelNumbers=null; kernelModuli=null;
+		locals=null; lines=null; enclosing=outerLocals; kernel="qi"; indent+=2; kernelWrites=null; kernelTurns=null; kernelTrees=null; kernelTreeTurns=null; kernelClassical=null; kernelNowClassical=null; kernelProbes=false; kernelAnyRow=false; kernelAfter=null; kernelScratch=null; kernelNumbers=null; kernelModuli=null; kernelWidths=null;
 		scope(failure){ kernel=null; }
 		emitBody();
 		auto numbers=kernelNumbers;
@@ -6411,6 +6438,7 @@ final class Emitter{
 		if(neverUpdate(e)) return;
 		if(mayWait(e)) return;
 		if(auto ce=cast(CompoundExp)e){ bcompound(ce); return; }
+		if(auto be=cast(BlockEdge)e){ if(be.end) blockEnds(be.of); else blockBegins(be.of); return; }
 		if(auto ce=cast(CommaExp)e){ traced(ce.e1); bstmt(ce.e1); traced(ce.e2); bstmt(ce.e2); return; }
 		if(auto ho=cast(HoldExp)e) if(ho.type is unit){
 			hold(ho);
@@ -6502,33 +6530,7 @@ final class Emitter{
 			notePrior(we);
 			promoteReads(we.trans);
 			if(!tracing&&gateOnComponent(we)) return;
-			// (Not where a component of a classical variable is written: the rows cannot write it. It is then
-			// taken out, changed and put back statement by statement.)
-			if(rowwise(e)&&mentionsQuantum(e)&&!writesClassicalComponent(e)){ perRow(e); return; }
-			traced(we.trans);
-			{
-				// (Where a trace looks at the state between them: what the first ones have taken out.)
-				auto savedOut=stillOut;
-				immutable savedTaking=takingOut;
-				scope(exit){ stillOut=savedOut; takingOut=savedTaking; }
-				takingOut=trace&&takenBy(we.trans).length!=0;
-				bstmt(we.trans);
-			}
-			{
-				immutable mark=takenOut.length;
-				scope(exit) takenOut.length=mark;
-				takenOut~=takenBy(we.trans);
-				if(!failed){ traced(we.bdy); bstmt(we.bdy); }
-			}
-			// (As in `sstmt`: what a component that is put back makes of its variable.)
-			auto savedFrom=replacedFrom, savedLayout=layoutOf;
-			replacedFrom=replacedFrom.dup;
-			foreach(now,was;withReplaced(we)) replacedFrom[now]=was;
-			scope(exit){ replacedFrom=savedFrom; layoutOf=savedLayout; }
-			auto savedStill=stillOut;
-			scope(exit) stillOut=savedStill;
-			if(trace) stillOut=stillOut~takenBy(we.trans);
-			if(!failed){ traced(we.itrans); bstmt(we.itrans); }
+			withRest(we);
 			return;
 		}
 		if(auto de=cast(DefineExp)e){
@@ -6631,6 +6633,38 @@ final class Emitter{
 	// `x[i] := G(x[i])` for a gate, which the frontend takes apart: the
 	// component is taken out, changed and put back. Here the gate acts on it
 	// where it is: on a bit of a word, or on one of the columns of an array.
+	// A `with` statement that is no gate on a bit of a word, or where it is not one when the program runs (see
+	// `gateOnComponent`).
+	void withRest(WithExp we){
+		Expression e=we;
+		// (Not where a component of a classical variable is written: the rows cannot write it. It is then
+		// taken out, changed and put back statement by statement.)
+		if(rowwise(e)&&mentionsQuantum(e)&&!writesClassicalComponent(e)){ perRow(e); return; }
+		traced(we.trans);
+		{
+			// (Where a trace looks at the state between them: what the first ones have taken out.)
+			auto savedOut=stillOut;
+			immutable savedTaking=takingOut;
+			scope(exit){ stillOut=savedOut; takingOut=savedTaking; }
+			takingOut=trace&&takenBy(we.trans).length!=0;
+			bstmt(we.trans);
+		}
+		{
+			immutable mark=takenOut.length;
+			scope(exit) takenOut.length=mark;
+			takenOut~=takenBy(we.trans);
+			if(!failed){ traced(we.bdy); bstmt(we.bdy); }
+		}
+		// (As in `sstmt`: what a component that is put back makes of its variable.)
+		auto savedFrom=replacedFrom, savedLayout=layoutOf;
+		replacedFrom=replacedFrom.dup;
+		foreach(now,was;withReplaced(we)) replacedFrom[now]=was;
+		scope(exit){ replacedFrom=savedFrom; layoutOf=savedLayout; }
+		auto savedStill=stillOut;
+		scope(exit) stillOut=savedStill;
+		if(trace) stillOut=stillOut~takenBy(we.trans);
+		if(!failed){ traced(we.itrans); bstmt(we.itrans); }
+	}
 	bool gateOnComponent(WithExp we){
 		static Expression only(CompoundExp ce){
 			while(ce&&ce.s.length==1){
@@ -6671,9 +6705,13 @@ final class Emitter{
 		bool plain(Expression e){ return !mentionsQuantum(e)&&!hasEffect(e)&&!any(e,z=>cast(LetExp)z||cast(CallExp)z||cast(IteExp)z||cast(VectorForExp)z); }
 		if(!plain(ie.a)||angle&&!plain(angle)) return false;
 		string where, n;
+		bool wide=false;
 		if(isColumn(x)){
-			if(!(t.kind==K.scalar||t.kind==K.bits)||t.bits<2) return false;
-			where=columnOf(x); n=text(t.bits);
+			// (A word whose width only the running program knows holds its value in the column itself up to 62 bits:
+			// then a gate on one of them is one on a bit of a word, and otherwise the bit is taken out and put back.)
+			if(t.kind==K.wide){ wide=true; where=columnOf(x); n=widthCode(t,x); }
+			else if(!(t.kind==K.scalar||t.kind==K.bits)||t.bits<2) return false;
+			else{ where=columnOf(x); n=text(t.bits); }
 		}else{
 			if(t.kind!=K.array||t.elems[0].kind!=K.scalar||t.elems[0].bits!=1) return false;
 			where=treeOf(x);
@@ -6683,6 +6721,20 @@ final class Emitter{
 		if(angle) lift(angle);
 		auto matrix=angle?format("qRot%s(%s)",g[1..$],realCode(angle)):"q"~g;
 		auto index=expr(ie.a);
+		if(wide){
+			auto width=format("t%s",tmpCounter++);
+			locals[width]="long "~width~";";
+			line(format("%s = %s;",width,n));
+			line(format("if(%s<=62){",width)); indent++;
+			auto shift=format("t%s",tmpCounter++);
+			locals[shift]="uint "~shift~";";
+			line(format("%s = qBitOf(%s,%s,%s);",shift,index,width,site(ie.loc)));
+			line(format("qGateBit(%s,%s,qFlipOf(%s,%s,%s),%s,%s);",where,shift,shift,width,t.signed,matrix,mask));
+			indent--; line("}else{"); indent++;
+			withRest(we);
+			indent--; line("}");
+			return true;
+		}
 		if(n.length){
 			auto shift=format("t%s",tmpCounter++);
 			locals[shift]="uint "~shift~";";
@@ -6908,6 +6960,7 @@ final class Emitter{
 		if(!gateOf(e,c)||!c.turns&&!c.when.length&&c.matrix!="qX"){ lines=lines[0..before]; return false; } // (other gates ask by themselves)
 		auto there=c.there.length?"&&"~c.there:"";
 		if(c.turns) line(format("if(qMayWait()%s){ qTurnBits%s; qTurned(); }else{",there,c.turns));
+		else if(c.matrix=="qX"&&!c.at.word&&c.when.length&&!c.there.length) line(format("if(qMayWait()&&%s) %s else if(qFlipsAsFactors(%s)) %s; else{",circuitCode("qOweIf",c),c.phase?"qTurned();":"{}",c.at.column,circuitCode("qGateIf",c)));
 		else line(format("if(qMayWait()%s&&%s) %s else{",there,circuitCode("qOweIf",c),c.phase?"qTurned();":"{}"));
 		indent++;
 		auto saved=usually;
@@ -6921,16 +6974,22 @@ final class Emitter{
 	bool gatesOnly(Expression loop){
 		auto before=lines, locals_=locals.dup;
 		bool all=true;
+		// (Whether all of them are X on one qubit under conditions, as an oracle that flips a qubit has it: see `qFlipsAsFactors`.)
+		string flips=null;
+		bool others=false;
 		void each(Expression e){
 			if(!all||roundsOf(e,&each)) return;
 			Circuit c;
 			if(!gateOf(e,c)||c.there.length){ all=false; return; }
+			if(c.matrix=="qX"&&!c.at.word&&c.when.length&&!c.turns&&(!flips||flips==c.at.column)) flips=c.at.column; else others=true;
 			line(c.turns?"qTurnBits"~c.turns~";":circuitCode("qGateIf",c)~";");
 			if(c.phase) line("qTurned();");
 		}
+		immutable guard=lines.length;
 		line("if(qMayWait()&&qFindFull()){"); indent++;
 		each(loop);
 		indent--; line("}else{");
+		if(all&&flips&&!others) lines[guard]=lines[guard].replace("if(qMayWait()&&qFindFull()){","if(qMayWait()&&qFindFull()||qFlipsAsFactors("~flips~")){");
 		if(!all){ lines=before; locals=locals_; }
 		return all;
 	}
@@ -7163,10 +7222,16 @@ final class Emitter{
 		events(e,keys,live);
 		bool[string] first, last;
 		foreach(i,k;keys){ if(k !in first) first[k]=live[i]; last[k]=live[i]; }
-		foreach(k,f;first) if(f?last[k]||k in treeKeys:!last[k]) return false;
+		foreach(k,f;first){
+			// (Of statements one after the other, one may define a variable of a column of its own, see `togetherPerRow`.)
+			if(f&&last[k]&&runBirths&&k.startsWith("q_")&&k !in treeKeys&&k !in trees){ runBorn[k]=true; continue; }
+			if(f?last[k]||k in treeKeys:!last[k]) return false;
+		}
 		others++;
 		return true;
 	}
+	bool runBirths;          // statements one after the other are looked at: they may define variables
+	bool[string] runBorn;    // and these columns are those of variables that they define
 	// Whether nothing has to be done about a scope when it ends.
 	bool endsPlainly(Scope sc){
 		bool quantum(Declaration d){ auto vd=cast(VarDecl)d; return !vd||!vd.vtype||isQuantum(vty(vd)); }
@@ -7240,6 +7305,8 @@ final class Emitter{
 		if(cast(AAssignExp)e||cast(AssignExp)e) return false;
 		if(auto we=cast(WithExp)e) return sure(we.trans)&&sure(we.bdy)&&sure(we.itrans);
 		if(auto ce=cast(CompoundExp)e) return !(ce.blscope_&&needsClose(ce.blscope_))&&ce.s.all!(x=>sure(x));
+		// (`let t := x ⊕ y in t`, as the frontend makes a value that is defined of an expression.)
+		if(auto le=cast(LetExp)e) return le.s&&sure(le.s)&&le.e&&le.e.type&&sure(le.e)&&word(le.e);
 		if(auto fe=cast(ForExp)e) return withCounter(fe,()=>sure(fe.bdy));
 		if(auto re=cast(RepeatExp)e) return !mentionsQuantum(re.num)&&span(re.num).known&&sure(re.num)&&sure(re.bdy);
 		if(auto fe=cast(ForgetExp)e) return !fe.val;
@@ -12896,11 +12963,81 @@ final class Emitter{
 		scope(exit) contRest=outer;
 		void delegate()[] items;
 		foreach(s;ss) items~=item(s);
-		foreach(i,s;ss){
+		for(size_t i=0;i<ss.length;i++){
+			// Statements per row one after the other go over the state together,
+			// a stretch of rows that the cache holds at a time, as the rounds of
+			// a loop of them do (see `roundsPerStretch`).
+			size_t j=i;
+			while(j<ss.length&&togetherPerRow(ss[j])) j++;
+			if(j>=i+2){
+				contRest=new Cont(items[j..$],outer);
+				if(overRowsTogether(ss[i..j])){ i=j-1; continue; }
+			}
 			contRest=new Cont(items[i+1..$],outer);
-			one(s);
+			one(ss[i]);
 			if(failed) break;
 		}
+	}
+	bool overRowsTogether(Expression[] ss){
+		auto run=new CompoundExp(ss);
+		run.loc=ss[0].loc; run.type=unit;
+		translating~=ss[0];
+		scope(exit){ translating.length-=1; translating.assumeSafeAppend(); }
+		runBirths=true; runBorn=null;
+		scope(exit){ runBirths=false; runBorn=null; }
+		try{ if(!roundsPerStretch(run)) return false; }
+		catch(Exception x){
+			enum said="slq2d: unsupported: ";
+			if(!x.msg.startsWith(said)||cast(Unsupported)x) throw x;
+			unsupported(ss[0],x.msg[said.length..$]~" in");
+		}
+		// What they define is there from here on.
+		foreach(k;runBorn.keys.sort()) line(k~".live=true;");
+		foreach(s;ss) noteMade(s);
+		return true;
+	}
+	// A statement that can go over the state with those next to it: one that
+	// the rounds of a loop that goes stretch by stretch can consist of, and that
+	// is not one of those that are done in another way (a swap, which only
+	// exchanges what holds the variables; a multiplication of a residue by a
+	// constant; a call on the left, a `forget`, a statement that is a call).
+	bool togetherPerRow(Expression s){
+		if(tracing||!roundsKnown||kernel !is null||stretch||stillOut.length||takingOut) return false;
+		if(!s.type||cast(BottomTy)unclassical(s.type)||returnsInside(s)) return false;
+		if(cast(ForgetExp)s||cast(CallExp)s||cast(WithExp)s||cast(AndThenAssignExp)s||cast(OrElseAssignExp)s||cast(FailExp)s||cast(SameExp)s) return false;
+		if(cast(ForExp)s||cast(RepeatExp)s||cast(WhileExp)s||cast(DoWhileExp)s||cast(CompoundExp)s) return false;
+		if(auto de=cast(DefineExp)s){
+			if(de.isSwap||de.witnesses.length) return false;
+			auto pat=de.e1;
+			while(auto ta=cast(TypeAnnotationExp)pat) pat=ta.e;
+			if(cast(CallExp)pat) return false;
+			// What it defines is a word in a column of its own, or more of them: not a residue, which needs
+			// its modulus before the rows are written, nor anything that is held in more than one column.
+			bool plain(Expression x){
+				x=bare(x);
+				if(auto tpl=cast(TupleExp)x) return tpl.e.all!(y=>plain(y));
+				if(!cast(Identifier)x||!x.type||!isColumn(x)) return false;
+				auto t=cty(ty(x),x);
+				return t.word()&&t.kind!=K.mod;
+			}
+			if(!plain(pat)) return false;
+		}
+		if(auto aa=cast(AAssignExp)s){
+			if(never(aa.e1)||never(aa.e2)) return false;
+			if(cast(MulAssignExp)s&&isColumn(aa.e1)&&!mentionsQuantum(aa.e2)&&cty(ty(aa.e1),aa.e1).kind==K.mod) return false;
+		}
+		if(auto ie=cast(IteExp)s){
+			if(!isQuantum(ty(ie.cond))) return false;
+			bool asserts=false;
+			walk(ie,(x){ if(cast(AssertExp)x) asserts=true; });
+			if(asserts) return false;
+		}
+		size_t phases=0, others=0;
+		immutable births=runBirths;
+		auto born=runBorn;
+		scope(exit){ runBirths=births; runBorn=born; }
+		runBirths=cast(DefineExp)s !is null; runBorn=null;
+		return inRounds(s,phases,others)&&phases+others==1;
 	}
 	void one(Expression s){
 		traced(s);
@@ -13156,15 +13293,33 @@ final class Emitter{
 		if(!failed) closeScope(c.blscope_);
 	}
 	void bcompound(CompoundExp ce){
-		if(ce.blscope_) foreach(d;ce.blscope_.forgottenVarsOnEntry) if(auto key=declColumn(d)){ line(ended(key)); line("qCheckDistinct();"); }
-		void end(){ if(ce.blscope_) foreach(d;ce.blscope_.forgottenVars) if(auto key=declColumn(d)){ line(ended(key)); line("qCheckDistinct();"); } }
+		blockBegins(ce);
+		void end(){ blockEnds(ce); }
 		auto saved=contRest;
 		contRest=new Cont([&end],saved);
-		statements(ce.s);
+		// The frontend makes most statements a block of their own. Their
+		// statements are those of this list, with what begins and ends with
+		// each block where it does: then statements per row that are blocks
+		// one after the other can go over the rows together.
+		Expression[] ss;
+		void add(Expression[] list){
+			foreach(x;list){
+				auto c=cast(CompoundExp)x;
+				if(tracing||!c){ ss~=x; continue; }
+				if(c.blscope_&&c.blscope_.forgottenVarsOnEntry.length) ss~=new BlockEdge(c,false);
+				add(c.s);
+				if(c.blscope_&&c.blscope_.forgottenVars.length) ss~=new BlockEdge(c,true);
+			}
+		}
+		add(ce.s);
+		statements(ss);
 		contRest=saved;
 		if(failed) return;
 		end();
 	}
+	// What ends as a block begins, and what ends with it.
+	void blockBegins(CompoundExp ce){ if(ce.blscope_) foreach(d;ce.blscope_.forgottenVarsOnEntry) if(auto key=declColumn(d)){ line(ended(key)); line("qCheckDistinct();"); } }
+	void blockEnds(CompoundExp ce){ if(ce.blscope_) foreach(d;ce.blscope_.forgottenVars) if(auto key=declColumn(d)){ line(ended(key)); line("qCheckDistinct();"); } }
 	// A classical assertion in a branch of a quantum condition is performed
 	// whether or not any basis state takes the branch, as in the simulator:
 	// here, ahead of the conditional.
@@ -16750,6 +16905,7 @@ void qGrow(ref long* p,ref size_t have,size_t bytes){
 		immutable right=len&(huge-1);
 		if(right){ len-=right; munmap(q+len,right); }
 		if(have&&mremap(p,have,len,MREMAP_FIXED|MREMAP_MAYMOVE,q) !is q) slqFail("out of memory");
+		if(have) if(auto asked=cast(size_t)p in qAskedFor){ qAskedFor[cast(size_t)q]=*asked; qAskedFor.remove(cast(size_t)p); }
 		// A small state stays in small pages: a program without much of a
 		// superposition should not pay for a huge one.
 		if(len>=(8UL<<20)) madvise(q,len,MADV_HUGEPAGE);
@@ -16762,7 +16918,31 @@ void qGrow(ref long* p,ref size_t have,size_t bytes){
 	}
 }
 // Room in the second block for `rows` rows.
-void qRoom(size_t rows){ qGrow(qOld,qOldBytes,(rows?rows:1)*qStride*8); }
+void qRoom(size_t rows){
+	immutable bytes=(rows?rows:1)*qStride*8;
+	qGrow(qOld,qOldBytes,bytes);
+	qPrefault(cast(ubyte*)qOld,bytes);
+}
+// A page of memory is the system's to give when it is first written, and a thread waits for each that it writes
+// first, page after page. A pass whose first block, done before the others, writes all over a large state (see
+// `qDoPass`) would wait for nearly all of them on one thread: so the pages of a large block are asked for before,
+// by all threads, a word of each that is read and written as it is. (Each thread asks for those of its own share
+// of the block, which a pass over it gives to the same thread: on a machine with several memory nodes they are
+// near it.)
+// (What has been asked for of a block, by where it begins, is not asked for again: a block that grows is mapped
+// anew, with what it held, and that is moved over in `qGrow`. What is left over of one that has gone costs nothing
+// but a page that is not asked for when it might have been.)
+__gshared size_t[size_t] qAskedFor;
+void qPrefault(ubyte* p,size_t bytes){
+	import core.volatile : volatileLoad, volatileStore;
+	if(qThreads<2||bytes<(16UL<<20)) return;
+	enum size_t page=4096;
+	immutable from=qAskedFor.get(cast(size_t)p,0)/page;
+	if(bytes<=from*page) return;
+	qAskedFor[cast(size_t)p]=bytes;
+	// (Not timed to find out what sets the pace, see `qLoopOver`: that would be the system here.)
+	qShare(bytes/page-from,bytes/(qStride*8),(lo,hi){ foreach(i;from+lo..from+hi){ auto q=p+i*page; volatileStore(q,volatileLoad(q)); } },qItemMax);
+}
 // The second block is the state now: n0 rows in the first run, n1 in the second.
 void qFlip(size_t n0,size_t n1){
 	assert(!qLazy.on);
@@ -19581,9 +19761,41 @@ long qMeasureCol(Col c,bool on=false){
 	}
 	qReal();
 	auto v=c.v;
-	immutable r=qMeasureBy!(long,i=>v[i])();
+	immutable r=qKey.length==1&&qKey[0] is c&&qN0==qN&&qN>1&&qPart is null&&qFix is null&&!qGhost?qMeasureWhole(v):qMeasureBy!(long,i=>v[i])();
 	qConst=c; qConstValue=r;
 	return r;
+}
+// A column that is all that tells the rows apart, in one run, as at the end of
+// many a program: each value is in one row, so the row that the outcome picks
+// is all that stays. One pass, for the probabilities.
+long qMeasureWhole(V)(V v){
+	import std.random : uniform01;
+	qGatesHere=0;
+	immutable n=qN, st=qStride, blocks=(n+qBlock-1)/qBlock;
+	immutable w=qNorm(qScale[0]);
+	auto sums=new double[blocks];
+	qCount(n,0);
+	qBlocks(n,(b,lo,hi){ double s=0; foreach(i;lo..hi) s+=qProb(i)*w; sums[b]=s; });
+	double total=0;
+	foreach(s;sums) total+=s;
+	double x=uniform01()*total;
+	size_t b=0;
+	while(b+1<blocks&&x>=sums[b]){ x-=sums[b]; b++; }
+	size_t pick=b*qBlock;
+	immutable end=(b+1)*qBlock<n?(b+1)*qBlock:n;
+	foreach(i;b*qBlock..end){
+		immutable p=qProb(i)*w;
+		if(p>0){ pick=i; if(x<p) break; }
+		x-=p;
+	}
+	immutable value=v[pick], kept=qProb(pick)*w;
+	if(pick){ auto base=qBuf; qCount(1,1); qPut(base,base+pick*st,st); }
+	qFullLost();
+	qN=qN0=1;
+	qDirty[]=QOrder.init;
+	immutable scale=sqrt(total/kept);
+	foreach(ref f;qScale){ f.re*=scale; f.im*=scale; }
+	return value;
 }
 // While only the amplitudes of a full state are there: the number of a row says what is in it, and only those that stay
 // are written.
@@ -19738,6 +19950,14 @@ void qGate(Col c,long tm,const double[8] m,Col mask){
 			qProfile(null);
 			return;
 		}
+		if(anti&&mask is null&&c is qPart&&qGhost&&!qLazy.on){
+			// The runs change places, which, as the second is the first again, is that they change factors.
+			immutable s0=qScale[0], s1=qScale[1];
+			qScale[0]=qTimes(qEntry(m,0,1),s1);
+			qScale[1]=qTimes(qEntry(m,1,0),s0);
+			qProfile(null);
+			return;
+		}
 		qReal();
 		if(anti){
 			// Every row of the mask gets the other value: if these are all
@@ -19771,6 +19991,29 @@ void qGate(Col c,long tm,const double[8] m,Col mask){
 	}
 	qProfile("gate");
 	if(c !is qPart&&c !is qFix){ qGateInRun(c,0,1,m,mask,true); qProfile(null); return; }
+	if(c is qPart&&qGhost&&mask is null&&!qLazy.on&&qN0>=(size_t(1)<<qExactBits)){
+		// The second run is the first again: what the gate makes of the two is two factors, and no row is
+		// touched; a run whose factor comes to nothing is gone. (Not in a small state, which is to be printed
+		// to the last digit as the simulator computes it, a row at a time: see `qExactly`.)
+		immutable s0=qScale[0], s1=qScale[1];
+		Amp sum(Amp a,Amp b){ return Amp(a.re+b.re,a.im+b.im); }
+		immutable t0=sum(qTimes(qEntry(m,0,0),s0),qTimes(qEntry(m,0,1),s1)), t1=sum(qTimes(qEntry(m,1,0),s0),qTimes(qEntry(m,1,1),s1));
+		immutable none0=!(t0.re*t0.re+t0.im*t0.im>1e-30), none1=!(t1.re*t1.re+t1.im*t1.im>1e-30);
+		if(!none0&&!none1){ qScale=[t0,t1]; qProfile(null); return; }
+		if(none0!=none1){
+			// One run is left, the rows of the first, and the qubit has the same value in all of them: the state can
+			// be a full one again for what follows.
+			immutable n=qN0;
+			qGhost=false;
+			qN=qN0=n;
+			qPart=null;
+			qScale=[none1?t0:t1,Amp(1,0)];
+			qDirty[1]=QOrder.init;
+			qOutcome(c,none1?0:1);
+			qProfile(null);
+			return;
+		}
+	}
 	qSplitBy(c);
 	if(mask !is null) qPlain();
 	// What is owed to the amplitudes of each run goes into the matrix.
@@ -20403,9 +20646,41 @@ bool qOweIf(Col c,uint shift,ulong flip,bool qubit,const double[8] m,scope QIf[]
 	return !qPhantom&&(qOwed||qN>=qFullFrom&&qFindFull())&&qOwe(c,flip,m,qubit,when);
 }
 // And as a statement of its own, now if it cannot wait.
+// Whether X on this qubit, under conditions, changes factors and not rows (see `qGateIf`).
+bool qFlipsAsFactors(Col c){
+	if(c !is qPart||!qGhost||qLazy.on) return false;
+	immutable s0=qScale[0], s1=qScale[1];
+	return s1==s0||s1.re==-s0.re&&s1.im==-s0.im;
+}
 void qGateIf(Col c,uint shift,ulong flip,bool qubit,const double[8] m,scope QIf[] when...){
 	if(qMayWait()&&qOweIf(c,shift,flip,qubit,m,when)) return;
 	immutable diag=m[2]==0&&m[3]==0&&m[4]==0&&m[5]==0, swap=m==qX;
+	// X under conditions on the qubit that the rows are dealt out by, while the second run is the first again
+	// (`qGhost`), as after H(0) or H(X(0)): where the conditions hold the two runs change places. With equal
+	// factors that changes nothing; with opposite ones it is a factor of -1 on those rows of the first run, which
+	// both runs share, as an oracle that flips a qubit in the state |−⟩ has it. The state does not grow.
+	if(swap&&qubit&&when.length&&c is qPart&&qGhost&&!qLazy.on){
+		immutable s0=qScale[0], s1=qScale[1];
+		if(s1==s0) return;
+		if(s1.re==-s0.re&&s1.im==-s0.im){
+			qProfile("gates without pairing");
+			scope(exit) qProfile(null);
+			if(qOwed||qDense) qPay();
+			static struct Cond{ Read of; ulong mask, value; }
+			Cond[] asked;
+			foreach(w;when) asked~=Cond(qRead(w.c),w.mask,w.value);
+			immutable n=qN0;
+			qCount(n,n);
+			qChunks(n,(lo,hi){
+				foreach(i;lo..hi){
+					bool holds=true;
+					foreach(ref a;asked) holds&=((cast(ulong)a.of[i]^a.value)&a.mask)==0;
+					if(holds){ auto p=&qA[i]; p.re=-p.re; p.im=-p.im; }
+				}
+			});
+			return;
+		}
+	}
 	if(!when.length&&!swap){ if(qubit) qGate(c,1,m,null); else qGateBit(c,shift,flip,m,null); return; }
 	Col mask=null;
 	scope(exit) if(mask !is null) qRelease(mask);

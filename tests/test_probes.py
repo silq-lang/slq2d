@@ -383,11 +383,25 @@ class ProbeTests(unittest.TestCase):
         self.superposed("rounds.slq", calls, "rounds")
         differential.compare_failures(self, self.tools, PROBES, "rounds.slq", [(f"{k}()", said) for k, said in fails.items()])
 
+    def test_statements_per_row_one_after_the_other(self):
+        # They go over a stretch of rows, all of them, and then over the next one, as the rounds of a loop do.
+        from unittest import mock
+        calls = [f"t{k}()" for k in range(1, 18) if k != 10]
+        self.superposed("together.slq", calls, "together")
+        with mock.patch.dict(os.environ, {"SLQ2D_STATES": "1"}):
+            self.superposed("together.slq", calls, "togetherstates")
+
     def test_what_is_classical_under_a_quantum_condition(self):
         # It is computed once, whether or not a basis state takes the block: it fails there, and prints once.
-        calls = [f"q{k}()" for k in (3, 4, 6, 7, 8)]
+        calls = [f"q{k}()" for k in (3, 4, 6, 7, 8, 9, 10, 11)]
         self.superposed("underquantum.slq", calls, "underquantum")
-        differential.compare_failures(self, self.tools, PROBES, "underquantum.slq", [("q1()", "division by zero"), ("q2()", "division by zero"), ("q5()", "division by zero")])
+        differential.compare_failures(self, self.tools, PROBES, "underquantum.slq", [("q1()", "division by zero"), ("q2()", "division by zero"), ("q5()", "division by zero"),
+                                      ("q12()", "index out of bounds")])
+
+    def test_a_qubit_whose_two_runs_are_one(self):
+        # A fresh qubit after a gate: X on it under conditions, as an oracle has it for an ancilla in |−⟩, and
+        # gates on it change factors, not rows, in a large state; a small one is computed row by row.
+        self.superposed("ghost.slq", [f"g{k}()" for k in range(1, 10)], "ghost")
 
     def test_unions_whose_witnesses_are_in_two_places(self):
         # `⋃[n:!ℕ,m:!ℕ]. !𝔹^n×!int[m+2]`: `n` is how long the vector is, `m` is kept beside the value.

@@ -21,3 +21,8 @@ def q7(){
 }
 // Nested quantum conditions.
 def q8(){ x:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); } y:=0:uint[5]; k:=2; if x[0] { if x[1] { y+=(9 div k) as uint[5]; } else { y+=(k^3) as uint[5]; } } return (x,y); }
+// Gates on the bits of a register whose width the program computes: as on a word up to 62 bits, and beyond.
+def q9(){ n:=5; x:=0:uint[2·n]; for i in 0..2·n { x[i]:=H(x[i]); } x[3]:=X(x[3]); for i in 0..2·n { x[i]:=H(x[i]); } return x; }
+def q10(){ n:=33; x:=1:int[2·n]; x[65]:=X(x[65]); x[0]:=H(x[0]); x[64]:=H(x[64]); return x; }
+def q11(){ n:=3; x:=0:int[2·n]; x[5]:=H(x[5]); x[2]:=rotY(0.4,x[2]); return x; }
+def q12(){ n:=3; x:=0:uint[2·n]; k:=7; x[k]:=H(x[k]); return x; }

@@ -1,0 +1,53 @@
+// A qubit whose two runs are one (a fresh qubit after a gate): X on it under conditions, and gates on it,
+// change factors and not rows. Large states (13 qubits and more) take that way; small ones are computed row
+// by row, as the simulator does.
+def bv[n:!ℕ](s:!uint[n]){
+	x:=0:uint[n]; for i in 0..n { x[i]:=H(x[i]); }
+	b:=H(X(0:𝔹));
+	for i in 0..n { if s[i] { if x[i] { b:=X(b); } } }
+	b:=H(b);
+	for i in 0..n { x[i]:=H(x[i]); }
+	return (measure(x),measure(b));
+}
+// Bernstein-Vazirani with an ancilla in |−⟩.
+def g1()⇒bv[13](4153 as !uint[13]);
+def g2()⇒bv[3](5 as !uint[3]);
+// An ancilla in |+⟩ is left as it is.
+def plus(n:!ℕ){
+	x:=0:uint[n]; for i in 0..n { x[i]:=H(x[i]); }
+	b:=H(0:𝔹);
+	for i in 0..n sub 1 { if x[i]∧x[i+1] { b:=X(b); } }
+	b:=H(b);
+	for i in 0..n { x[i]:=H(x[i]); }
+	return (measure(x),measure(b));
+}
+def g3()⇒plus(13);
+def g4()⇒plus(3);
+// X without condition, a rotation, and a phase on the ancilla, then a single X under a condition (not in a loop).
+def mixed(n:!ℕ){
+	x:=0:uint[n]; for i in 0..n { x[i]:=H(x[i]); }
+	b:=H(X(0:𝔹));
+	b:=X(b);
+	if x[2] { b:=X(b); }
+	b:=rotZ(π/3,b);
+	b:=X(b);
+	b:=rotZ(-π/3,b);
+	b:=H(b);
+	for i in 0..n { x[i]:=H(x[i]); }
+	return (measure(x),measure(b)·0);
+}
+def g5()⇒mixed(13);
+def g6()⇒mixed(3);
+// Small states, printed.
+def g7(){ x:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); } b:=H(X(0:𝔹)); if x[1] { b:=X(b); } return (x,b); }
+def g8(){ x:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); } b:=H(0:𝔹); b:=X(b); if x[0]∧x[2] { b:=X(b); } b:=rotY(0.3,b); return (x,b); }
+// A rotation that leaves both runs, then what the conditions make of it.
+def g9(){
+	x:=0:uint[13]; for i in 0..13 { x[i]:=H(x[i]); }
+	b:=H(0:𝔹); b:=rotY(0.7,b);
+	if x[0] { b:=X(b); }
+	if x[0] { b:=X(b); }
+	b:=rotY(-0.7,b); b:=H(b);
+	for i in 0..13 { x[i]:=H(x[i]); }
+	return (measure(x),measure(b));
+}
