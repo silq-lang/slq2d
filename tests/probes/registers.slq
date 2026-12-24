@@ -1,0 +1,30 @@
+// A register of fresh qubits that each go through H, as a number or a vector of bits: a word whose bits go through H.
+def r1(){ t:=[H(0) for i in 0..3] as uint[3]; return t; }
+def r2(n:!ℕ){ t:=[H(0) for i in 0..n] as uint[n]; u:=t%3; return (t,u); }
+def r3(){ t:=[H(0) for _ in 0..4] as uint[_]; return t; }
+def r4(){ t:=[H(0:𝔹) for i in 0..3] as int[3]; return t; }
+def r5(){ t:=[H(0) for i in 0..3] as 𝔹^3; return t; }
+def r6(){ t:=[H(1) for i in 0..3] as uint[3]; return t; }
+def r7(){ t:=[H(1:𝔹) for i in 0..3] as int[3]; return t; }
+// Not one: other lengths, another start, another gate, an element that uses its number.
+def r8(){ t:=[H(0) for i in 1..4] as uint[3]; return t; }
+def r9(){ t:=[X(H(0)) for i in 0..3] as uint[3]; return t; }
+def r10(){ t:=[H(i=1) for i in 0..3] as uint[3]; return t; }
+// Then gates, a measurement of a part, and the inverse Fourier transform.
+def QFT[n:!ℕ](ψ:uint[n])mfree:uint[n]{
+	for k in [0..n div 2){ (ψ[k],ψ[n-k-1]) := (ψ[n-k-1],ψ[k]); }
+	for k in [0..n){
+		ψ[k] := H(ψ[k]);
+		for l in [k+1..n){ if ψ[l] && ψ[k]{ phase(2·π · 2^(k-l-1)); } }
+	}
+	return ψ;
+}
+def r11(){ t:=[H(0) for i in 0..4] as uint[4]; a:=3 coerce !ℤstar[7]; y:=a^t; return (reverse(QFT[4])(t),y); }
+def r12(){ t:=[H(0) for i in 0..5] as uint[5]; t[2]:=H(t[2]); return t; }
+// In a loop, round by round.
+def r13(){ s:=0:!ℕ; for k in 1..4 { t:=[H(0) for i in 0..k] as uint[k]; t:=reverse(QFT[k])(t); s+=measure(t) as !ℕ; } return s; }
+// Under a quantum condition.
+def r14(){ x:=H(0:𝔹); y:=0:uint[2]; if x { t:=[H(0) for i in 0..2] as uint[2]; y+=t; forget(t=y); } return (x,y); }
+// A function that makes one, called from one that works on a superposition.
+def mk[n:!ℕ]()mfree:uint[n]{ t:=[H(0) for i in 0..n] as uint[n]; return t; }
+def r15(){ x:=H(0:𝔹); t:=mk[3](); return (x,t); }

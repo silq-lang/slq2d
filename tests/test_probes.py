@@ -337,9 +337,9 @@ class ProbeTests(unittest.TestCase):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["unions.slq"], calls, "unions")
 
     def superposed(self, source, calls, tag):
-        # As it is; with the checks of the runtime, and gates that wait in small states, too;
-        # and with every loop on several threads and every sort through buckets.
-        for settings in ({}, {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "2"}, {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "0"},
+        # As it is; with the checks of the runtime, and gates that wait in small states, too, and rows narrowed
+        # wherever columns have gone; and with every loop on several threads and every sort through buckets.
+        for settings in ({}, {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "2", "SLQ_NARROW_WORDS": "0"}, {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "0"},
                          {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "4", "SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2", "SLQ_BUCKET_ROWS": "2"}):
             with self.subTest(settings=settings):
                 differential.compare_expressions(self, self.tools, self.work, PROBES, [source], calls, tag, settings)
@@ -376,7 +376,7 @@ class ProbeTests(unittest.TestCase):
             self.superposed("known.slq", calls, "unknown")
             self.superposed("gates.slq", [f"b{k}()" for k in range(1, 28) if k not in (10, 11, 12, 25)], "gatesunknown")
 
-    def test_widths_that_a_function_computes(self):
+    def test_widths_that_a_function_computes_from_numbers_that_are_known(self):
         # From a definition of its own, and from the ceiling or the floor of the logarithm of a number that is known
         # (`m := ceil(log2(n)) coerce !ℕ; x := 0:uint[2·m]`): the integers are words. Also residues that a condition on
         # a bit multiplies by one that is the same in every row.
@@ -386,6 +386,22 @@ class ProbeTests(unittest.TestCase):
         self.superposed("computed.slq", calls, "computed")
         with mock.patch.dict(os.environ, {"SLQ2D_WIDTHS": "0"}):
             differential.compare_expressions(self, self.tools, self.work, PROBES, ["computed.slq"], calls, "computedunknown")
+
+    def test_registers_of_fresh_qubits_as_numbers(self):
+        # `[H(0) for i in 0..n] as uint[n]` is a word whose bits go through H (`r1` to `r7`, `r11`, `r12`, `r14`,
+        # `r15`); the others are made as the comprehension and the conversion make them.
+        calls = ["r1()", "r2(3)", "r2(5)"] + [f"r{k}()" for k in range(3, 16)]
+        self.superposed("registers.slq", calls, "registers")
+
+    def test_rows_narrowed_where_columns_have_gone(self):
+        # A register of qubits that becomes a number leaves rows of which most words hold nothing: they are
+        # copied into narrower ones, with SLQ_NARROW_WORDS=0 in states of any size and as far as they go.
+        # `n5` makes and drops columns round by round, `n6` under a quantum condition, `n7` dumps the state after.
+        calls = [f"n{k}()" for k in range(1, 10) if k != 7]
+        for settings in ({}, {"SLQ_NARROW_WORDS": "0", "SLQ_CHECK": "1"}, {"SLQ_NARROW_WORDS": "0", "SLQ_CHECK": "1", "SLQ_FULL_ROWS": "0"}):
+            with self.subTest(settings=settings):
+                differential.compare_expressions(self, self.tools, self.work, PROBES, ["narrow.slq"], calls, "narrow", settings)
+        differential.compare_dumps(self, self.tools, self.work, PROBES, ["narrow.slq"], ["n7()"], "narrowdump", {"SLQ_NARROW_WORDS": "0", "SLQ_CHECK": "1"})
 
     def test_classical_values_of_rounds_computed_before_the_rows(self):
         # What is classical in a statement of such a loop and is not a few operations on words (`y += 2^i`, `y ·=
@@ -684,7 +700,7 @@ class ProbeTests(unittest.TestCase):
     def test_tuples_of_components_of_the_same_type(self):
         # `([1,2],[3,4])` is printed as an array of arrays if the lengths in the
         # types come out the same, however these are written.
-        calls = [f"s{k}()" for k in range(1, 39)]
+        calls = [f"s{k}()" for k in range(1, 39)] + [f"s{k}({a})" for k in range(39, 43) for a in ("3,8", "3,3")]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["sametypes.slq"], calls, "sametypes")
 
     def test_values_that_are_handed_over(self):

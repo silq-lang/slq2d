@@ -164,10 +164,10 @@ def renumbered(output: str) -> str:
 
 
 def compare_dumps(case: unittest.TestCase, tools: Tools, work: Path, cwd: Path,
-                  sources: list[str], expressions: list[str], tag: str) -> None:
+                  sources: list[str], expressions: list[str], tag: str, settings: dict[str, str] | None = None) -> None:
     """Like `compare_expressions`, up to the numbers of the references in what
     `dump` prints: slq2d's are its own."""
-    ran = run_binary(build_expressions(tools, work, cwd, sources, expressions, tag))
+    ran = run_binary(build_expressions(tools, work, cwd, sources, expressions, tag), settings)
     case.assertEqual(ran.returncode, 0, f"emitted D failed: {ran.stderr}")
     rest = renumbered(ran.stdout)
     for expression in expressions:

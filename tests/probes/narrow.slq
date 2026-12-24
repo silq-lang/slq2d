@@ -1,0 +1,29 @@
+// Rows that are narrowed where columns have gone (see `qNarrow` in the runtime).
+// The test runs these with SLQ_NARROW_WORDS=0, which narrows states of any size.
+def QFT[n:!ℕ](ψ:uint[n])mfree:uint[n]{
+	for k in [0..n div 2){ (ψ[k],ψ[n-k-1]) := (ψ[n-k-1],ψ[k]); }
+	for k in [0..n){
+		ψ[k] := H(ψ[k]);
+		for l in [k+1..n){ if ψ[l] && ψ[k]{ phase(2·π · 2^(k-l-1)); } }
+	}
+	return ψ;
+}
+// A register of qubits that becomes a number, and what follows: a statement, a gate, a measurement.
+def n1(){ t:=[H(0:𝔹) for i in 0..4] as uint[4]; u:=t+1; return (t,u); }
+def n2(){ t:=[H(0:𝔹) for i in 0..4] as uint[4]; t[1]:=H(t[1]); m:=measure(t%1); return (t,m); }
+def n3(){ x:=H(0:𝔹); t:=[H(0:𝔹) for i in 0..4] as uint[4]; y:=H(0:𝔹); t[2]:=H(t[2]); return (x,t,y); }
+def n4(){ t:=[H(0:𝔹) for i in 0..5] as uint[5]; y:=t%3; return (QFT(t),y); }
+// Columns that come and go round by round.
+def n5(){
+	s:=0:!ℕ; t:=H(0:𝔹);
+	for i in 0..6 { a:=[H(0:𝔹) for j in 0..7]; b:=a[1]⊕a[2]; forget(b=a[1]⊕a[2]); for j in 0..7 { a[j]:=H(a[j]); } k:=measure(a); if ¬k[0] { s+=1; } t:=H(t); }
+	return (s,t);
+}
+// Eight qubits that become a number: rows of 16 words become rows of 5.
+def n9(){ t:=[H(0:𝔹) for i in 0..8] as uint[8]; u:=t div 64; t[7]:=H(t[7]); return (t,u); }
+// Under a quantum condition, where the state is apart.
+def n6(){ x:=H(0:𝔹); t:=0:uint[3]; if x { a:=[H(0:𝔹) for i in 0..3] as uint[3]; t+=a; forget(a=t); } u:=t+1; return (x,t,u); }
+// What a dump shows after.
+def n7(){ t:=[H(0:𝔹) for i in 0..3] as uint[3]; z:=H(0:𝔹); dump(); return (t,z); }
+// A residue of a register, as in the order finding.
+def n8(){ t:=[H(0:𝔹) for i in 0..5] as uint[5]; a:=3 coerce !ℤstar[7]; y:=a^t; return (reverse(QFT[5])(t),y); }

@@ -98,3 +98,9 @@ def s37f(n:!ℕ,m:!ℕ){ x:=s37g(n); y:=s37g(m); print((x,y)); print((x,vector(2
 def s37()⇒(s37f(2,2),s37f(2,3));
 // In a loop.
 def s38(){ for i in 1..4 { x:=vector(i,0:!ℕ); y:=vector(3 sub (i sub 1),0:!ℕ); print((x,y)); z:=0:!int[i]; w:=0:!int[2]; print((z,w)); } return 0; }
+// Empty arrays of integers of widths that are parameters: the widths say, not the lengths
+// (`s39` was an array where one of the two was empty, in a result whose type mentions a value of the function).
+def s39(w3:!ℕ,w8:!ℕ){ v23:=(([(1:int[w3])]:(int[w3])[]),([]:(int[w8])[])); v25:=([]:((𝔹)[])[]); return (v23,v25); }
+def s40(n:!ℕ,m:!ℕ){ x:=([]:(!int[n])[]); y:=([]:(!int[m])[]); print((x,y)); z:=([1:!int[n]]:(!int[n])[]); print((z,y)); return (x,y); }
+def s41(n:!ℕ,m:!ℕ){ x:=([vector(n,0:𝔹)]:(𝔹^n)[]); y:=([]:(𝔹^m)[]); v:=([]:((𝔹)[])[]); return ((x,y),v); }
+def s42(n:!ℕ,m:!ℕ){ x:=(([]:(int[n])^0),([]:(int[m])^0)); v:=([]:((𝔹)[])[]); return (x,v); }

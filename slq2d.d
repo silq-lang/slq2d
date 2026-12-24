@@ -1272,8 +1272,17 @@ final class Emitter{
 	// where another variable of that name is around: a type mentions names.)
 	bool[Id][FunctionDef] pickers;
 	bool[Id][FunctionDef] sizers; // those that are nothing but a width or a length
+	// The block that a loop runs, if it is one.
+	static CompoundExp loopBody(Expression x){
+		if(auto fe=cast(ForExp)x) return fe.bdy;
+		if(auto we=cast(WhileExp)x) return we.bdy;
+		if(auto re=cast(RepeatExp)x) return re.bdy;
+		if(auto de=cast(DoWhileExp)x) return de.bdy;
+		return null;
+	}
 	bool[Id][void*] pickedIn; // by a type
 	bool[void*] typeStatements; // whether a type is computed by statements
+	bool[FunctionDef] statementTypes; // whether a function has such a type (where its parameters are not handed on, see `picks`)
 	bool knownWidths=true; // (SLQ2D_WIDTHS=0, for tests of the others)
 	bool picks(FunctionDef fd,Parameter p){
 		auto have=fd in pickers;
@@ -1288,17 +1297,26 @@ final class Emitter{
 			// what it gives, and prints, is found out where the value is made, by the type that has the variable, see
 			// `sizesRun`; one that may fail, as `j sub (i+1)`, or that only some branch computes would leave the types
 			// known in one place and not in another), nor in a type that is computed by statements.
+			// So may one that the body of a loop defines (`while … { n := 2·ceil(log₂(N))+1 coerce !ℕ; t := …:uint[n]; … }`),
+			// if every type that mentions it is in that body.
 			bool[Id] unsafe;
 			bool[void*] top;
-			if(fd.body_) foreach(st;fd.body_.s){
+			{
 				// (The frontend has each statement in a block of its own.)
 				void add(Expression x){
 					if(auto ce=cast(CommaExp)x){ add(ce.e1); add(ce.e2); }
-					else if(auto ce=cast(CompoundExp)x){ if(ce.s.length==1) add(ce.s[0]); }
-					else top[cast(void*)x]=true;
+					// (Also with what it forgets after it, as the frontend has a statement after which a variable is no longer used.)
+					else if(auto ce=cast(CompoundExp)x){ if(ce.s.count!(y=>!cast(ForgetExp)y)==1) foreach(y;ce.s) if(!cast(ForgetExp)y) add(y); }
+					else{
+						top[cast(void*)x]=true;
+						if(auto body_=loopBody(x)) foreach(y;body_.s) add(y);
+					}
 				}
-				add(st);
+				if(fd.body_) foreach(st;fd.body_.s) add(st);
 			}
+			Expression[] loops;               // the bodies of the loops around what is looked at
+			Expression[][][Id] mentions;      // where a width mentions a name: the loops around it
+			Expression[void*] definedIn;      // the body of the loop that a definition is in, if any
 			bool[Id][void*] sizedIn;
 			// (What is a width or a length in it.)
 			void size(Expression t){
@@ -1330,9 +1348,14 @@ final class Emitter{
 				sizedIn[cast(void*)t]=own;
 				foreach(n,_;own) sized[n]=true;
 			}
+			void sizeHere(Expression t){
+				if(!knownWidths||!t) return;
+				size(t);
+				if(auto c=cast(void*)t in sizedIn) foreach(n,_;*c) mentions[n]~=loops.dup;
+			}
 			void type(Expression t){
 				if(!t) return;
-				size(t);
+				sizeHere(t);
 				{
 					auto has=cast(void*)t in typeStatements;
 					if(!has){
@@ -1340,7 +1363,7 @@ final class Emitter{
 						walk(t,(x){ if(cast(LetExp)x||cast(CompoundExp)x||cast(FunctionDef)x||cast(LambdaExp)x) statements=true; });
 						typeStatements[cast(void*)t]=statements; has=cast(void*)t in typeStatements;
 					}
-					if(*has) foreach(id;t.freeIdentifiers) unsafe[id.id]=true;
+					if(*has){ foreach(id;t.freeIdentifiers) unsafe[id.id]=true; statementTypes[fd]=true; }
 				}
 				if(auto c=cast(void*)t in pickedIn){ foreach(n,_;*c) names[n]=true; return; }
 				bool[Id] own;
@@ -1387,11 +1410,15 @@ final class Emitter{
 				if(auto de=cast(DefineExp)x){
 					assigned(de.e1);
 					// (A classical one: `!ℕ` is no `ClassicalTy` of `ℕ`, but a type of its own.)
-					if(auto id=cast(Identifier)de.e1) if(id.type&&isInteger(id)&&id.type.isClassical()) defines~=de;
+					if(auto id=cast(Identifier)de.e1) if(id.type&&isInteger(id)&&id.type.isClassical()){ defines~=de; if(loops.length) definedIn[cast(void*)de]=loops[$-1]; }
 				}else if(auto ae=cast(AAssignExp)x) assigned(ae.e1);
 				if(auto fe=cast(ForExp)x){ if(fe.var) twice[fe.var.id]=true; if(fe.loopVar&&fe.loopVar.name) twice[fe.loopVar.name.id]=true; }
 				if(x.type&&!isTypeTy(x.type)) type(x.type);
-				foreach(y;x.components) look(y);
+				auto body_=loopBody(x);
+				foreach(y;x.components){
+					if(body_&&y is body_){ loops~=y; look(y); loops.length--; }
+					else look(y);
+				}
 			}
 			look(fd);
 			// (The type of a variable from around the function says it with the names from there.)
@@ -1400,8 +1427,40 @@ final class Emitter{
 			foreach(p2;fd.params) if(p2.name) times[p2.name.id]=times.get(p2.name.id,0)+1;
 			foreach(de;defines){
 				auto id=cast(Identifier)de.e1;
-				if(id.id in sized&&id.id !in twice&&id.id !in unsafe&&cast(void*)de in top&&times.get(id.id,0)==1) localSizes[fd]~=de;
+				if(!(id.id in sized&&id.id !in twice&&id.id !in unsafe&&cast(void*)de in top&&times.get(id.id,0)==1)) continue;
+				if(auto loop=cast(void*)de in definedIn) if(!mentions.get(id.id,null).all!(m=>m.canFind!(b=>b is *loop))) continue;
+				localSizes[fd]~=de;
+				// (A parameter that it is computed from picks a type, too: `n := 2·N+1; x := 0:uint[n];`. Also through the
+				// copy that a loop has of it, see `constantOf`.)
+				foreach(x;de.e2.freeIdentifiers){
+					bool given=false;
+					for(auto d=x.meaning;d&&!given;d=d.splitFrom) foreach(q;fd.params) if(cast(Declaration)q is d&&q.name){ given=true; names[q.name.id]=true; }
+					if(!given) if(auto vd=cast(VarDecl)x.meaning) if(!vd.initializer&&!vd.definition&&!vd.splitFrom)
+						foreach(q;fd.params) if(q.name&&q.getName==vd.getName) names[q.name.id]=true;
+				}
 			}
+			// A parameter that the function hands on as it is to a width, a length or a modulus of the function it calls
+			// picks one, too: `def main(n:!ℕ) ⇒ order(n,7);` for an `order` in which `n` is a modulus, so that the numbers
+			// of `--run-on` get there. (Not through a function that calls this one, which is still being looked at; not to
+			// one that picks a type otherwise; and not to a function with a type that statements compute, as `!ℕ^(let {
+			// t:=dup(n); t+=c; } in t)`, whose instances for numbers are not all right: `t := dup(1)` makes a word of an
+			// integer there.)
+			void handed(Expression x){
+				if(!x) return;
+				if(auto ce=cast(CallExp)x) if(!ce.isSquare) if(auto cid=cast(Identifier)bare(ce.e)) if(auto g=cast(FunctionDef)cid.meaning)
+				if(g !is fd&&g.body_&&!inPrelude(g)&&g.params.length&&!g.isSquare&&(!g.isTuple||g.params.length==1||cast(TupleExp)ce.arg)){
+					Expression[] args;
+					try args=splitArgs(g,ce.arg); catch(Exception) args=null;
+					foreach(i,a;args) if(auto aid=cast(Identifier)bare(a)) for(auto d=aid.meaning;d;d=d.splitFrom){
+						bool given=false;
+						foreach(q;fd.params) if(cast(Declaration)q is d&&q.name){ given=true; if(picks(g,g.params[i])&&!statementTypes.get(g,false)&&g.params[i].name&&(g.params[i].name.id in sizers[g]||Id.intern(g.params[i].getName) in sizers[g])) names[q.name.id]=true; }
+						if(given) break;
+					}
+				}
+				if(cast(FunctionDef)x||cast(LambdaExp)x) return;
+				foreach(y;x.components) handed(y);
+			}
+			if(knownWidths&&fd.body_) handed(fd.body_);
 			// (What the function changes is not the constant that it was given.)
 			foreach(n;written.keys) names.remove(n);
 			pickers[fd]=names;
@@ -1417,6 +1476,10 @@ final class Emitter{
 		if(auto id=cast(Identifier)b){
 			// (What has the name in a loop or a block is another declaration of the same variable, which nothing changes: see `picks`.)
 			for(auto x=env;x;x=x.parent) for(auto d=id.meaning;d;d=d.splitFrom) if(auto c=d in x.constants) return *c;
+			// (In a loop the frontend has a copy of a parameter that nothing changes, of its name, and of no other
+			// declaration: it is the parameter, of the function whose instance this is.)
+			if(auto vd=cast(VarDecl)id.meaning) if(!vd.initializer&&!vd.definition&&!vd.splitFrom&&env&&env.owner)
+				foreach(d,c;env.constants) if(auto pa=cast(Parameter)d) if(pa.getName==vd.getName&&env.owner.params.any!(q=>q is pa)) return c;
 			if(knownWidths) if(auto vd=cast(VarDecl)id.meaning) if(vd.scope_&&cast(TopScope)vd.scope_&&vd.initializer&&!cast(Identifier)vd.initializer) return constantOf(vd.initializer);
 			return null;
 		}
@@ -1546,6 +1609,8 @@ final class Emitter{
 		assert(0);
 	}
 	BigInt calcCall(CallExp ce,ref Calculation c){
+		// (`dup(n)`, which the frontend writes `dup[!ℕ](n)`: the number.)
+		if(auto sq=cast(CallExp)bare(ce.e)) if(sq.isSquare&&!ce.isSquare) if(auto sid=cast(Identifier)bare(sq.e)) if(auto sfd=cast(FunctionDef)sid.meaning) if(preludeBuiltin(sfd)=="dup") return calc(ce.arg,c);
 		auto id=cast(Identifier)bare(ce.e);
 		auto fd=id?cast(FunctionDef)id.meaning:null;
 		if(!fd||ce.isSquare) beyond();
@@ -3712,7 +3777,7 @@ final class Emitter{
 		switch(name){
 			case "slqFail", "slqAt", "slqAtAny", "slqSet", "slqRef", "slqDummyMod", "slqSwapBits", "slqSwapBitsZ", "slqSetSlice", "slqSlice", "slqBitsOf", "slqSetBits",
 				"slqSplit", "slqCheckLength", "slqBitsOfWidth", "slqCheckVector", "slqCheckPattern", "slqArrToBits", "slqBitsSlice", "slqBitsJoined", "slqNSub", "slqNSubU", "slqFill", "slqBit",
-				"slqSetBit", "slqFdiv", "slqFmod", "slqFdivU", "slqFmodU", "slqPow", "slqPowBit", "slqDiv", "slqFloor", "slqCeil", "slqRound", "slqFixed", "slqUnit",
+				"slqSetBit", "slqFdiv", "slqFmod", "slqFdivU", "slqFmodU", "slqPow", "slqPowBy", "slqPowBit", "slqDiv", "slqFloor", "slqCeil", "slqRound", "slqFixed", "slqUnit",
 				"slqSameModulus", "slqWordToMod", "slqModToWord", "slqNat", "slqWrapZ", "slqZToBits", "slqBitsToZ", "slqSetBitZ", "slqBitZ", "slqRealPart",
 				"slqModRaw", "slqWideRaw", "slqTypeNumber", "slqReal1", "slqReal2", "slqHypot3", "slqFloat", "slqResidue", "slqNoFunction": return true;
 			default: return false;
@@ -5730,6 +5795,7 @@ final class Emitter{
 	// Computes one value per row into a column.
 	void intoColumn(string dst,Expression e,CTy t){
 		if(!columnar(t)) unsupported(e,"quantum array or tuple value in a function that works on a superposition");
+		if(freshRegister(dst,e,t)) return;
 		auto ce=cast(CallExp)e;
 		auto fd=ce?calleeFd(ce):null;
 		if(fd&&gateName(fd)&&gateName(fd)!="P"){ gate(dst,ce,e); line(dst~".live=true;"); return; }
@@ -5747,6 +5813,50 @@ final class Emitter{
 		// (Live before what it was computed from ends: the rows are told apart throughout.)
 		line(dst~".live=true;");
 		flags(e);
+	}
+	// A register of fresh qubits that each go through H, as a number or as a vector of bits: `[H(0) for i in 0..n]
+	// as uint[n]` (or `uint[_]`, `int[n]`, `𝔹^n`, and `H(1)`). It is one word, made 0, and H goes through each of its
+	// bits, which is what the comprehension and the conversion come to: the comprehension would make a column for each
+	// qubit, every one a word of the row, and the conversion would read them all into the word, row by row. Gates on
+	// the bits of a word can wait together (see "Full states" in the runtime), and the rows are as narrow as they get.
+	bool freshRegister(string dst,Expression e,CTy t){
+		// (Not where every statement is printed as it runs, the element's too.)
+		if(tracing||kernel!is null||mask!="null"||!(t.kind==K.scalar||t.kind==K.bits)||t.bits<1||t.bits>62) return false;
+		auto ta=cast(TypeAnnotationExp)e;
+		if(!ta||ta.annotationType!=TypeAnnotationType.conversion||!ta.type) return false;
+		auto vfe=cast(VectorForExp)ta.e;
+		if(!vfe||!vfe.fd||!vfe.fe||vfe.fd.params.length!=1||!vfe.fd.body_||!vfe.fd.body_.s.length) return false;
+		// (Before the value, what the frontend does with the number, which the element does not use: `[H(0) for _
+		// in 0..n]` is `{ __tmp1 := __tmp0; forget(__tmp1); return H(0) }`. Definitions and forgets of classical
+		// variables and nothing else.)
+		auto ss=vfe.fd.body_.s;
+		foreach(x;ss[0..$-1]) if(any(x,(Expression y){
+			if(cast(CompoundExp)y||cast(DefineExp)y||cast(ForgetExp)y) return false;
+			auto id=cast(Identifier)y;
+			return !id||!id.type||!id.type.isClassical();
+		})) return false;
+		auto r=vfe.fe.aggr.isRange();
+		if(!r||r.step||!r.left||!r.right||r.leftExclusive||!r.rightExclusive) return false;
+		BigInt lo, hi, v;
+		if(!constValue(r.left,lo)||lo!=0) return false;
+		// As many components as the word has bits: a number that is known, or the width itself.
+		if(!(sizeValue(r.right,hi)&&hi==t.bits)){
+			Expression w=null;
+			auto target=unclassical(ta.type);
+			if(auto it=isFixedIntTy(target)) w=it.bits;
+			else if(auto vt=cast(VectorTy)target) w=vt.num;
+			auto a=cast(Identifier)bare(r.right), b=cast(Identifier)bare(w);
+			if(!a||!b||!a.meaning||a.meaning !is b.meaning) return false;
+		}
+		auto re=cast(ReturnExp)ss[$-1];
+		auto ce=re&&re.e?cast(CallExp)bare(re.e):null;
+		auto g=ce?calleeFd(ce):null;
+		if(!g||gateName(g)!="H"||!constValue(ce.arg,v)||v!=0&&v!=1) return false;
+		immutable signed=t.kind==K.scalar&&t.signed;
+		auto start=v==0?"0L":signed?"-1L":format("%sL",(1L<<t.bits)-1);
+		line(format("qFill(%s,%s,null); %s.live=true;",dst,start,dst));
+		line(format("foreach (uint k; 0..%s) qGateBit(%s,k,qFlipOf(k,%s,%s),qH,null);",t.bits,dst,t.bits,signed));
+		return true;
 	}
 	void liftEffect(Expression e,int kind){
 		auto t=cty(ty(e),e);
@@ -7827,6 +7937,7 @@ final class Emitter{
 				return;
 			}
 		}
+		if(isColumn(lhs)&&freshRegister(columnOf(lhs),rhs,cty(ty(lhs),lhs))) return;
 		lift(rhs);
 		liftPlaces(lhs);
 		if(goesOn(lhs,rhs)) return;
@@ -10153,6 +10264,12 @@ final class Emitter{
 		}
 		if((t.kind==K.big||t.kind==K.rat||t.kind==K.mod||t.kind==K.real_||t.kind==K.cplx)&&intExp){
 			string x,y; both(x,y,exprAs(a,t),exprAs(b,z));
+			// (A residue that is the same in every row to a power of the row, `a^t` in an order finding: what Shoup's
+			// multiplication needs of its squares is worked out once, before the rows.)
+			if(t.kind==K.mod&&kernel !is null&&!mentionsQuantum(a)&&mentionsQuantum(b)&&outerCode(x)){
+				auto key=outside((){ auto tmp=format("t%s",tmpCounter++); locals[tmp]="PowBy "~tmp~";"; line(format("%s = slqPowKey(%s);",tmp,x)); return tmp; });
+				return format("slqPowBy(%s,%s)",key,y);
+			}
 			return format("slqPow(%s,%s)",x,y);
 		}
 		if(t.kind==K.real_){
@@ -15506,15 +15623,19 @@ final class Emitter{
 				if(!fa||!fb) return "false";
 				inner=sameType(av.next,ta.elems[0],fa,bv.next,tb.elems[0],fb);
 				if(inner=="false") return "false";
-				if(inner!="true") inner=format("(%s==0||%s)",la,inner);
+				// (Where none are there to ask, the types are the same; not where they are numbers, `int[3]^0` and `int[8]^0`.)
+				if(inner!="true"&&(inner.canFind(fa)||inner.canFind(fb))) inner=format("(%s==0||%s)",la,inner);
 			}
 			if(ta.kind!=K.array&&tb.kind!=K.array) return la==lb?inner:"false";
 			return allOf([format("%s==%s",la,lb),inner]);
 		}
 		auto aa=cast(ArrayTy)a,ba=cast(ArrayTy)b;
 		if(aa&&ba&&ta.kind==K.array&&tb.kind==K.array){
-			auto inner=sameType(aa.next,ta.elems[0],first(ta,va),ba.next,tb.elems[0],first(tb,vb));
+			auto fa=first(ta,va),fb=first(tb,vb);
+			auto inner=sameType(aa.next,ta.elems[0],fa,ba.next,tb.elems[0],fb);
 			if(inner=="true"||inner=="false") return inner;
+			// (What the components are asked of the first ones, an empty array does not say; numbers do, `int[3][]` and `int[8][]`.)
+			if(!inner.canFind(fa)&&!inner.canFind(fb)) return inner;
 			return format("((%s).length==0||(%s).length==0||%s)",va,vb,inner);
 		}
 		auto at=av?null:a.isTupleTy(),bt=bv?null:b.isTupleTy();
@@ -16491,6 +16612,31 @@ MulBy slqMulKey(Mod k){
 	if(k.n.small&&k.v.small&&k.n.val>0&&k.v.val>=0&&k.v.val<k.n.val){ r.fast=true; r.n=k.n.val; r.f=k.v.val; r.fp=slqShoup(r.f,r.n); }
 	return r;
 }
+// A residue to raise to many powers (see `slqPowBy`): for each group of four bits of the exponent, the keys of the
+// powers that the group can give, a^(d·16^j) for every digit d, so that a power takes a multiplication per digit.
+struct PowBy{ Mod base; ulong[2][16][16] keys; ulong n; bool fast; }
+PowBy slqPowKey(Mod a){
+	PowBy r;
+	r.base=a;
+	if(a.n.small&&a.v.small&&a.n.val>0&&a.v.val>=0&&a.v.val<a.n.val){
+		r.fast=true; r.n=a.n.val;
+		auto p=a; // a^(16^j)
+		foreach(j;0..16){
+			auto q=Mod(a.n,Z(1)); // a^(d·16^j)
+			foreach(d;0..16){ r.keys[j][d]=[cast(ulong)q.v.val,slqShoup(cast(ulong)q.v.val,r.n)]; q=slqMul(q,p); }
+			p=q; // (after the last digit q is a^(16·16^j))
+		}
+	}
+	return r;
+}
+Mod slqPowBy(const ref PowBy k,Z e,uint at=0){
+	if(k.fast&&e.small&&e.val>=0){
+		ulong x=e.val, w=1%k.n;
+		for(uint j=0;x;x>>=4,j++) if(immutable d=x&15) w=slqMulShoup(w,k.keys[j][d][0],k.keys[j][d][1],k.n);
+		Mod m; m.n=k.base.n; m.v=Z.tiny(cast(long)w); return m;
+	}
+	return slqPow(k.base,e,at);
+}
 // A key for a column of residues: fast only if the factor has the column's modulus, for words that are its residues.
 MulBy slqMulKeyFor(Col c,Mod k){ auto r=slqMulKey(k); if(c.n.raw!=k.n.raw) r.fast=false; return r; }
 pragma(inline,true) long slqMulShoupW(long w,const ref MulBy m){ return cast(long)slqMulShoup(cast(ulong)w,m.f,m.fp,m.n); }
@@ -17200,6 +17346,7 @@ void qReset(){
 	foreach(c;qOwner) if(c !is null){ c.slot=size_t.max; c.isLive=false; }
 	qOwner=null; qKey=null; qPart=null; qFix=null; qConst=null; qDirty[]=QOrder.init; qLoose=false;
 	qScale=[Amp(1,0),Amp(1,0)]; qGhost=false; qLazy.on=false; qPaired=false; qOwed=0; qDense=false; qFullLost();
+	qNarrowWanted=false; qNarrowed=false; qPatience=0; qWaited=0;
 	// States that a failure left waiting.
 	foreach(ref f;qForks) qGive(f.other.buf,f.other.bytes);
 	qForks=null; qWaits=0; qPhantom=false; qPoisoned=false;
@@ -17316,6 +17463,71 @@ void qWiden(){
 	auto c=qBytes; qBytes=qOldBytes; qOldBytes=c;
 	qSlots=slots; qStride=slots+2;
 	qOwner.length=slots;
+	// Rows that were narrowed and are widened again wait longer the next time.
+	if(qNarrowed){ qPatience=qPatience?(qPatience<(1<<20)?2*qPatience:qPatience):2; qNarrowed=false; }
+}
+// Fewer columns: where columns have gone and no more than half of the words of
+// a row hold something, the rows are copied into narrower ones before the next
+// pass over them, as qWiden copies them into wider ones. The columns that are
+// left keep their order, and the rows theirs. Every pass after that reads and
+// writes the narrower rows: a register of qubits that has become a number, as
+// in `[H(0) for i in 0..n] as uint[n]`, leaves one word of the n that a row had.
+// The check is made where a statement or a gate begins (`qNarrowNow`), not
+// where a column goes, which can be inside an operation that holds places; not
+// while gates wait (see `qOwe`), nor while the state is apart (see `qFork`),
+// where the states would be joined as two layouts. A state of rows that had to
+// be widened again after they were narrowed is narrowed after a few more passes
+// the next time (`qPatience`), and so on: rows that a loop widens and narrows
+// again and again are soon left as they are. (Not a state of fewer than 2^14
+// words, which SLQ_NARROW_WORDS sets, for tests: 0 for all, and as far as they go.)
+__gshared bool qNarrowWanted;      // a column has gone since the rows were last looked at
+__gshared bool qNarrowed;          // and they have been narrowed since they were last widened
+__gshared size_t qPatience, qWaited;
+__gshared size_t qNarrowFrom=1<<14;
+pragma(inline,true) void qNarrowNow(){ if(qNarrowWanted&&!qOwed&&!qDense) qNarrow(); }
+void qNarrow(){
+	if(qForks.length||qWaits) return; // (until the states are one again)
+	qNarrowWanted=false;
+	if(qBuf is null) return;
+	immutable n=qGhost?qN0:qN, oldStride=qStride, as=qSlots;
+	if(qN*oldStride<qNarrowFrom) return;
+	size_t held=0;
+	foreach(o;qOwner) if(o !is null) held++;
+	// (With room for one more: a state that loses columns often gains one. With
+	// SLQ_NARROW_WORDS=0, for tests, rows lose every word that they can.)
+	immutable any=qNarrowFrom==0;
+	size_t slots=0;
+	while(slots<held+(any?0:1)) slots=slots<4?slots+1:slots==4?6:slots<30?slots+8:slots+16;
+	// (The passes that the rows wait are passes one after the other in which they could have been narrowed.)
+	if(any?slots>=as:2*(slots+2)>oldStride){ qWaited=0; return; }
+	if(qWaited<qPatience){ qWaited++; qNarrowWanted=true; return; }
+	qWaited=0; qNarrowed=true;
+	auto outer=qCurrent;
+	qProfile("narrower rows");
+	immutable st=slots+2;
+	auto from=new size_t[slots];
+	auto owner=new Col[slots];
+	size_t k=0;
+	foreach(s,o;qOwner) if(o !is null){ from[k]=s; owner[k]=o; k++; }
+	qGrow(qOld,qOldBytes,(qN?qN:1)*st*8);
+	auto old=qBuf, p=qOld;
+	qCount(n,n);
+	qShare(n,n,(lo,hi){
+		foreach(i;lo..hi){
+			auto s=old+i*oldStride, d=p+i*st;
+			foreach(j;0..k) d[j]=s[from[j]];
+			foreach(j;k..slots) d[j]=0;
+			d[slots]=s[as]; d[slots+1]=s[as+1];
+		}
+	});
+	qBuf=p; qOld=old;
+	auto c=qBytes; qBytes=qOldBytes; qOldBytes=c;
+	qSlots=slots; qStride=st;
+	qOwner=owner;
+	foreach(j;0..k) owner[j].slot=j;
+	// (What holds where, and the order of the runs: rows that a column told apart and that are alike now are as they were.)
+	qVerify("narrower rows",false);
+	qProfile(outer);
 }
 // A column gets its place when it is first written: until then it costs nothing.
 Col qNew(){ return new Col; }
@@ -17331,7 +17543,7 @@ void qRelease(Col c){
 	if(c is qPart){ qReal(); qPart=null; }
 	if(c is qFix) qFix=null;
 	if(c is qConst) qConst=null;
-	if(c.slot!=size_t.max){ qOwner[c.slot]=null; c.slot=size_t.max; }
+	if(c.slot!=size_t.max){ qOwner[c.slot]=null; c.slot=size_t.max; if(qSlots>=6) qNarrowWanted=true; }
 }
 // A column is about to be written, on the rows of a mask or on all rows.
 __gshared bool qWrites;
@@ -17492,6 +17704,7 @@ void qConfigure(){
 	if(auto e=getenv("SLQ_FULL_ROWS")){ qFullFrom=strtoul(e,null,10); if(!qFullFrom) qFullFrom=size_t.max; }
 	if(auto e=getenv("SLQ_PASS_BITS")){ qPassMost=cast(uint)strtoul(e,null,10); if(qPassMost<1||qPassMost>qPassBits) qPassMost=qPassBits; qRough=true; }
 	if(auto e=getenv("SLQ_DENSE_ROWS")){ qDenseFrom=strtoul(e,null,10); if(!qDenseFrom) qDenseFrom=size_t.max; }
+	if(auto e=getenv("SLQ_NARROW_WORDS")) qNarrowFrom=strtoul(e,null,10);
 	if(auto e=getenv("SLQ_CHECK")){ qChecking=e[0]!='0'&&e[0]!=0; qTracing=e[0]=='2'; }
 	if(getenv("SLQ_STREAM")||getenv("SLQ_SORT")) qAuto=false;
 	if(auto e=getenv("SLQ_STREAM")){
@@ -17860,7 +18073,7 @@ __gshared long qStarted, qBegan, qSplit;
 __gshared ulong qRowsRead, qRowsWritten; // by passes over the rows, for the profile
 pragma(inline,true) void qCount(size_t read,size_t written){ qRowsRead+=read; qRowsWritten+=written; }
 __gshared long[string] qSpent;
-__gshared size_t qPeak;
+__gshared size_t qPeak, qPeakStride; // (and how wide its rows were then: they can be narrowed later)
 void qProfile(string what){
 	if(!qProfiling) return;
 	import core.time : MonoTime;
@@ -17868,7 +18081,7 @@ void qProfile(string what){
 	if(!qBegan) qBegan=now;
 	if(qCurrent.length) qSpent[qCurrent]+=now-qStarted;
 	qCurrent=what; qStarted=now;
-	if(qN>qPeak) qPeak=qN;
+	if(qN>qPeak||qN==qPeak&&qStride>qPeakStride){ qPeak=qN; qPeakStride=qStride; }
 }
 void qReport(){
 	if(!qProfiling) return;
@@ -17880,7 +18093,7 @@ void qReport(){
 	immutable second=cast(double)MonoTime.ticksPerSecond, whole=(qStarted-qBegan)/second, split=qSplit/second;
 	// Whether this was built without its checks (slq2d --yolo) shows in its times.
 	version(D_NoBoundsChecks) enum checks="no bounds checks"; else enum checks="bounds checks";
-	fprintf(stderr,"slq2d: largest state %llu rows of %llu bytes, %llu threads, %s sort, %s\n",cast(ulong)qPeak,cast(ulong)qStride*8,cast(ulong)(qThreads?qThreads:1),qFused?"fused".ptr:qBuckets?"bucket".ptr:"quick".ptr,checks.ptr);
+	fprintf(stderr,"slq2d: largest state %llu rows of %llu bytes, %llu threads, %s sort, %s\n",cast(ulong)qPeak,cast(ulong)(qPeakStride?qPeakStride:qStride)*8,cast(ulong)(qThreads?qThreads:1),qFused?"fused".ptr:qBuckets?"bucket".ptr:"quick".ptr,checks.ptr);
 	// What is not a loop over rows runs on one thread whatever their number.
 	fprintf(stderr,"slq2d: %10.3f s  in all, of which %.3f s (%.2f%%) outside the loops that threads share\n",whole,whole-split,whole>0?100*(whole-split)/whole:0.0);
 	// Threads that wait, for a loop to reach them or for the last piece of one, are not at work.
@@ -19069,6 +19282,7 @@ QTab qStow(){
 	foreach(c;qKey) c.isLive=false;
 	qBuf=null; qBytes=0; qOwner=null; qKey=null; qPart=null; qFix=null; qConst=null;
 	qSlots=0; qStride=2; qN=0; qN0=0; qDirty[]=QOrder.init; qLoose=false;
+	qNarrowWanted=false;
 	return t;
 }
 void qInstall(ref QTab t){
@@ -19078,6 +19292,8 @@ void qInstall(ref QTab t){
 	foreach(s,c;qOwner) if(c !is null) c.slot=s;
 	foreach(c;qKey) c.isLive=true;
 	qScale=[Amp(1,0),Amp(1,0)]; qGhost=false; qLazy.on=false; qPaired=false; qFullLost();
+	// (Columns can have gone in it, or in a block whose state it was joined with.)
+	qNarrowWanted=qSlots>=6;
 }
 // The rows where the 0/1 column c is 1, or 0, are the state from here on;
 // the others wait. Each keeps its rows in the runs and the order that they had.
@@ -19640,6 +19856,7 @@ void qProbe(scope void delegate(size_t,size_t) rows,Col mask=null){
 pragma(inline,true) size_t qFrom(Col mask){ return mask !is null&&mask is qPart?qN0:0; }
 // A per-row statement: `rows` handles the rows of a piece.
 void qRows(scope void delegate(size_t,size_t) rows,Col mask){
+	if(qNarrowWanted){ if(qOwed||qDense) qPay(); qNarrow(); } // (what waits is done where a statement begins anyway, see qReal)
 	if(qPhantom){
 		// Rows that stand for nothing: what fails on them is no failure.
 		// (In a function of its own: with LDC 1.42 a `try` around a call of
@@ -20002,6 +20219,7 @@ T qMeasureBy(T,alias at)(){
 	return value;
 }
 T qMeasure(T)(const(T)[] vals){
+	if(qNarrowWanted){ if(qOwed||qDense) qPay(); qNarrow(); }
 	qProfile("measurement");
 	scope(exit) qProfile(null);
 	qReal();
@@ -20020,6 +20238,7 @@ long qMeasureCol(Col c,bool on=false){
 		qPay(true);
 		if(qDense){ immutable r=qMeasureDense(c); qConst=c; qConstValue=r; return r; }
 	}
+	qNarrowNow();
 	qReal();
 	auto v=c.v;
 	immutable r=qKey.length==1&&qKey[0] is c&&qN0==qN&&qN>1&&qPart is null&&qFix is null&&!qGhost?qMeasureWhole(v):qMeasureBy!(long,i=>v[i])();
@@ -20201,6 +20420,7 @@ void qGate(Col c,long tm,const double[8] m,Col mask){
 	if(tm!=1) slqFail("gate on one bit of a wider value");
 	c.bit=true;
 	if(mask is null&&qOwe(c,1,m,true)) return;
+	qNarrowNow();
 	immutable diag=m[2]==0&&m[3]==0&&m[4]==0&&m[5]==0, anti=m[0]==0&&m[1]==0&&m[6]==0&&m[7]==0;
 	if(diag||anti){
 		qProfile("gates without pairing");
@@ -20335,6 +20555,7 @@ void qGate(Col c,long tm,const double[8] m,Col mask){
 // if the bit were taken out of the word and put back.
 void qGateBit(Col w,uint shift,ulong flip,const double[8] m,Col mask){
 	if(mask is null&&qOwe(w,flip,m,false)) return;
+	qNarrowNow();
 	immutable diag=m[2]==0&&m[3]==0&&m[4]==0&&m[5]==0, anti=m[0]==0&&m[1]==0&&m[6]==0&&m[7]==0;
 	immutable masked=mask !is null;
 	if(diag||anti){
@@ -20861,6 +21082,7 @@ void qTurnBits(Col a,uint shiftA,ulong flipA,bool qubitA,Col b,uint shiftB,ulong
 }
 void qTurnTwo(Col a,uint shiftA,ulong flipA,Col b,uint shiftB,ulong flipB,ref const Amp[4] f){
 	if(!qPhantom&&(qOwed||qMayWait()&&qFindFull())&&qOweBits(a,flipA,b,flipB,f)) return;
+	qNarrowNow();
 	qReal();
 	qWrites=false;
 	immutable n=qN;
@@ -20915,6 +21137,7 @@ bool qFlipsAsFactors(Col c){
 }
 void qGateIf(Col c,uint shift,ulong flip,bool qubit,const double[8] m,scope QIf[] when...){
 	if(qMayWait()&&qOweIf(c,shift,flip,qubit,m,when)) return;
+	qNarrowNow();
 	immutable diag=m[2]==0&&m[3]==0&&m[4]==0&&m[5]==0, swap=m==qX;
 	// X under conditions on the qubit that the rows are dealt out by, while the second run is the first again
 	// (`qGhost`), as after H(0) or H(X(0)): where the conditions hold the two runs change places. With equal
@@ -22828,6 +23051,7 @@ pragma(inline,true) ulong qFlipOf(uint shift,long n,bool signed){ return signed&
 // meet. The other rows get the value v in the column.
 void qFresh(Col c,long v,const double[8] m,Col mask){
 	if(qOwed||qDense) qPay();
+	qNarrowNow();
 	qFullLost();
 	qProfile("gate on a fresh qubit");
 	c.bit=true;
