@@ -33,8 +33,14 @@ the prelude on them (from 85000 on, also vectors and arrays of them that become
 one another, and unions of these). Those from 90000 on are like those from 60000
 on, with parameters that are not all `const`, functions that hold arrays, and
 loops and comprehensions that go through them.
+
+In every fourth batch the functions are called in a superposition of qubits
+that have nothing to do with them, so that whatever they do is done for
+several basis states, one after the other. (BYSTANDERS=1: in every batch,
+BYSTANDERS=0: in none.)
 """
 import collections
+import os
 import random
 import re
 import resource
@@ -1858,6 +1864,13 @@ def batch(number):
     return made
 
 
+def beside_others(functions, given):
+    """The same functions with one each that calls it beside three qubits in superposition."""
+    names = ",".join(f"w{n}" for n in WIDTHS) if given else ""
+    parameters = ",".join(f"w{n}:!ℕ" for n in WIDTHS) if given else ""
+    return [text + [f"def by{k}({parameters}){{ s:=H(0:𝔹); t:=H(0:𝔹); u:=H(0:𝔹); r:=t{k}({names}); return (r,s,t,u); }}"] for k, text in enumerate(functions)]
+
+
 def with_computed_widths(functions):
     """The same functions with `int[w3]` for `int[3]`, where `w3` is a
     parameter: of the functions that are run, and in square brackets of those
@@ -1928,6 +1941,9 @@ def compare(silq, slq2d, number, keep, tally):
     given = ""
     if computes(number, COMPUTED):
         functions, given = with_computed_widths(functions), ",".join(map(str, WIDTHS))
+    called = "t"  # what the names of the functions that are run begin with
+    if int(os.environ.get("BYSTANDERS", number % 4 == 3)):
+        functions, called = beside_others(functions, given), "by"
     with tempfile.TemporaryDirectory(prefix="slq2d-random-") as directory:
         work = Path(directory)
         library = (LIBRARY if number >= EXTENDED else []) + (WIDER_LIBRARY if number >= WIDER else [])
@@ -1936,7 +1952,7 @@ def compare(silq, slq2d, number, keep, tally):
         if trouble:
             tally["frontend trouble"] += 1
             print(f"batch {number}: the frontend says: {trouble}")
-        names = [f"t{k}" for k in alive]
+        names = [f"{called}{k}" for k in alive]
         reference = {}
         for name in names:
             reference[name] = run([silq, f"--run={name}({given})", "batch.slq"], work, memory=3 << 30)
@@ -1983,7 +1999,7 @@ def compare(silq, slq2d, number, keep, tally):
             for who, what in (("silq", theirs), ("slq2d", ours)):
                 print(f"    {who}: {what[0][:300]!r} {what[1][:300]!r} {what[2]}")
             if keep:
-                k = int(name[1:])
+                k = int(name[len(called):])
                 Path(keep, f"r{number}_{name}.slq").write_text("\n".join(library + alive[k]) + "\n")
 
 

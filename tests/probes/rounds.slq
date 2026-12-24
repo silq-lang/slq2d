@@ -1,0 +1,73 @@
+// Loops whose rounds are statements for each row.
+// A chain of X.
+def r1_f[n:!ℕ](x:uint[n])mfree:uint[n]{ for i in 0..n sub 1 { if x[i] { x[i+1]:=X(x[i+1]); } } return x; }
+def r1(){ x:=0:uint[4]; for i in 0..4 { x[i]:=H(x[i]); } x:=r1_f(x); if x[0]{ phase(1/3); } x[2]:=H(x[2]); return x; }
+// Phases of either branch.
+def r2(){ x:=vector(4,0:𝔹); for i in 0..4 { x[i]:=rotY(i+1,x[i]); } for i in 0..3 { if x[i]≠x[i+1] { phase(i/3); } else { phase(-1/(i+1)); } } for i in 0..4 { x[i]:=H(x[i]); } return x; }
+// Nested, with a classical condition.
+def r3(){ x:=0:uint[5]; for i in 0..5 { x[i]:=H(x[i]); } for i in 0..5 { for j in i+1..5 { if (i+j)%2==0 { if x[i]&&x[j] { phase(π/(i+j)); } } else { if x[j] { x[i]:=X(x[i]); } } } } return x; }
+// Repeat under a condition.
+def r4(){ a:=vector(3,0:𝔹); for i in 0..3 { a[i]:=H(a[i]); } x:=1:uint[4]; for i in 0..3 { repeat 2^i { if a[i] { x+=3; } } } return (a,x); }
+// With.
+def r7(){ x:=0:uint[4]; for i in 0..4 { x[i]:=H(x[i]); } y:=0:𝔹; for i in 0..3 { with { t:=x[i]&&x[i+1]; } do { if t { y:=X(y); } } } return (x,y); }
+// An index that is out of range.
+def r8b(){ x:=vector(3,0:𝔹); for i in 0..3 { x[i]:=H(x[i]); } for i in 0..4 { if x[i] { phase(1); } } return x; }
+// The other way, and in steps.
+def r9(){ x:=0:uint[6]; for i in 0..6 { x[i]:=H(x[i]); } for i in (5..-1..0] { if x[i-1+1] { phase(i/2); } } for i in 0..2..5 { if x[i] { x[i+1]:=X(x[i+1]); } } return x; }
+// Under a quantum condition.
+def r10(){ c:=H(0:𝔹); x:=1:uint[3]; if c { for i in 0..2 { if x[i] { x[i+1]:=X(x[i+1]); phase(1/2); } } } return (c,x); }
+// Under a quantum condition with a gate.
+def r11(){ c:=H(0:𝔹); x:=1:uint[3]; if c { for i in 0..3 { x[i]:=H(x[i]); } for i in 0..2 { if x[i] { x[i+1]:=X(x[i+1]); } } for i in 0..3 { if x[i] { phase(1/2); } } } return (c,x); }
+// Something classical changes.
+def r12(){ x:=0:uint[3]; s:=0; for i in 0..3 { x[i]:=H(x[i]); } for i in 0..3 { if x[i] { phase(s); } s+=i; } return (x,s); }
+// One round and none.
+def r13(){ x:=0:uint[2]; for i in 0..2 { x[i]:=H(x[i]); } for i in 0..1 { if x[i] { phase(1); } } for i in 1..1 { if x[i] { phase(1); } } for i in 2..1 { if x[i] { x[0]:=X(x[0]); } } return x; }
+// Angles that cannot be computed.
+def r14(){ x:=0:uint[2]; for i in 0..2 { x[i]:=H(x[i]); } for i in 0..2 { if x[i] { phase(1/(1-i)); } } return x; }
+// A word of 64 bits.
+def r15(){ x:=1:uint[64]; for i in 0..2 { x[i]:=H(x[i]); } x[63]:=H(x[63]); for i in 0..63 { if x[i] { x[i+1]:=X(x[i+1]); } } for i in 0..64 { if x[i] { phase(i/7); } } x+=2^63; return x; }
+// Swaps.
+def r18(){ x:=0:uint[4]; for i in 0..4 { x[i]:=rotY(i+1/2,x[i]); } for i in 0..2 { (x[i],x[3-i]):=(x[3-i],x[i]); } return x; }
+// An array of vectors.
+def r19(){ x:=vector(2,vector(3,0:𝔹)); for i in 0..3 { x[0][i]:=H(x[0][i]); } for i in 0..3 { if x[0][i] { x[1][2-i]:=X(x[1][2-i]); } } return x; }
+// An array.
+def r20(){ x:=[0:𝔹,0:𝔹,0:𝔹]:𝔹[]; for i in 0..3 { x[i]:=H(x[i]); } for i in 0..2 { if x[i] { x[i+1]:=X(x[i+1]); phase(i+1); } } return x; }
+// Inside a function that is called on a superposition.
+def r21_turn[n:!ℕ](x:uint[n],a:!ℝ)mfree:uint[n]{ for i in 0..n { if x[i] { phase(a·i); } } return x; }
+def r21(){ x:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); } x:=r21_turn(x,1/3); x:=reverse(r21_turn[3])(x,1/5); for i in 0..3 { x[i]:=H(x[i]); } return x; }
+// A loop in a loop of gates.
+def r22(){ x:=0:uint[4]; for i in 0..4 { x[i]:=H(x[i]); for j in 0..i { if x[i]&&x[j] { phase(π/2^(i-j)); } } } for i in 0..4 { x[i]:=H(x[i]); } return x; }
+// The sign of a number.
+def r5(){ x:=0:int[4]; for i in 0..4 { x[i]:=H(x[i]); } for i in 0..3 { if x[i] { x[i+1]:=X(x[i+1]); } } for i in 0..4 { if x[i] { phase(i); } } x[3]:=H(x[3]); y:=x<0; return (x,y); }
+// Two variables.
+def r6(){ x:=0:int[4]; y:=0:int[4]; for i in 0..3 { x[i]:=H(x[i]); y[i]:=H(y[i]); } for i in 0..3 { x+=y; y+=3; if y[i] { x-=1; } } return (x,y); }
+// A signed one of 64 bits.
+def r16(){ x:=1:int[64]; y:=0:int[64]; for i in 0..2 { x[i]:=H(x[i]); } x[63]:=H(x[63]); for i in 0..63 { if x[i] { x[i+1]:=X(x[i+1]); } } for i in 0..3 { y+=x; y-=2^62; } return (x,y); }
+// Comparisons and arithmetic.
+def r17(){ x:=0:uint[3]; y:=0:uint[3]; z:=1:uint[3]; for i in 0..3 { x[i]:=H(x[i]); } for i in 0..3 { y[i]:=rotX(i+1,y[i]); } for i in 0..3 { if x+i<y { phase(i+1/2); } if x·2==y+i { z-=1; } } return (x,y,z); }
+// Residues.
+def r23(){ x:=1:ℤmod[7]; a:=0:uint[3]; for i in 0..3 { a[i]:=H(a[i]); } for i in 0..3 { repeat 2^i { if a[i] { x·=3; } } } return (a,x); }
+// Residues and phases.
+def r24(){ x:=1:ℤmod[7]; a:=0:uint[3]; for i in 0..3 { a[i]:=H(a[i]); } for i in 0..3 { if a[i] { x+=i+2; } if x==(3:ℤmod[7]) { phase(1/2); } } return (a,x); }
+// A function that is lifted in the condition.
+def r25_odd(const x:uint[4])lifted:𝔹⇒x%2==1;
+def r25(){ x:=0:uint[4]; for i in 0..4 { x[i]:=H(x[i]); } for i in 0..3 { if r25_odd(x) { phase(i+1); } x+=1; } return x; }
+// Booleans.
+def r26(){ a:=H(0:𝔹); b:=H(0:𝔹); c:=0:𝔹; for i in 0..3 { if a&&¬b||i==1 { c:=X(c); } a:=X(a); if a≠b { phase(i); } b:=X(b); } return (a,b,c); }
+// Assignment of components.
+def r28(){ x:=0:uint[4]; y:=0:uint[4]; for i in 0..4 { x[i]:=H(x[i]); } for i in 0..4 { y[3-i]=dup(x[i]); } return (x,y); }
+// A value that is given back.
+def r29(){ x:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); } for i in 0..3 { y:=dup(x); y+=i; if y[0] { phase(i); } forget(y=x+i); } return x; }
+// Loops without anything in them.
+def r30(){ x:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); } for i in 0..3 { for j in 0..3 { } } for i in 0..2 { for j in i..i { if x[j] { phase(1); } } } return x; }
+// More columns than a few.
+def r31(){ a:=0:uint[2]; b:=1:uint[3]; c:=2:uint[4]; d:=3:uint[5]; e:=4:uint[6]; for i in 0..2 { a[i]:=H(a[i]); } for i in 0..3 { if a[0] { b+=1; } if a[1] { c+=2; } d+=1; e-=1; if b[0]&&c[1] { d+=2; } if d[0] { phase(1/4); } if e[1] { a[0]:=X(a[0]); } } return (a,b,c,d,e); }
+// Classical variables that the loop makes quantum: before its first round, in all rows.
+def r32(){ s:=H(0:𝔹); y:=3:!uint[4]; for i in 0..3 { y+=i as uint[4]; } y[0]:=H(y[0]); return (s,y); }
+def r33(){ s:=H(0:𝔹); y:=3:!uint[4]; for i in 0..3 { if s { y+=i as uint[4]; } } return (s,y); }
+// In each round of a loop around it.
+def r34(){ s:=H(0:𝔹); z:=0:uint[4]; for j in 0..3 { y:=1:!uint[4]; for i in 0..3 { y+=(i+j) as uint[4]; } z+=y; forget(y=(4+3·j) as uint[4]); } return (s,z); }
+// Several, and the bits of one.
+def r35(){ s:=H(0:𝔹); a:=1:!int[4]; b:=2:!int[4]; repeat 3 { a+=b; if s { b-=1; a+=b as int[4]; } } return (s,a,b); }
+def r36(){ s:=H(0:𝔹); y:=[0,1,0]:!𝔹^3; for i in 0..3 { if s { y[i]:=X(y[i]); } } return (s,y); }
+def r37(){ s:=H(0:𝔹); y:=[1,2]:!uint[4]^2; for i in 0..2 { if s { y[i]+=1; } y[i]+=i as uint[4]; } return (s,y); }

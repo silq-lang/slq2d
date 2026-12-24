@@ -1,0 +1,53 @@
+// Unions of which some witnesses are lengths in the value and others are kept beside it.
+def g_wide(k:!ℕ)lifted:⋃[n:!ℕ]. !int[n+2]⇒1:!int[k+2];
+// Array and a wide number.
+def u1_t(){ v:=[0:!𝔹,1:!𝔹]:!𝔹[]; c:=g_wide(1); return (v,c); }
+def u1(){ r:=u1_t(); return r; }
+// Appended.
+def u2_t(){ v:=([1:𝔹],[0:!𝔹,1:!𝔹]:!𝔹[],2); v[1]=v[1]~v[1]; c:=g_wide(1); return (v,c); }
+def u2(){ r:=u2_t(); return r; }
+// With a qubit beside it.
+def u3_t(){ v:=([1:𝔹],[0:!𝔹,1:!𝔹]:!𝔹[],2); v[1]=v[1]~v[1]; c:=g_wide(1); return (v,c); }
+def u3(){ s:=H(0:𝔹); r:=u3_t(); return (r,s); }
+// Functions in an array.
+def u4_t(){ g:=[(λ(const x:int[4])lifted⇒1:int[3]),(λ(const x:int[4])lifted⇒-3:int[3])]:((const int[4])!→lifted int[3])[]; c:=g_wide(1); return (g,c); }
+def u4(){ s:=H(0:𝔹); r:=u4_t(); return (r,s); }
+// Both.
+def u5_t(){ v:=([1:𝔹],[0:!𝔹,1:!𝔹]:!𝔹[],2); v[1]=v[1]~v[1]; g:=[(λ(const x:int[4])lifted⇒1:int[3]),(λ(const x:int[4])lifted⇒-3:int[3])]:((const int[4])!→lifted int[3])[]; c:=g_wide(1); return (v,g,c); }
+def u5(){ s:=H(0:𝔹); r:=u5_t(); return (r,s); }
+// Both, plain call.
+def u6_t(){ v:=([1:𝔹],[0:!𝔹,1:!𝔹]:!𝔹[],2); v[1]=v[1]~v[1]; g:=[(λ(const x:int[4])lifted⇒1:int[3]),(λ(const x:int[4])lifted⇒-3:int[3])]:((const int[4])!→lifted int[3])[]; c:=g_wide(1); return (v,g,c); }
+def u6(){ r:=u6_t(); return r; }
+// Without the wide one.
+def u7_t(){ v:=([1:𝔹],[0:!𝔹,1:!𝔹]:!𝔹[],2); v[1]=v[1]~v[1]; g:=[(λ(const x:int[4])lifted⇒1:int[3]),(λ(const x:int[4])lifted⇒-3:int[3])]:((const int[4])!→lifted int[3])[]; return (v,g); }
+def u7(){ s:=H(0:𝔹); r:=u7_t(); return (r,s); }
+// With computed widths.
+def u8_t(w:!ℕ){ v:=([1:int[w]],[0:!𝔹,1:!𝔹]:!𝔹[],2); v[1]=v[1]~v[1]; c:=g_wide(1); return (v,c); }
+def u8(){ s:=H(0:𝔹); r:=u8_t(3); return (r,s); }
+// With computed widths and functions.
+def u9_t(w:!ℕ){ g:=[(λ(const x:int[w])lifted⇒1:int[w])]:((const int[w])!→lifted int[w])[]; c:=g_wide(1); return (g,c); }
+def u9(){ s:=H(0:𝔹); r:=u9_t(3); return (r,s); }
+// Both opened.
+def v1_t(k:!ℕ,m:!ℕ):⋃[n:!ℕ,m:!ℕ]. !𝔹^n×!int[m+2]⇒(vector(k,1:!𝔹),1:!int[m+2]);
+def v1(){ (v,x):=v1_t(3,2); return (v,x+7,v.length); }
+// One after the other.
+def v2_t(k:!ℕ,m:!ℕ):⋃[n:!ℕ,m:!ℕ]. !𝔹^n×!int[m+2]⇒(vector(k,1:!𝔹),1:!int[m+2]);
+def v2(){ r:=v2_t(3,2); (v,x):=r; return (v,x+7,v.length); }
+// Three of them.
+def v3_t(k:!ℕ,m:!ℕ):⋃[n:!ℕ,m:!ℕ,l:!ℕ]. !𝔹^n×!int[m+2]×!ℕ^l⇒(vector(k,1:!𝔹),1:!int[m+2],vector(m,k));
+def v3(){ (v,x,y):=v3_t(3,2); return (v,x+7,v.length,y,y.length); }
+// The wide one first.
+def v4_t(k:!ℕ,m:!ℕ):⋃[m:!ℕ,n:!ℕ]. !𝔹^n×!int[m+2]⇒(vector(k,1:!𝔹),1:!int[m+2]);
+def v4(){ (v,x):=v4_t(3,2); return (v,x+7,v.length); }
+// Inferred.
+def v6_t(k:!ℕ){ return ([1,2,3]:!ℕ[],g_wide(k)); }
+def v6(){ (v,x):=v6_t(1); return (v,x+3); }
+// Inferred, kept.
+def v7_t(k:!ℕ){ return ([1,2,3]:!ℕ[],g_wide(k)); }
+def v7(){ r:=v7_t(1); s:=r; (v,x):=s; return (v,x+3,r); }
+// Qubits.
+def v8_t(k:!ℕ){ return ([1:𝔹,0:𝔹],g_wide(k)); }
+def v8(){ q:=H(0:𝔹); r:=v8_t(1); (v,x):=r; v[0]:=H(v[0]); return (v,x+3,q); }
+// Two wide ones.
+def v9_t(k:!ℕ){ return (g_wide(k),[1:𝔹,0:𝔹],g_wide(k+1)); }
+def v9(){ q:=H(0:𝔹); (a,b,c):=v9_t(1); return (a+3,b,c+7,q); }

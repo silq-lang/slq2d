@@ -1,0 +1,27 @@
+// Blocks that are values, over what is classical of a variable with qubits.
+// A let as the condition, over a component of a tuple with qubits.
+def l1(){ v:=(1:!𝔹,0:𝔹); q:=H(0:𝔹); i:=1; q:=if (let { l:=i; } in v[0]) then q else X(q); return (v,q); }
+// As a statement.
+def l2(){ v:=(1:!𝔹,0:𝔹); q:=H(0:𝔹); i:=1; if (let { l:=i; } in v[0]) { q:=X(q); } return (v,q); }
+// In a loop.
+def l3(){ v:=(1:!𝔹,0:𝔹); q:=H(0:𝔹); for i in 1..3 { q:=if (let { l:=i; } in v[0]) then q else X(q); } return (v,q); }
+// Under a quantum condition.
+def l4(){ v:=(1:!𝔹,0:𝔹); q:=H(0:𝔹); r:=H(0:𝔹); for i in 1..3 { if r { q:=if (let { l:=i; } in v[0]) then q else X(q); } else { q:=H(q); } } return (v,q,r); }
+// Under one that is computed.
+def l5(){ v:=(1:!𝔹,0:𝔹); q:=H(0:𝔹); r:=H(0:𝔹); for i in 1..3 { if dup(v[1])⊕r { q:=if (let { l:=i; } in v[0]) then q else X(q); } else { q:=H(q); } } return (v,q,r); }
+// With the gate in the then block.
+def l6(){ v:=(1:!𝔹,0:𝔹); q:=H(0:𝔹); r:=H(0:𝔹); for i in 1..3 { if r { q:=if (let { l:=i; } in v[0]) then H(q) else q; } } return (v,q,r); }
+// A classical let without a variable around.
+def l7(){ v:=(1:!𝔹,0:𝔹); q:=H(0:𝔹); r:=H(0:𝔹); if r { q:=if (let { l:=2; } in v[0]) then q else X(q); } return (v,q,r); }
+// Printed.
+def l8(){ v:=(1:!𝔹,0:𝔹); q:=H(0:𝔹); r:=H(0:𝔹); if r { q:=if (let { print(5); } in v[0]) then q else X(q); } return (v,q,r); }
+// Without the else.
+def l9(){ v:=(1:!𝔹,0:𝔹); q:=H(0:𝔹); r:=H(0:𝔹); for i in 1..3 { if r { if (let { l:=i; } in v[0]) { q:=X(q); } } } return (v,q,r); }
+// An and with one.
+def l10(){ v:=(1:!𝔹,0:𝔹); q:=H(0:𝔹); r:=H(0:𝔹); for i in 1..3 { if r { if v[0]&&(let { l:=i; } in l>1) { q:=X(q); } } } return (v,q,r); }
+// A let in a let.
+def l11(){ v:=(1:!𝔹,0:𝔹,5:!ℕ); q:=H(0:𝔹); r:=H(0:𝔹); if r { if (let { l:=v[2]; m:=l+1; } in (let { print(m); } in v[0]&&v[2]==5)) { q:=X(q); } } return (v,q,r); }
+// The length of an array.
+def l12(){ v:=[0:𝔹,1:𝔹]:𝔹[]; q:=H(0:𝔹); r:=H(0:𝔹); if r { if (let { l:=1; } in v.length>1) { q:=X(q); } } return (v,q,r); }
+// As a number.
+def l13(){ v:=(3:!ℕ,0:𝔹); q:=0:uint[4]; q[0]:=H(q[0]); i:=2; q+=(let { l:=i; } in v[0]); s:=(let { l:=i+1; } in v[0]); return (v,q,s); }

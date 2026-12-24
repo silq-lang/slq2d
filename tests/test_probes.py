@@ -342,8 +342,10 @@ class ProbeTests(unittest.TestCase):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["unions.slq"], calls, "unions")
 
     def superposed(self, source, calls, tag):
-        # As it is; with the checks of the runtime; and with every loop on several threads and every sort through buckets.
-        for settings in ({}, {"SLQ_CHECK": "1"}, {"SLQ_CHECK": "1", "SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2", "SLQ_BUCKET_ROWS": "2"}):
+        # As it is; with the checks of the runtime, and gates that wait in small states, too;
+        # and with every loop on several threads and every sort through buckets.
+        for settings in ({}, {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "2"}, {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "0"},
+                         {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "4", "SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2", "SLQ_BUCKET_ROWS": "2"}):
             with self.subTest(settings=settings):
                 differential.compare_expressions(self, self.tools, self.work, PROBES, [source], calls, tag, settings)
 
@@ -361,6 +363,21 @@ class ProbeTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SLQ2D_WIDTHS": "0"}):
             self.superposed("known.slq", calls, "unknown")
             self.superposed("gates.slq", [f"b{k}()" for k in range(1, 28) if k not in (10, 11, 12, 25)], "gatesunknown")
+
+    def test_loops_whose_rounds_are_statements_per_row(self):
+        # They go over a stretch of rows, all rounds of the loop, and then over the next one.
+        fails = {"r8b": "index out of bounds", "r14": "division by zero"}
+        calls = [f"r{k}()" for k in (1, 2, 3, 4, 5, 6, 7, *range(9, 14), 15, *range(16, 27), *range(28, 38))]
+        self.superposed("rounds.slq", calls, "rounds")
+        differential.compare_failures(self, self.tools, PROBES, "rounds.slq", [(f"{k}()", said) for k, said in fails.items()])
+
+    def test_unions_whose_witnesses_are_in_two_places(self):
+        # `⋃[n:!ℕ,m:!ℕ]. !𝔹^n×!int[m+2]`: `n` is how long the vector is, `m` is kept beside the value.
+        calls = [f"u{k}()" for k in range(1, 10)] + [f"v{k}()" for k in (1, 2, 3, 4, 6, 7, 8, 9)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["witnesses.slq"], calls, "witnesses")
+
+    def test_blocks_that_are_values_over_classical_components(self):
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["lets.slq"], [f"l{k}()" for k in range(1, 14)], "lets")
 
     def test_conditions_that_a_qubit_is_0(self):
         # The rows where it is 0 are a state of their own for the block, and are joined with the others again.
