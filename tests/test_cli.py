@@ -216,9 +216,8 @@ void main(){
         self.assertIn("unknown option --fast", err)
 
     def test_what_is_not_supported_is_refused(self):
-        code, out, err = self.run_tool(self.tools.slq2d, "--trace", "--run", "other.slq")
-        self.assertEqual((code, out), (3, ""))
-        self.assertIn("--trace is not supported", err)
+        # (`--trace` was, once.)
+        self.assertEqual(self.run_tool(self.tools.slq2d, "--trace", "--run", "other.slq"), self.run_tool(self.tools.silq, "--trace", "--run", "other.slq"))
         # What slq2d cannot translate: a function that calls itself with another type each time, as often as the program says.
         code, out, err = self.run_tool(self.tools.slq2d, "--run=refused()", "other.slq")
         self.assertEqual((code, out), (3, ""))

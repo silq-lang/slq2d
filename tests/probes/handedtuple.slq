@@ -1,0 +1,59 @@
+// One value for several parameters: a tuple, an array or a word, quantum or classical, laid out as the parameters are or not.
+def t1_er(const n:!ℕ,m:!ℕ){
+	v:=vector(1,1:𝔹): 𝔹[]; forget(v); t:=dup(n); v:=vector(t,0:𝔹);
+	if m<n { } else { return (v:𝔹[],dup(t)); }
+	forget(v); return (vector(1,0:𝔹): 𝔹[],0);
+}
+def t1_len(x:𝔹[],k:!ℕ){ y:=measure(H(0:𝔹)); return (measure(x).length,k); }
+def t1(){ return (t1_len(t1_er(3,0)),t1_len(t1_er(3,3))); }
+def t2_er(const n:!ℕ,m:!ℕ){
+	v:=vector(1,1:𝔹): 𝔹[]; forget(v); t:=dup(n); v:=vector(t,0:𝔹);
+	if m<n { } else { return (v:𝔹[],dup(t)); }
+	forget(v); return (vector(1,0:𝔹): 𝔹[],0);
+}
+def t2_len(x:𝔹[],k:!ℕ){ x[0]:=H(x[0]); return (x,k); }
+def t2(){ y:=H(0:𝔹); return (t2_len(t2_er(3,0)),y); }
+def t3_two(k:!ℕ){ return (vector(k,0:𝔹),k); }
+def t3_g(x:𝔹[],k:!ℕ){ x[0]:=H(x[0]); return (x,k); }
+def t3(){ y:=H(0:𝔹); return (t3_g(t3_two(2)),y); }
+def t4_two(k:!ℕ)qfree{ return (k as uint[3],[1:𝔹,0:𝔹]); }
+def t4_g(x:uint[3],b:𝔹^2){ x[0]:=H(x[0]); if x[0] { b[0]:=X(b[0]); } return (x,b); }
+def t4(){ y:=H(0:𝔹); return (t4_g(t4_two(2)),y); }
+def t5_two(k:!ℕ)qfree{ return (k as uint[3],[1:𝔹,0:𝔹]); }
+def t5_g(x:uint[3],b:𝔹[]){ x[0]:=H(x[0]); if x[0] { b[0]:=X(b[0]); } return (x,b); }
+def t5(){ y:=H(0:𝔹); return (t5_g(t5_two(2)),y); }
+def t6_g(x:uint[3],b:𝔹[]){ x[0]:=H(x[0]); if x[0] { b[0]:=X(b[0]); } return (x,b); }
+def t6(){ y:=H(0:𝔹); t:=(2 as uint[3],[1:𝔹,0:𝔹]); return (t6_g(t),y); }
+def t7_g(x:𝔹,b:𝔹){ x:=H(x); if x { b:=X(b); } return (x,b); }
+def t7(){ y:=H(0:𝔹); t:=[1:𝔹,0:𝔹]; return (t7_g(t),y); }
+def t8_g(x:𝔹×𝔹^2,b:𝔹[]){ (a,c):=x; a:=H(a); if a { b[0]:=X(b[0]); } return (a,c,b); }
+def t8(){ y:=H(0:𝔹); t:=((1:𝔹,(0:𝔹,1:𝔹)),[1:𝔹,0:𝔹]); return (t8_g(t),y); }
+def t9_g(x:!𝔹×𝔹^2,b:𝔹[]){ (a,c):=x; c[0]:=H(c[0]); if c[0] { b[0]:=X(b[0]); } return (a,c,b); }
+def t9(){ y:=H(0:𝔹); t:=((true,(0:𝔹,1:𝔹)),[1:𝔹,0:𝔹]); return (t9_g(t),y); }
+def t10_two(k:!ℕ)qfree{ return (k as ℤmod[7],k as uint[k+1]); }
+def t10_g(x:ℤmod[7],b:uint[3]){ b[0]:=H(b[0]); if b[0] { x+=1; } return (x,b); }
+def t10(){ y:=H(0:𝔹); return (t10_g(t10_two(2)),y); }
+def t11_two(k:!ℕ)qfree{ return (k as ℤmod[7],k as uint[k+1]); }
+def t11_g(const x:ℤmod[7],const b:uint[3]){ c:=H(b[0]); if x=(2:ℤmod[7]) { c:=X(c); } return c; }
+def t11(){ y:=H(0:𝔹); t:=t11_two(2); r:=t11_g(t); return (r,y,t); }
+def t12_g(const x:ℤmod[7],const b:𝔹[],const n:!ℕ){ c:=H(b[0]); if x=(2:ℤmod[7]) { c:=X(c); } return (c,n); }
+def t12(){ y:=H(0:𝔹); t:=(1 as ℤmod[7],[y,H(1:𝔹)],3); r:=t12_g(t); return (r,t); }
+def t13_g(x:𝔹,b:𝔹[],n:!ℕ){ x:=H(x); if x { b[1]:=H(b[1]); } return (b,x,n); }
+def t13(){ y:=H(0:𝔹); t:=(y,(H(0:𝔹),H(1:𝔹)),3); return t13_g(t); }
+def t14_g(x:𝔹,y:𝔹,z:𝔹)mfree{ x:=H(x); if x { y:=X(y); } return (z,y,x); }
+def t14(){ a:=[1,0,1]:!𝔹^3; b:=[1,0,1]:𝔹^3; r:=t14_g(b); s:=t14_g(a); return (r,s); }
+def t15_g(x:𝔹,y:𝔹,z:𝔹)mfree{ x:=H(x); if x { y:=X(y); } return (z,y,x); }
+def t15(){ a:=[1,0,1]:!𝔹^3; r:=t15_g(a); return reverse(t15_g)(r); }
+def t16_g(x:uint[2],y:uint[2])mfree{ x[0]:=H(x[0]); y+=x; return (x,y); }
+def t16(){ a:=[1,2]:!uint[2]^2; b:=(3:uint[2],1:uint[2]); r:=t16_g(a); s:=t16_g(b); return (r,s); }
+def t17_g[n:!ℕ](x:uint[n],y:uint[n])mfree{ x[0]:=H(x[0]); y+=x; return (x,y); }
+def t17_h(n:!ℕ){ b:=(3 as uint[n],1 as uint[n]); return t17_g(b); }
+def t17(){ return t17_h(3); }
+def t18_g(x:𝔹^2,y:𝔹)mfree{ x[0]:=H(x[0]); if x[0] { y:=X(y); } return (x,y); }
+def t18(){ b:=((1:𝔹,0:𝔹),1:𝔹); c:=((true,false),true); return (t18_g(b),t18_g(c)); }
+def t19_g(x:𝔹^2,y:𝔹^2)mfree{ x[0]:=H(x[0]); if x[0] { y[1]:=X(y[1]); } return (x,y); }
+def t19(){ b:=((1:𝔹,0:𝔹),(H(1:𝔹),0:𝔹)); c:=((true,false),(true,true)); return (t19_g(b),t19_g(c)); }
+def t20_g(x:𝔹[],y:𝔹[])mfree{ x[0]:=H(x[0]); if x[0] { y[1]:=X(y[1]); } return (x,y); }
+def t20(){ b:=[[1:𝔹,0:𝔹],[H(1:𝔹),0:𝔹]]:𝔹[]^2; c:=((true,false),(true,true)); return (t20_g(b),t20_g(c)); }
+def t21_g(f:!(𝔹→𝔹),y:𝔹){ return f(y); }
+def t21(){ t:=((λ(z:𝔹)⇒H(z)):!(𝔹→𝔹),1:𝔹); return t21_g(t); }

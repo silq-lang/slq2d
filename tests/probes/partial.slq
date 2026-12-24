@@ -1,0 +1,103 @@
+// Slices with bounds that are known or computed, of vectors, arrays and tuples, with gates on them.
+def p1_flip[n:!ℕ](v:𝔹^n)mfree:𝔹^n{ for j in 0..n { v[j]:=H(v[j]); } return v; }
+def p1(){ x:=vector(4,0:𝔹); x[1..3]:=p1_flip(x[1..3]); return x; }
+def p2_flip[n:!ℕ](v:𝔹^n)mfree:𝔹^n{ for j in 0..n { v[j]:=H(v[j]); } return v; }
+def p2(){ x:=vector(4,0:𝔹); x[2..2]:=p2_flip(x[2..2]); return x; }
+def p3_flip[n:!ℕ](v:𝔹^n)mfree:𝔹^n{ for j in 0..n { v[j]:=H(v[j]); } return v; }
+def p3(){ x:=vector(4,0:𝔹); m:=1; x[m..m+2]:=p3_flip(x[m..m+2]); return x; }
+def p4_flip[n:!ℕ](v:𝔹^n)mfree:𝔹^n{ for j in 0..n { v[j]:=H(v[j]); } return v; }
+def p4_f[n:!ℕ](x:𝔹^n){ x[1..n]:=p4_flip(x[1..n]); return x; }
+def p4(){ return (p4_f(vector(3,0:𝔹)),p4_f(vector(1,0:𝔹))); }
+def p5_flip[n:!ℕ](v:𝔹^n)mfree:𝔹^n{ for j in 0..n { v[j]:=H(v[j]); } return v; }
+def p5(){ x:=vector(2,(0:𝔹,0:𝔹,0:𝔹)); x[1][1..3]:=p5_flip(x[1][1..3]); return x; }
+def p6_flip[n:!ℕ](v:𝔹^n)mfree:𝔹^n{ for j in 0..n { v[j]:=H(v[j]); } return v; }
+def p6(){ x:=vector(2,(0:𝔹,0:𝔹,0:𝔹)); x[1]:=p6_flip(x[1]); x[1][0..0]:=p6_flip(x[1][0..0]); return x; }
+def p7_hs[n:!ℕ](ψ:𝔹^n)mfree:𝔹^n{ for k in 0..n{ ψ[k]:=H(ψ[k]); } return ψ; }
+def p7_f(t:𝔹×!𝔹×𝔹,k:!ℕ)mfree:𝔹^3{ t[0..k]:=p7_hs(t[0..k]); return t; }
+def p7(){ return p7_f((1:𝔹,true,0:𝔹),2); }
+def p8_hs[n:!ℕ](ψ:𝔹^n)mfree:𝔹^n{ for k in 0..n{ ψ[k]:=H(ψ[k]); } return ψ; }
+def p8_f(t:𝔹×!𝔹×𝔹,k:!ℕ)mfree:𝔹^3{ t[k..3]:=p8_hs(t[k..3]); return t; }
+def p8(){ return p8_f((1:𝔹,true,0:𝔹),2); }
+def p9_hs[n:!ℕ](ψ:𝔹^n)mfree:𝔹^n{ for k in 0..n{ ψ[k]:=H(ψ[k]); } return ψ; }
+def p9_f(t:(𝔹×!𝔹×𝔹)^2,k:!ℕ)mfree:(𝔹^3)^2{ t[0][0..k]:=p9_hs(t[0][0..k]); return t; }
+def p9(){ return p9_f(((1:𝔹,true,0:𝔹),(0:𝔹,false,1:𝔹)),2); }
+def p10_hs[n:!ℕ](ψ:𝔹^n)mfree:𝔹^n{ for k in 0..n{ ψ[k]:=H(ψ[k]); } return ψ; }
+def p10_f(t:(𝔹×!𝔹×𝔹)×(!𝔹×𝔹×𝔹),i:!ℕ,k:!ℕ)mfree:(𝔹^3)^2{ t[i][k..k+1]:=p10_hs(t[i][k..k+1]); return t; }
+def p10(){ return (p10_f(((1:𝔹,true,0:𝔹),(true,0:𝔹,1:𝔹)),0,1),p10_f(((1:𝔹,true,0:𝔹),(true,0:𝔹,1:𝔹)),1,0)); }
+def p11_hs[n:!ℕ](ψ:𝔹^n)mfree:𝔹^n{ for k in 0..n{ ψ[k]:=H(ψ[k]); } return ψ; }
+def p11_f(t:𝔹×!𝔹×𝔹×𝔹,k:!ℕ)mfree:𝔹^4{ if k≤3{ (t[0..k],t[3]):=(p11_hs(t[0..k]),H(t[3])); } return t; }
+def p11(){ return p11_f((1:𝔹,true,0:𝔹,1:𝔹),2); }
+def p12_hs[n:!ℕ](ψ:𝔹^n)mfree:𝔹^n{ for k in 0..n{ ψ[k]:=H(ψ[k]); } return ψ; }
+def p12_f(t:𝔹×!𝔹×𝔹×𝔹,k:!ℕ)mfree:𝔹^4{ if k≤3{ (t[3],t[0..k]):=(H(t[3]),p12_hs(t[0..k])); } return t; }
+def p12(){ return p12_f((1:𝔹,true,0:𝔹,1:𝔹),2); }
+def p13_hs[n:!ℕ](ψ:𝔹^n)mfree:𝔹^n{ for k in 0..n{ ψ[k]:=H(ψ[k]); } return ψ; }
+def p13_f(t:𝔹×!𝔹×𝔹×!𝔹,k:!ℕ)mfree:𝔹^4{ if k≤2{ (t[2..4],t[0..k]):=(p13_hs(t[2..4]),p13_hs(t[0..k])); } return t; }
+def p13(){ return p13_f((1:𝔹,true,0:𝔹,true),2); }
+def p14_hs[n:!ℕ](ψ:𝔹^n)mfree:𝔹^n{ for k in 0..n{ ψ[k]:=H(ψ[k]); } return ψ; }
+def p14_f(t:𝔹×!𝔹×𝔹×𝔹,k:!ℕ)mfree:𝔹^4{ if k≤4{ (t[0..k],t[k..4]):=(p14_hs(t[0..k]),t[k..4]); } return t; }
+def p14(){ return p14_f((1:𝔹,true,0:𝔹,1:𝔹),3); }
+def p15_hs[n:!ℕ](ψ:𝔹^n)mfree:𝔹^n{ for k in 0..n{ ψ[k]:=H(ψ[k]); } return ψ; }
+def p15_f(t:𝔹×!𝔹×𝔹×!𝔹,k:!ℕ)mfree:𝔹^4{ if 2·k≤4{ (t[0..k],t[k..2·k]):=(t[k..2·k],p15_hs(t[0..k])); } return t; }
+def p15(){ return p15_f((1:𝔹,true,0:𝔹,true),2); }
+def p16_ha(ψ:𝔹[])mfree:𝔹[]{ for k in 0..ψ.length{ ψ[k]:=H(ψ[k]); } return ψ; }
+def p16_f(t:𝔹^2×𝔹^3,k:!ℕ)mfree:(𝔹[])^2{
+	def flipAll(v:(𝔹[])^k)mfree:(𝔹[])^k{ for j in 0..k{ v[j]:=p16_ha(v[j]); } return v; }
+	t[0..k]:=flipAll(t[0..k]);
+	return t;
+}
+def p16(){ return p16_f(((0:𝔹,1:𝔹),(0:𝔹,0:𝔹,1:𝔹)),1); }
+def p17_hs[n:!ℕ](ψ:𝔹^n)mfree:𝔹^n{ for k in 0..n{ ψ[k]:=H(ψ[k]); } return ψ; }
+def p17_f(t:𝔹×!𝔹×𝔹)mfree:𝔹^3{ for k in 0..3{ t[k..3]:=p17_hs(t[k..3]); } return t; }
+def p17(){ return p17_f((0:𝔹,true,0:𝔹)); }
+def p18_hs[n:!ℕ](ψ:𝔹^n)mfree:𝔹^n{ for k in 0..n{ ψ[k]:=H(ψ[k]); } return ψ; }
+def p18_f(t:𝔹×!𝔹×𝔹,k:!ℕ,c:𝔹)mfree:𝔹^3×𝔹{ with{ t[0..k]:=p18_hs(t[0..k]); }do{ if t[0]{ c:=X(c); } } return (t,c); }
+def p18(){ return p18_f((0:𝔹,true,0:𝔹),1,0:𝔹); }
+def p19_hs[n:!ℕ](ψ:𝔹^n)mfree:𝔹^n{ for k in 0..n{ ψ[k]:=H(ψ[k]); } return ψ; }
+def p19_f(t:𝔹×!𝔹×𝔹)mfree:𝔹^3{ k:=0; while k<3{ t[k..3]:=p19_hs(t[k..3]); k+=1; } return t; }
+def p19(){ return p19_f((0:𝔹,true,0:𝔹)); }
+def p20_f(t:!𝔹×!𝔹×!𝔹)mfree:𝔹^3{ for k in 0..3{ t[k]:=H(t[k]); } return t; }
+def p20(){ return p20_f((false,true,false)); }
+def p21_f(t:(!𝔹×!𝔹)^2,const i:𝔹)mfree:(𝔹^2)^2{ for k in 0..2{ t[i][k]:=H(t[i][k]); } return t; }
+def p21(){ c:=H(0:𝔹); t:=p21_f(((false,true),(false,true)),c); return (t,c); }
+def p22_f(t:!uint[4]^2,const i:𝔹)mfree{ t[i]+=1; t[0][i]:=H(t[0][i]); return t; }
+def p22(){ c:=H(0:𝔹); t:=(3 as !uint[4],5 as !uint[4]); a:=p22_f(t,c); return (a,c); }
+def p23_ha(ψ:𝔹[])mfree:𝔹[]{ for k in 0..ψ.length{ ψ[k]:=H(ψ[k]); } return ψ; }
+def p23_f(t:𝔹^2×𝔹^3)mfree:(𝔹[])^2{
+	for i in 0..2{ t[i]:=p23_ha(t[i]); }
+	return t;
+}
+def p23(){ t:=p23_f(((0:𝔹,1:𝔹),(0:𝔹,0:𝔹,1:𝔹))); return t; }
+def p24_ha(ψ:𝔹[])mfree:𝔹[]{ for k in 0..ψ.length{ ψ[k]:=H(ψ[k]); } return ψ; }
+def p24_f(t:!𝔹^2×!𝔹^3)mfree:(𝔹[])^2{
+	for i in 0..2{ t[i]:=p24_ha(t[i]); }
+	return t;
+}
+def p24(){ t:=p24_f(((false,true),(false,false,true))); return t; }
+def p25_g(x:(!uint[3]^2)^2,c:𝔹)mfree{ x[c][0][1]:=H(x[c][0][1]); x[0][c][0]:=H(x[0][c][0]); return (x,c); }
+def p25(){ c:=H(0:𝔹); return p25_g(((1 as !uint[3],2 as !uint[3]),(3 as !uint[3],4 as !uint[3])),c); }
+def p26_g(x:!𝔹[]^2,c:𝔹)mfree{ x[0][c]:=H(x[0][c]); x[1][c]:=H(x[1][c]); return (x,c); }
+def p26(){ c:=H(0:𝔹); z:=([0,1],[1,1]):!𝔹[]^2; r:=p26_g(z,c); print(z); return r; }
+def p27_g(x:!𝔹[]^2,c:𝔹)mfree{ y:=dup(x); x[0][c]:=H(x[0][c]); print(y); return (x,c); }
+def p27(){ c:=H(0:𝔹); z:=([0,1],[1,1]):!𝔹[]^2; r:=p27_g(z,c); print(z); return r; }
+// Of one of several components that are laid out differently.
+def p28_hs[n:!ℕ](ψ:𝔹^n)mfree:𝔹^n{ for k in 0..n{ ψ[k]:=H(ψ[k]); } return ψ; }
+def p28_tc(t:(𝔹×!𝔹×𝔹)×(!𝔹×𝔹),i:!ℕ)mfree:𝔹^3×𝔹^2{ t[i][0..2]:=p28_hs(t[i][0..2]); return t; }
+def p28(){ return (p28_tc(((0:𝔹,true,1:𝔹),(true,0:𝔹)),0),p28_tc(((0:𝔹,true,1:𝔹),(true,0:𝔹)),1)); }
+def p29_tc(t:(𝔹×!𝔹×𝔹)×(!𝔹×𝔹),i:!ℕ)mfree:𝔹^3×𝔹^2{ t[i][1]:=H(t[i][1]); return t; }
+def p29(){ return (p29_tc(((0:𝔹,true,1:𝔹),(true,0:𝔹)),0),p29_tc(((0:𝔹,true,1:𝔹),(true,0:𝔹)),1)); }
+def p30_hs[n:!ℕ](ψ:𝔹^n)mfree:𝔹^n{ for k in 0..n{ ψ[k]:=H(ψ[k]); } return ψ; }
+def p30_tc(t:(𝔹^3)×(𝔹^2),i:!ℕ)mfree:𝔹^3×𝔹^2{ t[i][0..2]:=p30_hs(t[i][0..2]); return t; }
+def p30(){ return (p30_tc(((0:𝔹,1:𝔹,1:𝔹),(1:𝔹,0:𝔹)),0),p30_tc(((0:𝔹,1:𝔹,1:𝔹),(1:𝔹,0:𝔹)),1)); }
+def p31_hs[n:!ℕ](ψ:𝔹^n)mfree:𝔹^n{ for k in 0..n{ ψ[k]:=H(ψ[k]); } return ψ; }
+def p31_f(t:(𝔹[])×(𝔹^3),i:!ℕ,k:!ℕ)mfree{ t[i][0..k]:=p31_hs(t[i][0..k]); return t; }
+def p31(){ return (p31_f(([0:𝔹,1:𝔹],(1:𝔹,0:𝔹,1:𝔹)),0,1),p31_f(([0:𝔹,1:𝔹],(1:𝔹,0:𝔹,1:𝔹)),1,2)); }
+def p32_f(t:(𝔹[])×(𝔹^3),i:!ℕ,k:!ℕ)mfree{ t[i][k]:=H(t[i][k]); return t; }
+def p32(){ return (p32_f(([0:𝔹,1:𝔹],(1:𝔹,0:𝔹,1:𝔹)),0,1),p32_f(([0:𝔹,1:𝔹],(1:𝔹,0:𝔹,1:𝔹)),1,2)); }
+def p33_f(t:(uint[3]^2)×(uint[3]^3),i:!ℕ,k:!ℕ)mfree{ t[i][k]:=(λ(x:uint[3])mfree{ x[0]:=H(x[0]); return x; })(t[i][k]); return t; }
+def p33(){ return (p33_f(((0 as uint[3],1 as uint[3]),(1 as uint[3],0 as uint[3],1 as uint[3])),0,1),p33_f(((0 as uint[3],1 as uint[3]),(1 as uint[3],0 as uint[3],1 as uint[3])),1,2)); }
+def p34_f(t:((𝔹^3)×(𝔹^2))^2,i:!ℕ,j:!ℕ,k:!ℕ)mfree{ t[j][i][k]:=H(t[j][i][k]); return t; }
+def p34(){ return p34_f((((0:𝔹,1:𝔹,1:𝔹),(1:𝔹,0:𝔹)),((0:𝔹,1:𝔹,1:𝔹),(1:𝔹,0:𝔹))),1,0,1); }
+def p35_f(t:((𝔹^3)×(𝔹^2))^2,i:!ℕ,j:!ℕ,k:!ℕ,const c:𝔹)mfree{ if c { t[j][i][k]:=H(t[j][i][k]); } return t; }
+def p35(){ c:=H(0:𝔹); t:=p35_f((((0:𝔹,1:𝔹,1:𝔹),(1:𝔹,0:𝔹)),((0:𝔹,1:𝔹,1:𝔹),(1:𝔹,0:𝔹))),1,0,1,c); return (c,t); }
+def p36_f(t:(𝔹^3)×(𝔹^2),i:!ℕ,k:!ℕ)mfree{ (t[i][k],t[1-i][k]):=(t[1-i][k],t[i][k]); return t; }
+def p36(){ return p36_f(((H(0:𝔹),1:𝔹,1:𝔹),(1:𝔹,0:𝔹)),1,0); }

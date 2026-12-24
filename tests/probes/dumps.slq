@@ -56,3 +56,21 @@ def t5(){ x:=H(0:𝔹); y:=(dump(),x); return y; }
 def t6(){ x:=0.5; y:=1/3; z:=(1,2); w:=[1.5,2.5]; dump(); return (x,y,z,w); }
 def t7(){ x:=0:int[4]; h:=H(0:𝔹); if h { x-=1; } dump(); return (x,h); }
 def t8(){ x:=0; y:=x; dump(); return y; }
+
+// Where no basis state gets to: the simulator runs the block on a copy of the whole state.
+def u1(){ x:=0:𝔹; y:=0:uint[2]; if x { dump(); y+=1; dump(); } return (x,y); }
+def u2(){ x:=H(0:𝔹); y:=dup(x); z:=0:𝔹; if x { if ¬y { dump(); phase(π); } } if x≠y { z:=H(z); dump(); } return (x,y,z); }
+// After a `return` under two quantum conditions, once.
+def u3_f(const x:𝔹,const y:𝔹){ if x { if y { return 1:uint[2]; } } dump(); return 2:uint[2]; }
+def u3(){ x:=H(0:𝔹); y:=H(0:𝔹); z:=u3_f(x,y); return (x,y,z); }
+def u4_f(const x:𝔹,const y:𝔹){ if x { if y { return 1:uint[2]; } } dump(); return 2:uint[2]; }
+def u4(){ x:=1:𝔹; y:=1:𝔹; z:=u4_f(x,y); return (x,y,z); }
+// What a function was given of a variable that has another value since.
+def u5(){ k:=1; q:=H(0:𝔹); def f(){ k+=1; dump(); return k; } r:=f(); return (r,q); }
+// Beside a component that is taken out.
+def u6(){ v:=(H(0:𝔹),1:𝔹,0:𝔹); with { t:=X(v[1]); } do { dump(); if v[0] { dump(); } } return v; }
+def u7(){ v:=[H(0:𝔹),1:𝔹,0:𝔹]:𝔹[]; n:=1; v[n]:=(λ(x:𝔹){ dump(); return X(x); })(v[n]); return v; }
+// In a comprehension, in a loop that ends with a `return`, and in a function that is one of several.
+def u8(){ q:=H(0:𝔹); return (q,[(λ(k:!ℕ){ dump(); return k; })(i) for i in 0..2]); }
+def u9(){ q:=H(0:𝔹); for i in 0..3 { if i==1 { dump(); return (q,i); } } return (q,7); }
+def u10(){ q:=H(0:𝔹); fs:=(λ(k:!ℕ){ dump(); return k; },λ(k:!ℕ){ return k+1; }); i:=measure(0:𝔹); return (q,fs[0](1),fs[1](2),i); }

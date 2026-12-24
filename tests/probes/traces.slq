@@ -1,0 +1,80 @@
+// What `--trace` shows: the state before each statement, and the statement.
+def flip(const c:𝔹,x:𝔹){ if c { x:=X(x); } return x; }
+def t1(){
+	a:=H(0:𝔹);
+	n:=0;
+	for i in 0..2 { b:=flip(a,0:𝔹); n+=1; forget(b=a); }
+	return (a,n);
+}
+// Loops of each kind, and a block without a row.
+def t2(){
+	a:=H(0:𝔹); n:=0;
+	while n<2 { n+=1; }
+	do { n-=1; } while n>0;
+	repeat 2 { a:=X(a); }
+	b:=0:𝔹;
+	if b { a:=H(a); n+=5; }
+	return (a,b);
+}
+// Returns under quantum conditions, and what follows them.
+def pick(const c:𝔹,x:uint[2])mfree{
+	if c { x+=1; return x; }
+	x+=2;
+	if x==3 { phase(π); }
+	return x;
+}
+def t3(){ c:=H(0:𝔹); x:=pick(c,1:uint[2]); return (c,x); }
+// `with`, components that change places, a closure, a value that is a block.
+def t4(){
+	v:=(H(0:𝔹),0:𝔹,1:𝔹); k:=1;
+	with { t:=X(v[0]); } do { v[2]:=H(v[2]); }
+	(v[1],v[2]):=(v[2],v[1]);
+	f:=λ(x:𝔹)⇒(x,k);
+	(w,m):=f(0:𝔹);
+	y:=if v[0] then X(w) else w;
+	z:=let { u:=k+1; } in u·2;
+	return (v,y,z,m);
+}
+// Widths, components of a tuple in a loop, and a function that is called for each.
+def add[n:!ℕ](x:uint[n],const y:uint[n]):uint[n]{ x+=y; return x; }
+def t5(){ x:=(1:uint[3],4:uint[3]); y:=2:uint[3]; y[0]:=H(y[0]); for i in 0..x.length { x[i]:=add(x[i],y); } return (x,y); }
+// Functions that call themselves, and one inside another.
+def t6(){
+	k:=2; q:=H(0:𝔹);
+	def down(n:!ℕ,x:𝔹):𝔹{ if n==0 { return x; } def g(x:𝔹)⇒X(x); return down(n-1,g(x)); }
+	r:=down(k,0:𝔹); if q { r:=X(r); }
+	return (q,r);
+}
+// Gates on the components of a vector, in a loop.
+def t7(){
+	a:=(H(0:𝔹),H(0:𝔹));
+	def f(x:𝔹^2)mfree{ for i in 0..2 { x[i]:=H(x[i]); } return x; }
+	a:=f(a);
+	return a;
+}
+// Arrays that grow.
+def t8(){ a:=[]:𝔹[]; for i in 0..2 { a~=[H(0:𝔹)]; } n:=a.length; a[n-1]:=X(a[n-1]); return a; }
+// `@[trace]`: a function that says how it is called, without the option.
+def say(n:!ℕ,xs:!ℕ[])@[trace]{ return if n==0 then 0 else xs[0]+say(n-1,xs); }
+def half[n:!ℕ](x:!𝔹^n)@[trace]{ return x[0..n div 2]; }
+def u1(){ return (say(2,[3,4]),half([1,0,1,1]:!𝔹^4)); }
+def u2(){ q:=H(0:𝔹); r:=say(1,[5]); s:=half([1,0]:!𝔹^2); return (q,r,s); }
+// Arguments of all kinds.
+def say1(x:!ℕ,)@[trace]{ return x+1; }
+def say2(x:!ℕ×!𝔹)@[trace]{ return x[0]; }
+def say3(x:!ℕ[])@[trace]{ return x.length; }
+def say4(x:𝟙)@[trace]{ return 1; }
+def say5(x:!ℕ^2)@[trace]{ return x[0]; }
+def say6[a:!ℕ,b:!𝔹]@[trace](x:!ℕ)@[trace]{ return x+a; }
+def say7[a:!ℕ×!𝔹]@[trace](x:!ℕ)@[trace]{ return x+a[0]; }
+def say8(g:!ℕ!→!ℕ)@[trace]{ return g(2); }
+def say9[τ:*](const x:τ,y:!ℕ)@[trace]{ return y; }
+def say10(x:!ℝ,y:!ℚ,z:!ℂ,w:!int[4])@[trace] lifted { return w; }
+def say11(x:!𝔹)@[trace]{ return if x then 1 else 2; }
+def u3(){
+	r:=(say1(3,),say2(4,true),say3([1,2,3]),say4(),say5([5,6]),say6[2,true](7),say7[(2,false)](8));
+	k:=5;
+	s:=(say8(λ(x:!ℕ)⇒x+k),say9((1,true),6),say9(k,7),say10(0.5,1/3,2i,-3 as !int[4]),say11(true));
+	u:=[say1(i,) for i in 0..3];
+	return (r,s,u);
+}

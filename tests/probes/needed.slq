@@ -1,0 +1,37 @@
+// `x[i] &&= e` and `x[i] ||= e`: what is on the right is done only if it is needed.
+def n1(){ x:=measure(H(0:𝔹)); y:=H(0:𝔹); x&&=measure(H(0:𝔹)):!𝔹; x||=measure(H(0:𝔹)):!𝔹; return (x*0,y); }
+def n2(){ y:=H(0:𝔹); x:=true; x&&=measure(0:𝔹):!𝔹; z:=[true,false]:!𝔹[]; z[1]||=measure(1:𝔹):!𝔹; z[0]&&=measure(1:𝔹):!𝔹; return (x,y,z); }
+def n3(){ y:=H(0:𝔹); x:=true; x&&=H(0:𝔹):𝔹; return (x,y); }
+def n4(){ y:=H(0:𝔹); x:=false; x&&=H(0:𝔹):𝔹; return (x,y); }
+def n5(){ y:=H(0:𝔹); x:=true; if y { x&&=H(0:𝔹):𝔹; } return (x,y); }
+def n6(){ y:=H(0:𝔹); x:=true; for i in 0..3 { x&&=dup(y):𝔹; } z:=false; for i in 0..3 { z||=(y,i==2)[1]:!𝔹; } return (x,y,z); }
+def n7_f(const z:𝔹)mfree{ if z { phase(π); } return []:⊥[]; }
+def n7(){ x:=H(0:𝔹); y:=H(0:𝔹); t:=if x then n7_f(y) else []:⊥[]; y:=H(y); return (x,y,t); }
+def n8_f(const z:𝔹)mfree{ if z { phase(π); } return (); }
+def n8(){ x:=H(0:𝔹); y:=H(0:𝔹); t:=if x then n8_f(y) else (); y:=H(y); return (x,y,t); }
+def n9_f(const z:𝔹)mfree{ if z { phase(π); } return ((),([]:⊥[])); }
+def n9(){ x:=H(0:𝔹); y:=H(0:𝔹); t:=if x then n9_f(y) else ((),([]:⊥[])); y:=H(y); return (x,y,t); }
+def n10_f(const z:𝔹)mfree{ if z { phase(π); } return ((),([]:⊥[])); }
+def n10(){ x:=H(0:𝔹); y:=H(0:𝔹); if x { t:=n10_f(y); } else { t:=((),([]:⊥[])); } y:=H(y); return (x,y,t); }
+def n11_p(){ print(1); return true; }
+def n11(){ y:=H(0:𝔹); x:=[false,true]:!𝔹[]; x[1]&&=n11_p():!𝔹; x[0]&&=n11_p():!𝔹; x[0]||=n11_p():!𝔹; x[0]||=n11_p():!𝔹; return (x,y); }
+def n12_p():𝔹{ print(1); return true; }
+def n12(){ y:=H(0:𝔹); x:=[false,true]:!𝔹[]; x[1]&&=n12_p():𝔹; x[0]&&=n12_p():𝔹; return (x,y); }
+def n13_p():𝔹{ print(1); return true; }
+def n13(){ y:=H(0:𝔹); x:=[false,true]; x[1]&&=n13_p():𝔹; return (x,y); }
+def n14_p():𝔹{ print(1); return true; }
+def n14(){ y:=H(0:𝔹); x:=[false,true]; x[0]||=n14_p():𝔹; return (x,y); }
+def n15_p():𝔹{ print(1); return true; }
+def n15(){ y:=H(0:𝔹); x:=[false,true]; x[0]||=n15_p():𝔹; x[0]:=H(x[0]); return (x,y); }
+def n16_p():𝔹{ assert(false); }
+def n16(){ y:=H(0:𝔹); x:=[false,true]; x[0]&&=n16_p():𝔹; x[0]:=H(x[0]); return (x,y); }
+def n17_p(const y:𝔹)lifted:𝔹{ return y; }
+def n17(){ y:=H(0:𝔹); x:=[false,true]; x[0]||=n17_p(y); x[0]:=H(x[0]); return (x,y); }
+def n18(){ y:=H(0:𝔹); x:=(false,1); x[0]||=y; return (x,y); }
+def n19(){ y:=H(0:𝔹); x:=(false,1,(true,false)); x[0]||=y; x[2][1]||=dup(y); x[2][0]&&=dup(y); return (x,y); }
+def n20(){ y:=H(0:𝔹); x:=[true,true]:!𝔹^2; x[0]||=y; x[1]&&=y; return (x,y); }
+def n21(){ y:=H(0:𝔹); x:=[true,true]:!𝔹^2; if y { x[0]||=y; x[1]&&=0:𝔹; } return (x,y); }
+def n22(){ y:=H(0:𝔹); x:=[[true,true],[false,false]]:!𝔹[]^2; for i in 0..2 { for j in 0..2 { x[i][j]||=(y&&i==1); } } return (x,y); }
+def n23(){ y:=H(0:𝔹); a:=vector(3,1:!𝔹); for i in 0..3 { a[i]&&=(y||i==0); } return (a,y); }
+def n24_p(const y:𝔹)lifted:𝔹{ return y; }
+def n24(){ y:=H(0:𝔹); a:=vector(3,1:!𝔹); for i in 0..3 { a[i]&&=n24_p(y); a[i]||=n24_p(y); } return (a,y); }

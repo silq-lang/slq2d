@@ -1,0 +1,133 @@
+// Functions that print, wherever they can be called.
+def w1_undup(const x: 𝔹, y: 𝔹) {
+	y:=H(y); y:=H(y);
+	dup(x) := y;
+}
+def w1(){
+	w1_undup(0, H(x)) := ();
+	w1_undup(x, y) := ();
+	return (x,y);
+}
+def w2_id(x:𝔹)lifted{ print(3); return x; }
+def w2(){
+	x:=H(0:𝔹);
+	x:=measure(x);
+	y:=0:uint[2];
+	if w2_id(x){ y+=1; }
+	return y*0;
+}
+def w3_id(x:𝔹)lifted{ print(3); return x; }
+def w3(){
+	x:=H(0:𝔹);
+	y:=0:uint[2];
+	if w3_id(x){ y+=1; }
+	return (x,y);
+}
+def w4_g(n: !ℕ) qfree: !ℕ { return 1; }
+def w4_f(const x: 𝔹, y: 𝔹, const z: !ℕ) mfree: 𝔹^w4_g(z) {
+	if x{ y:=H(y); }
+	return (y,) coerce 𝔹^w4_g(z);
+}
+def w4(){
+	f2:=w4_f as (const !𝔹 × 𝔹 × const !ℕ) !→ mfree 𝔹[];
+	x := H(0:𝔹);
+	return (f2(true, 0, 42), x);
+}
+def w5_g(n: !ℕ) qfree: !ℕ { return 1; }
+def w5_f(const x: 𝔹, y: 𝔹) mfree: 𝔹^2 {
+	if x{ y:=H(y); }
+	return (y,dup(x));
+}
+def w5(){
+	f2:=w5_f as (const 𝔹 × 𝔹) !→ mfree 𝔹[];
+	x := H(0:𝔹);
+	return (f2(x, 0), x);
+}
+def w6_f(const x: 𝔹, y: 𝔹) mfree: 𝔹 {
+	if x{ y:=H(y); }
+	return y;
+}
+def w6(){
+	f2:=w6_f as (const !𝔹 × !𝔹) !→ mfree 𝔹;
+	x := H(0:𝔹);
+	return (f2(true, false), x);
+}
+def w7_f(const x: 𝔹, y: 𝔹) mfree: 𝔹 {
+	if x{ y:=H(y); }
+	return y;
+}
+def w7(){
+	f2:=[w7_f,w7_f] as ((const !𝔹 × !𝔹) !→ mfree 𝔹)[];
+	x := H(0:𝔹);
+	return (f2[1](true, false), x);
+}
+def w8_f(x:𝔹)lifted:𝔹{ print(1); return x; }
+def w8(){
+	x:=w8_f(true);
+	assert(x);
+	return x;
+}
+def w9_h(j:!ℕ)lifted{ print(j); return j; }
+def w9(){
+	xs:=vector(3,0:𝔹);
+	for j in 0..3{ xs[w9_h(j)]:=H(xs[w9_h(j)]); }
+	xs[w9_h(1)]:=X(xs[w9_h(1)]);
+	(xs[w9_h(0)],xs[w9_h(1)]):=(xs[w9_h(1)],xs[w9_h(0)]);
+	return xs;
+}
+def w10_f(x:𝔹)lifted:𝔹{ print(1); return x; }
+def w10(){
+	x:=vector(3,0:𝔹);
+	for j in 0..3{ x[j]:=H(x[j]); }
+	if w10_f(x[0])&&w10_f(x[1]){ x[2]:=X(x[2]); }
+	if w10_f(x[0])||w10_f(x[1]){ x[2]:=H(x[2]); }
+	if x[0]==w10_f(x[1]){ phase(π/2); }
+	return x;
+}
+def w11_h(j:!ℕ)lifted{ print(j); return j; }
+def w11(){
+	x:=0:uint[4];
+	for i in w11_h(0)..w11_h(3){ x[i]:=H(x[i]); }
+	repeat w11_h(2){ x+=1; }
+	i:=0;
+	while w11_h(i)<3{ i+=1; x[i]:=X(x[i]); }
+	y:=vector(w11_h(2),x);
+	return (x,y);
+}
+def w12_foo[a:*](x:a){ def bar[a:*]{ print(1); return λ(y:a)⇒(x,y); } return bar[!𝔹^1]([1]); }
+def w12(){ x:=H(0:𝔹); return w12_foo(x); }
+def w13_foo[a:*](x:a){ def bar[a:*]{ return λ(y:a)⇒(x,y); } return bar[!𝔹^1]([1]); }
+def w13(){ x:=H(0:𝔹); return w13_foo(x); }
+def w14_foo[n:!ℕ](x:𝔹^n){ def bar[n:!ℕ]{ print(n); return λ(y:𝔹^n)⇒(x,y); } return bar[1](vector(1,1:𝔹)); }
+def w14(){ x:=(H(0:𝔹),1:𝔹); return w14_foo(x); }
+def w15_foo(u:𝟙)mfree{ phase(π/2); }
+def w15(){ x:=H(0:𝔹); if x{ phase(π/2); w15_foo(phase(π/2)):=(); } x:=H(x); return x; }
+def w16_foo(u:𝟙)mfree{ phase(π/2); }
+def w16(){ x:=H(0:𝔹); if x{ w16_foo(phase(π)); w16_foo(w16_foo(())); } x:=H(x); return x; }
+def w17_lg(k:!ℕ)lifted:!ℕ{ print(k); return k; }
+def w17(){ n:=3; x:=0:uint[w17_lg(n)]; x[0]:=H(x[0]); x+=1; return x; }
+// What is called is computed before its arguments, in the square brackets first.
+def o1_f(x:!ℕ){ print(x); return λ(y:!ℕ)⇒y+1; }
+def o1_g(x:!ℕ){ if x>5{ assert(false); } return λ(y:!ℕ)⇒y+1; }
+def o1_f2(x:!ℕ){ print(x); return λ(y:𝔹) mfree{ return H(y); }; }
+def o1_h[n:!ℕ](x:!ℕ){ return x+n; }
+def o1_p(x:!ℕ){ print(x); return x; }
+def v1(){ return o1_f(2)(3); }
+def v2(){ y:=H(false); return (o1_f(2)(3),measure(y)*0); }
+def v3(){ y:=o1_f2(2)(false); return measure(y)*0; }
+def v4(){ return o1_h[o1_p(1)](o1_p(2)); }
+def v5(){ y:=H(false); return (o1_h[o1_p(1)](o1_p(2)),measure(y)*0); }
+def v6(){ return o1_g(7)(3); }
+def v7(){ y:=H(false); return (o1_g(7)(3),measure(y)*0); }
+def o3_f(x:!ℕ){ print(x); return λ(y:!ℕ)⇒y+1; }
+def o3_f1(x:!ℕ){ print(x); return λ(y:!ℕ){ print(9); return y+1; }; }
+def o3_f2(x:!ℕ){ print(x); return λ(y:𝔹) mfree{ return H(y); }; }
+def o3_f3(x:!ℕ){ print(x); return λ(y:!ℕ){ print(9); return y+x; }; }
+def o3_p(x:!ℕ){ print(x); return x; }
+def o3_q(x:𝔹){ print(5); return H(x); }
+def v8(){ return o3_f(o3_p(2))(o3_p(3)); }
+def v9(){ y:=H(false); return (o3_f(o3_p(2))(o3_p(3)),measure(y)*0); }
+def v10(){ y:=o3_f2(2)(o3_q(false)); return measure(y)*0; }
+def v11(){ return o3_f1(o3_p(2))(o3_p(3)); }
+def v12(){ y:=H(false); return (o3_f1(o3_p(2))(o3_p(3)),measure(y)*0); }
+def v13(){ y:=H(false); return (o3_f3(o3_p(2))(o3_p(3)),measure(y)*0); }

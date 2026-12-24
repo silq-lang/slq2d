@@ -1,0 +1,51 @@
+// Classical variables that are quantum from a statement on: appended to, assigned, written at a quantum index.
+def q1(){ y:=H(0:𝔹); x:=(); x~=(0:𝔹,); x~=(1:𝔹,); return (x,y); }
+def q2(){ y:=H(0:𝔹); x:=[]:𝔹[]; for i in 0..3{ x~=[0:𝔹]; } x[1]:=H(x[1]); return (x,y); }
+def q3(){ y:=H(0:𝔹); x:=1:!𝔹; x=0:𝔹; x:=H(x); return (x,y); }
+def q4(){ y:=H(0:𝔹); x:=(1:!𝔹,2:!ℕ); x~=(0:𝔹,); return (x,y); }
+def q5_hs[n:!ℕ](ψ:𝔹^n)mfree:𝔹^n{ for k in 0..n{ ψ[k]:=H(ψ[k]); } return ψ; }
+def q5_f(x:(!𝔹^4)^2,const i:𝔹)mfree:(𝔹^4)^2{ x[i][0..2]:=q5_hs(x[i][0..2]); return x; }
+def q5(){ c:=H(0:𝔹); x:=q5_f(((false,true,false,true),(false,false,false,false)),c); return (x,c); }
+def q6_hs[n:!ℕ](ψ:𝔹^n)mfree:𝔹^n{ for k in 0..n{ ψ[k]:=H(ψ[k]); } return ψ; }
+def q6_f(x:(𝔹×!𝔹×𝔹)^2,const i:𝔹)mfree:(𝔹^3)^2{ x[i][0..2]:=q6_hs(x[i][0..2]); return x; }
+def q6(){ c:=H(0:𝔹); x:=q6_f(((0:𝔹,true,0:𝔹),(1:𝔹,false,1:𝔹)),c); return (x,c); }
+def q7_hs[n:!ℕ](ψ:𝔹^n)mfree:𝔹^n{ for k in 0..n{ ψ[k]:=H(ψ[k]); } return ψ; }
+def q7_f(x:((!𝔹^2)^2)^2,const i:𝔹,j:!ℕ)mfree:((𝔹^2)^2)^2{ x[j][i][0..1]:=q7_hs(x[j][i][0..1]); return x; }
+def q7(){ c:=H(0:𝔹); x:=q7_f((((0,1),(1,0)),((1,1),(0,0))),c,1); return (x,c); }
+def q8_hs[n:!ℕ](ψ:𝔹^n)mfree:𝔹^n{ for k in 0..n{ ψ[k]:=H(ψ[k]); } return ψ; }
+def q8_f(x:(𝔹×!𝔹×𝔹)^2,const i:𝔹,k:!ℕ)mfree:(𝔹^3)^2{ x[i][0..k]:=q8_hs(x[i][0..k]); return x; }
+def q8(){ c:=H(0:𝔹); x:=q8_f(((0:𝔹,true,0:𝔹),(1:𝔹,false,1:𝔹)),c,2); return (x,c); }
+def q9_swapAt(t:!𝔹[][],x:𝔹)mfree{ (t[0][x],t[1][x]):=(t[1][x],t[0][x]); return (t,x); }
+def q9(){ x:=H(0); t:=[[1,0],[0,1]]:!𝔹[][]; (t,x):=q9_swapAt(t,x); return (t,x); }
+def q10_swapAt(t:!𝔹[][],x:𝔹)mfree{ (t[0][x],t[1][x]):=(H(t[1][x]),H(t[0][x])); return (t,x); }
+def q10(){ x:=H(0:𝔹); t:=[[1,0],[0,1]]:!𝔹[][]; (t,x):=q10_swapAt(t,x); return (t,x); }
+def q11_pf(x:(!𝔹^2)^2,const i:𝔹,j:!ℕ)mfree:(𝔹^2)^2{ (x[i][0],x[j][1]):=(H(x[i][0]),H(x[j][1])); return x; }
+def q11(){ c:=H(0:𝔹); x:=q11_pf(((false,true),(false,false)),c,1); return (x,c); }
+def q12_pl(x:(!𝔹^2)^2,const i:𝔹,j:!ℕ)mfree:(𝔹^2)^2{ (x[j][1],x[i][0]):=(H(x[j][1]),H(x[i][0])); return x; }
+def q12(){ c:=H(0:𝔹); x:=q12_pl(((false,true),(false,false)),c,1); return (x,c); }
+def q13_hs[n:!ℕ](ψ:𝔹^n)mfree:𝔹^n{ for k in 0..n{ ψ[k]:=H(ψ[k]); } return ψ; }
+def q13_ps(x:(!𝔹^3)^2,const i:𝔹,j:!ℕ)mfree:(𝔹^3)^2{ (x[i][0..2],x[j][2]):=(q13_hs(x[i][0..2]),H(x[j][2])); return x; }
+def q13(){ c:=H(0:𝔹); x:=q13_ps(((false,true,false),(false,false,true)),c,0); return (x,c); }
+def q14_ha(ψ:𝔹[])mfree:𝔹[]{ for k in 0..ψ.length{ ψ[k]:=H(ψ[k]); } return ψ; }
+def q14_f(t:!𝔹^2×!𝔹^3,k:!ℕ)mfree:(𝔹[])^2{
+	def flipAll(v:(𝔹[])^k)mfree:(𝔹[])^k{ for j in 0..k{ v[j]:=q14_ha(v[j]); } return v; }
+	t[0..k]:=flipAll(t[0..k]);
+	return t;
+}
+def q14(){ x:=H(0:𝔹); return (q14_f(((false,true),(false,false,true)),1),x); }
+def q15(){ c:=H(0:𝔹); x:=((1,2),(3,4)):(!uint[3]^2)^2; x[c][0][1]:=H(x[c][0][1]); return (x,c); }
+def q16_g(x:!𝔹[]^2,c:𝔹)mfree{ repeat 2 { x[0][c]:=H(x[0][c]); x[1][c]:=X(x[1][c]); } return (x,c); }
+def q16(){ c:=H(0:𝔹); z:=([0,1],[1,1]):!𝔹[]^2; r:=q16_g(z,c); return r; }
+// By a loop, before its first round.
+def q17_rl(c:!𝔹){ y:=3:!uint[4]; repeat 2 { v:=2; y+=v as uint[4]; } y[0]:=H(y[0]); return y; }
+def q17(){ return q17_rl(true); }
+def q18_rl(c:!𝔹){ y:=3:!uint[4]; for i in 0..3 { y+=i as uint[4]; } y[0]:=H(y[0]); return y; }
+def q18(){ return q18_rl(true); }
+def q19_rl(c:!𝔹){ y:=3:!uint[4]; x:=H(0:𝔹); for i in 0..3 { if x { y+=i as uint[4]; } } y[0]:=H(y[0]); return (x,y); }
+def q19(){ return q19_rl(true); }
+def q20_rl(c:!𝔹){ y:=[1,2]:!uint[4]^2; repeat 2 { for j in 0..2 { y[j]+=j as uint[4]; } } y[0][0]:=H(y[0][0]); return y; }
+def q20(){ return q20_rl(true); }
+def q21_rl(c:!𝔹){ y:=[1,2]:!uint[4][]; for j in 0..2 { repeat 2 { y[j]+=j as uint[4]; } } y[0][0]:=H(y[0][0]); return y; }
+def q21(){ return q21_rl(true); }
+def q22_rl(c:!𝔹){ y:=0:!𝔹; z:=0:!𝔹; for j in 0..3 { y⊕=1:𝔹; z⊕=y; } y:=H(y); return (y,z); }
+def q22(){ return q22_rl(true); }

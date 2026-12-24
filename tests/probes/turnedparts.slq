@@ -1,0 +1,75 @@
+// Functions that hold components of a quantum variable, turned around.
+def r1_rc(x:𝔹^3)mfree{
+	with t:=X(x[0]){
+		f:=λ(z:𝔹)mfree{ if x[1] { z:=H(z); } return z; };
+		z:=0:𝔹;
+		w:=reverse(f)(z);
+		forget(f);
+	}
+	return (x,w);
+}
+def r1(){ return r1_rc([1,1,0]:𝔹^3); }
+def r2_rd(x:𝔹^4)mfree{
+	with t:=X(x[0]){
+		def g(y:𝔹)mfree{ y⊕=x[1]; return H(y); }
+		z:=0:𝔹;
+		w:=reverse(g)(z);
+	}
+	return (x,w);
+}
+def r2(){ return r2_rd([1,1,0,1]:𝔹^4); }
+def r3_rd(x:𝔹^4)mfree{
+	with t:=X(x[0]){
+		def g(y:𝔹)mfree{ y⊕=x[1]; if x[3] { phase(π/2); } return H(y); }
+		z:=0:𝔹;
+		w:=reverse(g)(z);
+	}
+	return (x,w);
+}
+def r3(){ x:=[0,0,0,0]:𝔹^4; for i in 0..4 { x[i]:=H(x[i]); } return r3_rd(x); }
+def r4_rd(x:𝔹[])mfree{
+	with t:=X(x[0]){
+		def g(y:𝔹)mfree{ y⊕=x[1]; if x[3] { phase(π/2); } return H(y); }
+		z:=0:𝔹;
+		w:=reverse(g)(z);
+	}
+	return (x,w);
+}
+def r4(){ x:=[0,0,0,0]:𝔹[]; for i in 0..4 { x[i]:=H(x[i]); } return r4_rd(x); }
+def r5_rd(x:uint[3]^2)mfree{
+	with t:=X(x[0][0]){
+		def g(y:𝔹)mfree{ y⊕=x[1][2]; if x[0][1] { phase(π/2); } return H(y); }
+		z:=0:𝔹;
+		w:=reverse(g)(z);
+	}
+	return (x,w);
+}
+def r5(){ x:=(1:uint[3],6:uint[3]); x[1][2]:=H(x[1][2]); x[0][1]:=H(x[0][1]); return r5_rd(x); }
+def r6_rd(x:(𝔹^2)^2)mfree{
+	with t:=X(x[0][0]){
+		def g(y:𝔹)mfree{ y⊕=x[1][0]; if x[0][1] { phase(π/2); } return H(y); }
+		z:=0:𝔹;
+		w:=reverse(g)(z);
+	}
+	return (x,w);
+}
+def r6(){ x:=((0:𝔹,1:𝔹),(1:𝔹,1:𝔹)); x[1][0]:=H(x[1][0]); x[0][1]:=H(x[0][1]); return r6_rd(x); }
+def r7_rd(x:𝔹×uint[2]×𝔹)mfree{
+	with t:=X(x[0]){
+		def g(y:𝔹)mfree{ y⊕=x[1][0]; if x[2] { phase(π/2); } return H(y); }
+		z:=0:𝔹;
+		w:=reverse(g)(z);
+	}
+	return (x,w);
+}
+def r7(){ x:=(0:𝔹,1:uint[2],1:𝔹); x[1][0]:=H(x[1][0]); return r7_rd(x); }
+def r8_rd(x:𝔹^4)mfree{
+	with t:=X(x[0]){
+		def g(y:𝔹)mfree{ y⊕=x[1]; if x[3] { y:=H(y); phase(π/2); } return H(y); }
+		z:=0:𝔹;
+		z:=g(z);
+		w:=reverse(g)(z);
+	}
+	return (x,w);
+}
+def r8(){ x:=[0,0,0,0]:𝔹^4; for i in 0..4 { x[i]:=H(x[i]); } (x,w):=r8_rd(x); for i in 0..4 { x[i]:=H(x[i]); } return (x,w); }

@@ -1,0 +1,36 @@
+// Functions that are one of several, as components and as arguments.
+def f1(){
+	m:=measure(X(0:𝔹));
+	f:=λ(x:𝔹)mfree{ if m{ x:=X(x); } return H(x); };
+	fs:=(f,f);
+	y:=fs[1](0:𝔹);
+	i:=1;
+	z:=fs[i](1:𝔹);
+	return (y,z);
+}
+def f2_apply(const fs:(𝔹→mfree 𝔹)^2,x:𝔹)mfree{ return fs[0](fs[1](x)); }
+def f2(){
+	m:=measure(X(0:𝔹));
+	f:=λ(x:𝔹)mfree{ if m{ x:=X(x); } return H(x); };
+	return f2_apply((f,f),0:𝔹);
+}
+def f3_lengths(k:!ℕ):⋃[n:!ℕ]. !ℕ^(n+1){ q:=measure(H(0:𝔹)); return vector(k+1,k:!ℕ); }
+def f3_id[n:!ℕ](x:!ℕ^n)⇒x;
+def f3(){ a:=f3_id(f3_lengths(2)); return a.length; }
+def f4_lengths(k:!ℕ):⋃[n:!ℕ]. 𝔹^(n+1){ x:=vector(k+1,0:𝔹); x[0]:=H(x[0]); return x; }
+def f4_id[n:!ℕ](x:𝔹^n){ for i in 0..n{ x[i]:=X(x[i]); } return x; }
+def f4(){ a:=f4_id(f4_lengths(2)); return (a,H(0:𝔹)); }
+def f5_lengths(k:!ℕ):⋃[n:!ℕ]. !ℕ^(n+1){ q:=measure(H(0:𝔹)); return vector(k+1,k:!ℕ); }
+def f5_id[n:!ℕ](x:!ℕ^n)⇒x;
+def f5_two[n:!ℕ,m:!ℕ](x:!ℕ^n,y:!ℕ^m)⇒(n,m,x,y);
+def f5(){ return (f5_two(f5_lengths(2),f5_lengths(1)),f5_id(f5_lengths(0)),f5_id(f5_lengths(1)).length); }
+def f6_pick[τ:*](const fs:(τ→mfree 𝔹)^2,x:τ){ return fs[0](x); }
+def f6(){ m:=measure(X(0:𝔹)); f:=λ(x:𝔹)mfree{ if m{ x:=X(x); } return H(x); }; g:=λ(x:𝔹)mfree{ return x; }; return f6_pick((f,f),0:𝔹); }
+def f7_pick(const fs:(𝔹→mfree 𝔹)×(𝔹→mfree 𝔹),x:𝔹){ return fs[0](x); }
+def f7(){ m:=measure(X(0:𝔹)); f:=λ(x:𝔹)mfree{ if m{ x:=X(x); } return H(x); }; g:=λ(x:𝔹)mfree{ return x; }; return f7_pick((f,g),0:𝔹); }
+def f8_pick(const fs:(𝔹→mfree 𝔹)×(𝔹→mfree 𝔹),i:!ℕ,x:𝔹){ return fs[i](x); }
+def f8(){ m:=measure(X(0:𝔹)); f:=λ(x:𝔹)mfree{ if m{ x:=X(x); } return H(x); }; g:=λ(x:𝔹)mfree{ return x; }; return (f8_pick((f,g),1,0:𝔹),f8_pick((f,g),0,0:𝔹)); }
+def f9_pick(fs:((𝔹→mfree 𝔹)×(𝔹→mfree 𝔹))[],i:!ℕ,x:𝔹){ y:=fs[i][0](x); y:=fs[i][1](y); measure(fs); return y; }
+def f9(){ m:=measure(X(0:𝔹)); f:=λ(x:𝔹)mfree{ if m{ x:=X(x); } return H(x); }; g:=λ(x:𝔹)mfree{ return x; }; return (f9_pick([(f,g)],0,0:𝔹),f9_pick([(f,g),(f,g)],1,0:𝔹)); }
+def f10(){ m:=measure(X(0:𝔹)); f:=λ(x:𝔹)mfree{ if m{ x:=X(x); } return H(x); }; gs:=[f coerce 𝔹→mfree 𝔹]; gs~=[f coerce 𝔹→mfree 𝔹]; x:=0:𝔹; for g in gs{ x:=g(x); } return x; }
+def f11(){ q:=H(0:𝔹); k:=λ()qfree⇒1:!𝔹; g:=k coerce 𝟙 →qfree 𝔹; h:=λ()qfree⇒g(); a:=[g,g][0](); b:=(h,h)[1](); i:=1; c:=[h,h,h][i](); return (a,b,c,q); }

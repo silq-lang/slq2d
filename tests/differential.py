@@ -46,13 +46,21 @@ def interpret(tools: Tools, cwd: Path, source: str, entry: str, timeout: int = 3
 def interpret_expression(tools: Tools, cwd: Path, sources: list[str], expression: str, timeout: int = 300) -> str:
     """Return the combined output of `silq --run=expression sources...`,
     without the frontend's warnings, each of which is the message, the line of
-    the source and a line that marks the place in it."""
-    result = subprocess.run(
-        [tools.silq, f"--run={expression}", *sources],
-        cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        timeout=timeout, check=False,
-    )
-    return re.sub(r"(?m)^\S+:\d+:\d+: warning: .*\n.*\n *\^─*\n", "", result.stdout)
+    the source and a line that marks the place in it. The same is not run
+    twice: slq2d's programs are compared with it under several settings."""
+    states = [(Path(cwd) / source).stat() for source in sources]
+    key = (tools.silq, str(cwd), tuple(sources), expression, tuple((s.st_mtime_ns, s.st_size) for s in states))
+    if key not in INTERPRETED:
+        result = subprocess.run(
+            [tools.silq, f"--run={expression}", *sources],
+            cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            timeout=timeout, check=False,
+        )
+        INTERPRETED[key] = re.sub(r"(?m)^\S+:\d+:\d+: warning: .*\n.*\n *\^─*\n", "", result.stdout)
+    return INTERPRETED[key]
+
+
+INTERPRETED: dict[tuple, str] = {}
 
 
 def build(tools: Tools, work: Path, cwd: Path, source: str, entries: list[str], tag: str) -> Path:
@@ -170,6 +178,20 @@ def compare_dumps(case: unittest.TestCase, tools: Tools, work: Path, cwd: Path,
             case.assertEqual(rest[:len(reference)], reference)
         rest = rest[len(reference):]
     case.assertEqual(rest, "")
+
+
+def compare_traces(case: unittest.TestCase, tools: Tools, cwd: Path, source: str, expressions: list[str]) -> None:
+    """Assert that a run with `--trace` shows the same statements and states, up
+    to the numbers of the references, and ends in the same way."""
+    for expression in expressions:
+        with case.subTest(expression=expression):
+            said = []
+            for tool in (tools.silq, tools.slq2d):
+                ran = subprocess.run([tool, f"--run={expression}", "--trace", source], cwd=cwd, text=True,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300, check=False)
+                said.append((ran.returncode, renumbered(ran.stdout), ran.stderr))
+            case.assertIn("STATEMENT", said[0][1])
+            case.assertEqual(said[1], said[0])
 
 
 def compare_failures(case: unittest.TestCase, tools: Tools, cwd: Path, source: str,

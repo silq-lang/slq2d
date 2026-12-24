@@ -394,6 +394,41 @@ class ProbeTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SLQ2D_WIDTHS": "0"}):
             self.superposed("deadcode.slq", calls, "deadcodeunknown")
 
+    def test_one_value_for_several_parameters(self):
+        # A tuple, an array or a word, quantum or classical: each parameter gets its component as its own type has it.
+        self.superposed("handedtuple.slq", [f"t{k}()" for k in range(1, 22)], "handedtuple")
+
+    def test_components_that_are_taken_out(self):
+        # Slices with computed bounds, components of one of several components that are laid out in different ways.
+        self.superposed("partial.slq", [f"p{k}()" for k in range(1, 37)], "partial")
+
+    def test_what_makes_a_classical_variable_quantum(self):
+        # An update, a component at a quantum index, or a loop, before its first round.
+        self.superposed("turning.slq", [f"q{k}()" for k in range(1, 23)], "turning")
+
+    def test_what_is_only_evaluated_if_it_is_needed(self):
+        # `x[i] &&= f()` does not call `f` if `x[i]` is false, which shows if `f` prints something or measures.
+        self.superposed("needed.slq", [f"n{k}()" for k in range(1, 25)], "needed")
+
+    def test_widths_that_a_function_computes(self):
+        self.superposed("sizes.slq", [f"s{k}()" for k in range(1, 16)], "sizes")
+
+    def test_functions_with_components_of_a_variable_turned_around(self):
+        self.superposed("turnedparts.slq", [f"r{k}()" for k in range(1, 9)], "turnedparts")
+
+    def test_functions_that_print_in_every_place(self):
+        # They are called once, in the order of the program, whatever the statement around the call does to the rows.
+        self.superposed("says.slq", [f"w{k}()" for k in range(1, 18)] + [f"v{k}()" for k in range(1, 14) if k not in (6, 7)], "says")
+        differential.compare_failures(self, self.tools, PROBES, "says.slq", [(f"v{k}()", "assertion failure") for k in (6, 7)])
+
+    def test_functions_that_are_one_of_several_as_components(self):
+        self.superposed("manyfuns.slq", [f"f{k}()" for k in range(1, 12)], "manyfuns")
+
+    def test_traces(self):
+        # `--trace`: before each statement, the state and the variables, and the statement; and `@[trace]`, which shows calls.
+        differential.compare_traces(self, self.tools, PROBES, "traces.slq", [f"t{k}()" for k in range(1, 9)])
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["traces.slq"], ["u1()", "u2()", "u3()"], "traces")
+
     def test_what_is_used_up_goes_on_where_it_is(self):
         # `(x,y)` as a result or a variable is the columns of `x` and `y`: whatever had them must not have them any more.
         calls = [f"m{k}()" for k in range(1, 25) if k not in (7, 20, 22)]
@@ -701,7 +736,7 @@ class ProbeTests(unittest.TestCase):
         # that wait for it, up to the numbers of the references.
         calls = ["p1()", "p2()", "p3(1)", "p5()", "a1()", "a2()", "a3()", "a4()", "a5(2)", "a6()", "a7()", "a8()",
                  "s1()", "s2()", "s3(3)", "s4()", "s5()", "s6()", "s7()",
-                 "t1(1)", "t1(0)", "t2()", "t3()", "t4()", "t5()", "t6()", "t7()", "t8()"]
+                 "t1(1)", "t1(0)", "t2()", "t3()", "t4()", "t5()", "t6()", "t7()", "t8()", *(f"u{k}()" for k in range(1, 11))]
         differential.compare_dumps(self, self.tools, self.work, PROBES, ["dumps.slq"], calls, "dumps")
 
     def test_printing_happens_once_wherever_the_statement_runs(self):

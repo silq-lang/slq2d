@@ -1,0 +1,41 @@
+// Widths and lengths that a function computes, of variables that change.
+def s1_lg(k:!ℕ)qfree:!ℕ⇒if k=1 then 0 else 1+s1_al(k div 2);
+s1_al:=s1_lg;
+def s1_f(n:!ℕ){ x:=0:uint[s1_al(n)]; x[0]:=H(x[0]); x+=1; return x; }
+def s1(){ return s1_f(8); }
+def s2_lg(k:!ℕ)lifted:!ℕ{ return if k≤1 then 0 else 1+s2_lg(k div 2); }
+def s2_f(n:!ℕ){ m:=n; y:=7 as !uint[s2_lg(m)]; m+=8; z:=9 as !uint[s2_lg(m)]; y+=2; z+=9; return (y,z); }
+def s2(){ return s2_f(9); }
+def s3_lg(k:!ℕ)lifted:!ℕ{ return if k≤1 then 0 else 1+s3_lg(k div 2); }
+def s3_f(n:!ℕ){ q:=0:ℤmod[s3_lg(n)·2+1]; for i in 0..3 { if i%2==0 { q+=2; } else { q-=1; } } w:=H(0:𝔹); if w { q+=1; } return (q,w); }
+def s3(){ return s3_f(9); }
+def s4_lg(k:!ℕ)lifted:!ℕ{ return if k≤1 then 0 else 1+s4_lg(k div 2); }
+def s4_g[n:!ℕ](x:uint[s4_lg(n)])mfree:uint[s4_lg(n)]{ x+=1; for i in 0..s4_lg(n) { x[i]:=H(x[i]); } return x; }
+def s4(){ x:=1:uint[s4_lg(16)]; y:=s4_g[16](x); z:=reverse(s4_g[16])(y); return z; }
+def s5_lg(k:!ℕ)lifted:!ℕ{ return if k≤1 then 0 else 1+s5_lg(k div 2); }
+def s5_f(xs:!ℕ[]){ x:=1:uint[s5_lg(xs.length)]; x[0]:=H(x[0]); xs~=[1,2,3,4,5]; y:=1:uint[s5_lg(xs.length)]; y+=5; x+=1; return (x,y); }
+def s5(){ return s5_f([1,2,3,4]); }
+def s6_lg(k:!ℕ)lifted:!ℕ{ return if k≤1 then 0 else 1+s6_lg(k div 2); }
+def s6_f(n:!ℕ,const c:𝔹){ x:=1:uint[s6_lg(n)]; if c { y:=2 as uint[s6_lg(n)]; x+=y; forget(y=2); } return x; }
+def s6(){ c:=H(0:𝔹); x:=s6_f(16,c); return (x,c); }
+def s7_lg(k:!ℕ)lifted:!ℕ{ return if k==0 then (assert(false) as !ℕ) else 1+s7_lg(k div 2); }
+def s7(){ return 1; }
+def s8(){ c:=H(0:𝔹); lg:=λ(k:!ℕ)lifted:!ℕ⇒k+1; n:=2; x:=1:uint[lg(n)]; x+=1; if c { x+=5; } return (x,c); }
+def s9(){ c:=H(0:𝔹); lg:=λ(k:!ℕ)lifted:!ℕ⇒k+1; n:=2; x:=1:uint[lg(n)]; x+=1; if c { x+=5; } return (x,c); }
+def s10(){ lg:=λ(k:!ℕ)lifted:!ℕ⇒k+1; n:=2; x:=1:!uint[lg(n)]; x+=1; return x; }
+// Arguments that say how long they are.
+def s11_len[a:type,n:!ℕ](const xs:a^n){ y:=H(0:𝔹); measure(y); return n; }
+def s11(){ q:=vector(3,0:𝔹):𝔹[]; r:=s11_len(q); forget(q); return r; }
+def s12_len[n:!ℕ](const xs:𝔹^n){ y:=H(0:𝔹); measure(y); return n; }
+def s12_lengths(k:!ℕ):⋃[n:!ℕ]. !ℕ^(n+1)⇒vector(k+1,k);
+def s12_ln[n:!ℕ](const xs:!ℕ^n){ y:=H(0:𝔹); measure(y); return n; }
+def s12(){ arr:=[1,2,3]:!ℕ[]; u:=vector(2,5:!ℕ):⋃[m:!ℕ]. !ℕ^m; v:=vector(3,4:!ℕ):⋃[m:!ℕ]. !ℕ^(m+1); q:=vector(3,0:𝔹):𝔹[]; r:=(s12_ln(arr),s12_ln(u),s12_ln(v),s12_ln(s12_lengths(2)),s12_len(q)); measure(q); return r; }
+def s13_len[n:!ℕ](xs:𝔹^n){ for i in 0..n { xs[i]:=H(xs[i]); } return (xs,n); }
+def s13(){ q:=vector(2,0:𝔹):⋃[m:!ℕ]. 𝔹^m; return s13_len(q); }
+def s14_len[n:!ℕ](xs:𝔹^(n+1)){ for i in 0..n { xs[i]:=H(xs[i]); } return (xs,n); }
+def s14(){ q:=vector(2,0:𝔹):⋃[m:!ℕ]. 𝔹^(m+1); return s14_len(q); }
+def s15_count[n:!ℕ](const x:𝔹^n):!ℕ{ y:=measure(H(0:𝔹)); return n+y*0; }
+def s15_inBranch(const q:𝔹[],j:!ℕ){ if q.length=j { return s15_count[j](q); } return 0; }
+def s15_direct(const q:𝔹[])⇒s15_count[q.length](q);
+def s15_defined(const q:𝔹[]){ n:=q.length; return s15_count[n](q); }
+def s15(){ q:=[0:𝔹,H(0:𝔹)]:𝔹[]; r:=(s15_inBranch(q,2),s15_inBranch(q,3),s15_direct(q),s15_defined(q)); measure(q); return r; }
