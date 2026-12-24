@@ -1,0 +1,26 @@
+// What follows a `return` under a quantum condition, whatever is left of the state: assertions fail and `print` prints.
+def h1_f(const x:𝔹){ if x { return 1:uint[2]; } print(3); return 2:uint[2]; }
+def h1(){ x:=1:𝔹; y:=h1_f(x); return (x,y); }
+def h2_f(const x:𝔹,n:!ℕ){ if x { return 1:uint[2]; } assert(n>2); return 2:uint[2]; }
+def h2(){ x:=1:𝔹; y:=h2_f(x,3); return (x,y); }
+def h3_f(const x:uint[3])lifted:𝔹{ for i in 0..3 { if x[i] { return 1; } assert(i<3); } return 0; }
+def h3(){ x:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); } y:=h3_f(x); if y { x+=1; } return (x,y); }
+def h4_g(n:!ℕ){ print(n); return n; }
+def h4_f(const x:𝔹){ if x { return 1:uint[2]; } k:=h4_g(3); return k as uint[2]; }
+def h4(){ x:=1:𝔹; y:=h4_f(x); return (x,y); }
+def h5_look(const i:uint[2],const t:!ℕ[])lifted:uint[4]{ for j in 0..4 { if i==j { return t[j] as uint[4]; } } return 0:uint[4]; }
+def h5(){ t:=[3,5,7,9]; i:=2:uint[2]; r:=h5_look(i,t); return (i,r); }
+def h6_look(const i:uint[2],const t:!ℕ[])lifted:uint[4]{ assert(t.length==4); for j in 0..4 { if i==j { return t[j] as uint[4]; } } return 0:uint[4]; }
+def h6(){ t:=[3,5,7,9]; i:=2:uint[2]; r:=h6_look(i,t); return (i,r); }
+def h7_look(const i:uint[2],const t:!ℕ[])lifted:uint[4]{ for j in 0..4 { assert(t.length==4); if i==j { return t[j] as uint[4]; } } return 0:uint[4]; }
+def h7(){ t:=[3,5,7,9]; i:=0:uint[2]; for j in 0..2 { i[j]:=H(i[j]); } r:=h7_look(i,t); s:=h7_look(i,t); return (i,r,s); }
+def h8_f(x:!𝔹){ if x { return 1; } assert(false); }
+def h8(){ return h8_f(true); }
+// An assertion that fails there.
+def h9_f(const x:𝔹,n:!ℕ){ if x { return 1:uint[2]; } assert(n>2); return 2:uint[2]; }
+def h9(){ x:=1:𝔹; y:=h9_f(x,1); return (x,y); }
+def h10_f(x:!𝔹){ if (x:𝔹) { return 1; } assert(false); }
+def h10(){ return h10_f(true); }
+def h11_g(i:!ℕ){ assert(i<1); return i; }
+def h11_f(const q:𝔹)mfree{ for i in 0..3 { if q { return 1:𝔹; } t:=h11_g(i); } return 0:𝔹; }
+def h11(){ q:=1:𝔹; r:=h11_f(q); return (q,r); }

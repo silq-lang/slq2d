@@ -310,15 +310,11 @@ class ProbeTests(unittest.TestCase):
     def test_integers_of_computed_width_in_superposition(self):
         # `int[n]` and `uint[n]` for an `n` that only the running program
         # knows, in functions that apply gates: a column each, read with their
-        # sign, up to 64 bits wide.
+        # sign. (Wider than 62 bits: see `test_large_integers_in_a_superposition`.)
         # (`t1`–`t3`, `t7` and `t8` lost the bits that no gate was applied to.)
-        calls = ["w9()", "w2(4)", "w1(1:uint[3],6:uint[3])", "w7(5)", "w8(64)", "w8(1)"] + [f"t{i}(5)" for i in range(1, 6)] \
+        calls = ["w9()", "w2(4)", "w1(1:uint[3],6:uint[3])", "w7(5)", "w8(64)", "w8(70)", "w8(1)"] + [f"t{i}(5)" for i in range(1, 6)] \
             + ["t6()", "t7()", "t8()", "t9(8)", "t10()"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["widths.slq"], calls, "widths")
-        import subprocess
-        ours = subprocess.run([self.tools.slq2d, "--run=w8(70)", "widths.slq"], cwd=PROBES, text=True, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, timeout=300, check=False)
-        self.assertIn("integer of more than 64 bits in a superposition", ours.stderr)
 
     def test_quantum_arrays_and_tuples_match_the_interpreter(self):
         # Variables of more than one column in functions that apply gates,
@@ -428,6 +424,30 @@ class ProbeTests(unittest.TestCase):
         # `--trace`: before each statement, the state and the variables, and the statement; and `@[trace]`, which shows calls.
         differential.compare_traces(self, self.tools, PROBES, "traces.slq", [f"t{k}()" for k in range(1, 9)])
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["traces.slq"], ["u1()", "u2()", "u3()"], "traces")
+
+    def test_what_follows_a_return_that_all_have_taken(self):
+        # The simulator goes on with a state that nothing may be left of: what is classical there still runs.
+        self.superposed("behind.slq", [f"h{k}()" for k in range(1, 9)], "behind")
+        differential.compare_failures(self, self.tools, PROBES, "behind.slq", [(f"h{k}()", "assertion failure") for k in (9, 10, 11)])
+
+    def test_large_integers_in_a_superposition(self):
+        # A number of more than 62 bits is kept beside the state, and a row has the number of its place.
+        self.superposed("bigints.slq", [f"g{k}()" for k in range(1, 28)], "bigints")
+
+    def test_comprehensions_over_what_is_classical_in_a_quantum_variable(self):
+        self.superposed("elements.slq", [f"e{k}()" for k in range(1, 12)], "elements")
+
+    def test_real_numbers_that_are_exact(self):
+        # `1^(1/2)` is the number 1 and not 1.0, and an annotation `x:!ℝ` leaves a number of this type what it is.
+        self.superposed("exactreals.slq", [f"x{k}()" for k in range(1, 20)], "exactreals")
+
+    def test_widths_that_are_calculated(self):
+        # `uint[log₂(n)]` for a known `n` is a word of that width, and otherwise an integer whose width is asked for.
+        from unittest import mock
+        calls = [f"c{k}()" for k in range(1, 17)]
+        self.superposed("calculated.slq", calls, "calculated")
+        with mock.patch.dict(os.environ, {"SLQ2D_WIDTHS": "0"}):
+            self.superposed("calculated.slq", calls, "calculatedunknown")
 
     def test_what_is_used_up_goes_on_where_it_is(self):
         # `(x,y)` as a result or a variable is the columns of `x` and `y`: whatever had them must not have them any more.

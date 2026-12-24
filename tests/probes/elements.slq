@@ -1,0 +1,21 @@
+// Comprehensions with effects over what is classical in a quantum variable.
+def e1_f(n:!ℕ[]){ y:=H(0:𝔹); measure(y); return n.length; }
+def e1(){ v:=(1:!ℕ,H(0:𝔹),(3:!ℕ,4:!ℕ)); k:=e1_f([dup(v[2][0]) for i in 0..2]); return (v,k); }
+def e2_f(n:!ℕ[]){ y:=H(0:𝔹); measure(y); return n; }
+def e2(){ v:=(1:!ℕ,H(0:𝔹),(3:!ℕ,4:!ℕ)); k:=(e2_f([v[2][0]]),e2_f([vector(2,v[2][i])[0] for i in 0..2]),2); return (v,k); }
+def e3_f(n:!ℕ){ y:=H(0:𝔹); measure(y); return n; }
+def e3(){ v:=(1:!ℕ,H(0:𝔹),(3:!ℕ,4:!ℕ)); k:=e3_f((λ()⇒v[2][0]+1)()); return (v,k); }
+def e4_f(n:!ℕ[]){ y:=H(0:𝔹); measure(y); return n; }
+def e4(){ v:=(1:!ℕ,H(0:𝔹),(3:!ℕ,4:!ℕ)); k:=e4_f([1,2]); xs:=[dup(v[2][0]) for i in 0..2]; ys:=[v[2][1]+i for i in 0..xs.length]; return (v,k,xs,ys); }
+def e5(){ v:=(1:!ℕ,H(0:𝔹),(3:!ℕ,4:!ℕ)); k:=[(λ(j:!ℕ){ print(j); return j; })(v[2][0]) for i in 0..2]; return (v,k); }
+def e6(){ v:=(1:!ℕ,H(0:𝔹),[1:!𝔹]:!𝔹^1); v[2]=([(λ(j:!𝔹){ print(j); return j; })(v[2][0]) for i in 0..1]:!𝔹^1); return v; }
+def e7_p(j:!ℕ){ print(j); return j; }
+def e7(){ v:=(1:!ℕ,H(0:𝔹),(3:!ℕ,4:!ℕ)); f:=λ(k:!ℕ){ return e7_p(v[2][k]); }; return (f(1)+f(0),v); }
+def e8_p(j:!ℕ){ y:=measure(H(0:𝔹)); return j+0*y; }
+def e8(){ v:=(1:!ℕ,H(0:𝔹),(3:!ℕ,4:!ℕ)); xs:=[e8_p(v[2][i]) for i in 0..2]; return (v,xs); }
+def e9_p(j:!ℕ){ y:=measure(H(0:𝔹)); return j+0*y; }
+def e9(){ v:=(1:!ℕ,H(0:𝔹),[3,4]:!ℕ[]); xs:=[e9_p(x) for x in dup(v[2])]; ys:=[e9_p(x+v[0]) for x in dup(v[2])]; return (v,xs,ys); }
+def e10_p(j:!ℕ){ y:=H(0:𝔹); if y { phase(j); } return y; }
+def e10(){ v:=(1:!ℕ,H(0:𝔹),[3,4]:!ℕ[]); xs:=[e10_p(x) for x in dup(v[2])]; ys:=[e10_p(v[2][i]+v[0]) for i in 0..2]; return (v,xs,ys); }
+def e11_p(j:!ℕ){ print(j); return j; }
+def e11(){ v:=((1,H(0:𝔹)),(2,H(1:𝔹))); xs:=[e11_p(dup(v[i][0])) for i in 0..2]; if v[0][1] { zs:=[phase(x) for x in xs]; } return (v,xs); }

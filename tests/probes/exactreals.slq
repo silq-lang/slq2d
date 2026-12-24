@@ -1,0 +1,22 @@
+// Real numbers that are exact: a bit to a power that is not an integer, and annotations with the type that a number has.
+def x1(){ print((1:!ℚ)^(1/8)); print((1:!ℤ)^(1/8)); print((1:!ℝ)^(1/8)); print(1^(3/1)); print(2^(3/1)); print(1^(0.5)); }
+def x2(){ x:=1; y:=1/8; print(x^y); z:=2^(-3); print(x^z); print(x^(2^(-3))); print(1^(y+1/8)); print(2^2^(-1)); print(1^2^(-1)); print(1^3^(-1)); }
+def x3(){ print(1^4^(-1)); print(2^2^(-3)); print(1^2^(-2)); print(1^2^(1-4)); k:=-3; print(1^2^k); print(1^(2^k)); }
+def x4(){ print(1^2^(-3):!ℝ); print((1^2^(-3)) as !ℝ); x:=1^2^(-3); print(x); print(x+1); print(3·x); }
+def x5(){ print(1^(1/8)); print(1^(2/8)); print(1^((2^(-3)):!ℚ)); print(1^((2:!ℚ)^(-3))); print(1^(8^(-1))); }
+def x6(){ x:=1; x^=1/3; y:=1:!𝔹; y^=1/2; print(y); return (x,y,x+y); }
+def x7(){ f:=λ(b:!𝔹,r:!ℝ)⇒b^r; return (f(1,0.3),f(1,2)); }
+def x8(){ q:=H(0:𝔹); if q { phase(1^(1/2)); } q:=H(q); return q; }
+def x9(){ n:=4; return (1^log2(n),1^(1/n),2^log2(n)); }
+def x10(){ y:=(1/2)+1^(1/3); return (y,y:!ℝ,(y:!ℝ,1),[y:!ℝ],(y as !ℝ)); }
+def x11_f(x:!ℝ){ return x:!ℝ; }
+def x11(){ return (x11_f(1/2),x11_f(1^(1/2)),x11_f(3)); }
+def x12_f(x:!ℝ):!ℝ{ return x; }
+def x12(){ return (x12_f(1/2),x12_f(1^(1/2)),x12_f(3)); }
+def x13(){ v:=[1^(1/2),2^(1/2)]; w:=v:!ℝ^2; u:=v:!ℝ[]; z:=(v,1):!ℝ^2×!𝔹; return (v,w,u,z); }
+def x14(){ x:=1^(1/2); y:=x:!ℂ; z:=y:!ℂ; return (x,y,z,y+1,(1/3:!ℝ):!ℂ,((1/3):!ℂ):!ℂ); }
+def x15(){ x:=(if true then 1^(1/2) else 2.5); y:=(if true then 1^(1/2) else 2^(1/2)); return (x,y,x:!ℝ,y:!ℝ); }
+def x16(){ x:=1^(1/2); x=x:!ℝ; y:=x+1:!ℝ; y+=1; return (x,y,y:!ℝ,max(x,y):!ℝ,abs(x):!ℝ,(x:!ℝ)^2,(-x):!ℝ); }
+def x17(){ x:=3^2:!ℝ; y:=(3:!ℝ)^2; z:=(3/2)^2:!ℝ; f:=λ(k:!ℝ)⇒k:!ℝ; return (x,y,z,f(1/2),f(2)); }
+def x18(){ q:=H(0:𝔹); x:=1^(1/2); if q { phase(x:!ℝ); } return (q,x:!ℝ); }
+def x19(){ (a,b):=(1^(1/2),1/2):!ℝ×!ℝ; (c,d):=(1^(1/2),1^(1/3)):!ℝ×!ℝ; return (a,b,c,d); }

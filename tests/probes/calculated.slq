@@ -1,0 +1,32 @@
+// Widths, lengths and moduli that functions of the program give for numbers that are known, or not.
+def c1_lg(k:!ℕ)lifted:!ℕ{ return if k≤1 then 0 else 1+c1_lg(k div 2); }
+def c1_f(n:!ℕ){ x:=0:uint[c1_lg(n)]; for i in 0..c1_lg(n) { x[i]:=H(x[i]); } y:=dup(x); y+=3; return (x,y); }
+def c1(){ return c1_f(8); }
+def c2_w(k:!ℕ)lifted:!ℕ{ r:=0; while 2^r<k { r+=1; } return r; }
+def c2_f[n:!ℕ](x:uint[c2_w(n)])mfree:uint[c2_w(n)]{ x+=1; x[0]:=H(x[0]); return x; }
+def c2(){ x:=5:uint[c2_w(8)]; x:=c2_f[8](x); return x; }
+def c3_w(k:!ℕ)lifted:!ℕ{ print(k); return k; }
+def c3(){ x:=0:uint[3]; x[1]:=H(x[1]); n:=c3_w(4); return (x,n); }
+def c4_w(k:!ℕ)lifted:!ℕ⇒if k==0 then 1 else k·c4_w(k-1 coerce !ℕ);
+def c4(){ x:=1:ℤmod[c4_w(4)+1]; q:=H(0:𝔹); if q { x·=7; } return (q,x); }
+def c5_g(k:!ℕ)lifted:!ℕ⇒max(k,3) coerce !ℕ;
+def c5(){ x:=0:uint[c5_g(2)]; x[2]:=H(x[2]); return x; }
+def c6_two(k:!ℕ)lifted:!ℕ×!ℕ⇒(k,k+1);
+def c6_g(k:!ℕ)lifted:!ℕ{ (a,b):=c6_two(k); return a+b; }
+def c6(){ x:=0:uint[c6_g(1)]; x[2]:=H(x[2]); return x; }
+def c7_l(k:!ℕ)lifted:!ℕ⇒if k≤1 then 0 else 1+c7_l((k+1) div 2);
+def c7_u(k:!ℕ):uint[c7_l(k)]{ x:=0:uint[c7_l(k)]; for i in 0..c7_l(k) { x[i]:=H(x[i]); } return x; }
+def c7(){ x:=c7_u(5); y:=c7_u(3); return (x,y); }
+def c8_l(k:!ℕ)lifted:!ℕ⇒if k≤1 then 0 else 1+c8_l((k+1) div 2);
+def c8(){ m:=measure(1:𝔹)+4; x:=0 as uint[c8_l(m)]; y:=0:uint[c8_l(5)]; x[0]:=H(x[0]); y[1]:=H(y[1]); return (x,y); }
+def c9_l(k:!ℕ)lifted:!ℕ⇒if k≤1 then 0 else 1+c9_l((k+1) div 2);
+def c9_h(const f:(const !ℕ)!→lifted !ℕ){ return f(9); }
+def c9(){ x:=0:uint[c9_l(9)]; x[3]:=H(x[3]); return (x,c9_h(c9_l)); }
+def c10_l(k:!ℕ)lifted:!ℕ⇒if k≤1 then 0 else 1+c10_l((k+1) div 2);
+def c10(){ m:=measure(1:𝔹)+4; x:=0 as uint[c10_l(m)]; y:=0:uint[c10_l(5)]; x[0]:=H(x[0]); y[1]:=H(y[1]); return (x,y); }
+def c11(){ m:=measure(1:𝔹)+4; x:=0 as uint[c10_l(m)]; y:=0:uint[3]; x[0]:=H(x[0]); y[1]:=H(y[1]); return (x,y); }
+def c12(){ m:=measure(1:𝔹)+4; x:=0 as !uint[c10_l(m)]; y:=0:!uint[c10_l(5)]; return (x,y); }
+def c13(){ m:=measure(1:𝔹)+4; x:=0 as uint[c10_l(m)]; x[0]:=H(x[0]); return x; }
+def c14(){ m:=measure(1:𝔹)+4; x:=0 as !uint[c10_l(m)]; return x; }
+def c15(){ m:=measure(1:𝔹)+4; x:=0 as !uint[c10_l(m)]; return (x,2); }
+def c16(){ m:=measure(1:𝔹)+4; x:=0 as !uint[m+1]; y:=0:!uint[c10_l(5)]; return (x,y); }
