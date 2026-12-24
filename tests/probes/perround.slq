@@ -1,0 +1,30 @@
+// Loops whose rounds are statements per row with a classical value in them that is computed for each round before
+// the rows go through them (`y += 2^i`, `y += f(i)`), stretch by stretch.
+
+// A power, a remainder of a power, and a conversion.
+def r1(){ x:=0:uint[5]; for i in 0..5 { x[i]:=H(x[i]); } y:=0:uint[16]; for i in 0..5 { if x[i] { y+=2^i·5; } } return (x,y); }
+def r2(){ x:=0:uint[5]; for i in 0..5 { x[i]:=H(x[i]); } y:=0:uint[12]; for i in 0..5 { if x[i] { y+=(7^i)%1000; } } return (x,y); }
+def r3(){ x:=0:uint[4]; for i in 0..4 { x[i]:=H(x[i]); } y:=0:uint[4]; for i in 0..4 { if x[i] { y-=(2^i) coerce !uint[4]; } } return (x,y); }
+// A function of the program, several in one round, nested loops, and one that wraps.
+def r4_f(i:!ℕ):!ℕ{ s:=0; for j in 0..i+1 { s+=j·j; } return s; }
+def r4(){ x:=0:uint[4]; for i in 0..4 { x[i]:=H(x[i]); } y:=0:uint[8]; z:=1:uint[8]; for i in 0..4 { if x[i] { y+=r4_f(i); } z+=r4_f(i)·3; if x[i]∧x[(i+1)%4] { z⊕=2^i; } } return (x,y,z); }
+def r5(){ x:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); } y:=0:uint[6]; for i in 0..3 { for j in 0..2 { if x[i] { y+=3^(i+j); } } } return (x,y); }
+// Phases and values in the same rounds.
+def r6(){ x:=0:uint[4]; for i in 0..4 { x[i]:=H(x[i]); } y:=0:uint[5]; for i in 0..4 { if x[i] { y+=2^i+1; } if x[i] { phase(π/2^i); } } return (x,y); }
+// A real, a rational and a residue that are converted.
+def r7(){ x:=0:uint[4]; for i in 0..4 { x[i]:=H(x[i]); } y:=0:uint[8]; for i in 0..4 { if x[i] { y+=floor(sqrt(i+10)) coerce !ℕ; } } return (x,y); }
+def r8(){ x:=0:uint[4]; for i in 0..4 { x[i]:=H(x[i]); } y:=0:uint[8]; for i in 0..4 { if x[i] { y+=((5^i) coerce !ℤmod[13]) as !ℕ; } } return (x,y); }
+// A classical value that fails in a round: as in the simulator, where it would come.
+def r9_f(i:!ℕ):!ℕ{ assert(i≠2); return i+1; }
+def r9(){ x:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); } y:=0:uint[4]; for i in 0..3 { if x[i] { y+=r9_f(i); } } return (x,y); }
+def r10(){ x:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); } y:=0:uint[4]; for i in 0..3 { if x[i] { y+=7 div (2-i); } } return (x,y); }
+// A large state, where the rows go stretch by stretch.
+def r11(){ x:=0:uint[14]; for i in 0..14 { x[i]:=H(x[i]); } y:=0:uint[20]; for i in 0..14 { if x[i] { y+=(3^i)%1000003; } } for i in 0..14 { x[i]:=H(x[i]); } return (measure(x)%5,measure(y)%7); }
+// Residues, multiplied by a power under each bit as in an order finding, and added to.
+def r12(){ x:=0:uint[4]; for i in 0..4 { x[i]:=H(x[i]); } y:=1:ℤstar[21]; for i in 0..4 { if x[i] { y·=(2 coerce !ℤstar[21])^(2^i); } } return (x,y); }
+def r13(){ x:=0:uint[4]; for i in 0..4 { x[i]:=H(x[i]); } y:=1:ℤmod[17]; for i in 0..4 { if x[i] { y·=(3^(i+1)) coerce !ℤmod[17]; y+=(i coerce !ℤmod[17]); } else { y-=1 coerce !ℤmod[17]; } } return (x,y); }
+def r14(){ x:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); } y:=1:ℤmod[2^70+1]; for i in 0..3 { if x[i] { y·=(5^(30+i)) coerce !ℤmod[2^70+1]; } } return (x,y); }
+def r15(){ x:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); } y:=1:ℤstar[15]; for i in 0..3 { if x[i] { y·=(5 coerce !ℤstar[15])^(2^i); } } return (x,y); }
+// Statements one after the other, without a loop, which go over the rows together: the same.
+def r16(){ x:=0:uint[4]; for i in 0..4 { x[i]:=H(x[i]); } y:=0:uint[10]; z:=1:ℤmod[13]; if x[0] { y+=3^2%7; } if x[1] { y+=3^5%7; } y+=(2^7) div 3; if x[2]∧x[3] { z·=(5^3) coerce !ℤmod[13]; } if x[3] { y-=sqrt(17) coerce !ℕ; } return (x,y,z); }
+def r17(){ x:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); } y:=0:uint[6]; k:=0; if x[0] { y+=1; } if x[1] { y+=7 div k; } if x[2] { y+=1; } return (x,y); }

@@ -1,0 +1,48 @@
+// Widths that a function computes from numbers that are known when it is
+// emitted (`m := 8; x := 0:uint[2·m]`, `m := ceil(log2(n)) coerce !ℕ` for an
+// `n` that the call gives), which make the integers words, and residues that
+// are multiplied under a condition by one that is the same in every row.
+
+// A width from a definition of the function's own.
+def c1(){ m:=3; x:=0:uint[2·m]; for i in 0..2·m { x[i]:=H(x[i]); } y:=dup(x); y+=5; if x[1] { y⊕=x; } return (x,y); }
+// The ceiling of a logarithm, of a power of two, of one past it and of one below it, and of 1.
+def c2(n:!ℕ){ m:=ceil(log2(n)) coerce !ℕ; x:=0:uint[m+1]; for i in 0..m+1 { if i%2==0 { x[i]:=X(x[i]); } } x+=1; return (m,x); }
+// The floor, and `log₂`.
+def c3(n:!ℕ){ m:=floor(log₂(n)) coerce !ℕ; x:=(2^m sub 1) coerce uint[m+1]; x[0]:=H(x[0]); x+=1; return (m,x); }
+// Order finding, small: the residue is multiplied under a condition on each bit of the register.
+def c4(n:!ℕ,a:!ℕ){
+	m:=ceil(log2(n)) coerce !ℕ;
+	x:=0:uint[m];
+	for i in 0..m { x[i]:=H(x[i]); }
+	y:=1:ℤstar[n];
+	for i in 0..m { if x[i] { y·=(a coerce !ℤstar[n])^(2^i); } }
+	return (x,y);
+}
+// The same with a modulus that does not fit in a word.
+def c5(){
+	n:=2^70+1;
+	x:=0:uint[3];
+	for i in 0..3 { x[i]:=H(x[i]); }
+	y:=1:ℤmod[n];
+	for i in 0..3 { if x[i] { y·=(3^(40+i) coerce !ℤmod[n]); } }
+	return (x,y);
+}
+// A transform of a register whose width comes from a logarithm.
+def c6_qft[k:!ℕ](ψ:uint[k])mfree:uint[k]{
+	for j in 0..k div 2 { (ψ[j],ψ[k-j-1]):=(ψ[k-j-1],ψ[j]); }
+	for j in 0..k { ψ[j]:=H(ψ[j]); for l in j+1..k { if ψ[l]&&ψ[j] { phase(2·π·2^(-(l-j+1))); } } }
+	return ψ;
+}
+def c6(n:!ℕ){ m:=ceil(log2(n)) coerce !ℕ; x:=1:uint[m]; x[m-1]:=H(x[m-1]); return c6_qft[m](x); }
+// A width computed under a classical condition, and one too large to compute here.
+def c7(n:!ℕ){ if n>4 { m:=ceil(log2(n)) coerce !ℕ; x:=0:uint[m]; x[m-1]:=X(x[m-1]); return measure(x) coerce !ℕ; } return 0; }
+def c8(){ n:=2^41+3; m:=ceil(log2(n)) coerce !ℕ; x:=0:uint[m]; x[m-1]:=H(x[m-1]); return (m,x); }
+// A residue made from a classical value in every row, then multiplied by a residue that is a variable.
+def c9(n:!ℕ,a:!ℕ){
+	x:=0:uint[2];
+	x[0]:=H(x[0]); x[1]:=H(x[1]);
+	c:=a coerce !ℤstar[n];
+	y:=c:ℤstar[n];
+	if x[0] { y·=c; } if x[1] { y·=c·c; } if x[0]∧x[1] { y·=c; }
+	return (x,y);
+}

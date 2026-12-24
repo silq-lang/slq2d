@@ -1273,6 +1273,7 @@ final class Emitter{
 	bool[Id][FunctionDef] pickers;
 	bool[Id][FunctionDef] sizers; // those that are nothing but a width or a length
 	bool[Id][void*] pickedIn; // by a type
+	bool[void*] typeStatements; // whether a type is computed by statements
 	bool knownWidths=true; // (SLQ2D_WIDTHS=0, for tests of the others)
 	bool picks(FunctionDef fd,Parameter p){
 		auto have=fd in pickers;
@@ -1281,6 +1282,23 @@ final class Emitter{
 			DefineExp[] defines;
 			int[Id] times;
 			bool[Id] names, written, sized, twice;
+			// Which variables of the function's own may be numbers in its types: those that are defined once, in a
+			// statement of the function's body itself (not in a block, whose end makes a union of a type that mentions
+			// them), and are in no width, length or modulus but such as `2·m` or `n div 2` (where one calls a function,
+			// what it gives, and prints, is found out where the value is made, by the type that has the variable, see
+			// `sizesRun`; one that may fail, as `j sub (i+1)`, or that only some branch computes would leave the types
+			// known in one place and not in another), nor in a type that is computed by statements.
+			bool[Id] unsafe;
+			bool[void*] top;
+			if(fd.body_) foreach(st;fd.body_.s){
+				// (The frontend has each statement in a block of its own.)
+				void add(Expression x){
+					if(auto ce=cast(CommaExp)x){ add(ce.e1); add(ce.e2); }
+					else if(auto ce=cast(CompoundExp)x){ if(ce.s.length==1) add(ce.s[0]); }
+					else top[cast(void*)x]=true;
+				}
+				add(st);
+			}
 			bool[Id][void*] sizedIn;
 			// (What is a width or a length in it.)
 			void size(Expression t){
@@ -1290,9 +1308,12 @@ final class Emitter{
 				void of(Expression n){
 					if(!n) return;
 					// (Not in one that is computed by statements, which the frontend analyzes again when something in it is replaced.)
-					bool statements=false;
-					walk(n,(x){ if(cast(LetExp)x||cast(CompoundExp)x||cast(FunctionDef)x||cast(LambdaExp)x) statements=true; });
-					foreach(id;n.freeIdentifiers){ own[id.id]=true; if(statements) twice[id.id]=true; }
+					bool statements=false, plain=true;
+					walk(n,(x){
+						if(cast(LetExp)x||cast(CompoundExp)x||cast(FunctionDef)x||cast(LambdaExp)x) statements=true;
+						if(!(cast(Identifier)x||cast(LiteralExp)x||cast(TypeAnnotationExp)x||cast(AddExp)x||cast(SubExp)x||cast(MulExp)x||cast(IDivExp)x||cast(PowExp)x||cast(ModExp)x)) plain=false;
+					});
+					foreach(id;n.freeIdentifiers){ own[id.id]=true; if(statements) twice[id.id]=true; if(!plain) unsafe[id.id]=true; }
 				}
 				void look(Expression t){
 					if(!t||isTypeTy(t)) return;
@@ -1312,6 +1333,15 @@ final class Emitter{
 			void type(Expression t){
 				if(!t) return;
 				size(t);
+				{
+					auto has=cast(void*)t in typeStatements;
+					if(!has){
+						bool statements=false;
+						walk(t,(x){ if(cast(LetExp)x||cast(CompoundExp)x||cast(FunctionDef)x||cast(LambdaExp)x) statements=true; });
+						typeStatements[cast(void*)t]=statements; has=cast(void*)t in typeStatements;
+					}
+					if(*has) foreach(id;t.freeIdentifiers) unsafe[id.id]=true;
+				}
 				if(auto c=cast(void*)t in pickedIn){ foreach(n,_;*c) names[n]=true; return; }
 				bool[Id] own;
 				void look(Expression t){
@@ -1356,7 +1386,8 @@ final class Emitter{
 				if(auto we=cast(WithExp)x){ look(we.trans); look(we.bdy); look(we.itrans); return; }
 				if(auto de=cast(DefineExp)x){
 					assigned(de.e1);
-					if(auto id=cast(Identifier)de.e1) if(id.type&&isInteger(id)&&unclassical(id.type) !is id.type) defines~=de;
+					// (A classical one: `!ℕ` is no `ClassicalTy` of `ℕ`, but a type of its own.)
+					if(auto id=cast(Identifier)de.e1) if(id.type&&isInteger(id)&&id.type.isClassical()) defines~=de;
 				}else if(auto ae=cast(AAssignExp)x) assigned(ae.e1);
 				if(auto fe=cast(ForExp)x){ if(fe.var) twice[fe.var.id]=true; if(fe.loopVar&&fe.loopVar.name) twice[fe.loopVar.name.id]=true; }
 				if(x.type&&!isTypeTy(x.type)) type(x.type);
@@ -1369,7 +1400,7 @@ final class Emitter{
 			foreach(p2;fd.params) if(p2.name) times[p2.name.id]=times.get(p2.name.id,0)+1;
 			foreach(de;defines){
 				auto id=cast(Identifier)de.e1;
-				if(id.id in sized&&id.id !in twice&&times.get(id.id,0)==1) localSizes[fd]~=de;
+				if(id.id in sized&&id.id !in twice&&id.id !in unsafe&&cast(void*)de in top&&times.get(id.id,0)==1) localSizes[fd]~=de;
 			}
 			// (What the function changes is not the constant that it was given.)
 			foreach(n;written.keys) names.remove(n);
@@ -1518,7 +1549,11 @@ final class Emitter{
 		auto id=cast(Identifier)bare(ce.e);
 		auto fd=id?cast(FunctionDef)id.meaning:null;
 		if(!fd||ce.isSquare) beyond();
-		if(auto prim=preludeBuiltin(fd)){ if(prim!="dup") beyond(); return calc(ce.arg,c); }
+		if(auto prim=preludeBuiltin(fd)){
+			if(prim=="real.ceil"||prim=="real.floor") return calcLog2(ce.arg,prim=="real.ceil",c);
+			if(prim!="dup") beyond();
+			return calc(ce.arg,c);
+		}
 		if(fd.isSquare||!fd.body_||fd.isNested||inPrelude(fd)||!fd.ftype||saysCalls(fd)) beyond();
 		auto args=cast(TupleExp)ce.arg&&fd.isTuple?(cast(TupleExp)ce.arg).e:[ce.arg];
 		if(args.length!=fd.params.length) beyond();
@@ -1538,6 +1573,25 @@ final class Emitter{
 		if(!d.returned) beyond();
 		auto cod=cast(FunTy)fd.ftype;
 		return calcDone[key]=calcAs(cod?cod.cod:null,d.result);
+	}
+	// `ceil(log₂(n))` and `floor(log₂(n))` of an integer `n` (`m := ceil(log2(n)) coerce !ℕ; x := 0:uint[2·m]`): the
+	// program computes the logarithm as a double, and for an `n` from 1 to 2⁴⁰ that is never as close to a whole number as
+	// to have another ceiling or floor than the exact one: where `n` is a power of two it is exact, and otherwise at least
+	// 2⁻⁴⁰/ln 2 away from one, a thousand times what a double can be off there. (Other numbers are left to the program.)
+	BigInt calcLog2(Expression arg,bool up,ref Calculation c){
+		auto lc=cast(CallExp)bare(arg);
+		auto lid=lc?cast(Identifier)bare(lc.e):null;
+		auto lfd=lid?cast(FunctionDef)lid.meaning:null;
+		if(!lfd||lc.isSquare||!inPrelude(lfd)||preludeBuiltin(lfd)!="real.log2"&&lfd.getName!="log₂") beyond();
+		auto x=lc.arg;
+		while(auto ta=cast(TypeAnnotationExp)x){ if(ta.e.type&&isInteger(ta.e)){ x=ta.e; break; } x=ta.e; }
+		if(!x||!x.type||!isInteger(x)) beyond();
+		auto v=calc(x,c);
+		if(v<1||v>(BigInt(1)<<40)) beyond();
+		long bits=0;
+		for(auto k=v-1;k>0;k>>=1) bits++; // (the bits of n-1: the ceiling)
+		if(up) return BigInt(bits);
+		return ((v-1)&v)==0?BigInt(bits):BigInt(bits-1); // (a power of two: exact; otherwise one below the ceiling)
 	}
 	void calcRun(Expression e,ref Calculation c){
 		if(!e||++calcSteps>20000) beyond();
@@ -1699,7 +1753,9 @@ final class Emitter{
 			bool computed;
 			auto c=constantOf(de.e2,&computed);
 			BigInt v;
-			if(c&&id.meaning&&constValue(c,v)){ e.constants[id.meaning]=c; e.hasTypes=true; }
+			// (As a number of the variable's type: `ceil(log2(n)) coerce !ℕ` is a `!ℤ` that the conversion makes a `!ℕ`,
+			// and a union that the variable's end makes of a type that mentions it has the variable's type for its witness.)
+			if(c&&id.meaning&&constValue(c,v)&&id.type&&constAs(id.type,v)){ e.constants[id.meaning]=numberExp(v,id); e.hasTypes=true; }
 		}
 	}
 	DefineExp[][FunctionDef] localSizes; // (see `picks`)
@@ -2623,6 +2679,12 @@ final class Emitter{
 	bool sizeValue(Expression e,ref BigInt v){
 		if(constValue(e,v)) return true;
 		if(!knownWidths||!e||cast(LiteralExp)e||cast(Identifier)e||!e.type||!isInteger(e)) return false;
+		// (Arithmetic of numbers that are known: `uint[2·m]` for an `m := 8`, which the function's types have as `2·8`.)
+		if(auto be=cast(ABinaryExp)bare(e)){
+			bool computed;
+			auto k=constantOf(be,&computed);
+			if(k&&k !is be&&constValue(k,v)&&v>=0) return true;
+		}
 		auto has=cast(void*)e in sizeCalls;
 		if(!has){ sizeCalls[cast(void*)e]=any(e,x=>cast(CallExp)x!is null); has=cast(void*)e in sizeCalls; }
 		return *has&&calculated(e,v)&&v>=0;
@@ -4018,12 +4080,22 @@ final class Emitter{
 	// knows is a word too, as long as it fits one.
 	static bool columnar(CTy t){ return t.word()||t.kind==K.mod||t.kind==K.wide; }
 	string colRead(string col,CTy t){
-		if(t.kind==K.mod) return format("slqModAt(%s,%s)",col,kernel);
-		if(t.kind==K.wide) return format("slqWideAt(%s,%s,%s)",col,kernel,t.signed);
+		// (The word of the row as for any other column, so that a stretch reads it where it has the rows.)
+		if(t.kind==K.mod) return format("slqModOf(%s,%s.v[%s])",col,col,kernel);
+		if(t.kind==K.wide) return format("slqWideOf(%s.v[%s])",col,kernel);
 		return col~".v["~kernel~"]";
 	}
 	string colWrite(string col,CTy t,string value){
-		if(t.kind==K.mod) return format("%s.v[%s] = slqModRaw(%s,%s);",col,kernel,col,value);
+		if(t.kind==K.mod){
+			// (The column times a residue by a key of its own: the word, which the key checks once, see `slqMulKeyFor`.)
+			auto own="slqMulBy("~colRead(col,t)~",";
+			if(value.startsWith(own)&&value.endsWith(")")){
+				auto key=value[own.length..$-1];
+				if(key.length&&key.all!(c=>c=='_'||c>='0'&&c<='9'||c>='a'&&c<='z'||c>='A'&&c<='Z'))
+					return format("%s.v[%s] = %s.fast ? slqMulShoupW(%s.v[%s],%s) : slqMulByRaw(%s.v[%s],%s,%s);",col,kernel,key,col,kernel,key,col,kernel,key,col);
+			}
+			return format("%s.v[%s] = slqModRaw(%s,%s);",col,kernel,col,value);
+		}
 		if(t.kind==K.wide) return format("%s.v[%s] = slqWideRaw(%s,%s);",col,kernel,value,t.signed);
 		return format("%s.v[%s] = %s;",col,kernel,value);
 	}
@@ -5909,7 +5981,22 @@ final class Emitter{
 			return;
 		}
 		if(auto ce=cast(CallExp)e){ hoistClassical(ce.arg); return; }
-		if(auto ta=cast(TypeAnnotationExp)e) if(hasTypeAlready(ta)){ hoistClassical(ta.e); return; }
+		if(auto ta=cast(TypeAnnotationExp)e){
+			if(hasTypeAlready(ta)){ hoistClassical(ta.e); return; }
+			// (A classical value as a residue or an integer of a width that is only known when the program runs, the
+			// same in every row: `y := 1:ℤstar[n]`, which would be checked to be a unit for every row otherwise.)
+			if(ta.e&&ty(ta.e)&&ty(ta.e).isClassical()&&!mentionsQuantum(ta.e)&&!hasEffect(ta.e)&&ty(ta)&&!isUnit(ty(ta))){
+				auto t=cty(ty(ta),ta);
+				// (Not where the width or the modulus calls a function: what that computes, and prints, the conversion has
+				// already, where the value is made, see `sizesRun`.)
+				if((t.kind==K.mod||t.kind==K.wide)&&!(t.param&&any(t.param,x=>cast(CallExp)x!is null))){
+					auto tmp=freshLocal(t);
+					line(tmp~" = "~expr(ta)~";");
+					lifted[cast(void*)ta]=Lifted(tmp,false,t);
+					return;
+				}
+			}
+		}
 		foreach(x;e.components) hoistClassical(x);
 	}
 	// Emits `emitBody` as the body of a loop over a range of rows, in a nested
@@ -7059,7 +7146,15 @@ final class Emitter{
 		scope(exit) loopEntered=before;
 		auto bdy=cast(ForExp)loop?(cast(ForExp)loop).bdy:cast(RepeatExp)loop?(cast(RepeatExp)loop).bdy:null;
 		loopEntered=bdy;
-		if(!inRounds(loop,phases,others)||phases&&rounds(loop)>1<<16) return false;
+		// (What is classical in a statement and is not sure is computed for each round before the rows, into a table; see `tabled`.)
+		immutable markT=tabledOrder.length, markS=tabledStatements.length;
+		bool forget(){ forgetTables(markT,markS); return false; }
+		tablesAllowed=true;
+		immutable fits=inRounds(loop,phases,others);
+		tablesAllowed=false;
+		auto tabled=tabledOrder[markT..$].dup;
+		if(!fits||(phases||tabled.length)&&rounds(loop)>1<<16) return forget();
+		scope(exit) forget();
 		loopEntered=before;
 		loopEntry(bdy);
 		loopEntered=bdy;
@@ -7068,16 +7163,29 @@ final class Emitter{
 		if(gates) indent++;
 		scope(success) if(gates){ indent--; line("}"); }
 		string table, next;
+		string[void*] tableOf, indexOf;
+		CTy[void*] tableTy;
 		if(phases){
 			table=format("t%s",tmpCounter++);
 			locals[table]="Amp[] "~table~";";
 			line(format("%s = %s[0..0]; %s.assumeSafeAppend();",table,table,table));
+		}
+		foreach(x;tabled){
+			auto t=cty(ty(x),x), tbl=format("t%s",tmpCounter++);
+			locals[tbl]=t.cname()~"[] "~tbl~";";
+			line(format("%s = %s[0..0]; %s.assumeSafeAppend();",tbl,tbl,tbl));
+			tableOf[cast(void*)x]=tbl; tableTy[cast(void*)x]=t;
+		}
+		if(phases||tabled.length){
 			void angles(Expression e){
 				if(roundsOf(e,&angles)) return;
 				Expression[2] as;
-				if(auto ie=cast(IteExp)e) if(isQuantum(ty(ie.cond))&&phasesOnly(ie,as)) foreach(a;as) if(a) line(format("%s ~= qTurn(%s);",table,realCode(a)));
+				if(auto ie=cast(IteExp)e) if(isQuantum(ty(ie.cond))&&phasesOnly(ie,as)){ foreach(a;as) if(a) line(format("%s ~= qTurn(%s);",table,realCode(a))); return; }
+				if(auto p=cast(void*)e in stmtTables) foreach(x;*p) line(format("%s ~= qTabled(%s);",tableOf[cast(void*)x],exprAs(x,tableTy[cast(void*)x])));
 			}
 			angles(loop);
+			// (A statement per row here cannot fail: what failed of what is computed before the rows is said before them.)
+			if(tabled.length) line("qTurned();");
 		}
 		// (Nor is there a need to look at any row if there is no round, or no phase where that is all that the rounds do.)
 		string some=null;
@@ -7090,9 +7198,24 @@ final class Emitter{
 		}
 		perStretch((){
 			if(phases){ next=format("t%s",tmpCounter++); locals[next]="size_t "~next~";"; line(next~" = 0;"); }
+			foreach(x;tabled){ auto idx=format("t%s",tmpCounter++); locals[idx]="size_t "~idx~";"; line(idx~" = 0;"); indexOf[cast(void*)x]=idx; }
 			void emit(Expression e){
 				if(roundsOf(e,&emit)) return;
 				Expression[2] as;
+				if(auto p=cast(void*)e in stmtTables){
+					// (Each round's values, in the order in which they were computed.)
+					Expression[] bound;
+					foreach(x;*p){
+						auto t=tableTy[cast(void*)x], tmp=format("t%s",tmpCounter++);
+						locals[tmp]=t.cname()~" "~tmp~";";
+						line(format("%s = %s[%s++];",tmp,tableOf[cast(void*)x],indexOf[cast(void*)x]));
+						lifted[cast(void*)x]=Lifted(tmp,false,t);
+						bound~=x;
+					}
+					perRow(e);
+					foreach(x;bound) lifted.remove(cast(void*)x);
+					return;
+				}
 				if(auto ie=cast(IteExp)e) if(isQuantum(ty(ie.cond))&&phasesOnly(ie,as)){
 					string[2] factors;
 					foreach(k,x;as) if(x){
@@ -7216,7 +7339,15 @@ final class Emitter{
 			Expression[2] angles;
 			if(!hasEffect(ie.cond)&&phasesOnly(ie,angles)){ phases++; return sure(ie.cond); }
 		}
-		if(!mentionsQuantum(e)||!rowwise(e)||closesInside(e)||failsHere(e)||!sure(e)) return false;
+		if(!mentionsQuantum(e)||!rowwise(e)||closesInside(e)||failsHere(e)) return false;
+		{
+			immutable was=tabling, mark=tabledOrder.length;
+			tabling=tablesAllowed;
+			immutable ok=sure(e);
+			tabling=was;
+			if(!ok) return false;
+			if(tabledOrder.length>mark){ stmtTables[cast(void*)e]=tabledOrder[mark..$].dup; tabledStatements~=e; }
+		}
 		// (It makes no variable but for itself, and ends none.)
 		string[] keys; bool[] live;
 		events(e,keys,live);
@@ -7229,6 +7360,31 @@ final class Emitter{
 		}
 		others++;
 		return true;
+	}
+	// Of a loop whose rounds go over a stretch of rows one after the other (see `roundsPerStretch`): what is classical in
+	// a statement, the same in every row, and not sure (`y += 2^i`, `y += f(i)`) is computed for every round before the
+	// rows, in the order of the rounds, into a table; each round reads its value there. So does the simulator compute
+	// it, once per round; and as the statements per row cannot fail, that it is computed before them makes no difference
+	// to what the program does or says, or to where it fails. (Not inside a call, or in a classical condition.)
+	bool tablesAllowed, tabling;
+	bool[void*] tabledNodes;
+	Expression[] tabledOrder, tabledStatements;
+	Expression[][void*] stmtTables;
+	void forgetTables(size_t markT,size_t markS){
+		foreach(x;tabledOrder[markT..$]) tabledNodes.remove(cast(void*)x);
+		foreach(x;tabledStatements[markS..$]) stmtTables.remove(cast(void*)x);
+		tabledOrder.length=markT; tabledStatements.length=markS;
+	}
+	bool tableable(Expression e){
+		if(!e||!e.type||cast(LiteralExp)e||cast(Identifier)e||insideCalls||isType(e)||cast(void*)e in lifted) return false;
+		if(cast(AAssignExp)e||cast(DefineExp)e||cast(AssignExp)e||cast(CompoundExp)e||cast(LetExp)e||cast(LambdaExp)e||cast(FunctionDef)e) return false;
+		auto t=ty(e);
+		if(!t||!t.isClassical()||isTypeTy(t)||isFunTy(t)||isUnit(t)||cast(BottomTy)unclassical(t)) return false;
+		// (Numbers and truth values: what the type says first, then what the runtime holds it as.)
+		auto u=unclassical(t);
+		if(!(isBoolTy(u)||isFixedIntTy(u)||isℤmodTy(u)||isNumericTy(u)!=NumericType.none)||mentionsQuantum(e)||hasEffect(e)) return false;
+		auto c=cty(t,e);
+		return c.kind==K.scalar||c.kind==K.big||c.kind==K.wide||c.kind==K.mod||c.kind==K.rat||c.kind==K.real_||c.kind==K.cplx;
 	}
 	bool runBirths;          // statements one after the other are looked at: they may define variables
 	bool[string] runBorn;    // and these columns are those of variables that they define
@@ -7256,15 +7412,27 @@ final class Emitter{
 	// arithmetic that wraps around or stays small, comparisons.
 	bool sure(Expression e){
 		if(!e) return true;
+		if(cast(void*)e in tabledNodes) return true;
+		if(tabling&&tableable(e)){
+			tabling=false;
+			immutable plain=sure(e);
+			tabling=true;
+			if(!plain){ tabledNodes[cast(void*)e]=true; tabledOrder~=e; return true; }
+			return true;
+		}
 		if(cast(void*)e in lifted) return false;
 		if(e.type&&cast(BottomTy)unclassical(e.type)) return false;
 		if(cast(LiteralExp)e) return true;
 		// A value that is a word, or a number that is known to be small.
 		bool word(Expression x){
 			if(!x.type||isFunTy(ty(x))||typeLike(ty(x))) return false;
+			// (An integer that is computed before the rows: it is converted there where it goes, which cannot fail.)
+			if(cast(void*)x in tabledNodes) return isInteger(x)||cty(ty(x),x).word();
 			if(isInteger(x)&&span(x).known) return true;
 			return cty(ty(x),x).word();
 		}
+		// A classical residue, which is an operand of a residue (see below) and nothing else.
+		bool residue(Expression x){ return x.type&&!isQuantum(ty(x))&&!insideCalls&&cty(ty(x),x).kind==K.mod; }
 		// A variable that is one word, or a bit of it.
 		bool place(Expression x){
 			x=bare(x);
@@ -7272,7 +7440,7 @@ final class Emitter{
 			if(!x.type||!isQuantum(ty(x))&&!insideCalls) return false;
 			return (cast(Identifier)x||cast(IndexExp)x)&&sure(x);
 		}
-		if(auto id=cast(Identifier)e) return id.meaning&&!cast(FunctionDef)id.meaning&&word(id)&&(insideCalls||isColumn(id)||!isQuantum(ty(id)));
+		if(auto id=cast(Identifier)e) return id.meaning&&!cast(FunctionDef)id.meaning&&(word(id)||residue(id))&&(insideCalls||isColumn(id)||!isQuantum(ty(id)));
 		if(auto ta=cast(TypeAnnotationExp)e){
 			if(!sure(ta.e)||!word(ta.e)) return false;
 			auto to=cty(ty(ta),ta);
@@ -7298,6 +7466,13 @@ final class Emitter{
 			auto de=cast(DefineExp)e;
 			return !de.witnesses.length&&place(de.e1)&&sure(de.e2)&&(cast(TupleExp)bare(de.e2)||word(de.e2));
 		}
+		// A quantum residue that a classical residue is added to, taken from or multiplied with: by its word in the row and
+		// the modulus of its column, which cannot fail (`if x[i] { y ·= c^(2^i); }`).
+		if(cast(AddAssignExp)e||cast(SubAssignExp)e||cast(MulAssignExp)e) if(auto id=cast(Identifier)bare((cast(AAssignExp)e).e1)){
+			auto ae=cast(AAssignExp)e;
+			if(!insideCalls&&id.meaning&&id.type&&isQuantum(ty(id))&&isColumn(id)&&cty(ty(id),id).kind==K.mod)
+				return ae.e2&&ae.e2.type&&!isQuantum(ty(ae.e2))&&!mentionsQuantum(ae.e2)&&cty(ty(ae.e2),ae.e2).kind==K.mod&&sure(ae.e2);
+		}
 		if(cast(AddAssignExp)e||cast(SubAssignExp)e||cast(MulAssignExp)e||cast(OrAssignExp)e||cast(XorAssignExp)e||cast(AndAssignExp)e||cast(BitOrAssignExp)e||cast(BitXorAssignExp)e||cast(BitAndAssignExp)e){
 			auto ae=cast(AAssignExp)e;
 			return !cast(TupleExp)bare(ae.e1)&&place(ae.e1)&&sure(ae.e2)&&word(ae.e2);
@@ -7318,6 +7493,8 @@ final class Emitter{
 			if(cast(NSubExp)e){ auto a=span(be.e1), b=span(be.e2); return a.known&&b.known&&a.lo>=b.hi&&word(e); }
 			if(cast(IDivExp)e||cast(ModExp)e){ auto b=span(be.e2); return !isQuantum(ty(be.e2))&&b.known&&b.lo>0&&word(e); }
 			if(cast(EqExp)e||cast(NeqExp)e||cast(LtExp)e||cast(LeExp)e||cast(GtExp)e||cast(GeExp)e||cast(AndThenExp)e||cast(OrElseExp)e) return true;
+			// (`∧`, `∨` and `⊻` of truth values, which are words of a bit.)
+			if((cast(AndExp)e||cast(OrExp)e||cast(XorExp)e)&&isBoolTy(unclassical(ty(be.e1)))&&isBoolTy(unclassical(ty(be.e2)))) return true;
 		}
 		return false;
 	}
@@ -13037,6 +13214,10 @@ final class Emitter{
 		auto born=runBorn;
 		scope(exit){ runBirths=births; runBorn=born; }
 		runBirths=cast(DefineExp)s !is null; runBorn=null;
+		// (Values that it would compute into a table, as the rounds of a loop do: that is found out again for the run.)
+		immutable markT=tabledOrder.length, markS=tabledStatements.length, allowed=tablesAllowed;
+		tablesAllowed=true;
+		scope(exit){ tablesAllowed=allowed; forgetTables(markT,markS); }
 		return inRounds(s,phases,others)&&phases+others==1;
 	}
 	void one(Expression s){
@@ -13400,10 +13581,30 @@ final class Emitter{
 			value=wrap(t,format("%s(%s,%s)",op,old.word()?cur:coerce(cur,old,t,e),tr.word()?rhs:coerce(rhs,tr,t,e)));
 		}else if(t.kind==K.wide){
 			value=norm(t,format("%s(%s,%s)",op,coerce(cur,old,z,e),coerce(rhs,tr,z,e)),e);
+		}else if(op=="slqMul"&&t.kind==K.mod&&old.kind==K.mod&&kernel !is null&&!mentionsQuantum(ce.e2)&&outerCode(coerce(rhs,tr,t,e))){
+			// (A residue times one that is the same in every row, `y ·= c` under a condition, in a statement per row: by
+			// Shoup's multiplication, for which what is needed of the factor is worked out once, before the rows.)
+			auto factor=coerce(rhs,tr,t,e);
+			// (Of a column that the statement reads and writes: on its word, see `colWrite`.)
+			immutable own=q&&branch&&cur==colRead(column(name,t),t);
+			auto key=outside((){
+				auto tmp=format("t%s",tmpCounter++);
+				locals[tmp]="MulBy "~tmp~";";
+				line(own?format("%s = slqMulKeyFor(%s,%s);",tmp,column(name,t),factor):format("%s = slqMulKey(%s);",tmp,factor));
+				return tmp;
+			});
+			value=format("slqMulBy(%s,%s)",cur,key);
 		}else if(t.kind==K.big||t.kind==K.rat||t.kind==K.real_||t.kind==K.cplx||t.kind==K.mod){
 			value=arith(op,t,coerce(cur,old,t,e),coerce(rhs,tr,t,e));
 		}else unsupported(e,"compound assignment on this type");
 		writeLocal(name,t,q,value);
+	}
+	// Whether code in a statement per row is made only of what is around the statement, so that it can be computed before it.
+	bool outerCode(string code){
+		bool[string] names;
+		namesIn(code,names);
+		foreach(nm;names.byKey) if(nm in locals||nm=="qi"||nm.startsWith("y_")||nm.startsWith("w_")||nm.startsWith("b_")) return false;
+		return true;
 	}
 	void logicAssign(Expression e,ABinaryExp ce,string op,int when){
 		immutable choice=when&&ty(ce.e1).isClassical();
@@ -15693,8 +15894,15 @@ long slqSwapBits(I,J)(long v,I index,J jndex,long n,uint at=0){
 	if(a==b) return v;
 	return cast(long)(cast(ulong)v^(1UL<<i)^(1UL<<j));
 }
-Z slqSwapBitsZ(I,J)(Z v,I index,J jndex,long n,bool signed,uint at=0){
+pragma(inline,true) Z slqSwapBitsZ(I,J)(Z v,I index,J jndex,long n,bool signed,uint at=0){
 	immutable i=slqIdx(index), j=slqIdx(jndex);
+	if(i>=0&&i<n&&j>=0&&j<n&&n<=61&&v.small){
+		immutable w=v.val;
+		return (w>>i^w>>j)&1?slqWrapWord(w^(1L<<i|1L<<j),n,signed):v;
+	}
+	return slqSwapBitsZLong(v,i,j,n,signed,at);
+}
+Z slqSwapBitsZLong(Z v,long i,long j,long n,bool signed,uint at){
 	if(i<0||i>=n) slqIndexFail(i,cast(size_t)n,at);
 	if(j<0||j>=n) slqIndexFail(j,cast(size_t)n,at);
 	immutable a=slqBitZ(v,i,n,at), b=slqBitZ(v,j,n,at);
@@ -16275,6 +16483,22 @@ ret i64 %t`,ulong,ulong,ulong)(c,n);
 		return r>=n?r-n:r;
 	}
 }
+// A residue to multiply many by (see `slqMulBy`): what Shoup's multiplication needs of it, where it is held in place.
+struct MulBy{ Mod k; ulong f, fp, n; bool fast; }
+MulBy slqMulKey(Mod k){
+	MulBy r;
+	r.k=k;
+	if(k.n.small&&k.v.small&&k.n.val>0&&k.v.val>=0&&k.v.val<k.n.val){ r.fast=true; r.n=k.n.val; r.f=k.v.val; r.fp=slqShoup(r.f,r.n); }
+	return r;
+}
+// A key for a column of residues: fast only if the factor has the column's modulus, for words that are its residues.
+MulBy slqMulKeyFor(Col c,Mod k){ auto r=slqMulKey(k); if(c.n.raw!=k.n.raw) r.fast=false; return r; }
+pragma(inline,true) long slqMulShoupW(long w,const ref MulBy m){ return cast(long)slqMulShoup(cast(ulong)w,m.f,m.fp,m.n); }
+long slqMulByRaw(long w,const ref MulBy m,Col c){ return slqModRaw(c,slqMul(slqModOf(c,w),m.k)); }
+pragma(inline,true) Mod slqMulBy(Mod a,const ref MulBy m){
+	if(m.fast&&a.n.raw==m.k.n.raw&&a.v.small&&cast(ulong)a.v.val<m.n){ Mod r; r.n=a.n; r.v=Z.tiny(cast(long)slqMulShoup(cast(ulong)a.v.val,m.f,m.fp,m.n)); return r; }
+	return slqMul(a,m.k);
+}
 // The double nearest to num/den for a positive den, of two that are as near
 // the even one: by whole numbers, with two bits more than it has and what is
 // left of the division.
@@ -16358,15 +16582,14 @@ R slqNat(R a,uint at=0){ if(a.flt?a.f<0:a.q.num<Z(0)) slqFail("negative value no
 X slqNat(X a,uint at=0){ if(a.cx) slqFail("`>=` for types !ℂ !ℤ is not yet supported",at); slqNat(a.r,at); return a; }
 // A value of (u)int[n] for a width that is not a literal of at most 64: reduced
 // modulo 2^n, and for int[n] taken from the half below zero where the top bit is set.
-Z slqWrapZ(Z a,long n,bool signed,uint at=0){
+pragma(inline,true) Z slqWrapZ(Z a,long n,bool signed,uint at=0){
+	if(n>0&&n<=61&&a.small) return slqWrapWord(a.val,n,signed);
+	return slqWrapZLong(a,n,signed,at);
+}
+Z slqWrapZLong(Z a,long n,bool signed,uint at){
 	if(n<0) slqFail("fixed-with integer width is negative",at);
 	if(n==0) return Z(0);
-	if(n<=61&&a.small){
-		immutable m=(1L<<n)-1;
-		long v=a.val&m;
-		if(signed&&(v>>(n-1))) v-=m+1;
-		return Z(v);
-	}
+	if(n<=61&&a.small) return slqWrapWord(a.val,n,signed);
 	auto m=BigInt(1)<<cast(size_t)n;
 	auto v=a.big%m;
 	if(v<0) v+=m;
@@ -16389,16 +16612,32 @@ Z slqBitsToZ(const(long)[] bits,long n,bool signed,uint at=0){
 	return slqWrapZ(Z(r),n,signed,at);
 }
 // The integer with bit `index` of its n bits set to b.
-Z slqSetBitZ(I)(Z a,I index,long b,long n,bool signed,uint at=0){
+// (A value that is held in place, of a width up to 61, has the bits of the
+// word, and the wrap puts the sign right; the others go the long way.)
+pragma(inline,true) Z slqSetBitZ(I)(Z a,I index,long b,long n,bool signed,uint at=0){
 	immutable i=slqIdx(index);
+	if(i>=0&&i<n&&n<=61&&a.small) return slqWrapWord(b&1?a.val|1L<<i:a.val&~(1L<<i),n,signed);
+	return slqSetBitZLong(a,i,b,n,signed,at);
+}
+Z slqSetBitZLong(Z a,long i,long b,long n,bool signed,uint at){
 	if(i<0||i>=n) slqIndexFail(i,cast(size_t)n,at);
 	immutable has=slqBitZ(a,i,n,at);
 	if(has==(b&1)) return a;
 	auto p=Z(2).pow(Z(i),at);
 	return slqWrapZ(has?a-p:a+p,n,signed,at);
 }
-long slqBitZ(I)(Z a,I index,long n,uint at=0){
+pragma(inline,true) Z slqWrapWord(long v,long n,bool signed){
+	immutable m=(1L<<n)-1;
+	v&=m;
+	if(signed&&(v>>(n-1)&1)) v-=m+1;
+	return Z.tiny(v);
+}
+pragma(inline,true) long slqBitZ(I)(Z a,I index,long n,uint at=0){
 	immutable i=slqIdx(index);
+	if(i>=0&&i<n&&i<62&&a.small) return a.val>>i&1; // (floor of a/2^i, mod 2, as for the others)
+	return slqBitZLong(a,i,n,at);
+}
+long slqBitZLong(Z a,long i,long n,uint at){
 	if(i<0||i>=n) slqIndexFail(i,cast(size_t)n,at);
 	return (a.fdiv(Z(2).pow(Z(i),at),at).fmod(Z(2),at)).val;
 }
@@ -16707,6 +16946,7 @@ long qBigWord(Z v){
 pragma(inline,true) Z slqWideOf(long w){ return w<qBigFirst?Z.tiny(w):qBigs[(w-qBigFirst)>>10][(w-qBigFirst)&1023]; }
 pragma(inline,true) Z slqWideAt(Col c,size_t i,bool signed){ return slqWideOf(c.v[i]); }
 pragma(inline,true) Mod slqModAt(Col c,size_t i){ Mod m; m.n=c.n; m.v=slqWideOf(c.v[i]); return m; }
+pragma(inline,true) Mod slqModOf(Col c,long w){ Mod m; m.n=c.n; m.v=slqWideOf(w); return m; }
 pragma(inline,true) long slqWideRaw(Z v,bool signed,uint at=0){ return v.small?v.val:qBigWord(v); }
 pragma(inline,true) long slqModRaw(Col c,Mod m,uint at=0){ return m.v.small?m.v.val:qBigWord(m.v); }
 __gshared long* qBuf, qOld;         // the rows, and the block that the next rewrite of them fills
@@ -17049,12 +17289,27 @@ void qWiden(){
 	qGrow(qOld,qOldBytes,(qN?qN:1)*(slots+2)*8);
 	auto old=qBuf, p=qOld;
 	qCount(n,n);
-	qShare(n,n,(lo,hi){
+	// (Rows of a few words, with loops that the compiler unrolls: a large state is widened at the pace of memory.)
+	static void rows(size_t from,size_t to)(const(long)* old,long* p,size_t lo,size_t hi){
 		foreach(i;lo..hi){
-			auto s=old+i*oldStride, d=p+i*(slots+2);
-			foreach(k;0..oldSlots) d[k]=s[k];
-			foreach(k;oldSlots..slots) d[k]=0;
-			d[slots]=s[oldSlots]; d[slots+1]=s[oldSlots+1];
+			auto s=old+i*(from+2), d=p+i*(to+2);
+			static foreach(k;0..from) d[k]=s[k];
+			static foreach(k;from..to) d[k]=0;
+			d[to]=s[from]; d[to+1]=s[from+1];
+		}
+	}
+	qShare(n,n,(lo,hi){
+		switch(oldSlots){
+			static foreach(f;[0,1,2,3]){ case f: rows!(f,f+1)(old,p,lo,hi); return; }
+			case 4: rows!(4,6)(old,p,lo,hi); return;
+			case 6: rows!(6,14)(old,p,lo,hi); return;
+			default:
+				foreach(i;lo..hi){
+					auto s=old+i*oldStride, d=p+i*(slots+2);
+					foreach(k;0..oldSlots) d[k]=s[k];
+					foreach(k;oldSlots..slots) d[k]=0;
+					d[slots]=s[oldSlots]; d[slots+1]=s[oldSlots+1];
+				}
 		}
 	});
 	qBuf=p; qOld=old;
@@ -19549,6 +19804,12 @@ Amp qTurn(lazy double phi){
 	catch(SlqError e){ if(qTurnFailed is null) qTurnFailed=e; return Amp(1,0); }
 }
 void qTurned(){ if(qTurnFailed !is null){ auto e=qTurnFailed; qTurnFailed=null; throw e; } }
+// The same for a value of a round that is computed before the rows (see `tabled`): after a failure the others are not.
+T qTabled(T)(lazy T v){
+	if(qTurnFailed !is null) return T.init;
+	try return v;
+	catch(SlqError e){ qTurnFailed=e; return T.init; }
+}
 struct QAmpsNow{ long* p; size_t st; pragma(inline,true) ref Amp opIndex(size_t i){ return *cast(Amp*)(p+i*st); } }
 QAmpsNow qAmpsNow(){ return QAmpsNow(qBuf+qSlots,qStride); }
 pragma(inline,true) void qTurnRow(ref Amp a,Amp f){ a=qTimes(a,f); }

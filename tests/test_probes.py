@@ -376,6 +376,25 @@ class ProbeTests(unittest.TestCase):
             self.superposed("known.slq", calls, "unknown")
             self.superposed("gates.slq", [f"b{k}()" for k in range(1, 28) if k not in (10, 11, 12, 25)], "gatesunknown")
 
+    def test_widths_that_a_function_computes(self):
+        # From a definition of its own, and from the ceiling or the floor of the logarithm of a number that is known
+        # (`m := ceil(log2(n)) coerce !ℕ; x := 0:uint[2·m]`): the integers are words. Also residues that a condition on
+        # a bit multiplies by one that is the same in every row.
+        from unittest import mock
+        calls = ["c1()", "c2(1)", "c2(2)", "c2(9)", "c2(255)", "c3(1)", "c3(8)", "c3(1000)", "c4(15,7)", "c4(35,3)", "c5()",
+                 "c6(5)", "c6(16)", "c7(3)", "c7(100)", "c8()", "c9(15,7)", "c9(2^70+1,3)"]
+        self.superposed("computed.slq", calls, "computed")
+        with mock.patch.dict(os.environ, {"SLQ2D_WIDTHS": "0"}):
+            differential.compare_expressions(self, self.tools, self.work, PROBES, ["computed.slq"], calls, "computedunknown")
+
+    def test_classical_values_of_rounds_computed_before_the_rows(self):
+        # What is classical in a statement of such a loop and is not a few operations on words (`y += 2^i`, `y ·=
+        # c^(2^i)` for a residue) is computed for each round into a table before the rows go through them: it fails
+        # as in the simulator, where it would.
+        calls = [f"r{k}()" for k in (*range(1, 9), 12, 13, 14, 16)]
+        self.superposed("perround.slq", calls, "perround")
+        differential.compare_failures(self, self.tools, PROBES, "perround.slq", [("r9()", "assertion failure"), ("r10()", "division by zero"), ("r15()", "`5` is not a unit modulo `15`"), ("r17()", "division by zero")])
+
     def test_loops_whose_rounds_are_statements_per_row(self):
         # They go over a stretch of rows, all rounds of the loop, and then over the next one.
         fails = {"r8b": "index out of bounds", "r14": "division by zero"}
