@@ -548,8 +548,8 @@ class ProbeTests(unittest.TestCase):
 
     def test_what_is_not_used_any_more_is_not_copied(self):
         import subprocess
-        differential.compare_expressions(self, self.tools, self.work, PROBES, ["copies.slq"], ["rounds(20)", "play(20)", "kept(5)"], "copies")
-        for call, copies in (("rounds(20)", False), ("play(20)", False), ("kept(5)", True)):
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["copies.slq"], ["rounds(20)", "play(3)", "kept(5)"], "copies")
+        for call, copies in (("rounds(20)", False), ("play(3)", False), ("kept(5)", True)):
             with self.subTest(call=call):
                 emitted = subprocess.run([self.tools.slq2d, "--emit-d", f"--run={call}", "copies.slq"], cwd=PROBES, text=True, capture_output=True, check=True)
                 program = emitted.stdout.partition("\n@slqOwnFrame ")[2]

@@ -6532,7 +6532,7 @@ final class Emitter{
 				auto x=format("x%s",place.length), y=format("y%s",place.length);
 				if(hasFn(t)) return format("slqLessIn!((%s,%s)=>%s)(%s,%s)",x,y,lessCode(et,x,y,place~-1L),a,b);
 				return format("slqLessBy!((%s,%s)=>%s)(%s,%s)",x,y,lessCode(et,x,y,place~-1L),a,b);
-			case K.fn: return lessInside(t,a,b);
+			case K.fn: return lessClosure(shapeList[t.fn],a,b);
 			case K.sum:
 				string less="false";
 				auto types=distinct(optionsOf(type));
@@ -11909,7 +11909,7 @@ final class Emitter{
 		comparing[s.id]=true;
 		scope(exit) comparing.remove(s.id);
 		if(s.isSet){
-			// (The simulator goes by the text of the definitions first. In every term of a state, it is the same.)
+			// (Which one it is, is the same in every term of a state.)
 			string r="false";
 			foreach_reverse(i,x;s.alts) r=format("(%s.tag==%s?%s:%s)",a,i,lessClosure(x,altOf(s,a,i),altOf(s,b,i)),r);
 			return format("(%s.tag!=%s.tag?%s.tag<%s.tag:%s)",a,b,a,b,r);
@@ -11927,7 +11927,7 @@ final class Emitter{
 			shapeSource=(long[] place)=>heldAt(f.d,place);
 			scope(exit) shapeSource=savedSource;
 			auto type=f.t.kind==K.fn?null:rt(typeForDecl(f.d));
-			r=lessThen(f.t,(x,y)=>type?lessCode(type,x,y):lessInside(f.t,x,y),fa,fb,r);
+			r=lessThen(f.t,(x,y)=>type?lessCode(type,x,y):lessClosure(shapeList[f.t.fn],x,y),fa,fb,r);
 		}
 		return r;
 	}
@@ -11940,22 +11940,6 @@ final class Emitter{
 		return format("(%s||(!%s&&%s))",lt,gt,then);
 	}
 	static bool hasFn(CTy t){ return t.kind==K.fn||t.elems.any!(x=>hasFn(x)); }
-	// The order of functions that are inside a value: see `lessTerm`.
-	bool functionsCount;
-	string lessInside(CTy t,string a,string b){ return functionsCount?lessClosure(shapeList[t.fn],a,b):"false"; }
-	// The order of the terms of a state. Of two functions of one definition
-	// that are components of a value, the simulator says that they are equal,
-	// whatever they hold: the terms are in the order of everything else, and
-	// terms that are then alike in the order of a hash table. Those are put
-	// in the order of what the functions hold.
-	string lessTerm(CTy t,scope string delegate(string,string) less,string a,string b){
-		if(!hasFn(t)) return less(a,b);
-		auto lt=less(a,b), gt=less(b,a);
-		functionsCount=true;
-		scope(exit) functionsCount=false;
-		auto then=less(a,b);
-		return lt==then?lt:lt=="false"&&gt=="false"?then:format("(%s||(!%s&&%s))",lt,gt,then);
-	}
 	// A type that a function holds, as the simulator prints it. What makes
 	// types of numbers (`uint`, a function that gives a type) is a function
 	// there, with what it holds: only one that holds nothing is printed.
@@ -13410,13 +13394,8 @@ struct Z{
 		if(m<0) m+=BigInt(1)<<64;
 		return cast(long)(m>=(BigInt(1)<<63)?cast(ulong)((m-(BigInt(1)<<63)).toLong())|(1UL<<63):cast(ulong)m.toLong());
 	}
-	// Through an 80-bit real, as the simulator converts.
-	real toReal()const{
-		if(small) return cast(real)val;
-		import std.conv : to;
-		return slqDecimal(big).to!real;
-	}
-	double toDouble()const{ return cast(double)toReal(); }
+	// The nearest double, of two that are as near the even one.
+	double toDouble()const{ return small?cast(double)val:slqNearest(big,BigInt(1)); }
 	string toString()const{
 		import std.conv : to;
 		return small?val.to!string:slqDecimal(big);
@@ -13480,7 +13459,11 @@ struct Q{
 	size_t toHash()const nothrow @trusted{ return num.toHash()*31+den.toHash(); }
 	Z floor()const{ return num.fdiv(den); }
 	Z ceil()const{ return -((-num).fdiv(den)); }
-	double toDouble()const{ return cast(double)(num.toReal()/den.toReal()); }
+	double toDouble()const{
+		enum exact=1L<<53; // (up to here the quotient of the two is the nearest one)
+		if(num.small&&den.small&&num.val>=-exact&&num.val<=exact&&den.val<=exact) return cast(double)num.val/cast(double)den.val;
+		return slqNearest(num.big,den.big);
+	}
 	Q pow(Z e,uint at=0)const{
 		if(e<Z(0)){ if(num.raw==0) slqFail("division by zero",at); return Q(den,num).pow(-e,at); }
 		Q r; r.num=num.pow(e,at); r.den=den.pow(e,at); return r;
@@ -13544,7 +13527,7 @@ Z slqFixed(string f)(Z val,long m,bool signedIn,Z size,bool signedOut,R extra=R.
 	if(signedIn&&!angleIn) slqFail("signed non-circular fixed-point functions are not yet supported",at);
 	if(size<Z(0)) slqFail("number of bits is too large",at);
 	immutable size_t bits=cast(size_t)m;
-	double x=a+val.toString().to!double/(2.0^^bits-!angleIn)*(b-a);
+	double x=a+val.toDouble()/(2.0^^bits-!angleIn)*(b-a);
 	static if(angleIn){
 		while(x<a) x+=b-a;
 		while(x>b) x-=b-a;
@@ -13658,14 +13641,43 @@ ret i64 %t`,ulong,ulong,ulong)(c,n);
 		return r>=n?r-n:r;
 	}
 }
+// The double nearest to num/den for a positive den, of two that are as near
+// the even one: by whole numbers, with two bits more than it has and what is
+// left of the division.
+double slqNearest(BigInt num,BigInt den){
+	import core.bitop : bsr;
+	import std.math : ldexp;
+	if(num==0) return 0;
+	immutable neg=num<0;
+	if(neg) num=-num;
+	static long bits(const BigInt x){ immutable n=x.ulongLength; return cast(long)(n-1)*64+bsr(x.getDigit!ulong(n-1))+1; }
+	enum long p=double.mant_dig, least=double.min_exp-1;
+	immutable s=p+2-(bits(num)-bits(den));
+	BigInt q,r;
+	if(s>=0){ auto n=num<<s; q=n/den; r=n%den; }
+	else{ auto d=den<<-s; q=num/d; r=num%d; }
+	immutable b=bits(q), e=b-1-s;
+	long drop=b-p;
+	if(e<least) drop+=least-e;
+	BigInt m, rest;
+	if(drop<=b){ m=q>>drop; rest=q-(m<<drop); }
+	else{ m=0; rest=q; }
+	auto half=BigInt(1)<<(drop-1);
+	if(rest>half||rest==half&&(r!=0||m%2==1)) m+=1;
+	if(m!=0&&bits(m)>p){ m>>=1; drop+=1; }
+	immutable x=ldexp(cast(double)m.getDigit!ulong(0),cast(int)(drop-s));
+	return neg?-x:x;
+}
 // The shortest decimal text that reads back as the same double, as the
-// simulator prints a real: at least one digit after the point. (Read by
-// Phobos, as there, which does not always round to the nearest double: once
-// in some thousand numbers it is content with a digit less than the C library.)
+// simulator prints a real: at least one digit after the point.
 bool slqReadsAs(string s,double x){
-	import std.conv : parse, ConvException;
-	try return parse!double(s)==x;
-	catch(ConvException) return false;
+	import core.stdc.stdlib : strtod;
+	char[80] text=void;
+	if(s.length>=text.length) return false;
+	text[0..s.length]=s[]; text[s.length]=0;
+	char* end;
+	immutable r=strtod(text.ptr,&end);
+	return end !is text.ptr&&*end==0&&r==x;
 }
 string slqReal(double x,bool pointed=true){
 	if(x!=x) return "nan";
@@ -13774,16 +13786,15 @@ struct R{
 		return r;
 	}
 	double toDouble()const{ return flt?f:q.toDouble(); }
-	real toReal()const{ return flt?cast(real)f:q.num.toReal()/q.den.toReal(); }
 	bool isZero()const{ return flt?f==0:q.num.raw==0; }
 	bool opEquals(const R b)const{
 		if(!flt&&!b.flt) return q==b.q;
 		if(flt&&b.flt) return f==b.f;
-		return toReal()==b.toReal();
+		return toDouble()==b.toDouble();
 	}
 	int opCmp(const R b)const{
 		if(!flt&&!b.flt) return q.opCmp(b.q);
-		immutable x=toReal(), y=b.toReal();
+		immutable x=toDouble(), y=b.toDouble();
 		return (x>y)-(x<y);
 	}
 	size_t toHash()const nothrow @trusted{ return flt?cast(size_t)f:q.toHash(); }
@@ -13850,7 +13861,10 @@ R slqRealPart(X a,string to,uint at=0){
 	return R.of(a.re,at);
 }
 // `num/den·base^exp·i`, computed as the simulator computes an imaginary literal.
-X slqImaginary(Z num,Z den,int base,int exp){ return X.of(0,cast(double)(num.toReal()/den.toReal()*(cast(double)base)^^exp)); }
+X slqImaginary(Z num,Z den,int base,int exp){
+	auto power=Z(base).pow(Z(exp<0?-exp:exp));
+	return X.of(0,(exp<0?Q(num,den*power):Q(num*power,den)).toDouble());
+}
 pragma(inline,true) X slqArithX(string op)(X a,X b,uint at){
 	if(!a.cx&&!b.cx) return X(mixin("slq"~op~"(a.r,b.r,at)"));
 	immutable x=a.c(), y=b.c();
@@ -18376,12 +18390,12 @@ int main(string[] args){
 				// A function that holds quantum variables is printed as a state.
 				// (Also where nothing is in superposition: one term, as the simulator prints what is not measured.)
 				immutable quantum=rs&&em.holdsQuantum(rs)&&Emitter.isQuantum(fd.ftype.cod);
-				if(quantum&&inBranch){ rows=format("qRowValues!(%s,%s)(%s)",n,em.qrep(t),call); less=em.lessTerm(t,(a,b)=>em.lessClosure(rs,a,b),"a","b"); }
+				if(quantum&&inBranch){ rows=format("qRowValues!(%s,%s)(%s)",n,em.qrep(t),call); less=em.lessClosure(rs,"a","b"); }
 				else if(quantum) rows="["~call~"]";
 				if(!cli.json) show=em.printClosure(rs,quantum?"v":"r",Emitter.spentFn(fd.ftype.cod));
 			}else if(Emitter.isQuantum(fd.ftype.cod)){
 				rows=inBranch?em.givesColumn(t)?format("qValues!(%s)(%s,%s)",n,call,t.kind==Emitter.K.wide&&t.signed):format("qRowValues!(%s,%s)(%s)",n,em.qrep(t),call):"["~call~"]";
-				less=em.lessTerm(t,(a,b)=>em.lessCode(fd.ftype.cod,a,b),"a","b");
+				less=em.lessCode(fd.ftype.cod,"a","b");
 				if(!cli.json){
 					// An unmeasured result is printed as a state, unless it has no
 					// quantum component at all (an empty array of qubits). (Where its type is a union, as that of

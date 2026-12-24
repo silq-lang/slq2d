@@ -75,7 +75,7 @@ Only what slq2d names itself is ever removed, whatever else is in the directory:
 
 **Expressions and statements.** Arithmetic, comparison and bit operations, `div`, `%`, `sub`, `^`, `/`, `~`, `⊻`; tuples, vectors and arrays in order (`<`, `≤`: by their first components that differ, a shorter one first) and equal only if they are as long as one another, however each is laid out; conversions with `as`, `coerce` and `:` (one between lengths that are not the same fails when it runs, with the simulator's message), `pun` between a `uint[n]` and a `ℤmod[N]`; `gcd`, `floor`, `ceil` and the real and complex functions of the prelude; the fixed-point functions of the library's `int_fixed_point_util` (`sinQ`, `asinQ`, `cosQ`, `acosQ`, `invQ`), computed on the same doubles as in the simulator, step by step; `π` and literals such as `0.5i`; array and tuple literals, comprehensions over a range, with or without a step, or over the components of a value, indexing, `.length`, slices of arrays, tuples and vectors of bits, concatenation and `~=` on all of these; assignment to a component of an array or a tuple, also to a bit of a vector that is a component itself, and to a slice (`x[1..3] = (7,8)`, `x[m..6] := flip(x[m..6])`); a component or a slice that gets a value of another type, after which the variable has another type (see [Variables that go on as something else](#variables-that-go-on-as-something-else)); two components that change places (`(a[i],a[j]) := (a[j],a[i])`), also where they can be the same component, are bits of two words, or are laid out differently; the operators that assign, `∨=`, `⊻=`, `∧=`, and `&&=` and `||=`, which evaluate their right side only if the left one does not decide; patterns that take tuples and arrays apart, including `head ~ tail`, also of vectors of bits and of tuples; `if`, `for` with or without a step, `while`, `do … while` with or without its block between rounds, `repeat`, `assert` and `forget` (also where a value is asked for), `print`, `exit`, `dump`; top-level variables, which stand for their values (a table of numbers is a table of the program, read-only data that the collector does not scan; anything else is computed where it is used, as in the simulator); templates with value parameters (`f[w,h](…)`); a call whose arguments are the components of one tuple, also of a quantum one in a function that works on a superposition; `with … do …`; a function on the left of a definition (`f(c,y) := x`) and `reverse(f)` (see [Calls that run backwards](#calls-that-run-backwards)); `dup`, `array`, `vector`, `measure`, `X`, `H`, `Y`, `Z`, `phase`, `rotX`, `rotY`, `rotZ`, `__dummy`, `__qabort`.
 
-Anything else is refused with the construct and the source line, never guessed. What is known to be refused: a function that calls itself with another type, or another function, each time and as often as the program says (`f(x) = … f([x]) …`), as every such function is translated for its own types; a type as a value that is put together of types that only the running program knows (see [Variables that hold types](#variables-that-hold-types)); and what the frontend accepts and the simulator cannot run either, such as string literals.
+Anything else is refused with the construct and the source line, never guessed. What is known to be refused: a function that calls itself with another type, or another function, each time and as often as the program says (`f(x) = … f([x]) …`), as every such function is translated for its own types; and a type as a value that is put together of types that only the running program knows (see [Variables that hold types](#variables-that-hold-types)).
 
 ### Union types
 
@@ -258,8 +258,6 @@ The two-CPU virtual machine this is written on says little about many cores: its
 
 ## Where it differs
 
-- The simulator computes types while it runs, and with them the expressions that they mention: in `vector(f(2),0)` it calls `f` once more for the length in the type, and what `f` prints appears again. slq2d evaluates such an expression once.
-- The simulator does not run a `main()lifted` (it takes it for one with parameters); slq2d does.
 - `&` and `⊕` of large integers give `-0` in the simulator where the result is -2^32, -2^64 and so on, as in `-2 & -4294967295`; slq2d gives the number.
 - `3 sub x` for an `x:int[3]` in superposition has the type `uint[3]`, but in the simulator it keeps the sign: it prints `-1` where the type says `7`, and half of that is `-1`. slq2d goes by the type.
 - A measurement draws from D's default random generator, not from the simulator's: `--seed=n` makes a run repeatable, but its outcomes are not the ones `silq --seed=n` gives. Two runs of a random program agree only in distribution.
@@ -288,15 +286,15 @@ The tests compare slq2d with the simulator; they skip if one of the two is missi
 
 `tests/differential.py` is the harness and can be loaded by other projects.
 
-`tests/survey.py` runs a whole directory of `.slq` files through both tools, each file with the options its `// args:` line asks for (or only the files that are named after the directory, the records and the number of jobs). On Silq's own `test/` directory at the pinned commit (4,248 files, of which 2,928 run something):
+`tests/survey.py` runs a whole directory of `.slq` files through both tools, each file with the options its `// args:` line asks for (or only the files that are named after the directory, the records and the number of jobs). On Silq's own `test/` directory at the pinned commit (4,260 files, of which 2,939 run something):
 
 | outcome | files |
 |---|---:|
-| same output and exit status, and the same errors with their places and calls | 2,814 |
+| same output and exit status, and the same errors with their places and calls | 2,816 |
 | same output and exit status, another message or place of the error | 10 |
 | different output or exit status | 3 |
 | the generated D does not compile, or runs too long | 0 |
-| random, and some output of slq2d is one of the simulator's | 99 |
+| random, and some output of slq2d is one of the simulator's | 108 |
 | random, and no output of the one was seen from the other | 2 |
 | refused by slq2d | 0 |
 
