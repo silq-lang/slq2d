@@ -113,6 +113,19 @@ class CommandLineTests(unittest.TestCase):
             with self.subTest(arguments=arguments):
                 self.assertEqual(self.run_tool(self.tools.slq2d, *arguments), self.run_tool(self.tools.silq, *arguments))
 
+    def test_the_help_names_every_option_of_the_simulator(self):
+        # A drop-in replacement takes every option of the simulator, and says so.
+        import re
+        def options(text):
+            return {match[1] for match in re.finditer(r"^(--[a-z-]+)", text, re.M)}
+        # (Both on standard error, with status 1.)
+        code, said, theirs = self.run_tool(self.tools.silq, "--help")
+        self.assertEqual((code, said), (1, ""))
+        code, said, ours = self.run_tool(self.tools.slq2d, "--help")
+        self.assertEqual((code, said), (1, ""))
+        self.assertIn("--run-on-each", options(theirs))
+        self.assertEqual(options(theirs) - options(ours), set())
+
     def test_wrong_values_of_options(self):
         for option in ("--style=x", "--coords=x", "--fmt=x-y", "--top=x", "--print-format=x", "--seed=x", "--check=x", "--summarize=x", "--style"):
             with self.subTest(option=option):
@@ -160,7 +173,7 @@ void main(){
     catch(SlqError e) write("|", e.msg, "|", e.rendered);
 }
 """, encoding="utf-8")
-        compiler = self.run_tool(self.tools.slq2d, "--help")[1].rsplit("the D compiler is ", 1)[1].strip()
+        compiler = self.run_tool(self.tools.slq2d, "--help")[2].rsplit("the D compiler is ", 1)[1].strip()
         subprocess.run([compiler, "-of=around", "around.d", "slqmain.d"], cwd=self.work, check=True)
         self.assertEqual(self.run_tool(str(self.work / "around")),
                          (0, "5|division by zero|nomain.slq:2:24: error: division by zero\ndef tenth(n:!ℕ){ return 10 div n; }\n                        ^───────\n", ""))

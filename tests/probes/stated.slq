@@ -20,3 +20,13 @@ def s9(){
 	return (x,z);
 }
 def s10(){ x:=vector(g(),0:𝔹):𝔹^g(); x[0]:=H(x[0]); y:=x; return y; }
+// The type of a literal, or of what is converted, where the simulator computes it once: what that prints, and where it fails.
+def h(n:!ℕ)lifted:!ℕ{ print(n); return n; }
+def s11(){ return []:(!𝔹^h(1))[]; }
+def s12(){ return []:(!uint[h(2)])[]; }
+def s13(){ return [] coerce (!ℕ^h(1))[]; }
+def s14(){ return [(0:!𝔹,[]:(!𝔹^h(3))[])]; }
+def s15(){ v:=[0:!𝔹,1]; x:=v coerce !𝔹^h(2); return x; }
+def s16(){ n:=1; x:=[]:(!𝔹^(n sub 2))[]; return x; }
+def s17(){ n:=3; x:=[]:(!uint[n div 0])[]; return x; }
+def s18(){ n:=2; x:=[]:(!𝔹^(n sub 3)×!𝔹)[]; return x; }

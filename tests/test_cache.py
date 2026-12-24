@@ -209,8 +209,8 @@ class CacheTests(unittest.TestCase):
         ]
         for environment, place in places:
             with self.subTest(place=place):
-                code, text, _ = self.run_slq2d("--help", **environment)
-                self.assertEqual(code, 0)
+                code, _, text = self.run_slq2d("--help", **environment)
+                self.assertEqual(code, 1)  # (as the simulator's help: on standard error, with status 1)
                 self.assertIn(f"Here builds are kept in {place}\n", text)
         environment, place = places[1]
         self.assertEqual(self.run_slq2d("program.slq", **environment), (0, "3\n", ""))
@@ -219,7 +219,7 @@ class CacheTests(unittest.TestCase):
 
     def test_another_compiler_at_the_same_path_builds_again(self):
         # What a compiler built is not used once another compiler is at its path.
-        _, text, _ = self.run_slq2d("--help", DC=None)
+        _, _, text = self.run_slq2d("--help", DC=None)
         compiler = re.search(r"^and the D compiler is (.*)$", text, re.M).group(1)
         wrapper = self.work / "dc"
 

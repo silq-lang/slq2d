@@ -5847,6 +5847,28 @@ final class Emitter{
 	}
 	// Classical operands of a statement that runs per row are computed once.
 	// Nothing is taken out of a conditional: it might not be evaluated at all.
+	// What is classical in the blocks of a quantum condition is computed once, before the rows go through them: so
+	// does the simulator, which runs a block whether or not a basis state gets to it, and fails there if that does
+	// (`if q { y += 5 div k; }` for a `k` of 0 where no basis state has q), and so it is not computed for every row
+	// (`if x[i] { y ·= c^(2^i); }`). Not past what has an effect, which is to come first; not inside a classical
+	// condition or a loop, whose blocks may not run.
+	void hoistUnder(IteExp ie){
+		bool stop=false;
+		void value(Expression x){ if(!stop&&x&&!hasEffect(x)) hoistClassical(x); else if(x&&hasEffect(x)) stop=true; }
+		void each(Expression e){
+			if(stop||!e) return;
+			if(auto ce=cast(CompoundExp)e){ foreach(x;ce.s) each(x); return; }
+			if(auto inner=cast(IteExp)e){
+				value(inner.cond);
+				if(isQuantum(ty(inner.cond))){ each(inner.then); each(inner.othw); }
+				else stop=true;
+				return;
+			}
+			if(cast(DefineExp)e||cast(AAssignExp)e||cast(AssignExp)e){ auto ab=cast(ABinaryExp)e; if(hasEffect(ab.e1)){ stop=true; return; } value(ab.e2); return; }
+			stop=true;
+		}
+		each(ie.then); each(ie.othw);
+	}
 	void hoistClassical(Expression e){
 		if(!e||cast(void*)e in lifted) return;
 		if(cast(IteExp)e||cast(LetExp)e||cast(LambdaExp)e||cast(CompoundExp)e) return;
@@ -6436,7 +6458,7 @@ final class Emitter{
 		if(cast(ForExp)e||cast(WhileExp)e||cast(DoWhileExp)e||cast(RepeatExp)e||cast(AssertExp)e){ sstmt(e); return; }
 		if(auto ie=cast(IteExp)e){
 			if(!isQuantum(ty(ie.cond))){ sstmt(e); return; }
-			if(rowwise(e)&&!closesInside(e)&&!failsHere(e)&&hoistAsserts(ie)){ perRow(e); return; }
+			if(rowwise(e)&&!closesInside(e)&&!failsHere(e)&&hoistAsserts(ie)){ hoistUnder(ie); perRow(e); return; }
 			if(!tracing&&phaseBlocks(ie)) return;
 			if(hasEffect(ie.cond)||!inPlace(ie.then)||!inPlace(ie.othw)){ apartIte(ie); return; }
 			// Blocks that only change variables where they are: their rows are a mask column.
@@ -10626,6 +10648,27 @@ final class Emitter{
 		auto t=unclassical(ta.type);
 		return t==ℝ(false)||t==ℝ(true)||t==ℂ(false)||t==ℂ(true)||computesSizes(ta.type);
 	}
+	// The lengths, widths and moduli in a type that can do something when they are computed (call a function of the
+	// program, fail), computed once, before what has the type: the simulator computes them where it makes the type.
+	void sizesRun(Expression t,Expression at){
+		bool does(Expression n){
+			return n&&any(n,(x){
+				if(auto ce=cast(CallExp)x){ if(dispatch(ce)) return true; auto tg=target(ce); return tg.fd&&!inPrelude(tg.fd); }
+				return cast(NSubExp)x||cast(IDivExp)x||cast(ModExp)x||cast(AssertExp)x;
+			});
+		}
+		void size(Expression n){ if(does(n)) line("cast(void)("~sizeCode(n)~");"); }
+		void look(Expression x){
+			if(!x) return;
+			if(auto ct=cast(ClassicalTy)x) return look(ct.inner);
+			if(auto vt=cast(VectorTy)x){ look(vt.next); size(vt.num); return; }
+			if(auto at=cast(ArrayTy)x) return look(at.next);
+			if(auto tt=cast(TupleTy)x){ foreach(y;tt.types) look(y); return; }
+			if(auto it=isFixedIntTy(x)) size(it.bits);
+			if(auto zm=isℤmodTy(x)) size(zm.N);
+		}
+		if(t&&t.type&&isTypeTy(t.type)) look(t);
+	}
 	// Whether a length or a width in a type is computed by a function of the program.
 	static bool computesSizes(Expression t){
 		bool found=false;
@@ -11164,6 +11207,7 @@ final class Emitter{
 				}
 			}
 			auto code=converted(ta.e,given,ty(e),to_,e);
+			if(to_.kind==K.array||to_.kind==K.tuple) if(auto ct=elementOf(ty(e))) sizesRun(ct,e); // (the type of the components: see `sizesRun`)
 			// A vector whose length is computed is an array here: the length is checked.
 			// (Not for a member of a union, whose length is what the union binds.)
 			if(to_.kind==K.array) if(auto vt=cast(VectorTy)unclassical(ty(e))){
@@ -11238,6 +11282,8 @@ final class Emitter{
 			return coerce(format("slqNSub(%s,%s)",a,b),z,cty(ty(e),e),e);
 		}
 		if(auto ve=cast(VectorExp)e){
+			// (What makes the type of a literal is computed with it, for what that does: `[]:(!𝔹^g(1))[]`.)
+			sizesRun(ty(e),e);
 			// The simulator converts the elements that have another type than the array's.
 			auto et=elementOf(ty(e));
 			bool differs=false;
@@ -22906,6 +22952,7 @@ of FILE is run.
 --main-function=name  the function to call main (default: main)
 --root=name           also compile function name, without running it; may be repeated
 --repeat=n            repeat the run n times
+--trace               print the state and each statement before it runs
 --seed=n              use a fixed random seed (not the outcomes silq gives for it)
 --check               have the frontend check what it made of each function of FILE
 --project-forget      'forget(x=v)' keeps the basis states where that is so, and
@@ -22938,6 +22985,12 @@ of FILE is run.
 
 --library=dir         Silq library directory
 --inference-limit=n   use at most n iterations for inferring fixed points
+--arithmetic-default  implement arithmetic operators with the original circuits (default)
+--arithmetic-mbu      implement arithmetic operators with measurement-based uncomputation
+--arithmetic-no-mbu   as --arithmetic-mbu, but uncompute automatically or manually instead
+                      (the frontend checks a program with the circuits that these
+                      choose, as the simulator does; slq2d computes the operators
+                      the same way with all three)
 --error-json[=file]   print diagnostics in json format
 --stdin               read the file from the standard input
 --stdin-as=name       the same, with the name that messages give it
@@ -23400,10 +23453,11 @@ int main(string[] args){
 	}
 	int r=OptParser()
 		.add!("help")((){
+			// (To standard error, and then the program ends with status 1, as the simulator's does.)
 			auto dc=environment.get("DC","");
-			stdout.write(usage);
-			stdout.writefln("\nHere builds are kept in %s\nand the D compiler is %s",cacheDirectory(),dc.length?dc:defaultCompiler);
-			return -1;
+			stderr.write(usage);
+			stderr.writefln("\nHere builds are kept in %s\nand the D compiler is %s",cacheDirectory(),dc.length?dc:defaultCompiler);
+			return 1;
 		})
 		// (What comes last counts, one of these or `--compile`.)
 		.addOptional!("run")((string arg){

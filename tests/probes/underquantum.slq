@@ -1,0 +1,23 @@
+// What is classical in the blocks of a quantum condition is computed once, whether or not a basis state takes the
+// block, as the simulator does: it fails where that fails, and prints once.
+def say(k:!ℕ)lifted:!ℕ{ print(k); return 2·k; }
+// A division by zero in a block that no basis state takes, and in its other block.
+def q1(){ x:=0:uint[3]; x[0]:=H(x[0]); y:=0:uint[4]; k:=0; if x[1] { y+=(5 div k) as uint[4]; } return (x,y); }
+def q2(){ x:=0:uint[3]; x[0]:=H(x[0]); y:=0:uint[4]; k:=0; if ¬x[2] { y+=1; } else { y+=(7 div k) as uint[4]; } return (x,y); }
+// Nothing fails where a classical condition inside keeps it from running.
+def q3(){ x:=0:uint[3]; x[0]:=H(x[0]); y:=0:uint[4]; k:=0; if x[0] { if k>0 { y+=(5 div k) as uint[4]; } else { y+=3; } } return (x,y); }
+// What prints comes first, once.
+def q4(){ x:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); } y:=0:uint[4]; if x[0] { y+=say(3) as uint[4]; y+=say(1) as uint[4]; } return (x,y); }
+def q5(){ x:=0:uint[3]; x[0]:=H(x[0]); y:=0:uint[4]; k:=0; if x[1] { y+=say(2) as uint[4]; y+=(5 div k) as uint[4]; } return (x,y); }
+// Powers of a residue under conditions on the bits of a register, as an order finding has them.
+def q6(){ x:=0:uint[4]; for i in 0..4 { x[i]:=H(x[i]); } y:=1:ℤstar[15]; for i in 0..4 { if x[i] { y·=(7 coerce !ℤstar[15])^(2^i); } } return (x,y); }
+// A register whose width the program computes.
+def q7(){
+	n:=21; m:=ceil(log2(n)) coerce !ℕ;
+	x:=0:uint[2·m]; for i in 0..2·m { x[i]:=H(x[i]); }
+	y:=1:ℤstar[n]; for i in 0..2·m { if x[i] { y·=(2 coerce !ℤstar[n])^(2^i); } }
+	measure(y); measure(x);
+	return m;
+}
+// Nested quantum conditions.
+def q8(){ x:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); } y:=0:uint[5]; k:=2; if x[0] { if x[1] { y+=(9 div k) as uint[5]; } else { y+=(k^3) as uint[5]; } } return (x,y); }

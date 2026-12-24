@@ -383,6 +383,12 @@ class ProbeTests(unittest.TestCase):
         self.superposed("rounds.slq", calls, "rounds")
         differential.compare_failures(self, self.tools, PROBES, "rounds.slq", [(f"{k}()", said) for k, said in fails.items()])
 
+    def test_what_is_classical_under_a_quantum_condition(self):
+        # It is computed once, whether or not a basis state takes the block: it fails there, and prints once.
+        calls = [f"q{k}()" for k in (3, 4, 6, 7, 8)]
+        self.superposed("underquantum.slq", calls, "underquantum")
+        differential.compare_failures(self, self.tools, PROBES, "underquantum.slq", [("q1()", "division by zero"), ("q2()", "division by zero"), ("q5()", "division by zero")])
+
     def test_unions_whose_witnesses_are_in_two_places(self):
         # `⋃[n:!ℕ,m:!ℕ]. !𝔹^n×!int[m+2]`: `n` is how long the vector is, `m` is kept beside the value.
         calls = [f"u{k}()" for k in range(1, 10)] + [f"v{k}()" for k in (1, 2, 3, 4, 6, 7, 8, 9)]
@@ -660,8 +666,10 @@ class ProbeTests(unittest.TestCase):
 
     def test_lengths_in_types_that_are_stated(self):
         # What computes them says so: they are computed as often as in the simulator.
-        calls = [f"s{k}()" for k in range(1, 11)]
+        calls = [f"s{k}()" for k in range(1, 16)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["stated.slq"], calls, "stated")
+        differential.compare_failures(self, self.tools, PROBES, "stated.slq", [(f"s{k}()", said) for k, said in
+                                      ((16, "result of sub is negative"), (17, "division by zero"), (18, "result of sub is negative"))])
 
     def test_components_that_are_arrays(self):
         # An array that is put into another one is part of two values for the row where that is done, and of none of the next.
