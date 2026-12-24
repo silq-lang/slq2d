@@ -1,0 +1,98 @@
+// Functions with gates, and what they do besides: they work on the whole state, where a function without gates is run by each
+// basis state. (With SLQ2D_STATES=1 every function here works on the whole state.)
+
+// ---- One variable as an argument that is only looked at and as one that is changed ----
+def cnot(const x:𝔹,y:𝔹){ y:=H(y); y:=H(y); y:=X(y); if !x { y:=X(y); } return y; }
+def ccnot(const x0:𝔹,const x1:𝔹,y:𝔹){ y:=X(y); y:=H(y); y:=H(y); if !x0||!x1 { y:=X(y); } return y; }
+def rows(const x:𝔹[],y:𝔹[]){ y[0]:=H(y[0]); y[0]:=H(y[0]); if x[0] { y[1]:=X(y[1]); } return y; }
+def pairs(const x:𝔹×!ℕ,y:𝔹×!ℕ){ (b,n):=y; b:=H(b); b:=H(b); if x[0] { b:=X(b); } return (b,n+x[1]); }
+def wides[n:!ℕ](const x:uint[n],y:uint[n],q:𝔹){ q:=H(q); if x==1 { y+=1; } return (y,H(q)); }
+def a1(){ x:=H(0:𝔹); y:=dup(x); y:=cnot(y,y); return (x,y); }
+def a2(){ x:=H(0:𝔹); y:=dup(x); y:=ccnot(y,y,y); return (x,y); }
+def a3(){ x:=H(0:𝔹); a:=[dup(x),0:𝔹]:𝔹[]; a:=rows(a,a); return (x,a); }
+def a4(){ x:=H(0:𝔹); p:=(dup(x),3:!ℕ); p:=pairs(p,p); return (x,p); }
+def a5(){ x:=H(0:𝔹); y:=if x then 1:uint[70] else 2:uint[70]; (y,q):=wides(y,y,0:𝔹); return (x,y,q); }
+def a6(){ x:=H(0:𝔹); y:=dup(x); q:=H(0:𝔹); if q { y:=cnot(y,y); } return (x,y,q); }
+
+// ---- A qubit that goes on after it was measured ----
+def look(const x:𝔹){ return measure(x); }
+def looks(const x:𝔹^2){ return measure(x); }
+def m1(){ x:=H(0:𝔹); r:=look(x); return r==measure(x); }
+def m2(){ x:=H(0:𝔹); r:=look(x); if r { x:=X(x); } return x; }
+def m3(){ q:=H(0:𝔹); x:=H(0:𝔹); r:=look(x); if r { x:=X(x); } return (q,x); }
+def m4(){ x:=vector(5,0:𝔹); for i in 0..5 { x[i]:=H(x[i]); } r:=look(x[2]); if r { x[2]:=X(x[2]); } for i in 0..5 { x[i]:=H(x[i]); } return x; }
+def m5(){ x:=(H(0:𝔹),H(0:𝔹)); r:=looks(x); s:=looks(x); return (r==s,r==measure(x)); }
+def m6(){ x:=H(0:𝔹); rs:=[]:!𝔹[]; for i in 0..4 { rs~=[look(x)]; } r:=measure(x); return (rs==[r,r,r,r]); }
+// Comprehensions that measure what they go through.
+def found[n:!ℕ](v:𝔹^n){ return [measure(x) for x in v]; }
+def later(x:𝔹,k:!ℕ){ x:=H(x); x:=H(x); return measure(x)+k; }
+def m7(){ v:=[H(0:𝔹),H(0:𝔹)]; q:=H(0:𝔹); r:=[measure(x) for x in dup(v)]; s:=[measure(x) for x in v]; return (r==s,q); }
+def m8(){ v:=vector(3,0:𝔹); q:=H(0:𝔹); v[1]:=X(v[1]); return (found(v),q); }
+def m9(){ v:=[(1:uint[3],1:𝔹),(2:uint[3],0:𝔹)]:(uint[3]×𝔹)[]; q:=H(0:𝔹); r:=[(measure(x),1) for x in v]; return (r,q); }
+def m10(){ v:=[[0:𝔹,1:𝔹],[1:𝔹]]:𝔹[][]; q:=H(0:𝔹); r:=[[measure(y) for y in x] for x in v]; return (r,q); }
+def m11(){ v:=[1:𝔹,0:𝔹]; q:=H(0:𝔹); k:=3; r:=[later(x,k) for x in v]; return (r,q); }
+
+// ---- Functions that hold what they looked at, or another function of their kind ----
+def held(const x:𝔹){ return ()=>x; }
+def h1(){ a:=H(0:𝔹); x:=held(a)(); forget(a=x); return H(x); }
+def h2(){ a:=H(0:𝔹); x:=held(a)(); a:=H(a); return (a,x); }
+def h3(){
+	a:=0:𝔹; b:=H(0:𝔹); c:=dup(a); f:=λ(const x:𝔹)qfree⇒dup(x);
+	for i in [0..3){ c⊕=1; f=λ(const x:𝔹)qfree⇒f(x)⊕c; if i%2==0 { f=λ(const x:𝔹)qfree⇒f(x)⊕1; } }
+	r:=f(a); forget(f); forget(c); return (a,b,r);
+}
+def h4(){ a:=1:!ℕ; q:=H(0:𝔹); r:=(λ()⇒move(a))(); a:=2:!ℕ; (v,w):=(λ()⇒(move(a),dup(q)))(); forget(w=dup(q)); a:=7:!ℕ; return (r,v,a,H(q)); }
+def h5(){ q:=H(0:𝔹); x:=vector(2,vector(2,1:!ℝ)); x[0][1]=2; with { w:=x[1]; } do { f:=λ()qfree⇒x[0][1]; y:=f(); } return (y,f,q); }
+
+def grown(const c:𝔹){ f:=λ(x:𝔹)mfree⇒x; for i in [0..3){ f=λ(x:𝔹)mfree{ x:=f(x); if c { x:=H(x); } return x; }; } return f(0:𝔹); }
+def h6(){ c:=H(0:𝔹); r:=grown(c); return (c,r); }
+def h7(){ c:=H(0:𝔹); d:=H(0:𝔹); f:=λ(x:𝔹)⇒x; for i in [0..2){ f=λ(x:𝔹){ x:=f(x); if c { x:=H(x); } return x; }; } r:=f(d); return (c,r); }
+
+// ---- A block that uses up the variable that it stands under ----
+def swaps(x:𝔹,y:𝔹)lifted{ (a,b):=(x,y); for i in 0..2 { if b { (a,b):=(b,a); d:=i+1; assert(d>i); a:=X(a); } } return (a,b); }
+def u1(){ q:=H(0:𝔹); return (swaps(0:𝔹,q),q); }
+
+// ---- Calls on the left of a definition, of functions that give something classical ----
+def both(a:𝔹,b:𝔹)⇒(a,H(b),0:!𝔹,1:!𝔹);
+def one(x:𝔹)⇒(0,H(x));
+def bare(x:𝔹)⇒(0,x);
+def listed(x:𝔹^2){ (a,b):=x; return [(0:!𝔹,a),(1:!𝔹,b)]; }
+def made(q:𝔹)⇒(1:𝔹,q,0:𝔹,1:𝔹);
+def b1(){ w:=(1:𝔹,H(0:𝔹),0:𝔹,1:𝔹); both(a,b):=w; return (a,b); }
+def b2(){ both(a,b):=made(H(0:𝔹)); return (a,b); }
+def b3(){ x:=[(0:𝔹,H(0:𝔹)),(1:𝔹,H(0:𝔹))]; listed(t):=x; return t; }
+def b4(){ q:=H(0:𝔹); x:=(X(dup(q)),0:𝔹):𝔹^2; if q { one(t):=x; x:=(0:𝔹,X(t)):𝔹^2; } return (q,x); }
+def b5(){ q:=H(0:𝔹); x:=(0:𝔹,dup(q)):𝔹^2; bare(t):=x; return (q,t); }
+def c1(){ w:=(1:𝔹,0:𝔹,H(0:𝔹),1:𝔹); both(a,b):=w; return (a,b); }
+def c2(){ (x,y,z,w):=(1:𝔹,0:𝔹,H(0:𝔹),1:𝔹); both(a,b):=(x,y,z,w); return (a,b); }
+def c3(){ x:=(H(0:𝔹),0:𝔹):𝔹^2; one(t):=x; return t; }
+def c4(){ x:=(H(0:𝔹),0:𝔹):𝔹^2; bare(t):=x; return t; }
+def c5(){ x:=[(0:𝔹,H(0:𝔹)),(H(1:𝔹),H(0:𝔹))]; listed(t):=x; return t; }
+def c6(){ x:=(1:𝔹,H(0:𝔹)):𝔹^2; bare(t):=x; return t; }
+
+// ---- Residues that begin inside a statement ----
+def added(v:ℤmod[3]^4,a:uint[2],q:𝔹){ v[a]+=1; return (v,a,H(q)); }
+def spread[n:!ℕ](v:ℤmod[n]^4,q:𝔹){ q:=H(q); a:=(q,1:𝔹) as uint[2]; v[a]+=1; return (v,a); }
+def inside[n:!ℕ](v:(ℤmod[n]×𝔹)^4,q:𝔹){ q:=H(q); a:=(q,1:𝔹) as uint[2]; v[a][0]+=1; return (v,a); }
+def nested(v:(ℤmod[5]^2)^2,q:𝔹){ i:=(H(q),) as uint[1]; v[i][1]+=2; v[i][0]+=v[i][1]; return (v,i); }
+def r1(){ return added((1,2,0,1):ℤmod[3]^4,2:uint[2],0:𝔹); }
+def r2(){ return spread((1,2,0,1):ℤmod[3]^4,0:𝔹); }
+def r3(){ return inside([(1:ℤmod[3],0:𝔹),(2:ℤmod[3],0:𝔹),(0:ℤmod[3],1:𝔹),(1:ℤmod[3],0:𝔹)],0:𝔹); }
+def r4(){ return nested([[1:ℤmod[5],2:ℤmod[5]],[3:ℤmod[5],4:ℤmod[5]]],0:𝔹); }
+
+// ---- What the types of a function say when they are computed ----
+def says(n:!ℕ)qfree:!ℕ{ print(n); return n; }
+def fails()qfree:!ℕ{ assert(false); }
+def result(x:𝔹):𝔹^(1+says(1) sub says(1)){ return (H(x),); }
+def free(x:𝔹)qfree:𝔹^(1+says(1) sub says(1)){ return (x,); }
+def given(x:𝔹^(2+says(1) sub says(1)),y:𝔹):𝔹^(1+says(2) sub says(2)){ x[0]:=H(x[0]); measure(x); return (H(y),); }
+def failing(): 𝔹^(1+fails() sub fails())⇒(H(0),);
+def called[n:!ℕ](f:𝟙 !→ 𝔹^n):𝔹^n⇒f();
+def typed[τ](x:𝔹){ return (H(x),[]:τ[]); }
+def t1(){ return result(0:𝔹); }
+def t2(){ return free(H(0:𝔹)); }
+def t3(){ return given((0:𝔹,1:𝔹),0:𝔹); }
+def t4(){ x:=H(0:𝔹); if x { y:=result(0:𝔹); } else { y:=(0:𝔹,); } return (x,y); }
+def t5(){ return typed[(print(3),𝔹)[1]](0:𝔹); }
+def f1(){ return called[1](failing); }
+def f2(){ return typed[assert(0):*](0:𝔹); }

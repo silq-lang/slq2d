@@ -41,3 +41,10 @@ def u9(d:!ℕ){
 	def g(c:!𝔹){ if c { return 0; } w:=move(d); return 1; }
 	return coeffs;
 }
+// A pair of a qubit and an integer of some width: a function gives it with the width for the whole, and another one wants the
+// width with the integer.
+def some(k:!ℕ)lifted:⋃[n:!ℕ]. !int[n+2]⇒1:!int[k+2];
+def keeps(x:𝔹×(⋃[n:!ℕ]. !int[n+2]))mfree⇒x;
+def widens(x:𝔹×(⋃[n:!ℕ]. !int[n+2]))mfree{ x[1]=some(3); return x; }
+def u10(){ q:=H(0:𝔹); return (keeps(widens((dup(q),some(0)))),q); }
+def u11(){ return keeps(keeps(widens((1:𝔹,some(0))))); }

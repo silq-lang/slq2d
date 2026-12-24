@@ -34,6 +34,12 @@ one another, and unions of these). Those from 90000 on are like those from 60000
 on, with parameters that are not all `const`, functions that hold arrays, and
 loops and comprehensions that go through them.
 
+Those from 100000 on are like those 100000 before them, up to 59999, but they
+measure: wherever a classical value can be, there can be the outcome of
+measuring a quantum one, and a variable can go on as what was found. No gate
+in them makes a superposition, so that every outcome is known, and the
+functions are always called beside qubits that are in one.
+
 In every fourth batch the functions are called in a superposition of qubits
 that have nothing to do with them, so that whatever they do is done for
 several basis states, one after the other. (BYSTANDERS=1: in every batch,
@@ -59,6 +65,7 @@ HANDED = 60000
 COUNTED = 70000
 NUMBERS = 80000
 LENT = 90000
+MEASURING = 100000
 WIDTHS = (1, 2, 3, 4, 8)
 # What the functions of an extended batch can call besides their own.
 LIBRARY = """
@@ -84,6 +91,10 @@ def g_under[τ:qtype](const c:𝔹,f:τ!→mfree τ,x:τ)mfree:τ{ if c { x:=f(x
 def g_qlen(k:!ℕ,const x:𝔹)lifted:⋃[n:!ℕ]. 𝔹^(n+1)⇒vector(k+1,dup(x));
 def g_total[n:!ℕ](const x:!ℕ^(n+1))lifted:!ℕ{ s:=0:!ℕ; for i in 0..n+1 { s+=x[i]; } return s; }
 def g_parity[n:!ℕ](const x:𝔹^(n+1))lifted:𝔹{ s:=0:𝔹; for i in 0..n+1 { s⊕=x[i]; } return s; }
+""".strip().splitlines()
+MEASURING_LIBRARY = """
+def g_look[τ:*](const x:τ)⇒measure(dup(x));
+def g_found[τ:*](x:τ[])⇒[measure(y) for y in x];
 """.strip().splitlines()
 FLAGS = "--dflags=-O0"  # (what matters is what slq2d writes, and that builds in half a second this way)
 
@@ -153,8 +164,9 @@ NAT, INT, RAT = Ty("N"), Ty("Z"), Ty("Q")
 class Function:
     """One function `t<k>` with the functions that it uses."""
 
-    def __init__(self, rng, name, extended=False, wider=False, focused=False):
+    def __init__(self, rng, name, extended=False, wider=False, focused=False, measuring=False):
         self.rng, self.name, self.extended, self.wider, self.focused = rng, name, extended, wider, focused
+        self.measuring, self.sealed = measuring, 0  # (`sealed`: inside functions that cannot measure)
         self.many = []         # helpers that give back more than one value: (name, types consumed, types read)
         self.invertible = set()  # helpers that can be run backwards
         self.counter = 0
@@ -202,7 +214,10 @@ class Function:
         parameters = [self.fresh("x") for _ in t.args[:-1]]
         scope = {n: u for n, u in env.items() if u.classical and self.chance(0.7)}
         scope.update(zip(parameters, t.args[:-1]))
-        return f"(λ({','.join(f'const {n}:{u!r}' for n, u in zip(parameters, t.args))})lifted⇒{self.expression(scope, t.args[-1], depth)})"
+        self.sealed += 1
+        value = self.expression(scope, t.args[-1], depth)
+        self.sealed -= 1
+        return f"(λ({','.join(f'const {n}:{u!r}' for n, u in zip(parameters, t.args))})lifted⇒{value})"
 
     def transform(self, env, t, depth):
         """A function that changes what it is handed."""
@@ -219,9 +234,11 @@ class Function:
         around = {n: u for n, u in env.items() if u.classical and self.chance(0.6)}
         saved = self.reading, self.under
         self.reading, self.under = list(around), 0
+        self.sealed += 1
         scope = {**around, own: t}
         body = " ".join(x for _ in range(self.pick(1, 1, 2)) for x in self.statement(scope, max(depth - 1, 0), inside=True))
         self.reading, self.under = saved
+        self.sealed -= 1
         return f"(λ({own}:{t!r})mfree{{ {body} return {own}; }})"
 
     def callable(self, env, t):
@@ -349,6 +366,12 @@ class Function:
     def expression(self, env, t, depth=2):
         """A value of the type, from what the variables have; lifted."""
         rng = self.rng
+        if self.measuring and not self.sealed and not self.under and depth and t.kind in "BUITVA" and t.classical and self.chance(0.3):
+            u = t.turned(True)
+            if not u.classical:
+                if t.kind == "A" and self.chance(0.4):
+                    return f"g_found({self.expression(env, u, depth - 1)})"
+                return f"g_look({self.const(env, u)})" if self.chance(0.5) else f"measure({self.expression(env, u, depth - 1)})"
         if depth == 0 or self.chance(0.25):
             return self.read(env, t)
         if self.focused and t.kind not in "MFLWK" and self.chance(0.1):
@@ -513,8 +536,18 @@ class Function:
                 kinds += ["if quantum"] * 12 + ["if classical"] * 3 + ["for"] * 4 + ["repeat"]
             if not self.under:
                 kinds += ["assign", "exchange"]
+        if self.measuring and not self.sealed and not self.under:
+            kinds += ["measure"] * 4
         kind = rng.choice(kinds)
         quantum = self.changeable(env, True)
+        if kind == "measure" and not quantum:
+            kind = "print"
+        if kind == "measure":
+            name = rng.choice(quantum)
+            if inside or env[name].kind == "K" or self.chance(0.4):
+                return [f"{name}:=(measure({name}):{env[name]!r});"]
+            env[name] = env[name].turned(False)
+            return [f"{name}:=measure({name});"]
         classical = [name for name in self.changeable(env, False)] if not self.under else []
         if kind == "define":
             name, t = self.fresh(), self.type(True)
@@ -834,6 +867,13 @@ class Function:
 
     # ---- Functions ----
     def helper(self, env=None, of=None):
+        # (It can say that it is lifted or can be run backwards.)
+        self.sealed += 1
+        made = self.make_helper(env, of)
+        self.sealed -= 1
+        return made
+
+    def make_helper(self, env=None, of=None):
         """A function: one that gives a value made from what it looks at, or one
         that changes what it is handed (always for the type `of`, if one is
         given). With `env` it can use those variables."""
@@ -876,6 +916,12 @@ class Function:
 
     def many_values(self, env=None, of=None):
         """A function that is handed some values, looks at others, and gives those back, perhaps before its end."""
+        self.sealed += 1
+        made = self.make_many_values(env, of)
+        self.sealed -= 1
+        return made
+
+    def make_many_values(self, env, of):
         name, around = self.fresh("h"), env or {}
         own = [self.type(True, self.pick(0, 0, 1)) for _ in range(self.pick(1, 2, 2, 3))] if of is None else [of, self.pick(of, QUBIT)][:self.pick(1, 2)]
         extra = [self.type(self.chance(0.7), 0) for _ in range(self.pick(1, 1, 2))]
@@ -1838,10 +1884,18 @@ class Scope:
 
 def computes(number, since):
     """Whether what a batch from `since` on has computed is computed in this one."""
+    number %= MEASURING
     return since <= number < FOCUSED or FOCUSED < number < HANDED and number % 2 == 1
 
 
-def batch(number):
+def definite(line):
+    """The same without a gate that makes a superposition."""
+    return re.sub(r"\bH\b", "X", line).replace("rotY(π/3,", "rotZ(1/3,").replace("rotX(1/2,", "rotZ(1/2,")
+
+
+def batch(number, measuring=False):
+    if number >= MEASURING:
+        return [[definite(line) for line in text] for text in batch(number - MEASURING, True)]
     rng = random.Random(number)
     if number >= LENT:
         return [Handing(rng, f"t{k}", number % 2 == 1, True).make() for k in range(PER_BATCH)]
@@ -1857,7 +1911,7 @@ def batch(number):
     for k in range(PER_BATCH):
         for _ in range(20):
             try:
-                made.append(Function(rng, f"t{k}", extended, number >= WIDER, number >= FOCUSED).make())
+                made.append(Function(rng, f"t{k}", extended, number >= WIDER, number >= FOCUSED, measuring).make())
                 break
             except (IndexError, ValueError):
                 continue
@@ -1942,11 +1996,11 @@ def compare(silq, slq2d, number, keep, tally):
     if computes(number, COMPUTED):
         functions, given = with_computed_widths(functions), ",".join(map(str, WIDTHS))
     called = "t"  # what the names of the functions that are run begin with
-    if int(os.environ.get("BYSTANDERS", number % 4 == 3)):
+    if int(os.environ.get("BYSTANDERS", number % 4 == 3 or number >= MEASURING)):
         functions, called = beside_others(functions, given), "by"
     with tempfile.TemporaryDirectory(prefix="slq2d-random-") as directory:
         work = Path(directory)
-        library = (LIBRARY if number >= EXTENDED else []) + (WIDER_LIBRARY if number >= WIDER else [])
+        library = (LIBRARY if number >= EXTENDED else []) + (WIDER_LIBRARY if number >= WIDER else []) + (MEASURING_LIBRARY if number >= MEASURING else [])
         alive, trouble = well_typed(silq, functions, work, library)
         tally["not Silq"] += len(functions) - len(alive)
         if trouble:

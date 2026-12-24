@@ -252,7 +252,7 @@ class ProbeTests(unittest.TestCase):
         # expression that it was given to run.)
         import subprocess
         expected_errors = {
-            "e1()": "bad forget", "e2()": "bad forget", "e3()": "bad forget",
+            "e1()": "bad forget", "e2()": "bad forget", "e3()": "inconsistent array lengths for forget",
             "e4()": "reversing early returns not supported yet", "e5(1:!𝔹)": "reversing early returns not supported yet",
         }
         for call, message in expected_errors.items():
@@ -262,8 +262,7 @@ class ProbeTests(unittest.TestCase):
                 reference, ours = runs
                 self.assertIn(message, ours.stderr)
                 self.assertEqual((ours.returncode, ours.stdout), (reference.returncode, reference.stdout))
-                if call != "e3()":  # (the simulator has a message of its own for arrays of different lengths)
-                    self.assertEqual(ours.stderr.splitlines()[0], reference.stderr.splitlines()[0])
+                self.assertEqual(ours.stderr.splitlines()[0], reference.stderr.splitlines()[0])
 
     def test_gqsp(self):
         # Silq's own tests of generalized quantum signal processing: complex
@@ -334,7 +333,7 @@ class ProbeTests(unittest.TestCase):
         # The witness of a union is known where the frontend makes a value
         # one of the union and opens it in one definition, or it is what the
         # lengths of the value say.
-        calls = ["u1()", "u2()", "u3()", "u4()", "u5(2)", "u6()", "u7()", "u8()", "u9(2)"]
+        calls = ["u1()", "u2()", "u3()", "u4()", "u5(2)", "u6()", "u7()", "u8()", "u9(2)", "u10()", "u11()"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["unions.slq"], calls, "unions")
 
     def superposed(self, source, calls, tag):
@@ -355,6 +354,19 @@ class ProbeTests(unittest.TestCase):
         # A block that runs on a part of the state by itself: that has other rows, and has to be looked at anew.
         self.superposed("split.slq", [f"s{k}()" for k in range(1, 11)], "split")
 
+    def test_functions_on_the_whole_state(self):
+        # One variable as two arguments, a qubit that goes on after it was measured, functions that hold what they looked at,
+        # calls on the left that give something classical, residues, types that print or fail.
+        from unittest import mock
+        calls = [f"{of}{k}()" for of, last in (("a", 6), ("m", 11), ("h", 7), ("u", 1), ("b", 5), ("r", 4), ("t", 5)) for k in range(1, last + 1)]
+        differs = "cannot convert quantum value to classical value when reversing a function call: the value differs between basis states"
+        fails = [(f"c{k}()", differs) for k in range(1, 6)] + [("c6()", "bad forget"), ("f1()", "assertion failure"), ("f2()", "assertion failure")]
+        # (And with every function on the whole state, also one that no gate is in.)
+        for states in ({}, {"SLQ2D_STATES": "1"}):
+            with mock.patch.dict(os.environ, states):
+                self.superposed("whole.slq", calls, "whole" + "".join(states.values()))
+                differential.compare_failures(self, self.tools, PROBES, "whole.slq", fails)
+
     def test_widths_and_lengths_that_are_known(self):
         # A function has an instance for the widths that it is called with, or one for all of them.
         from unittest import mock
@@ -367,7 +379,7 @@ class ProbeTests(unittest.TestCase):
     def test_loops_whose_rounds_are_statements_per_row(self):
         # They go over a stretch of rows, all rounds of the loop, and then over the next one.
         fails = {"r8b": "index out of bounds", "r14": "division by zero"}
-        calls = [f"r{k}()" for k in (1, 2, 3, 4, 5, 6, 7, *range(9, 14), 15, *range(16, 27), *range(28, 38))]
+        calls = [f"r{k}()" for k in (1, 2, 3, 4, 5, 6, 7, *range(9, 14), 15, *range(16, 27), *range(28, 41))]
         self.superposed("rounds.slq", calls, "rounds")
         differential.compare_failures(self, self.tools, PROBES, "rounds.slq", [(f"{k}()", said) for k, said in fails.items()])
 
@@ -783,9 +795,14 @@ class ProbeTests(unittest.TestCase):
                  ("u5(1e308:!ℝ,1e308:!ℝ)", large), ("u6(1.7e308:!ℝ)", large), ("u7()", large), ("u8(1e10:!ℝ)", large), ("u9(0)", "cannot convert to ℤmod[0]"),
                  ("w1(0)", "terminated by exit call"), ("w2(0)", "terminated by exit call"),
                  ("o1()", index), ("o2()", index), ("o3()", index), ("o4()", index), ("o5()", index), ("o9()", index),
-                 ("o7()", "reversing early returns not supported yet"), ("o8()", "reversing early returns not supported yet")]
+                 ("o7()", "reversing early returns not supported yet"), ("o8()", "reversing early returns not supported yet"),
+                 *[(f"{call}()", "`7` is not a canonical representative modulo `7`") for call in ("p1", "p2", "p3")],
+                 ("p4()", "incompatible number of bits for `pun`: `3` vs `4`"),
+                 *[(f"{call}(3)", "inconsistent moduli in conversion: `!ℤmod[3]` vs `!ℤmod[4]`") for call in ("p5", "p6", "p8")],
+                 ("p7(3)", "inconsistent moduli in conversion: `!ℤstar[3]` vs `!ℤstar[4]`"),
+                 ("l1(1,2)", "result of sub is negative"), ("l2(1,2)", "result of sub is negative"), ("l3()", "inconsistent array lengths for forget")]
         differential.compare_failures(self, self.tools, PROBES, "errors.slq", calls)
-        differential.compare_expressions(self, self.tools, self.work, PROBES, ["errors.slq"], ["n1()", "n2()", "n3()", "o6()"], "noerrors")
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["errors.slq"], ["n1()", "n2()", "n3()", "o6()", "p9(3)"], "noerrors")
 
     def test_functions_that_call_themselves_go_deep(self):
         # Both were a crash without a word: the program had the stack of a process.
@@ -996,6 +1013,18 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual(reference.returncode, 0, reference.stderr)
                 self.assertEqual((ours.returncode, ours.stdout, ours.stderr), (reference.returncode, reference.stdout, reference.stderr))
 
+    def test_random_measurements_match_the_interpreter(self):
+        # Programs that tests/random_measurements.py makes up: whatever was measured, the state that is left is the simulator's.
+        from unittest import mock
+        import random_measurements
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        with mock.patch.dict(os.environ, {"SLQ_CHECK": "1"}):
+            for number in range(1, 13):
+                with self.subTest(program=number):
+                    wrong, both = random_measurements.compare(silq, slq2d, number)
+                    self.assertEqual(wrong, [])
+                    self.assertGreater(both, 0)
+
     def test_random_programs_match_the_interpreter(self):
         # Functions that tests/random_programs.py makes up, out of much of the
         # language: what they print, and what the ones that fail say.
@@ -1007,7 +1036,8 @@ class ProbeTests(unittest.TestCase):
         silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
         with contextlib.redirect_stdout(said):
             # (Up to 9999, and from each round number on: more of the language each time, see there.)
-            for number in [*range(1, 5), 10001, 10006, 20002, 20010, 20018, 30016, 30020, 40131, 50005, 50006, 50016, 60000, 60004, 60009, 65000, 65001, 70000, 70001, 70002, 80000, 80001, 85000, 85001, 90000, 90001]:
+            for number in [*range(1, 5), 10001, 10006, 20002, 20010, 20018, 30016, 30020, 40131, 50005, 50006, 50016, 60000, 60004, 60009, 65000, 65001, 70000, 70001, 70002, 80000, 80001, 85000, 85001, 90000, 90001,
+                           100001, 110006, 120010, 130106, 140131, 150005]:
                 random_programs.compare(silq, slq2d, number, None, tally)
         self.assertEqual([tally[what] for what in ("different", "refused", "frontend trouble")], [0, 0, 0], said.getvalue())
         self.assertGreater(tally["identical"], 320)

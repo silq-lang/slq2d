@@ -73,3 +73,19 @@ def under[τ:qtype](const c:𝔹,f:τ!→mfree τ,x:τ)mfree:τ{ if c { x:=f(x);
 def o8(){ q:=H(0:𝔹); c:=0:𝔹; v:=0:𝔹; v:=under(c,back(λ(x:𝔹)mfree{ if 1:𝔹 { return x; } return x; }),v); return (q,v); }
 def seventh(const x:!ℕ^3)lifted:!ℕ{ y:=x[7]; return 1; }
 def o9(){ v:=0:𝔹; x:=(1,2,3); if v { y:=seventh(x); } return v; }
+// Qubits that are read as something else, and residues of another modulus: the statement fails, or the operation that has them.
+def p1(){ x:=(1:𝔹,1:𝔹,1:𝔹) as uint[3]; y:=x pun ℤmod[7]; return y; }
+def p2(){ x:=(1:𝔹,1:𝔹,1:𝔹) as uint[3]; return 1+(x pun ℤmod[7]); }
+def p3(){ x:=7:!uint[3]; return 1+(x pun !ℤmod[7]); }
+def p4(){ x:=2:ℤmod[5]; return x pun uint[4]; }
+def p5(n:!ℕ){ x:=1:ℤmod[n]; q:=H(0:𝔹); if q { x+=1; } y:=x coerce ℤmod[n+1]; return (q,y); }
+def p6(n:!ℕ){ x:=vector(2,1:ℤmod[n]); q:=H(0:𝔹); if q { x[0]+=1; } y:=x coerce ℤmod[n+1]^2; return (q,y); }
+def p7(n:!ℕ){ x:=1:ℤstar[n]; q:=H(0:𝔹); return (q,x coerce ℤstar[n+1]); }
+def p8(n:!ℕ){ return [(1:!ℤmod[n],2)]:(!ℤmod[n]×!ℕ)[] coerce (!ℤmod[n+1]×!ℕ)[]; }
+def p9(n:!ℕ){ x:=vector(2,1:ℤmod[n]); q:=H(0:𝔹); if q { x[0]+=1; } y:=x coerce ℤmod[n+0]^2; return (q,y); }
+// The length of a type that calls something, as a whole.
+def twice(x:!ℕ)lifted:!ℕ⇒2·x;
+def l1(n:!ℕ,k:!ℕ){ x:=vector(2,0:!𝔹); return x coerce !𝔹^twice(n sub k); }
+def l2(n:!ℕ,k:!ℕ):!𝔹^(1+(n sub k)){ return [0] coerce !𝔹^(1+(n sub k)); }
+def zeros(k:!ℕ)mfree:!𝔹[]⇒vector(k,0:!𝔹);
+def l3(){ w:=[0,0]:!𝔹[]; reverse(zeros)(3,w); }

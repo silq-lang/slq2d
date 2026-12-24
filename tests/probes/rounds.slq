@@ -71,3 +71,7 @@ def r34(){ s:=H(0:𝔹); z:=0:uint[4]; for j in 0..3 { y:=1:!uint[4]; for i in 0
 def r35(){ s:=H(0:𝔹); a:=1:!int[4]; b:=2:!int[4]; repeat 3 { a+=b; if s { b-=1; a+=b as int[4]; } } return (s,a,b); }
 def r36(){ s:=H(0:𝔹); y:=[0,1,0]:!𝔹^3; for i in 0..3 { if s { y[i]:=X(y[i]); } } return (s,y); }
 def r37(){ s:=H(0:𝔹); y:=[1,2]:!uint[4]^2; for i in 0..2 { if s { y[i]+=1; } y[i]+=i as uint[4]; } return (s,y); }
+// A phase that no round gets to, beside statements that every round does.
+def r38(){ v:=-4:int[3]; q:=H(0:𝔹); w:=H(1:𝔹); repeat 3 { if 0:!𝔹 { if dup(q) { phase(π); } } else { q:=X(q); } v+=1; } return (v,w,q); }
+def r39(){ v:=0:uint[3]; q:=H(0:𝔹); for i in 0..3 { if i>5 { if q { phase(i); } } v[i]:=X(v[i]); } return (v,q); }
+def r40(){ v:=0:uint[3]; q:=H(0:𝔹); for i in 0..3 { if i>5 { if q { phase(i); } } } return (v,q); }
