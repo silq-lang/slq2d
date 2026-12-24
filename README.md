@@ -266,6 +266,7 @@ The two-CPU virtual machine this is written on says little about many cores: its
 - After a `return` under a quantum condition the simulator goes on with the basis states that did not return, even if there are none, and a classical `assert` further down still fails. In a function with gates slq2d does the same (see [Superposition](#superposition)). In a function without gates, which slq2d runs once per basis state, the basis state just returns, and nothing runs for basis states that are not there. The same holds for a run-time error in a classical operand (a division by a classical zero, an index out of range) in a block without gates whose quantum condition holds in no basis state: the simulator runs the block and reports it; slq2d runs such a block once per basis state, so not at all. (A classical assertion in it is performed; and a block with gates, one that prints, or one that would fail whatever it is given, by an index that no such vector has or a call that cannot be turned around, runs in slq2d as well.)
 - A quantum integer in a function that applies gates is a machine word: `int[n]` and `uint[n]` with `n` above 64 fail there when the program runs, where the simulator has no limit.
 - An array that one expression reads and uses up is what it was where it is read. In the simulator it can have changed by then: `f(w,w)` for a `def f(const a:!ℕ[],b:!ℕ[])` that writes into `b` finds the same in `a`, and `w == g(w)` and `w[g(w)]` compare and read what `g` has made of `w`.
+- A function that computes a length in the type of a parameter or a result (`def f(x:!𝔹^g())`) is called once for it when `f` starts, and three times in the simulator, which shows if `g` prints something.
 - `x div y` with a float among the operands is the float `3.0` in the simulator although its type is an integer; here it is the integer `3`.
 - An exponent of type `ℚ` or `ℝ` that holds an integer (a variable that was given one) makes an exact power in the simulator and a float here.
 - Amplitudes are computed in a different order than in the simulator, so a printed probability could in principle differ in its last digit. None does in the tests or the survey below. The angle of an amplitude is printed with the simulator's own arithmetic, in which a negative real amplitude beside amplitudes with a phase has the angle `-0.0000000`; an amplitude that is real only up to rounding could come out with the other sign there.
@@ -286,15 +287,15 @@ The tests compare slq2d with the simulator; they skip if one of the two is missi
 
 `tests/differential.py` is the harness and can be loaded by other projects.
 
-`tests/survey.py` runs a whole directory of `.slq` files through both tools, each file with the options its `// args:` line asks for (or only the files that are named after the directory, the records and the number of jobs). On Silq's own `test/` directory at the pinned commit (4,260 files, of which 2,939 run something):
+`tests/survey.py` runs a whole directory of `.slq` files through both tools, each file with the options its `// args:` line asks for (or only the files that are named after the directory, the records and the number of jobs). On Silq's own `test/` directory at the pinned commit (4,264 files, of which 2,943 run something):
 
 | outcome | files |
 |---|---:|
-| same output and exit status, and the same errors with their places and calls | 2,816 |
+| same output and exit status, and the same errors with their places and calls | 2,830 |
 | same output and exit status, another message or place of the error | 10 |
 | different output or exit status | 3 |
 | the generated D does not compile, or runs too long | 0 |
-| random, and some output of slq2d is one of the simulator's | 108 |
+| random, and some output of slq2d is one of the simulator's | 98 |
 | random, and no output of the one was seen from the other | 2 |
 | refused by slq2d | 0 |
 

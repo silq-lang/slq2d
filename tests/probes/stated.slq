@@ -1,0 +1,22 @@
+// A length or a width in a type is computed by a function that says when it is called. A value that has
+// the type that is stated already is not looked at again.
+def g(){ print(2); return 3; }
+def f(){ print(1); return (3,3); }
+def total(xs:!ℕ[]){ print(4); r:=0; for i in 0..xs.length{ r+=xs[i]; } return r; }
+def s1(){ return vector(g(),0:!𝔹); }
+def s2(){ b:=vector(g(),0:!𝔹):!𝔹^g(); return b; }
+def result()⇒vector(g(),0:!𝔹):!𝔹^g();
+def s3(){ return result(); }
+def s4(){ a:=vector(f()):!ℕ^(f()[0]); s:=0; for i in 0..a.length{ s+=a[i]; } return (a,s); }
+def s5(){ x:=vector(g(),0:!𝔹):!𝔹^g(); y:=x; return (x,y); }
+def s6(){ x:=vector(g(),0:!𝔹):!𝔹^g(); x[0]=1; if !x[1]{ x[2]=1; } for i in 0..2{ x[i]=1; } return x; }
+def s7(){ x:=0 as !uint[g()]; y:=x:!uint[g()]; return y; }
+def s8(){ x:=vector(g(),0:!𝔹):!𝔹^g(); y:=x coerce !𝔹^3; w:=y coerce !𝔹^g(); return w; }
+def s9(){
+	x:=vector(total([1,2]),false):!𝔹^total([1,2]);
+	n:=x.length;
+	y:=vector(n,true):!𝔹^total([1,2]);
+	z:=y:!𝔹^(x.length);
+	return (x,z);
+}
+def s10(){ x:=vector(g(),0:𝔹):𝔹^g(); x[0]:=H(x[0]); y:=x; return y; }

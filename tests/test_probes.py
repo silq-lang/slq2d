@@ -529,6 +529,11 @@ class ProbeTests(unittest.TestCase):
         (self.work / "handedclassical.slq").write_text(source.replace("N:=int[32];", "N:=!ℕ;").replace("!N", "N"), encoding="utf-8")
         differential.compare_expressions(self, self.tools, self.work, self.work, ["handedclassical.slq"], calls, "handedclassical")
 
+    def test_lengths_in_types_that_are_stated(self):
+        # What computes them says so: they are computed as often as in the simulator.
+        calls = [f"s{k}()" for k in range(1, 11)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["stated.slq"], calls, "stated")
+
     def test_components_that_are_arrays(self):
         # An array that is put into another one is part of two values for the row where that is done, and of none of the next.
         for settings in ({}, {"SLQ_CHECK": "1", "SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2"}):

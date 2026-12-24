@@ -4653,6 +4653,7 @@ final class Emitter{
 		// (Which of several functions a value is, is classical, also if they hold quantum variables.)
 		if(auto te=cast(TagExp)e) if(heldFunction(te.f)) return;
 		if(auto we=cast(WithExp)e){ walkLive(we.trans,visit); walkLive(we.bdy,visit); walkLive(we.itrans,visit); return; }
+		if(auto ta=cast(TypeAnnotationExp)e) if(hasTypeAlready(ta)){ walkLive(ta.e,visit); return; }
 		foreach(x;e.components) walkLive(x,visit);
 	}
 	bool any(Expression e,scope bool delegate(Expression) test){
@@ -4860,7 +4861,8 @@ final class Emitter{
 		// An operator or a call without effects of its own: the operands in
 		// order. What is read before an effect must not see it, so it is taken first.
 		Expression[] kids;
-		foreach(x;e.components) kids~=x;
+		if(auto ta=cast(TypeAnnotationExp)e) if(hasTypeAlready(ta)) kids=[ta.e];
+		if(!kids.length) foreach(x;e.components) kids~=x;
 		size_t last=0;
 		foreach(i,k;kids) if(unlifted(k)) last=i+1;
 		foreach(i,k;kids[0..last]){
@@ -5069,6 +5071,7 @@ final class Emitter{
 			return;
 		}
 		if(auto ce=cast(CallExp)e){ hoistClassical(ce.arg); return; }
+		if(auto ta=cast(TypeAnnotationExp)e) if(hasTypeAlready(ta)){ hoistClassical(ta.e); return; }
 		foreach(x;e.components) hoistClassical(x);
 	}
 	// Emits `emitBody` as the body of a loop over a range of rows, in a nested
@@ -8569,6 +8572,26 @@ final class Emitter{
 		immutable index=cast(IndexExp)e||cast(SliceExp)e;
 		return format("slqNeverOf(%s,%s%s)",index?"true":"false",siteCode(e.loc,failsClassically(e,"slqNeverOf")),parts.map!(x=>","~x).join);
 	}
+	static bool hasTypeAlready(TypeAnnotationExp ta){ return ta.e.type&&ta.type&&ta.e.type==ta.type&&computesSizes(ta.type); }
+	// Whether a length or a width in a type is computed by a function of the program.
+	static bool computesSizes(Expression t){
+		bool found=false;
+		void size(Expression n){
+			if(!n) return;
+			if(cast(CallExp)n) found=true;
+			foreach(x;n.components) size(x);
+		}
+		void look(Expression x){
+			if(!x||found) return;
+			if(auto ct=cast(ClassicalTy)x) return look(ct.inner);
+			if(auto vt=cast(VectorTy)x){ size(vt.num); return look(vt.next); }
+			if(auto at=cast(ArrayTy)x) return look(at.next);
+			if(auto tt=cast(TupleTy)x){ foreach(y;tt.types) look(y); return; }
+			if(auto it=isFixedIntTy(x)) size(it.bits);
+		}
+		look(t);
+		return found;
+	}
 	// A type as a value. Nothing of it is kept, but what it is made of is
 	// computed where the simulator computes it: a call in it runs (a
 	// function that gives a type, a measurement in a width).
@@ -9055,6 +9078,9 @@ final class Emitter{
 		}
 		if(auto ta=cast(TypeAnnotationExp)e){
 			if(isFunTy(ty(e))) return expr(ta.e); // a function is the same function under another type
+			// (A value that has the type already. The simulator does not compute the lengths and widths
+			// in it again, which shows if one is a call of a function that prints something: `!𝔹^g()`.)
+			if(hasTypeAlready(ta)) return expr(ta.e);
 			auto to_=cty(ty(e),e),from=cty(ty(ta.e),ta.e);
 			BigInt cv;
 			if(to_.kind==K.scalar&&to_.truth&&!(from.kind==K.scalar&&from.bits==1)) return coerce(expr(ta.e),from,to_,e,true);
