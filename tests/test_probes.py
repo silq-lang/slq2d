@@ -560,6 +560,20 @@ class ProbeTests(unittest.TestCase):
         # The copy of a component of what a function was lent is one only if something can change one of the two.
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["readonly.slq"], [f"r{k}()" for k in range(1, 21)], "readonly")
 
+    def test_what_a_function_only_looks_at_is_not_copied(self):
+        import subprocess
+        calls = [f"l{k}(20)" for k in range(1, 8)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["looks.slq"], calls, "looks")
+        for call in calls:
+            with self.subTest(call=call):
+                emitted = subprocess.run([self.tools.slq2d, "--emit-d", f"--run={call}", "looks.slq"], cwd=PROBES, text=True, capture_output=True, check=True)
+                program = emitted.stdout.partition("\n@slqOwnFrame ")[2]
+                self.assertNotEqual(program, "")
+                self.assertNotIn("slqDup(", program)
+
+    def test_arrays_that_are_lent_held_and_copied_in_part(self):
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["lending.slq"], [f"g{k}()" for k in range(1, 49)], "lending")
+
     def test_integers_that_are_known_to_be_small(self):
         # They are computed as words, which has to give what integers of any size give.
         import subprocess
@@ -867,7 +881,7 @@ class ProbeTests(unittest.TestCase):
         silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
         with contextlib.redirect_stdout(said):
             # (Up to 9999, and from each round number on: more of the language each time, see there.)
-            for number in [*range(1, 5), 10001, 10006, 20002, 20010, 20018, 30016, 30020, 40131, 50005, 50006, 50016, 60000, 60004, 60009, 65000, 65001, 70000, 70001, 70002, 80000, 80001, 85000, 85001]:
+            for number in [*range(1, 5), 10001, 10006, 20002, 20010, 20018, 30016, 30020, 40131, 50005, 50006, 50016, 60000, 60004, 60009, 65000, 65001, 70000, 70001, 70002, 80000, 80001, 85000, 85001, 90000, 90001]:
                 random_programs.compare(silq, slq2d, number, None, tally)
         self.assertEqual([tally[what] for what in ("different", "refused", "frontend trouble")], [0, 0, 0], said.getvalue())
         self.assertGreater(tally["identical"], 320)

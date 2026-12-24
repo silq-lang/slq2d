@@ -30,7 +30,9 @@ from 60000 on are about arrays that functions are handed, copy and change (from
 70000 on about integers that are small, or look like it, and those from 80000
 on about rational, real and complex numbers and residues, and the functions of
 the prelude on them (from 85000 on, also vectors and arrays of them that become
-one another, and unions of these).
+one another, and unions of these). Those from 90000 on are like those from 60000
+on, with parameters that are not all `const`, functions that hold arrays, and
+loops and comprehensions that go through them.
 """
 import collections
 import random
@@ -50,6 +52,7 @@ FOCUSED = 50000
 HANDED = 60000
 COUNTED = 70000
 NUMBERS = 80000
+LENT = 90000
 WIDTHS = (1, 2, 3, 4, 8)
 # What the functions of an extended batch can call besides their own.
 LIBRARY = """
@@ -980,12 +983,14 @@ class Handing:
     """Functions that are handed arrays, copy them, change what they have
     copied, and hand it on, as a program does that has a large state: `w` in
     `w=f(w)` is not used any more after that, in `v:=f(w); return (v,w);` it
-    is. What is alive at the end is returned."""
+    is. What is alive at the end is returned. With `more`, parameters are not
+    all `const`, and arrays are gone through, looked at in comprehensions, and
+    held by functions that are defined on the way."""
 
-    def __init__(self, rng, name, again=False):
-        self.rng, self.name, self.again = rng, name, again
+    def __init__(self, rng, name, again=False, more=False):
+        self.rng, self.name, self.again, self.more = rng, name, again, more
         self.gone = set()  # names of variables of blocks that have ended
-        self.number = rng.choice(["!ℕ", "!int[16]", "int[16]", "int[16]", "!ℤ"])
+        self.number = rng.choice(["!ℕ", "!int[16]", "!ℤ", "int[16]"] if more else ["!ℕ", "!int[16]", "int[16]", "int[16]", "!ℤ"])
         flat, fixed, nested = ("array",), ("vector",), ("array", ("array",))
         pair = ("tuple", rng.choice([flat, fixed]), rng.choice([flat, fixed, nested]))
         self.types = [flat, fixed, nested, pair, pair, ("tuple", fixed, flat, rng.choice([nested, pair])), ("array", pair)]
@@ -1066,6 +1071,16 @@ class Handing:
     def amount(self, scope):
         """A number."""
         rng = self.rng
+        if self.more and self.chance(0.3):
+            local = [f for f in scope.functions if f[1] == ("number",)]
+            if local and self.chance(0.7):
+                return f"{rng.choice(local)[0]}({self.index(scope)})"
+            arrays = [text for text, t in self.places(scope) if t == ("array",)]
+            if arrays and self.chance(0.4):
+                return f"{self.name}_total([x+{rng.randrange(3)} for x in {rng.choice(arrays)}])"
+            if self.chance(0.5):
+                j = self.fresh("j")
+                return f"{self.name}_sum(λ({j}:!ℕ){'lifted' if self.number == 'int[16]' else ''}⇒{self.amount(Scope(scope.variables, scope.lent, scope.indices + [j], scope.functions))},{rng.randrange(4)})"
         found = self.places(scope, ("number",))
         if found and self.chance(0.6):
             return rng.choice(found)[0]
@@ -1093,9 +1108,30 @@ class Handing:
         if depth < 3:
             kinds += ["call"] * 6 + (["parts"] * 3 if t[0] == "tuple" else []) + ["pick"] + (["join", "slice"] if t[0] == "array" else [])
             kinds += ["fill"] * 3 if self.again and t[0] == "array" and len(t) > 1 else []
+            kinds += ["local"] * 4 + ["part"] * 3 + ["each"] * 3 if self.more else []
         for _ in range(8):
             kind = rng.choice(kinds)
-            if kind in ("place", "dup"):
+            if kind == "local":
+                found = [f for f in scope.functions if f[1] == t]
+                if found:
+                    return f"{rng.choice(found)[0]}({self.index(scope)})"
+            elif kind == "part":
+                found = [(f, k) for f in self.functions if f[2][0] == "tuple" for k, x in enumerate(f[2][1:]) if x == t]
+                if found:
+                    f, k = rng.choice(found)
+                    return f"{self.call(scope, f, depth + 1)}[{k}]"
+            elif kind == "each" and t[0] == "array":
+                inside = self.inside(t)
+                if self.chance(0.5):
+                    found = self.places(scope, t)
+                    if found:
+                        x = self.fresh("x")
+                        within = Scope({**scope.variables, x: inside}, scope.lent | {x}, scope.indices, scope.functions)
+                        return f"[{self.amount(within) if inside == ('number',) else self.owned(within, inside, depth + 1)} for {x} in {rng.choice(found)[0]}]"
+                j = self.fresh("j")
+                within = Scope(scope.variables, scope.lent, scope.indices + [j], scope.functions)
+                return f"([{self.amount(within) if inside == ('number',) else self.owned(within, inside, depth + 1)} for {j} in 0..{rng.randrange(1, 4)}]:{self.spell(t)})"
+            elif kind in ("place", "dup"):
                 found = self.places(scope, t)
                 if found:
                     text = rng.choice(found)[0]
@@ -1119,7 +1155,8 @@ class Handing:
                 found = self.places(scope, t)
                 if found:
                     text = rng.choice(found)[0]
-                    return f"({text}[0..1+{self.index(scope)}%{text}.length])"
+                    # (With `more`, not up to a part of its own length: the simulator loses count of that where it is given back to the variable.)
+                    return f"({text}[0..1])" if self.more else f"({text}[0..1+{self.index(scope)}%{text}.length])"
         return self.literal(t)
 
     def owned(self, scope, t, depth):
@@ -1130,7 +1167,15 @@ class Handing:
     def call(self, scope, function, depth=0):
         name, parameters, _ = function
         arguments = [self.value(scope, t, depth) if t[0] != "index" else self.index(scope) for t in parameters]
-        return f"{name}({','.join(arguments)})"
+        return f"{name}({','.join(self.separate(arguments))})"
+
+    def separate(self, arguments):
+        """The arguments without two that are the same array: where one of them is changed, the simulator changes both."""
+        if not self.more:
+            return arguments
+        used = [set(re.findall(r"\w+", text)) for text in arguments]
+        return [f"dup({text})" if re.fullmatch(r"\w+(\[.*\])?", text) and any(re.match(r"\w+", text)[0] in names for j, names in enumerate(used) if j != i) else text
+                for i, text in enumerate(arguments)]
 
     def condition(self, scope):
         rng = self.rng
@@ -1144,6 +1189,20 @@ class Handing:
 
     def statement(self, scope, depth, result=None):
         rng = self.rng
+        if self.more and self.chance(0.25):
+            if self.chance(0.6):
+                name, j = self.fresh("f"), self.fresh("j")
+                t = rng.choice([("number",), ("number",), rng.choice(self.types)])
+                within = Scope(scope.variables, scope.lent, scope.indices + [j], scope.functions)
+                value = self.amount(within) if t == ("number",) else self.owned(within, t, 1)
+                scope.functions.append((name, t))
+                return f"def {name}({j}:!ℕ){'lifted' if self.number == 'int[16]' else ''}:{self.spell(t)}⇒{value};"
+            found = [(x, t) for x, t in self.places(scope) if t[0] == "array"]
+            if found and depth:
+                text, t = rng.choice(found)
+                x = self.fresh("x")
+                within = Scope({**scope.variables, x: self.inside(t)}, scope.lent | ({x} if self.chance(0.7) else set()), scope.indices, scope.functions[:])
+                return f"for {x} in {text} {{ {' '.join(self.statement(within, depth - 1, result) for _ in range(rng.randrange(1, 4)))} }}"
         kind = rng.choice(["define"] * 4 + ["update"] * 5 + ["change"] * 6 + ["append"] * 2 + ["split"] * 2 + ["join"] * 2 + (["if", "for", "for", "repeat", "while"] if depth else []) + (["return"] if result and depth < 2 else []))
         if kind == "define":
             t = rng.choice(self.types)
@@ -1163,7 +1222,7 @@ class Handing:
                 function = rng.choice(known)
                 name, parameters, _ = function
                 arguments = [text if p == t and self.chance(0.7) else self.value(scope, p, 1) if p[0] != "index" else self.index(scope) for p in parameters]
-                return f"{text}={name}({','.join(arguments)});"
+                return f"{text}={name}({','.join(self.separate(arguments))});"
             return f"{text}={self.owned(scope, t, 0)};"
         if kind == "change":
             found = self.places(scope, ("number",), True)
@@ -1198,21 +1257,21 @@ class Handing:
                 return ""
             text, t = rng.choice(found)
             parts = [self.fresh("p") for _ in t[1:]]
-            changes = Scope({**scope.variables, **dict(zip(parts, t[1:]))}, scope.lent, scope.indices)
+            changes = Scope({**scope.variables, **dict(zip(parts, t[1:]))}, scope.lent, scope.indices, scope.functions)
             inner = [self.statement(changes, 0) for _ in range(rng.randrange(1, 4))]
             whole = f"(({','.join(parts)}):{self.spell(t)})"
             known = [f for f in self.functions if f[2] == t and t in f[1]]
             if known and self.chance(0.5):
                 name, parameters, _ = rng.choice(known)
                 at = parameters.index(t)
-                whole = f"{name}({','.join(whole if k == at else self.value(changes, p, 1) if p[0] != 'index' else self.index(scope) for k, p in enumerate(parameters))})"
+                whole = f"{name}({','.join(self.separate([whole if k == at else self.value(changes, p, 1) if p[0] != 'index' else self.index(scope) for k, p in enumerate(parameters)]))})"
             scope.variables.update(changes.variables)
             return f"({','.join(parts)}):=dup({text}); {' '.join(inner)} {text}={whole};"
         if kind == "return":
             return f"if {self.condition(scope)} {{ return {self.owned(scope, result, 1)}; }}"
 
         def block(indices=()):
-            within = Scope(dict(scope.variables), scope.lent, scope.indices + list(indices))
+            within = Scope(dict(scope.variables), scope.lent, scope.indices + list(indices), scope.functions[:])
             text = " ".join(self.statement(within, depth - 1, result) for _ in range(rng.randrange(1, 4)))
             self.gone |= set(within.variables) - set(scope.variables)
             return text
@@ -1232,7 +1291,8 @@ class Handing:
         result = rng.choice(self.types)
         parameters = [rng.choice(self.types + [result] * 3) for _ in range(rng.choice([1, 1, 2, 2, 3]))] + [("index",)]
         names = [f"a{j}" for j in range(len(parameters) - 1)] + ["k"]
-        scope = Scope({n: t for n, t in zip(names, parameters) if t[0] != "index"}, set(names), ["k"])
+        lent = {n for n in names if n == "k" or not self.more or self.number == "int[16]" or self.chance(0.4)}
+        scope = Scope({n: t for n, t in zip(names, parameters) if t[0] != "index"}, lent, ["k"])
         body = []
         first = [n for n, t in scope.variables.items() if t == result]
         if first and self.chance(0.8):
@@ -1247,15 +1307,17 @@ class Handing:
         body += [self.statement(scope, 1, result) for _ in range(rng.randrange(1, 6))]
         at_end = [n for n, t in scope.variables.items() if t == result and n not in scope.lent]
         body.append(f"return {rng.choice(at_end) if at_end and self.chance(0.7) else self.owned(scope, result, 0)};")
-        given = ",".join(f"const {n}:{self.spell(t) if t[0] != 'index' else '!ℕ'}" for n, t in zip(names, parameters))
+        given = ",".join(f"{'const ' if n in lent else ''}{n}:{self.spell(t) if t[0] != 'index' else '!ℕ'}" for n, t in zip(names, parameters))
         name = f"{self.name}_h{k}"
-        text = f"def {name}({given})lifted:{self.spell(result)}{{ {' '.join(x for x in body if x)} }}"
+        text = f"def {name}({given}){'lifted' if len(lent) == len(names) else ''}:{self.spell(result)}{{ {' '.join(x for x in body if x)} }}"
         self.functions.append((name, parameters, result))
         return text
 
     def make(self):
         rng = self.rng
         lines = [f"def {self.name}_total(const x:{self.number}[])lifted:{self.number}{{ s:=0:{self.number}; for i in 0..x.length {{ s+=x[i]; }} return s; }}"]
+        if self.more:
+            lines.append(f"def {self.name}_sum(const f:!ℕ{'→lifted ' if self.number == 'int[16]' else '→'}{self.number},n:!ℕ){'lifted' if self.number == 'int[16]' else ''}:{self.number}{{ s:=0:{self.number}; for i in 0..n {{ s+=f(i); }} return s; }}")
         lines += [self.function(k) for k in range(rng.randrange(2, 6))]
         scope = Scope({}, set(), ["k"])
         body = [f"k:={rng.randrange(9)}:!ℕ;"]
@@ -1267,7 +1329,7 @@ class Handing:
         names = list(scope.variables)
         rng.shuffle(names)
         names = names[:rng.randrange(1, len(names) + 1)]
-        lines.append(f"def {self.name}()lifted{{ {' '.join(x for x in body if x)} return ({','.join(names)}{',' if len(names) == 1 else ''}); }}")
+        lines.append(f"def {self.name}(){'' if self.more and self.number != 'int[16]' else 'lifted'}{{ {' '.join(x for x in body if x)} return ({','.join(names)}{',' if len(names) == 1 else ''}); }}")
         return lines
 
 
@@ -1763,8 +1825,9 @@ class Numbers:
 
 
 class Scope:
-    def __init__(self, variables, lent, indices):
+    def __init__(self, variables, lent, indices, functions=()):
         self.variables, self.lent, self.indices = variables, lent, indices
+        self.functions = functions if isinstance(functions, list) else list(functions)  # what is defined here: a name, and the type of what it gives
 
 
 def computes(number, since):
@@ -1774,6 +1837,8 @@ def computes(number, since):
 
 def batch(number):
     rng = random.Random(number)
+    if number >= LENT:
+        return [Handing(rng, f"t{k}", number % 2 == 1, True).make() for k in range(PER_BATCH)]
     if number >= NUMBERS:
         return [Numbers(rng, f"t{k}", number >= NUMBERS + 5000).make() for k in range(PER_BATCH)]
     if number >= COUNTED:

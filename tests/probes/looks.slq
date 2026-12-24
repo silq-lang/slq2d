@@ -1,0 +1,22 @@
+// Functions that only look at an array, in ways that seem to use it up or to
+// copy it. Nothing is copied. (The test looks at the program in D.)
+def table(n:!ℕ)⇒[i·i for i in 0..n];
+def rows(n:!ℕ)⇒[[i,i+1,i+2] for i in 0..n];
+// A parameter that is not `const`, and a function that calls itself.
+def at(w:!ℕ[],i:!ℕ)⇒w[i];
+def sum(w:!ℕ[],k:!ℕ):!ℕ{ if k=0 { return 0; } return w[k-1]+sum(w,k sub 1); }
+def l1(n:!ℕ){ w:=table(n); s:=0; for i in 0..n { s+=at(w,i); } return s+sum(w,n)+w[1]; }
+// A variable that is given all of it, or a part.
+def l2(n:!ℕ){ w:=table(n); s:=0; for i in 0..n { t:=w; (u,k):=(w,i); v:=w[i..n]; s+=t[i]+u[k]+v[0]; } return s; }
+// Functions that hold it.
+def l3(n:!ℕ){ w:=table(n); s:=0; for i in 0..n { def f(k:!ℕ)⇒w[k]; def g(k:!ℕ)⇒f(k)+w[0]; s+=g(i); } return s; }
+def all(const f:!ℕ→!ℕ,n:!ℕ){ s:=0; for i in 0..n { s+=f(i); } return s; }
+def l4(n:!ℕ){ w:=table(n); s:=0; for i in 0..n { s+=all(λ(k:!ℕ)⇒w[k]+i,3); } return s; }
+// Loops and comprehensions that go through it, and those whose elements use it.
+def l5(n:!ℕ){ w:=rows(n); s:=0; for x in w { for y in x { s+=y; } } for i in 0..n { s+=[x[0] for x in w][i]+[w[k][1] for k in 0..n][i]; } return s; }
+// What it was lent, taken apart.
+def parts(const w:!ℕ[]×!ℕ[][],i:!ℕ)lifted{ (a,b):=w; r:=b[i]; return a[i]+r[2]; }
+def l6(n:!ℕ){ w:=(table(n),rows(n)); s:=0; for i in 0..n { s+=parts(w,i); } return s+w[0][1]; }
+// Components of what a function gives back.
+def two(n:!ℕ)⇒(table(n),rows(n),n);
+def l7(n:!ℕ){ a:=two(n)[0]; b:=two(n)[1][1]; a[0]+=1; b[0]+=a[0]; return (a[0],b[0]); }

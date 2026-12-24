@@ -1,0 +1,86 @@
+// Arrays that are lent to functions, held by functions, gone through, and copied in part.
+def g1f(const w:!ℕ[],k:!ℕ)lifted{ def at(i:!ℕ)⇒w[i%w.length]; return at(k)+at(k+1); }
+def g1(){ w:=[1,2,3]:!ℕ[]; return (g1f(w,0),g1f(w,1),w); }
+def g2f(const w:!ℕ[],k:!ℕ)lifted{ def at(i:!ℕ)⇒w[i%w.length]+k; return at; }
+def g2(){ w:=[1,2,3]:!ℕ[]; g:=g2f(w,0); w[0]=7; h:=g2f(w,1); w[1]=9; return (g(0),h(0),g(1),h(1),w); }
+def g3f(const w:!ℕ[])lifted{ def at(i:!ℕ)⇒w[i%w.length]; def bt(i:!ℕ)⇒at(i+1); return [at,bt]; }
+def g3(){ w:=[1,2,3]:!ℕ[]; g:=g3f(w); w[0]=7; w[1]=8; return (g[0](0),g[1](0),g3f(w)[1](0)); }
+def g4f(n:!ℕ){ w:=[i for i in 0..n]; def at(i:!ℕ)⇒w[i]; s:=0; for i in 0..n { s+=at(i); } return (s,at); }
+def g4(){ (s,g):=g4f(4); return (s,g(2)); }
+def g5(){ w:=[1,2,3]:!ℕ[]; def at(i:!ℕ)⇒w[i]; a:=at(0); w[0]=5; return (a,at(0),w); }
+def g6(){ w:=[1,2,3]:!ℕ[]; def at(i:!ℕ)⇒w[i]; a:=at(0); v:=w; v[0]=5; return (a,at(0),v); }
+def g7f(const w:!ℕ[])lifted{ def add(x:𝔹)qfree{ if w[0]%2=1 { x:=X(x); } return x; } return reverse(add); }
+def g7(){ w:=[1,2,3]:!ℕ[]; g:=g7f(w); w[0]=8; return (measure(g(0:𝔹)),measure(g7f(w)(0:𝔹))); }
+def g8map(const f:!ℕ→!ℕ,n:!ℕ)⇒[f(i) for i in 0..n];
+def g8(){ w:=[1,2,3]:!ℕ[]; a:=g8map(λ(i:!ℕ)⇒w[i]+1,3); w[0]=9; return (a,g8map(λ(i:!ℕ)⇒w[i],3)); }
+def g9twice(f:!(!ℕ→!ℕ),n:!ℕ)⇒f(f(n));
+def g9(){ w:=[1,2,3]:!ℕ[]; a:=g9twice(λ(i:!ℕ)⇒w[i],0); w[0]=2; return (a,g9twice(λ(i:!ℕ)⇒w[i],0),w); }
+def g10id(f:!ℕ→!ℕ)⇒f;
+def g10(){ w:=[1,2,3]:!ℕ[]; g:=g10id(λ(i:!ℕ)⇒w[i]); w[0]=2; def at(i:!ℕ)⇒w[i]; h:=g10id(at); return (g(0),h(0),w); }
+def g11(){ fs:=[]:(!ℕ→!ℕ)[]; w:=[1,2]:!ℕ[]; for i in 0..3 { def at(j:!ℕ)⇒w[j]+i; fs~=[at]; w[0]+=1; } return [fs[i](0) for i in 0..3]; }
+def g12(){ fs:=[]:(!ℕ→!ℕ)[]; for i in 0..3 { w:=[i,i+1]:!ℕ[]; def at(j:!ℕ)⇒w[j]; fs~=[at]; } return [fs[i](0)+fs[i](1) for i in 0..3]; }
+def g13f(const w:!ℕ[])lifted{ def a(i:!ℕ){ def b(j:!ℕ){ def c(k:!ℕ)⇒w[k]; return c; } return b(i); } return a(0); }
+def g13(){ w:=[1,2,3]:!ℕ[]; g:=g13f(w); w[0]=9; return (g(0),g13f(w)(0)); }
+def g14f(const w:!ℕ[])lifted{ def at(i:!ℕ)⇒w[i]; p:=(at,1); return p; }
+def g14(){ w:=[1,2,3]:!ℕ[]; (g,k):=g14f(w); w[1]=9; return (g(k),g14f(w)[0](1)); }
+def g15f(const w:!ℕ[]×!ℕ[])lifted{ (a,b):=w; def at(i:!ℕ)⇒a[i]+b[i]; return (at,at(0)); }
+def g15(){ w:=([1,2,3]:!ℕ[],[4,5,6]:!ℕ[]); (g,k):=g15f(w); w[1][0]=9; return (g(0),k,g15f(w)[1]); }
+def g16step(w:!ℕ[]×!ℕ[]×!ℕ,k:!ℕ){ n:=dup(w); n[1][k]+=1; if w[0][0]>1 { n[0][0]=9; } return (n,w[0]); }
+def g16(){ w:=([1,2],[3,4],5); (w,x):=g16step(w,0); (w,y):=g16step(w,1); return (w,x,y); }
+def g17step(const w:!ℕ[]×!ℕ[]×!ℕ,k:!ℕ)lifted{ n:=dup(w); n[1][k]+=1; n[0][0]+=w[0][1]; return n; }
+def g17(){ w:=([1,2],[3,4],5); v:=g17step(w,0); w=g17step(w,1); w=g17step(w,0); return (w,v); }
+def g18(){ w:=([1,2],[3,4],5); n:=w; n[0][0]=7; n[1][0]=8; return (n,w[1]); }
+def g19(){ w:=([1,2],[3,4],[5]); n:=w; m:=w; n[0][0]=7; m[1][0]=8; m[2][0]=1; return (n,m,w[1]); }
+def g20(){ w:=([1,2],[3,4]); r:=0; for i in 0..3 { n:=w; n[0][0]+=i; n[1][1]+=i; r+=w[1][1]; w=n; } return (w,r); }
+def g21f(a:!ℕ[]×!ℕ[],const b:!ℕ[]){ a[0][0]+=b[0]; a[1][0]+=b[0]; return a; }
+def g21(){ w:=([1,2],[3,4]); v:=g21f(w,w[1]); return v; }
+def g22(){ w:=(([1,2],[3]),([4],5)); n:=dup(w); n[0][0][0]=9; n[1][0][0]=8; return (n,w[1]); }
+def g23(){ w:=([[1],[2]],[[3],[4]]); n:=dup(w); n[0][0][0]=9; n[1][1][0]=8; return (n,w[0]); }
+def g24f(b:!𝔹){ w:=([1,2],[3,4]); n:=dup(w); n[0][0]=5; n[1][0]=6; if b { return (n,w[0]); } return (n,w[1]); }
+def g24()⇒(g24f(0),g24f(1));
+def g25f(){ w:=([1,2],[3,4]); (a,b):=dup(w); a[0]=5; b[0]=6; (c,d):=w; return (a,b,d); }
+def g25()⇒g25f();
+def g26f(const w:!ℕ[][])lifted⇒(w[0],w[1],3);
+def g26(){ w:=[[1,2],[3]]; a:=g26f(w)[0]; b:=g26f(w)[1]; a[0]=7; b~=[a[1]]; return (a,b,w); }
+def g27f(n:!ℕ)⇒([[1,n],[2]],[n]);
+def g27(){ a:=g27f(4)[0][0]; a[0]=9; c:=(g27f(5)[0][0],g27f(5)[1]); return (a,g27f(4),c); }
+def g28(){ w:=([1,2],[3]); a:=dup(w)[0]; a[0]=5; b:=dup(w)[1]; b~=[4]; return (w,a,b); }
+def g29id(w:!ℕ[][]){ return w; }
+def g29(){ w:=[[1,2],[3]]; a:=g29id(w)[0]; a[0]=5; b:=g29id(w)[1..2]; b[0]~=[4]; return (w,a,b); }
+T:=[[1,2],[3,4]]:!ℕ[][];
+def g30g()⇒T;
+def g30(){ a:=g30g()[0]; a[0]=5; b:=g30g()[0]; c:=T[1]; c[1]=7; return (a,b,c,T[1]); }
+def g31(){ w:=[[1,2],[3]]; def g()⇒w; a:=g()[0]; a[0]=5; return (a,g()[0],w); }
+def g32f(const w:!ℕ[][],k:!ℕ)lifted⇒(w[k],w);
+def g32(){ w:=[[1,2],[3]]; r:=[]:!ℕ[][]; for i in 0..4 { x:=g32f(w,i%2)[0]; x[0]+=i; r~=[x]; } return (w,r); }
+def g33f(a:!ℕ[],b:!ℕ[]){ b[0]=9; return (a[0],b); }
+def g33(){ w:=[1,2]:!ℕ[]; return g33f(w,w); }
+def g34f(a:!ℕ[],b:!ℕ[]){ a[0]=9; return (b[0],a); }
+def g34(){ w:=[1,2]:!ℕ[]; return g34f(w,w); }
+def g35f(a:!ℕ[]×!ℕ,b:!ℕ[]){ b[0]=9; return (a[0][0],b); }
+def g35(){ w:=[1,2]:!ℕ[]; return g35f((w,3),w); }
+def g36f(a:!ℕ[],b:!ℕ[]×!ℕ[]){ b[0][0]=9; return (a[0],b); }
+def g36(){ w:=([1,2]:!ℕ[],[3]:!ℕ[]); return g36f(w[0],w); }
+def g37g(b:!ℕ[]){ b[0]=9; return b; }
+def g37f(a:!ℕ[],b:!ℕ[])⇒(a[0],b[0]);
+def g37(){ w:=[1,2]:!ℕ[]; return g37f(w,g37g(w)); }
+def g38f(a:!ℕ[][]){ s:=0; for x in a { for y in x { s+=y; } } return s; }
+def g38(){ w:=[[1,2],[3]]:!ℕ[][]; return (g38f(w),g38f(w),w); }
+def g39f(a:!ℕ[][]){ r:=[]:!ℕ[][]; for x in a { x[0]+=1; r~=[x]; } return r; }
+def g39(){ w:=[[1,2],[3]]:!ℕ[][]; return (g39f(w),g39f(w),w); }
+def g40f(a:!ℕ[][],k:!ℕ)⇒a[k];
+def g40(){ w:=[[1,2],[3]]:!ℕ[][]; a:=g40f(w,0); b:=g40f(w,0); a[0]=5; return (a,b,w); }
+def g41f(a:!ℕ[][],k:!ℕ){ if k=0 { return a; } return [a[0]]; }
+def g41(){ w:=[[1,2],[3]]:!ℕ[][]; a:=g41f(w,0); b:=g41f(w,1); a[0][0]=5; b[0][1]=6; return (a,b,w); }
+def g42f(a:!ℕ[],k:!ℕ):!ℕ{ if k=0 { return a[0]; } return a[k]+g42f(a,k sub 1); }
+def g42(){ w:=[1,2,3]:!ℕ[]; return (g42f(w,2),g42f(w,1),w); }
+def g43g(a:!ℕ[]){ a[0]+=1; return a; }
+def g43f(p:!ℕ[]×!ℕ[]){ (a,b):=p; return (g43g(a),b[0]); }
+def g43(){ w:=([1,2]:!ℕ[],[3]:!ℕ[]); return (g43f(w),g43f(w),w); }
+def g44(){ w:=[[1,2],[3]]:!ℕ[][]; a:=[w[i] for i in 0..2]; a[0][0]=5; b:=[w for i in 0..2]; b[1][0][0]=6; return (a,b,w); }
+def g45(){ w:=[1,2,3]:!ℕ[]; def at(i:!ℕ)⇒w[i]; a:=at(0); w[0]=5; return (a,at(0),w[0]); }
+def g46f(w:!ℕ[]){ w[0]=5; return w[1]; }
+def g46(){ w:=[1,2]:!ℕ[]; x:=g46f(w); return (x,w); }
+def g47f(w:!ℕ[]×!ℕ[]){ w[0][0]=5; return w[1][0]; }
+def g47(){ w:=([1,2]:!ℕ[],[3]:!ℕ[]); x:=g47f(w); return (x,w); }
+def g48(){ w:=[1,2,3]:!ℕ[]; t:=w; w[0]=5; return (t[0],w[0]); }

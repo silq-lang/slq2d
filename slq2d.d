@@ -266,19 +266,21 @@ final class FailExp: Expression{
 final class LastUses{
 	bool[void*] last;   // the uses: a variable, or a component of one
 	bool[string] names; // the variables of these
+	ulong[void*] needed; // uses of a whole tuple of which only some components, these, are used again
+	// What is used up while something that is computed earlier, and not done
+	// yet, refers to it: `b` in `f(a,b)` where both are `w` and the first
+	// parameter is `const`, or `w` in `w[g(w)]`. The frontend takes it for
+	// the last use of a value that nobody has any more.
+	bool[void*] besides;
 	static struct Names{ // some of the variables, and of the components of those that are tuples, by their numbers
 		ulong[8] w;
 		bool any() const{ foreach(x;w) if(x) return true; return false; }
 		bool meets(const Names b) const{ foreach(i,x;w) if(x&b.w[i]) return true; return false; }
 		void add(int i){ w[i/64]|=1UL<<(i%64); }
 		Names or(const Names b) const{ Names r; foreach(i,ref x;r.w) x=w[i]|b.w[i]; return r; }
+		Names and(const Names b) const{ Names r; foreach(i,ref x;r.w) x=w[i]&b.w[i]; return r; }
 		Names without(const Names b) const{ Names r; foreach(i,ref x;r.w) x=w[i]&~b.w[i]; return r; }
 	}
-	// What is used up while something that is computed earlier, and not done
-	// yet, refers to it: `b` in `f(a,b)` where both are `w` and the first
-	// parameter is `const`, or `w` in `w[g(w)]`. The frontend takes it for
-	// the last use of a value that nobody has any more.
-	bool[void*] besides;
 	private{
 		int[2][string] numbers; // the first one, and how many
 		int count;
@@ -498,14 +500,29 @@ private:
 		if(marking) round(at);
 		return at;
 	}
-	void mark(Expression e,Names what,bool ends){
+	// (`again`: what is used elsewhere in the statement or after it.)
+	void mark(Expression e,Names what,bool ends,Names again){
 		if(!marking) return;
 		auto key=cast(void*)e;
 		// (Met twice, it is two places in the program: it counts for neither.)
-		if(key in met) ends=false;
+		immutable twice=(key in met)!is null;
 		met[key]=true;
-		if(ends&&what.any){ last[key]=true; long[] path; names[root(e,path).meaning.getName]=true; }
-		else last.remove(key);
+		last.remove(key); needed.remove(key);
+		if(twice||!what.any) return;
+		long[] path;
+		auto name=root(e,path).meaning.getName;
+		if(ends){ last[key]=true; names[name]=true; return; }
+		if(path.length) return;
+		auto p=name in numbers;
+		if(!p||(*p)[1]<2) return;
+		ulong parts=0, all=0;
+		foreach(i;0..(*p)[1]){
+			Names one;
+			one.add((*p)[0]+i);
+			all|=1UL<<i;
+			if(one.meets(again)) parts|=1UL<<i;
+		}
+		if(parts!=all){ needed[key]=parts; names[name]=true; }
 	}
 	// Finds the last uses in an expression. `outside`: what occurs elsewhere
 	// in the statement, `after`: what is read after it.
@@ -549,13 +566,14 @@ private:
 			auto callee=occ(ce.e);
 			foreach(i,ref l;lent){
 				bool ends=!l.what.meets(outside)&&!l.what.meets(after)&&!l.what.meets(callee);
+				auto again=outside.or(after).or(callee);
 				foreach(j,ref m;lent) if(i!=j&&l.what.meets(m.what)){
 					// (Two components that are apart are two values.)
 					bool apart=false;
 					foreach(n;0..min(l.path.length,m.path.length)) if(l.path[n]>=0&&m.path[n]>=0&&l.path[n]!=m.path[n]) apart=true;
-					if(!apart) ends=false;
+					if(!apart){ ends=false; again=again.or(m.what); }
 				}
-				mark(l.e,l.what,ends);
+				mark(l.e,l.what,ends,again);
 			}
 			Names all;
 			foreach(ref l;lent) all=all.or(occ(l.e));
@@ -570,7 +588,7 @@ private:
 		long[] path;
 		if(auto id=root(e,path)){
 			auto what=numbersOf(id,path);
-			mark(e,what,!what.meets(outside)&&!what.meets(after));
+			mark(e,what,!what.meets(outside)&&!what.meets(after),outside.or(after));
 			return;
 		}
 		Expression[] parts;
@@ -597,10 +615,11 @@ final class Definitions{
 	bool[string] unclear;
 	// The same for what is stored: a value, and the variable that it is given
 	// to, or the variables that its components are given to.
-	static struct Given{ Expression value; Identifier[] targets; }
+	static struct Given{ Expression value; Identifier[] targets; bool whole; }
 	Given[] givens;
 	bool[string] written;  // something is written into them, or they get what they are in another way
-	bool[string] captured; // a function that is made here holds them
+	bool[string] captured; // a function that is made here uses them up
+	bool[string] held;     // … or holds copies of them
 	private ForExp[string] around;
 	private bool[void*] plain;
 	static string counterName(ForExp fe){ return fe.loopVar?fe.loopVar.getName:fe.var?fe.var.name:null; }
@@ -658,6 +677,7 @@ private:
 		if(cast(WildcardExp)lhs) return true;
 		if(auto tpl=cast(TupleExp)lhs) return tpl.e.all!(x=>names(x,targets));
 		if(auto ve=cast(VectorExp)lhs) return ve.e.all!(x=>names(x,targets));
+		if(auto ce=cast(CatExp)lhs) return names(ce.e1,targets)&&names(ce.e2,targets); // (`for x in xs` is `[x]~rest:=rest`)
 		return false;
 	}
 	void none(Expression lhs){
@@ -673,7 +693,7 @@ private:
 		while(auto ta=cast(TypeAnnotationExp)lhs) lhs=ta.e;
 		if(auto id=cast(Identifier)lhs) if(id.meaning){
 			of[id.meaning.getName]~=Definition(rhs,null,-1,around);
-			givens~=Given(rhs,[id]);
+			givens~=Given(rhs,[id],true);
 			return;
 		}
 		static Expression[] parts(Expression e){
@@ -733,8 +753,9 @@ private:
 		if(auto ve=cast(VectorForExp)e) if(ve.fd){ foreach(p;ve.fd.params) unclear[p.getName]=written[p.getName]=true; visit(ve.fd.body_); }
 		if(auto we=cast(WithExp)e) visit(we.itrans);
 		if(auto oe=cast(OpenExp)e) if(oe.declares) foreach(w;oe.witnesses) unclear[w.getName]=true;
-		if(auto fd=cast(FunctionDef)e) foreach(d;fd.capturedDecls) captured[d.getName]=true;
-		if(auto le=cast(LambdaExp)e) foreach(d;le.fd.capturedDecls) captured[d.getName]=true;
+		void holds(FunctionDef fd){ foreach(d;fd.capturedDecls) if(d !in fd.captures||fd.isConsumedCapture(d)) captured[d.getName]=true; else held[d.getName]=true; }
+		if(auto fd=cast(FunctionDef)e) holds(fd);
+		if(auto le=cast(LambdaExp)e) holds(le.fd);
 		if(cast(FunctionDef)e||cast(LambdaExp)e||cast(Type)e) return;
 		if(auto le=cast(LetExp)e){
 			// (`components` can leave out what it defines. And `let x := v in x`
@@ -1969,11 +1990,23 @@ final class Emitter{
 		}
 		return look(s);
 	}
-	// A closure of a shape, made here: its captures as they are now.
-	string closureValue(Shape s,Expression at){
+	// A closure of a shape, made here: its captures as they are now. (`lending`:
+	// it is gone before any of them changes, so it needs no copies: the body
+	// treats what it holds as something that belongs to somebody else.)
+	// (`of`: the function, one that is defined here, which can hold what does
+	// not change as it is: see `findReadOnly`.)
+	string closureValue(Shape s,Expression at,bool lending=false,string of=null){
 		string[] vals;
+		immutable plain=!branch&&kernel is null&&of.length&&unchanging.length;
+		// (What is lent to this function is constant in D.)
+		string borrowed(string v,CTy t){ return t.kind==K.array&&!v.startsWith("cast(")?format("cast(%s)(%s)",t.cname(),v):v; }
 		foreach(f;fieldsOf(s)){
-			if(auto g=cast(FunctionDef)f.d){ vals~=fnValue(g,shapeList[f.t.fn],false,at); continue; }
+			if(auto g=cast(FunctionDef)f.d){
+				auto v=fnValue(g,shapeList[f.t.fn],false,at,lending);
+				if(g.getName in holdsThese){ if(plain) holdsThese[of]=true; else if(!lending) v="slqDup("~v~")"; }
+				vals~=v;
+				continue;
+			}
 			auto q=f.t.kind==K.fn?quantumField(f):isQuantum(rt(typeForDecl(f.d)));
 			// (In a function that works on a superposition a function that
 			// holds a quantum variable is made row by row, like a tuple.)
@@ -1989,7 +2022,7 @@ final class Emitter{
 				makingClosure=true;
 				scope(exit) makingClosure=saved;
 				v=exprAs(cc.access,f.t);
-				if(stored(f.t)&&!v.startsWith("slqDup(")) v="slqDup("~v~")";
+				if(stored(f.t)&&!v.startsWith("slqDup(")) v=lending?borrowed(v,f.t):"slqDup("~v~")";
 				vals~=v;
 				continue;
 			}
@@ -2026,7 +2059,11 @@ final class Emitter{
 			v=readLocal(f.d.getName,f.t,q);
 			// What the function captures without using it up is a copy, and
 			// so is what each row captures of what is there once.
-			if(!(branch&&q)&&stored(f.t)&&(kernel!is null||!consumedCapture(s,f.d))) v="slqDup("~v~")";
+			if(!(branch&&q)&&stored(f.t)&&(kernel!is null||!consumedCapture(s,f.d))){
+				immutable keeps=consumedCapture(s,f.d), same=plain&&!keeps&&(f.d.getName in unchanging)!is null;
+				if(same) holdsThese[of]=true;
+				v=lending&&!keeps||same?borrowed(v,f.t):"slqDup("~v~")";
+			}
 			vals~=v;
 		}
 		return format("C%s(%s)",s.id,vals.join(","));
@@ -2034,12 +2071,12 @@ final class Emitter{
 	// The closure of a nested function where it is named: the one made at its
 	// definition, or, for a function that names itself, one from the variables
 	// as they are now.
-	string fnValue(FunctionDef fd,Shape s,bool lazyCapture,Expression at){
+	string fnValue(FunctionDef fd,Shape s,bool lazyCapture,Expression at,bool lending=false){
 		auto t=fnTy(s);
 		if(!fieldsOf(s).length) return format("C%s()",s.id);
 		auto key=slotKey(fd.getName,t);
 		if(!lazyCapture&&(key in locals||key in enclosing||(branch&&fnQ(t)&&treeKey(fd.getName,t) in treeDefined))) return local(fd.getName,t,false,fd.ftype&&isQuantum(fd.ftype));
-		return closureValue(s,at);
+		return closureValue(s,at,lending);
 	}
 	string[] structDecls;
 	bool[string] structSeen;
@@ -5986,15 +6023,16 @@ final class Emitter{
 	}
 	ulong ownArgs; // of the call that was translated last: the `const` parameters that are handed what they can keep
 	bool ownVia;   // and whether that includes something that the function itself was handed so
+	ulong lentArgs; // and the other parameters that are lent what the caller goes on using
 	string[] callArgs(CallExp ce,Target t,bool columns){
 		auto inst=t.inst;
 		string[] cargs;
-		ulong own=0;
+		ulong own=0, lentHere=0;
 		bool via=false;
-		ownArgs=0; ownVia=false;
+		ownArgs=0; ownVia=false; lentArgs=0;
 		Inst stated=null;
 		Expression[int] integers;
-		scope(success){ ownArgs=own; ownVia=via; statedOf=stated; statedArguments=integers; statedCounters=null; }
+		scope(success){ ownArgs=own; ownVia=via; lentArgs=lentHere; statedOf=stated; statedArguments=integers; statedCounters=null; }
 		passedColumns=null; passedIn=null; passedSame=null;
 		immutable shown=columns&&(effect(inst)&8)!=0;
 		// Where what is in the square brackets reads what the arguments
@@ -6132,6 +6170,16 @@ final class Emitter{
 				}
 			}
 			scope(success) if(keeps&&ct.kind==K.array) cargs[$-1]=format("cast(%s)(%s)",ct.cname(),cargs[$-1]);
+			// Another one that the caller goes on using, and that the function does not change: is it enough to lend it?
+			bool lends=false;
+			if(!columns&&stored(ct)&&i !in early&&!isQuantum(ty(a))&&cast(void*)a !in lifted){
+				auto pi=parameterIndex(inst,t.params[i]);
+				immutable before=handedUses;
+				// (A function that is made for a `const` parameter can hold what it uses as it is, too.)
+				if(t.params[i].isConst) lends=ct.kind==K.fn&&!free(a)&&cast(LambdaExp)unwrap(a)&&leftAlone(a,t.args[0..i]~t.args[i+1..$]);
+				else if(pi>=0&&!free(a)&&lendable(inst,t.params[i])&&leftAlone(a,t.args[0..i]~t.args[i+1..$])){ lentHere|=1UL<<pi; lends=true; }
+				handedUses=before;
+			}
 			if(auto e=i in early){
 				cargs~=coerce(*e,cty(ty(a),a),dependent.length?retyped(ct,dependent):ct,a);
 				if(kinded(ct)) numbers~=say(inst,t.params[i],a);
@@ -6147,9 +6195,10 @@ final class Emitter{
 					else{ cargs~="qTake("~var~")"; rebound(var); }
 				}
 			}else{
-				auto code=exprAs(a,dependent.length?retyped(ct,dependent):ct);
+				auto wanted=dependent.length?retyped(ct,dependent):ct;
+				auto code=lends?lentTo(a,wanted):exprAs(a,wanted);
 				// (What a `forget` compares with is only looked at, and a function in it can use up what it is given.)
-				if(!t.params[i].isConst&&a.constLookup&&stored(ct)&&!code.startsWith("slqDup(")){ long[] path; if(LastUses.root(a,path)) code="slqDup("~code~")"; }
+				if(!lends&&!t.params[i].isConst&&a.constLookup&&stored(ct)&&!code.startsWith("slqDup(")){ long[] path; if(LastUses.root(a,path)) code="slqDup("~code~")"; }
 				auto pd=t.params[i];
 				bool later=false;
 				if(pd.name&&ct.integral()) foreach(q;t.params[i+1..$]) if(q.vtype&&q.vtype.freeIdentifiers.any!(id=>id.id==pd.name.id)){ later=true; break; }
@@ -7377,12 +7426,12 @@ final class Emitter{
 	Definitions[void*] definitionsMemo;
 	string[string] counters;  // the counters of the loops around, in a function that works on one state
 	ForExp[string] loopsAround; // the loops around what is asked about whose counters' names mean nothing else there
-	Definitions definitions(){
-		if(!cur) return null;
-		auto key=cast(void*)cur.fd;
+	Definitions definitions(){ return cur?definitions(cur):null; }
+	Definitions definitions(Inst inst){
+		auto key=cast(void*)inst.fd;
 		if(auto p=key in definitionsMemo) return *p;
-		auto inner=cur.merged?templateBody(cur.fd):null;
-		return definitionsMemo[key]=new Definitions(inner?[cur.fd,inner]:[cur.fd]);
+		auto inner=inst.merged?templateBody(inst.fd):null;
+		return definitionsMemo[key]=new Definitions(inner?[inst.fd,inner]:[inst.fd]);
 	}
 	Span span(Expression e){
 		if(!e||!e.type||!cur) return Span.init;
@@ -7938,13 +7987,20 @@ final class Emitter{
 	// The arrays that `w=f(w)` changes are changed where they are then.
 	// Only in functions that work on one state: a statement per row runs more
 	// than once with the same classical values.
-	static final class Handed{ // the second version of a function, for some of its parameters
+	// The other way round, a parameter that is not `const` can be lent, in a
+	// version of the function that copies what it uses up of it: where the
+	// caller goes on using what it gives, that is never more than a copy of all
+	// of it, and nothing for a function that only looks at it.
+	static final class Handed{ // another version of a function
 		Inst inst;
-		ulong own; // which parameters
+		ulong own;  // the `const` parameters that it has for good
+		ulong lent; // the other parameters that are only lent to it
 		string name, code;
 		bool changes;   // it has something without a copy that the function itself copies
-		string[] calls; // the second versions that it hands these parameters on to
-		this(Inst inst,ulong own,string name){ this.inst=inst; this.own=own; this.name=name; }
+		string[] calls; // the versions that it hands the parameters in `own` on to
+		this(Inst inst,ulong own,ulong lent){ this.inst=inst; this.own=own; this.lent=lent; name=nameOf(inst,own,lent); }
+		static string nameOf(Inst inst,ulong own,ulong lent){ return inst.name~(own?format("_own%x",own):"")~(lent?format("_lent%x",lent):""); }
+		string without(){ return nameOf(inst,0,lent); } // the version that copies the parameters in `own`
 	}
 	Handed[string] handedOver;
 	Handed[] pendingHanded;
@@ -7966,10 +8022,18 @@ final class Emitter{
 	// into, and that is only ever given copies of (components of) what does
 	// not change, is these components themselves. It belongs to the function
 	// as little as they do: what uses it up gets a copy.
+	// Such a component can also be one of a variable of the function itself,
+	// if that does not change either: nothing is written into it, and nowhere
+	// does it go on as something else, which would be free to change it (see
+	// `takenFrom`). And a function that is made here can hold a variable of
+	// any of these kinds as it is. Where such a function is used up, it is
+	// copied with what it holds.
 	bool[string] readOnly; // such variables
 	bool[void*] readThere; // where they are given what they are
+	bool[string] unchanging; // all variables that keep what they have as long as the function runs, or until they are given something else
+	bool[string] holdsThese; // the functions that hold some of them as they are
 	void findReadOnly(){
-		readOnly=null; readThere=null;
+		readOnly=null; readThere=null; unchanging=null; holdsThese=null;
 		auto defs=mayHandOver?definitions():null;
 		if(!defs) return;
 		try{
@@ -7998,45 +8062,109 @@ final class Emitter{
 				return id;
 			}
 			// (What the function was lent, and the values of the top level.)
-			bool fixed(Identifier id){
-				if(id.meaning.scope_&&cast(TopScope)id.meaning.scope_) return true;
-				auto n=id.meaning.getName;
+			bool lentFor(string n){
 				if(n !in lentNames||n in defs.written) return false;
 				auto of=n in defs.of;
 				return !of||(*of).length==1&&(*of)[0].parameter>=0;
 			}
+			foreach(n;lentNames.byKey) if(lentFor(n)) unchanging[n]=true;
+			// (Its own variables that do not change.)
+			auto gone=takenFrom(cur);
+			bool[string] still;
+			foreach(n;defs.of.byKey) if(n !in lentNames&&n !in defs.written&&n !in defs.captured&&n !in defs.unclear&&n !in gone){ still[n]=true; unchanging[n]=true; }
+			bool fixed(Identifier id){ return id.meaning.scope_&&cast(TopScope)id.meaning.scope_||(id.meaning.getName in unchanging)!is null; }
 			static struct Copy{ string[] targets; Identifier from; Expression[] nodes; }
 			Copy[] copies;
 			bool[string] can;
 			foreach(ref g;defs.givens){
 				Copy c;
 				foreach(t;g.targets) if(holds(t)) c.targets~=t.meaning.getName;
-				if(!c.targets.length) continue;
+				// (What nothing is kept of, like the empty rest of an array that a loop went through, need not be copied either.)
+				if(!c.targets.length&&!(g.value&&g.value.type&&stored(cty(ty(g.value),g.value)))) continue;
 				if(g.value) c.from=source(g.value,c.nodes);
-				if(c.from&&g.targets.length==1&&!same(g.targets[0],c.nodes[0])) c.from=null;
+				if(c.from&&g.whole&&!same(g.targets[0],c.nodes[0])) c.from=null;
+				if(!c.targets.length&&!c.from) continue;
 				foreach(n;c.targets) can[n]=true;
 				copies~=c;
 			}
+			bool unchanged(Identifier from){ return fixed(from)||(from.meaning.getName in can)!is null; }
 			foreach(n;can.keys) if(n in defs.written||n in defs.captured||n in lentNames||n in handedNames) can.remove(n);
+			// (One that is given something of the function's own for good is another holder of nothing: that is no copy to be saved.)
 			for(bool again=true;again;){
 				again=false;
 				foreach(ref c;copies){
-					bool all=c.from&&(fixed(c.from)||(c.from.meaning.getName in can)!is null);
+					bool all=c.from&&unchanged(c.from);
 					foreach(n;c.targets) if(n !in can) all=false;
 					if(all) continue;
 					foreach(n;c.targets) if(n in can){ can.remove(n); again=true; }
 				}
 			}
-			foreach(ref c;copies) if(c.targets.all!(n=>(n in can)!is null)) foreach(x;c.nodes) readThere[cast(void*)x]=true;
+			foreach(ref c;copies) if(c.targets.length?c.targets.all!(n=>(n in can)!is null):unchanged(c.from)) foreach(x;c.nodes) readThere[cast(void*)x]=true;
 			readOnly=can;
-			foreach(n;can.byKey) lentNames[n]=true;
-		}catch(Unsupported){ readOnly=null; readThere=null; }
+			foreach(n;still.byKey) readOnly[n]=true;
+			foreach(n;readOnly.byKey) lentNames[n]=unchanging[n]=true;
+		}catch(Unsupported){ readOnly=null; readThere=null; unchanging=null; }
+	}
+	// The variables of a function that somewhere go on as something else, whole
+	// or in part, without a copy being made for that: where they are used for
+	// the last time and used up, or handed to a function that keeps what it is
+	// given.
+	bool[string][Inst] takenMemo;
+	bool[string] takenFrom(Inst inst){
+		if(auto p=inst in takenMemo) return *p;
+		bool[string] r;
+		auto body_=bodyOf(inst);
+		auto uses=lastUses(body_);
+		void take(Expression e){
+			long[] path;
+			auto id=LastUses.root(e,path);
+			if(!id||!id.meaning||cast(FunctionDef)id.meaning) return;
+			try if(e.type&&!stored(cty(ty(e),e))) return; catch(Unsupported){}
+			r[id.meaning.getName]=true;
+		}
+		bool isLast(Expression e){ return (cast(void*)e in uses.last)||(cast(void*)e in uses.needed); }
+		void look(Expression e){
+			if(!e||cast(Type)e||cast(FunctionDef)e||cast(LambdaExp)e) return;
+			if(auto fe=cast(ForgetExp)e){ look(fe.val); return; }
+			if(auto le=cast(LetExp)e){ foreach(x;le.s.s) look(x); look(le.e); return; }
+			long[] path;
+			if(auto id=LastUses.root(e,path)){
+				if(e.implicitDup?isLast(e):!e.constLookup) take(e);
+				for(Expression x=e;x !is id;){
+					if(auto ta=cast(TypeAnnotationExp)x) x=ta.e;
+					else if(auto ie=cast(IndexExp)x){ look(ie.a); x=ie.e; }
+					else if(auto se=cast(SliceExp)x){ look(se.l); look(se.r); x=se.e; }
+					else break;
+				}
+				return;
+			}
+			if(auto de=cast(DefineExp)e){ look(de.e2); return; }
+			if(auto ae=cast(AssignExp)e){ look(ae.e2); return; }
+			if(auto ce=cast(CallExp)e){
+				void given(Expression a){
+					auto x=a;
+					while(auto ta=cast(TypeAnnotationExp)x) x=ta.e;
+					if(auto tpl=cast(TupleExp)x){ foreach(y;tpl.e) given(y); return; }
+					if(auto ve=cast(VectorExp)x){ foreach(y;ve.e) given(y); return; }
+					if(x.constLookup&&isLast(x)) take(x);
+				}
+				given(ce.arg);
+			}
+			if(auto we=cast(WithExp)e) look(we.itrans);
+			foreach(x;e.components) look(x);
+		}
+		look(body_.body_);
+		return takenMemo[inst]=r;
 	}
 	// Whether the use of a variable, or of a component of one, is the last one of what belongs to the function.
 	bool ends(Expression e){
 		if(!mayHandOver||branch||kernel!is null||!cur) return false;
 		auto fd=bodyOf(cur);
 		if(!fd||!fd.body_||cast(void*)e !in lastUses(fd).last) return false;
+		return belongs(e);
+	}
+	// Whether a variable, or one with this component, belongs to the function.
+	private bool belongs(Expression e){
 		long[] path;
 		auto id=LastUses.root(e,path);
 		if(!id||!id.meaning||id.lazyCapture||id.meaning.scope_&&cast(TopScope)id.meaning.scope_) return false;
@@ -8045,6 +8173,28 @@ final class Emitter{
 		if(name in handedNames) handedUses++;
 		return true;
 	}
+	// A copy of a value for a use after which the value goes on: of a tuple,
+	// only the components that are used again are copied.
+	string copied(Expression e,string code){
+		auto whole="slqDup("~code~")";
+		if(!mayHandOver||branch||kernel!is null||!cur||cast(void*)e in lifted) return whole;
+		auto fd=bodyOf(cur);
+		if(!fd||!fd.body_) return whole;
+		auto needed=cast(void*)e in lastUses(fd).needed;
+		if(!needed||!cast(Identifier)e) return whole;
+		auto t=cty(ty(e),e);
+		if(t.kind!=K.tuple||!code.startsWith("v_")||!code.all!(c=>c=='_'||c>='0'&&c<='9'||c>='a'&&c<='z'||c>='A'&&c<='Z')) return whole;
+		// (A component that ends here, with something in it to be copied, or it is not worth it.)
+		if(!iota(t.elems.length).any!(i=>!(*needed>>i&1)&&stored(t.elems[i]))) return whole;
+		handedSeen=handedUses;
+		if(!handedOn(belongs(e))) return whole;
+		string[] parts;
+		foreach(i,et;t.elems){
+			auto part=format("%s.f%s",code,i);
+			parts~=stored(et)&&(*needed>>i&1)?"slqDup("~part~")":part;
+		}
+		return t.cname()~"("~parts.join(",")~")";
+	}
 	// (`yes`: whether something is had without a copy. Notes whether a parameter that was handed over is the reason.)
 	size_t handedSeen;
 	bool handedOn(bool yes){
@@ -8052,6 +8202,27 @@ final class Emitter{
 		handedSeen=handedUses;
 		if(yes&&via&&handing) handing.changes=true;
 		return yes;
+	}
+	// Whether the value of a call is one that nobody else has.
+	bool givesOwn(CallExp ce){
+		if(isBuiltInCall(ce)||dispatch(ce)) return false;
+		auto g=target(ce);
+		if(!g.fd) return false;
+		auto prim=preludeBuiltin(g.fd);
+		if(prim=="dup") return true;
+		return !prim&&g.inst&&!gateName(g.fd)&&!preludeTemplate(ce,g);
+	}
+	// Whether an expression is a component of what a call gives, the rest of which nobody gets.
+	bool ofCall(Expression e){
+		if(kernel!is null||!cast(IndexExp)e&&!cast(SliceExp)e) return false;
+		for(;;){
+			if(cast(void*)e in lifted) return false;
+			if(auto ie=cast(IndexExp)e){ e=ie.e; continue; }
+			if(auto se=cast(SliceExp)e){ e=se.e; continue; }
+			break;
+		}
+		auto ce=cast(CallExp)e;
+		return ce&&givesOwn(ce);
 	}
 	// Whether nobody else has, or goes on using, what the expression gives:
 	// it was made for this use, or the variables that it is made of end here.
@@ -8063,14 +8234,7 @@ final class Emitter{
 		if(auto ta=cast(TypeAnnotationExp)e) return handsOver(ta.e);
 		if(auto tpl=cast(TupleExp)e) return tpl.e.all!(x=>handsOver(x));
 		if(auto ve=cast(VectorExp)e) return ve.e.all!(x=>handsOver(x));
-		if(auto ce=cast(CallExp)e){
-			if(isBuiltInCall(ce)||dispatch(ce)) return false;
-			auto g=target(ce);
-			if(!g.fd) return false;
-			auto prim=preludeBuiltin(g.fd);
-			if(prim=="dup") return true;
-			return !prim&&g.inst&&!gateName(g.fd)&&!preludeTemplate(ce,g);
-		}
+		if(auto ce=cast(CallExp)e) return givesOwn(ce);
 		long[] path;
 		return LastUses.root(e,path)&&(e.implicitDup||ends(e));
 	}
@@ -8082,10 +8246,69 @@ final class Emitter{
 		return -1;
 	}
 	enum handedMark='\x05'; // before the name of a second version, until it is known which of them there are
-	string requestHanded(Inst inst,ulong own){
-		auto name=format("%s_own%x",inst.name,own);
-		if(name !in handedOver) pendingHanded~=handedOver[name]=new Handed(inst,own,name);
-		return handedMark~name;
+	string requestHanded(Inst inst,ulong own,ulong lent){
+		auto h=new Handed(inst,own,lent);
+		if(h.name !in handedOver) pendingHanded~=handedOver[h.name]=h;
+		return handedMark~h.name;
+	}
+	// Whether a parameter that is not `const` can be lent: nothing is written
+	// into it, and no function goes on with it.
+	bool lendable(Inst inst,Parameter p){
+		if(needsBranch(inst)||effect(inst)&8) return false;
+		auto body_=bodyOf(inst);
+		if(!body_||!body_.body_) return false;
+		auto defs=definitions(inst);
+		auto n=p.getName;
+		if(n in defs.written||n in defs.captured||n in defs.unclear) return false;
+		auto of=n in defs.of;
+		return of&&(*of).length==1&&(*of)[0].parameter>=0;
+	}
+	// Whether an argument is had for good without a copy: it was made for the call, or the variables in it end there.
+	bool free(Expression e){
+		if(auto ta=cast(TypeAnnotationExp)e) return free(ta.e);
+		if(auto tpl=cast(TupleExp)e) return tpl.e.all!(x=>free(x));
+		if(auto ve=cast(VectorExp)e) return ve.e.all!(x=>free(x));
+		long[] path;
+		auto le=cast(LambdaExp)e;
+		if(!le&&!LastUses.root(e,path)||!e.type) return true;
+		try if(!stored(cty(ty(e),e))) return true; catch(Unsupported) return true;
+		if(le) return kernel!is null||branch; // (it would hold copies of what it uses)
+		return e.implicitDup?ends(e):e.constLookup||!sharedUse(e)&&!isBeside(e);
+	}
+	// Lends the value of an argument to a call: nothing in it is copied for that.
+	bool[void*] lentUses;
+	string lentTo(Expression e,CTy t){
+		void mark(Expression e,bool yes){
+			if(auto ta=cast(TypeAnnotationExp)e) return mark(ta.e,yes);
+			if(auto tpl=cast(TupleExp)e){ foreach(x;tpl.e) mark(x,yes); return; }
+			if(auto ve=cast(VectorExp)e){ foreach(x;ve.e) mark(x,yes); return; }
+			long[] path;
+			if(!cast(LambdaExp)e&&!LastUses.root(e,path)) return;
+			if(yes) lentUses[cast(void*)e]=true; else lentUses.remove(cast(void*)e);
+		}
+		mark(e,true);
+		scope(exit) mark(e,false);
+		return exprAs(e,t);
+	}
+	// Whether an argument can be lent while the others are computed, and
+	// given to the same call: they change no variable, and none of them hands
+	// over the same one.
+	static bool leftAlone(Expression e,Expression[] others){
+		bool[string] mine;
+		void names(Expression x){
+			if(auto id=cast(Identifier)x) if(id.meaning) mine[id.meaning.getName]=true;
+			foreach(y;x.components) if(y) names(y);
+		}
+		names(e);
+		bool ok=true;
+		void look(Expression x){
+			if(!x||!ok) return;
+			if(cast(LetExp)x||cast(DefineExp)x||cast(AAssignExp)x||cast(FunctionDef)x){ ok=false; return; }
+			if(auto id=cast(Identifier)x) if(id.meaning&&!id.constLookup&&!id.implicitDup&&id.meaning.getName in mine){ ok=false; return; }
+			foreach(y;x.components) look(y);
+		}
+		foreach(x;others) look(x);
+		return ok;
 	}
 	// A second version that never has anything without a copy is the function
 	// itself after all. Asks for those functions; whether there are any that
@@ -8093,12 +8316,16 @@ final class Emitter{
 	bool[string] handedUseful;
 	bool settleHanded(){
 		handedUseful=null;
-		foreach(name,h;handedOver) if(h.changes) handedUseful[name]=true;
+		foreach(name,h;handedOver) if(h.changes||!h.own) handedUseful[name]=true;
 		for(bool again=true;again;){
 			again=false;
 			foreach(name,h;handedOver) if(name !in handedUseful&&h.calls.any!(c=>(c in handedUseful)!is null)){ handedUseful[name]=true; again=true; }
 		}
-		foreach(name;handedOver.keys.sort) if(name !in handedUseful) request(handedOver[name].inst);
+		foreach(name;handedOver.keys.sort) if(name !in handedUseful){
+			auto h=handedOver[name];
+			if(h.lent) requestHanded(h.inst,0,h.lent);
+			else request(h.inst);
+		}
 		return pending.length!=0||pendingHanded.length!=0;
 	}
 	// The functions as they are in the end.
@@ -8113,7 +8340,7 @@ final class Emitter{
 				code=code[k+1..$];
 				immutable e=code.indexOf('(');
 				auto name=code[0..e];
-				r.put(name in handedUseful?name:handedOver[name].inst.name);
+				r.put(name in handedUseful?name:handedOver[name].without());
 				code=code[e..$];
 			}
 			r.put(code);
@@ -8223,7 +8450,7 @@ final class Emitter{
 		translating~=e;
 		scope(exit){ translating.length-=1; translating.assumeSafeAppend(); }
 		auto r=placed(expr1(e));
-		if(readThere.length&&cast(void*)e in readThere){
+		if(readThere.length&&cast(void*)e in readThere||lentUses.length&&cast(void*)e in lentUses){
 			auto t=cty(ty(e),e);
 			return t.kind==K.array&&!r.startsWith("cast(")?format("cast(%s)(%s)",t.cname(),r):r;
 		}
@@ -8231,7 +8458,7 @@ final class Emitter{
 		// a value is used and lives on, whatever holds the array: a tuple
 		// with an array inside, or a function that captured one.
 		if(e.implicitDup){
-			if(e.type&&stored(cty(ty(e),e))&&!handedOn(ends(e))) r="slqDup("~r~")";
+			if(e.type&&stored(cty(ty(e),e))&&!handedOn(ends(e))&&!ofCall(e)) r=copied(e,r);
 		}else if(!e.constLookup&&e.type&&(sharedUse(e)||isBeside(e))&&stored(cty(ty(e),e))) r="slqDup("~r~")";
 		return r;
 	}
@@ -8266,7 +8493,8 @@ final class Emitter{
 	// value of the top level, which every use computes anew in the simulator.
 	bool sharedUse(Expression e){
 		if(auto id=cast(Identifier)e){
-			if(!id.meaning||cast(FunctionDef)id.meaning&&kernel is null) return false;
+			if(id.meaning&&cast(FunctionDef)id.meaning&&kernel is null) return (id.meaning.getName in holdsThese)!is null;
+			if(!id.meaning) return false;
 			if(id.meaning.scope_&&cast(TopScope)id.meaning.scope_) return true;
 			if(id.meaning.getName in readOnly) return true;
 			// (What the frontend makes of a function that is turned around can use up a `const` parameter as it is.)
@@ -8774,7 +9002,7 @@ final class Emitter{
 		if(auto le=cast(LambdaExp)e){
 			auto s=shapeOf(e);
 			if(!s) unsupported(e,"function without a definition");
-			return closureValue(s,e);
+			return closureValue(s,e,lentUses.length&&(cast(void*)e in lentUses)!is null);
 		}
 		if(auto re=cast(ReversedExp)e){
 			// The function that undoes a function holds what that one holds,
@@ -8786,7 +9014,10 @@ final class Emitter{
 			if(!rfields.length) return format("C%s()",rs.id);
 			auto n=fieldsOf(s).length;
 			auto fwd=freshLocal(fnTy(s));
-			line(fwd~" = "~expr(re.f)~";");
+			auto held=expr(re.f);
+			// (What it holds as it is, this one may be used up with: see `findReadOnly`.)
+			if(auto id=cast(Identifier)bare(re.f)) if(id.meaning&&id.meaning.getName in holdsThese&&!held.startsWith("slqDup(")) held="slqDup("~held~")";
+			line(fwd~" = "~held~";");
 			string[] vals;
 			foreach(i;0..n) vals~=format("%s.f%s",fwd,i);
 			if(rfields.length>n) vals~=fwd;
@@ -9376,7 +9607,7 @@ final class Emitter{
 				cargs~=held;
 			}else{
 				auto ctx=freshLocal(ft);
-				line(ctx~" = "~closureValue(inst.shape,vfe)~";");
+				line(ctx~" = "~closureValue(inst.shape,vfe,true)~";");
 				cargs~=ctx;
 			}
 		}
@@ -9472,7 +9703,7 @@ final class Emitter{
 		auto t=cty(ty(vfe),vfe);
 		auto el=retCTy(inst,vfe);
 		auto arrT=CTy(K.array,0,false,[el]);
-		request(inst);
+		if(!cnt) request(inst);
 		auto z=CTy(K.big,0,true);
 		if(cnt){
 			// Over the components of a value: each is handed to the element as
@@ -9480,12 +9711,23 @@ final class Emitter{
 			auto ct=cty(ty(cnt.e),cnt.e);
 			if(ct.kind!=K.array&&ct.kind!=K.tuple&&ct.kind!=K.bits) unsupported(vfe,"comprehension over this value");
 			auto src=freshLocal(ct);
-			line(src~" = "~expr(cnt.e)~";");
+			// (A value that is used after this is lent to the elements, if they only look at its components.)
+			string version_=null;
+			immutable before=handedUses;
+			bool lends=!free(cnt.e)&&!isQuantum(ty(cnt.e))&&cast(void*)cnt.e !in lifted;
+			handedUses=before;
+			if(lends&&ct.kind!=K.bits&&ct.elems.any!(x=>stored(x))){
+				auto pi=parameterIndex(inst,fd.params[0]);
+				if(pi>=0&&lendable(inst,fd.params[0])) version_=requestHanded(inst,0,1UL<<pi);
+				else lends=false;
+			}
+			if(!version_) request(inst);
+			line(src~" = "~(lends?lentTo(cnt.e,ct):expr(cnt.e))~";");
 			auto arr=freshLocal(arrT);
 			string[] cargs;
 			if(hasCtx(inst)){
 				auto ctx=freshLocal(fnTy(inst.shape));
-				line(ctx~" = "~closureValue(inst.shape,vfe)~";");
+				line(ctx~" = "~closureValue(inst.shape,vfe,true)~";");
 				cargs~=ctx;
 			}
 			line(arr~" = null;");
@@ -9499,7 +9741,7 @@ final class Emitter{
 					args~=coerce(item,it,pt,vfe,xt&&xt!=elemTy);
 					if(kinded(pt)) tell(inst,[Said(parameterIndex(inst,fd.params[0]),text(typeNumber(elemTy)))],args);
 				}
-				line(arr~" ~= "~called(inst,args,vfe.loc)~";");
+				line(arr~" ~= "~called(inst,args,vfe.loc,version_)~";");
 			}
 			if(ct.kind==K.array){
 				auto k=format("t%s",tmpCounter++);
@@ -9515,7 +9757,7 @@ final class Emitter{
 		if(hasCtx(inst)){
 			// What the element uses from around it is taken once, before the loop.
 			auto ctx=freshLocal(fnTy(inst.shape));
-			line(ctx~" = "~closureValue(inst.shape,vfe)~";");
+			line(ctx~" = "~closureValue(inst.shape,vfe,true)~";");
 			cargs~=ctx;
 		}
 		line(arr~" = null;");
@@ -9590,8 +9832,8 @@ final class Emitter{
 		}
 		auto cargs=callArgs(ce,t,false);
 		string handedTo=null;
-		if(ownArgs){
-			handedTo=requestHanded(inst,ownArgs);
+		if(ownArgs||lentArgs){
+			handedTo=requestHanded(inst,ownArgs,lentArgs);
 			if(ownVia&&handing) handing.calls~=handedTo[1..$];
 		}else request(inst);
 		auto code=resultOf(ce,called(inst,cargs,ce.loc,handedTo),rc);
@@ -9693,7 +9935,7 @@ final class Emitter{
 				if(stored(t)){
 					handedSeen=handedUses;
 					if(handedOn(handsOver(arg))) return expr(arg);
-					return "slqDup("~expr(arg)~")";
+					return copied(arg,expr(arg));
 				}
 				return expr(arg); // numbers and packed bits are D values
 			case "array","vector":{
@@ -11314,7 +11556,7 @@ final class Emitter{
 			auto s=shapeFor(fd,de);
 			if(fieldsOf(s).length){
 				auto t=fnTy(s);
-				line(local(fd.getName,t,true,fd.ftype&&isQuantum(fd.ftype))~" = "~closureValue(s,e)~";");
+				line(local(fd.getName,t,true,fd.ftype&&isQuantum(fd.ftype))~" = "~closureValue(s,e,false,fd.getName)~";");
 			}
 			return;
 		}
@@ -11421,7 +11663,7 @@ final class Emitter{
 		auto savedAsked=askedTypes; auto savedNumbers=numberFrom;
 		scope(exit){ askedTypes=savedAsked; numberFrom=savedNumbers; }
 		askedTypes=null; numberFrom=null;
-		string[] ps;
+		string[] ps, lentHere;
 		bool[string] isParam, handed;
 		// What the function uses from around it comes with its closure.
 		if(hasCtx(inst)){
@@ -11505,13 +11747,17 @@ final class Emitter{
 			// `const` array parameters are const in D too, so a stray write is a compile error.
 			immutable pi=second&&p.isConst?parameterIndex(inst,p):-1;
 			immutable handed_=pi>=0&&(second.own>>pi&1);
+			immutable pl=second&&!p.isConst?parameterIndex(inst,p):-1;
+			immutable lent_=pl>=0&&(second.lent>>pl&1);
 			if(handed_) handedNames[p.getName]=true;
-			else if(p.isConst) lentNames[p.getName]=true;
-			ps~=(t.kind==K.array&&p.isConst&&!handed_?"const("~t.elems[0].cname()~")[]":t.cname())~" "~key;
+			else if(p.isConst||lent_) lentNames[p.getName]=true;
+			if(lent_) lentHere~=p.getName;
+			ps~=(t.kind==K.array&&(p.isConst||lent_)&&!handed_?"const("~t.elems[0].cname()~")[]":t.cname())~" "~key;
 		}
-		auto savedRead=readOnly; auto savedThere=readThere;
-		scope(exit){ readOnly=savedRead; readThere=savedThere; }
+		auto savedRead=readOnly, savedThere=readThere, savedUnchanging=unchanging, savedHolds=holdsThese;
+		scope(exit){ readOnly=savedRead; readThere=savedThere; unchanging=savedUnchanging; holdsThese=savedHolds; }
 		findReadOnly();
+		foreach(n;lentHere) readOnly[n]=true; // (what uses it up gets a copy)
 		if(branch){
 			void born(Expression x){
 				if(auto tpl=cast(TupleExp)x){ foreach(y;tpl.e) born(y); return; }
