@@ -1,0 +1,53 @@
+// H on the bits of a register, a phase where it is one value, and H again: one reflection where gates wait in a
+// state of 4,096 rows or more (see `qReflect`), and an oracle's phase just before it goes into it.
+def diffuse[n:!ℕ](x:uint[n],const v:!uint[n],φ:!ℝ)mfree:uint[n]{
+	for k in 0..n { x[k]:=H(x[k]); }
+	if x≠v { phase(φ); }
+	for k in 0..n { x[k]:=H(x[k]); }
+	return x;
+}
+def mark[n:!ℕ](x:uint[n],const v:!uint[n])mfree:uint[n]{ if x=v { phase(π); } return x; }
+def start[n:!ℕ]()mfree:uint[n]{ x:=0:uint[n]; for k in 0..n { x[k]:=H(x[k]); } return x; }
+// Grover's search, as Silq's own test has it.
+def r1(){ x:=start[12](); for r in 0..3 { x:=mark(x,1234:!uint[12]); x:=diffuse(x,0:!uint[12],π); } return x; }
+// Another value, another angle, and the phase where the register is the value.
+def r2(){ x:=start[12](); for r in 0..2 { x:=mark(x,77:!uint[12]); x:=diffuse(x,5:!uint[12],π); } return x; }
+def r3(){ x:=start[12](); for r in 0..2 { x:=mark(x,3000:!uint[12]); x:=diffuse(x,1234:!uint[12],π/3); } return x; }
+def r4(){
+	x:=start[12]();
+	for r in 0..2 {
+		x:=mark(x,9:!uint[12]);
+		for k in 0..12 { x[k]:=H(x[k]); }
+		if x=0 { phase(1.1); }
+		for k in 0..12 { x[k]:=H(x[k]); }
+	}
+	return x;
+}
+// Beside another register in superposition, which counts more or less in the rows.
+def r5(){ q:=H(0:𝔹); x:=start[12](); for r in 0..2 { x:=mark(x,1234:!uint[12]); x:=diffuse(x,0:!uint[12],π); } if q { x:=mark(x,5:!uint[12]); } return (q,x); }
+def r6(){ x:=start[12](); q:=H(0:𝔹); for r in 0..2 { x:=mark(x,1234:!uint[12]); x:=diffuse(x,0:!uint[12],π); } return (x,q); }
+// An oracle that is a function, and one of two values.
+def r7(){
+	def f(y:uint[12])lifted:𝔹 ⇒ y=321;
+	x:=start[12]();
+	for r in 0..3 { if f(x) { phase(π); } x:=diffuse(x,0:!uint[12],π); }
+	return x;
+}
+def r8(){ x:=start[12](); for r in 0..2 { x:=mark(x,10:!uint[12]); x:=mark(x,11:!uint[12]); x:=diffuse(x,0:!uint[12],π); } return x; }
+// The reflection makes a row nothing: one that is 0 everywhere but in one row after the first H.
+def r9(){ x:=0:uint[12]; x:=diffuse(x,0:!uint[12],π); return x; }
+// And gates on the bits after it.
+def r10(){ x:=start[12](); for r in 0..2 { x:=mark(x,1234:!uint[12]); x:=diffuse(x,0:!uint[12],π); } x[3]:=H(x[3]); x[0]:=rotY(0.4,x[0]); return x; }
+// Rounds enough that the gates that wait are more than there is room for (see `qReflectionTail`): with each pay, the
+// last ones, which begin a reflection, wait for the rest of it.
+def r11(){ x:=start[12](); for r in 0..50 { x:=mark(x,1234:!uint[12]); x:=diffuse(x,0:!uint[12],π); } return x; }
+def r12(){ q:=H(0:𝔹); x:=start[12](); for r in 0..45 { x:=mark(x,77:!uint[12]); x:=diffuse(x,5:!uint[12],π/3); } if q { x:=mark(x,6:!uint[12]); } return (q,x); }
+// A state of 16,384 rows, of which only the amplitudes go from pass to pass, with more rounds than gates can wait;
+// with signs, and beside another qubit.
+def r13(){ x:=start[14](); for r in 0..40 { x:=mark(x,9876:!uint[14]); x:=diffuse(x,0:!uint[14],π); } return x; }
+def r14(){ q:=H(0:𝔹); x:=start[14](); for r in 0..10 { x:=mark(x,321:!uint[14]); x:=diffuse(x,77:!uint[14],π/3); } if q { x:=mark(x,6:!uint[14]); } return (q,x); }
+// Reflections one after the other that are not alike: with signs and without, other angles.
+def r15(){ x:=start[14](); for r in 0..6 { x:=mark(x,4321:!uint[14]); x:=diffuse(x,0:!uint[14],π); x:=diffuse(x,1000:!uint[14],π/5); } return x; }
+// A small register below a large one in superposition: many groups, each with the rows of the oracle's phase. (Those
+// were looked for among all of them for each group: 22 s for 65,536 groups.)
+def r16(){ y:=start[10](); x:=start[4](); for r in 0..3 { x:=mark(x,5:!uint[4]); x:=diffuse(x,0:!uint[4],π); } measure(y); return x; }

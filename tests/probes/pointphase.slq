@@ -1,0 +1,16 @@
+// A phase where a register is a value, or is not (see `qPhaseWhere`): in a small state as the simulator does it, row
+// by row; from 4,096 rows on a gate under a condition on the other bits, which can wait.
+def start[n:!ℕ]()mfree:uint[n]{ x:=0:uint[n]; for k in 0..n { x[k]:=H(x[k]); } return x; }
+def p1(){ x:=start[4](); if x=5 { phase(π/3); } x[3]:=H(x[3]); if x≠9 { phase(0.7); } x[1]:=H(x[1]); return x; }
+def p2(){ x:=start[12](); if x=5 { phase(π/3); } x[3]:=H(x[3]); if x≠9 { phase(0.7); } x[1]:=H(x[1]); return x; }
+// In the other block, beside a phase in the first, and with the value on the left.
+def p3(){ x:=start[12](); if x=77 { } else { phase(0.3); } x[5]:=H(x[5]); if 4000≠x { phase(1.9); } x[11]:=H(x[11]); return x; }
+def p4(){ x:=start[12](); if x=77 { phase(0.2); } else { phase(0.3); } x[0]:=H(x[0]); return x; }
+// A value of the register's type that is a variable, and one that the register cannot be.
+def p5(){ v:=7:!uint[12]; x:=start[12](); if x≠v { phase(π); } x[2]:=H(x[2]); return x; }
+def p6(){ x:=start[12](); if x=5000 { phase(π); } x[2]:=H(x[2]); return x; }
+// An oracle that is a function, in a small state and in a large one.
+def p7(){ def f(y:uint[4])lifted:𝔹 ⇒ y=3; x:=start[4](); if f(x) { phase(π); } x[0]:=H(x[0]); return x; }
+def p8(){ def f(y:uint[13])lifted:𝔹 ⇒ 4321=y; x:=start[13](); if f(x) { phase(π/5); } x[0]:=H(x[0]); return x; }
+// Under a quantum condition, where the blocks run in place.
+def p9(){ q:=H(0:𝔹); x:=start[12](); if q { if x=5 { phase(π/3); } } x[3]:=H(x[3]); return (q,x); }

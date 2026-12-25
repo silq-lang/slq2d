@@ -1,0 +1,19 @@
+// A classical residue to a quantum power, per row (see `slqPowBy`): digits of 4 bits in a small state, of 8 in one of
+// 1,024 rows or more. Each is compared with the product of the powers of two of the residue that the bits pick.
+def check[n:!ℕ](m:!ℕ,c:!ℕ){
+	t:=[H(0) for i in 0..n] as uint[n];
+	a:=c coerce !ℤstar[m];
+	y:=a^t;
+	z:=1 coerce ℤstar[m];
+	for i in 0..n { if t[i] { z·=a^(2^i); } }
+	b:=y=z;
+	measure((t,y,z));
+	return measure(b);
+}
+def p1()⇒check[4](7,3);
+def p2()⇒check[11](1009,5);
+def p3()⇒check[12](65537,3);
+def p4()⇒check[10](2^40+15,7);
+// A power of 0 and of 1, and an exponent that is a signed integer.
+def p5(){ t:=[H(0) for i in 0..3] as uint[3]; a:=1 coerce !ℤstar[5]; y:=a^t; return (t,y); }
+def p6(){ t:=[H(0) for i in 0..3] as int[3]; a:=2 coerce !ℤstar[5]; y:=a^t; return (t,y); }

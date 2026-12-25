@@ -350,6 +350,21 @@ class ProbeTests(unittest.TestCase):
         self.superposed("gates.slq", [f"b{k}()" for k in range(1, 28) if k not in (25, *fails)], "gates")
         differential.compare_failures(self, self.tools, PROBES, "gates.slq", [(f"b{k}()", "index out of bounds") for k in fails])
 
+    def test_phases_where_a_register_is_a_value(self):
+        # `if x=v { phase(φ); }` and `if x≠v { … }`: row by row in a small state, a gate under conditions that can wait
+        # in a large one; a function that only compares its argument with a number is seen through.
+        self.superposed("pointphase.slq", [f"p{k}()" for k in range(1, 10)], "pointphase")
+
+    def test_reflections_as_one(self):
+        # Grover's diffusion and the like, H on the bits of a register, a phase where it is one value, and H again,
+        # is one reflection in a large state where gates wait, with the phase of an oracle just before it in it;
+        # also where a bit counts less than the register in the rows (`r6`), where there are more rounds than gates
+        # can wait (`r11` to `r13`), in a state of which only the amplitudes go from pass to pass (`r13` to `r15`),
+        # and one after the other, where one makes the sums of the next (`r15`: of reflections that are not alike),
+        # and many groups, each with the rows of an oracle's phase (`r16`).
+        # (`r9`, which is not large, is gates.)
+        self.superposed("reflect.slq", [f"r{k}()" for k in range(1, 17)], "reflect")
+
     def test_full_states_whose_bits_look_like_a_sign(self):
         # `f1` and `f5` were wrong where gates wait: the rows of the state differed in bits 2 and up, as if those
         # were the sign of a number, and the first row had a 1 in bit 2, so that the conditions on that bit were
@@ -392,6 +407,11 @@ class ProbeTests(unittest.TestCase):
         self.superposed("computed.slq", calls, "computed")
         with mock.patch.dict(os.environ, {"SLQ2D_WIDTHS": "0"}):
             differential.compare_expressions(self, self.tools, self.work, PROBES, ["computed.slq"], calls, "computedunknown")
+
+    def test_powers_of_a_residue_per_row(self):
+        # `a^t` for a classical residue and a quantum exponent: digits of 4 bits in a state of 16 rows, of 8 in
+        # one of 1,024 rows or more; a signed exponent, which can be below 0, as any other power.
+        self.superposed("powers.slq", [f"p{k}()" for k in range(1, 7)], "powers")
 
     def test_registers_of_fresh_qubits_as_numbers(self):
         # `[H(0) for i in 0..n] as uint[n]` is a word whose bits go through H (`r1` to `r7`, `r11`, `r12`, `r14`,
@@ -1087,6 +1107,15 @@ class ProbeTests(unittest.TestCase):
         for number, qubits in [(1, 8), (2, 8), (3, 8), (4, 8), (5, 8), (1, 13), (1, 16), (2, 16)]:
             with self.subTest(batch=number, qubits=qubits):
                 self.assertEqual(random_circuits.compare(silq, slq2d, number, qubits), [])
+
+    def test_random_reflections_have_the_same_amplitudes(self):
+        # Rounds of Grover's search and the like that tests/random_reflections.py makes up: whatever waits, on one thread
+        # or several, they are those when every gate is done at once, and the first of each batch is the simulator's.
+        import random_reflections
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number in range(1, 4):
+            with self.subTest(batch=number):
+                self.assertEqual(random_reflections.compare(silq, slq2d, number), [])
 
     def test_random_measurements_match_the_interpreter(self):
         # Programs that tests/random_measurements.py makes up: whatever was measured, the state that is left is the simulator's.

@@ -7207,11 +7207,51 @@ final class Emitter{
 			line(format("%s = qTurn(%s);",tmp,realCode(a)));
 			factors[k]=tmp;
 		}
+		if(phaseWhere(ie,factors)){ line("qTurned();"); return true; }
 		// (One that cannot fail can wait, for all that is to be done to amplitudes in the meantime: see `perStretch`.)
 		if(roundsKnown&&!hasEffect(ie.cond)&&!closesInside(ie.cond)&&sure(ie.cond)) perStretch((){ turnRows(ie,factors); },true,true,null,null);
 		else turnRows(ie,factors);
 		flags(ie.cond);
 		line("qTurned();");
+		return true;
+	}
+	// `if x=v { phase(φ); }` or `if x≠v { … }` for a quantum word x and a classical v, a number that x can be or a
+	// value of its type: the runtime has it as a gate that can wait with others (see `qPhaseWhere`).
+	bool phaseWhere(IteExp ie,string[2] factors){
+		if(kernel!is null||stretch||mask!="null"||tracing||!factors[0]==!factors[1]) return false;
+		auto cond=bare(ie.cond);
+		Expression x, v;
+		// (Also a call of a function that only compares what it is given with a number, as an oracle can be:
+		// `f(x)` for a `def f(y:uint[n])lifted ⇒ y=5`.)
+		if(auto ce=cast(CallExp)cond) if(!dispatch(ce)) if(auto fd=target(ce).fd) if(fd.body_&&fd.body_.s.length==1&&fd.params.length==1&&!ce.isSquare){
+			auto re=cast(ReturnExp)fd.body_.s[0];
+			auto inner=re&&re.e?bare(re.e):null;
+			auto e1=cast(EqExp)inner, n1=cast(NeqExp)inner;
+			BigInt k;
+			if(e1||n1){
+				Expression a=e1?e1.e1:n1.e1, b=e1?e1.e2:n1.e2;
+				auto pa=cast(Identifier)bare(a);
+				if(!(pa&&pa.meaning is fd.params[0])){ auto y=a; a=b; b=y; pa=cast(Identifier)bare(a); }
+				if(pa&&pa.meaning is fd.params[0]&&constValue(b,k)){ cond=inner; x=ce.arg; v=b; }
+			}
+		}
+		auto eq=cast(EqExp)cond, ne=cast(NeqExp)cond;
+		if(!eq&&!ne) return false;
+		if(!x){
+			x=eq?eq.e1:ne.e1; v=eq?eq.e2:ne.e2;
+			if(!isColumn(x)){ auto y=x; x=v; v=y; }
+		}
+		if(!isColumn(x)||cast(void*)x in lifted||mentionsQuantum(v)||hasEffect(v)||unlifted(v)) return false;
+		auto t=cty(ty(x),x);
+		if(!(t.kind==K.scalar&&!t.signed||t.kind==K.bits)||t.bits<2||t.bits>62) return false;
+		string code;
+		BigInt k;
+		if(constValue(v,k)){ if(k<0||k>=(BigInt(1)<<t.bits)) return false; code=text(k)~"L"; }
+		else if(cty(ty(v),v).key()==t.key()&&sure(v)){ hoistClassical(v); code=expr(v); }
+		else return false;
+		immutable at=(eq!is null)==(factors[0]!is null);
+		line(format("qPhaseWhere(%s,%s,%s,%s,%s);",columnOf(x),t.bits,code,at,factors[0]?factors[0]:factors[1]));
+		flags(ie.cond);
 		return true;
 	}
 	void turnRows(IteExp ie,string[2] factors){
@@ -10267,7 +10307,9 @@ final class Emitter{
 			// (A residue that is the same in every row to a power of the row, `a^t` in an order finding: what Shoup's
 			// multiplication needs of its squares is worked out once, before the rows.)
 			if(t.kind==K.mod&&kernel !is null&&!mentionsQuantum(a)&&mentionsQuantum(b)&&outerCode(x)){
-				auto key=outside((){ auto tmp=format("t%s",tmpCounter++); locals[tmp]="PowBy "~tmp~";"; line(format("%s = slqPowKey(%s);",tmp,x)); return tmp; });
+				// (As many bytes of keys as the exponent can have.)
+				immutable bits=tb.kind==K.scalar&&!tb.signed?tb.bits:64;
+				auto key=outside((){ auto tmp=format("t%s",tmpCounter++); locals[tmp]="PowBy "~tmp~";"; line(format("%s = slqPowKey(%s,%s);",tmp,x,bits)); return tmp; });
 				return format("slqPowBy(%s,%s)",key,y);
 			}
 			return format("slqPow(%s,%s)",x,y);
@@ -16612,27 +16654,38 @@ MulBy slqMulKey(Mod k){
 	if(k.n.small&&k.v.small&&k.n.val>0&&k.v.val>=0&&k.v.val<k.n.val){ r.fast=true; r.n=k.n.val; r.f=k.v.val; r.fp=slqShoup(r.f,r.n); }
 	return r;
 }
-// A residue to raise to many powers (see `slqPowBy`): for each group of four bits of the exponent, the keys of the
-// powers that the group can give, a^(d·16^j) for every digit d, so that a power takes a multiplication per digit.
-struct PowBy{ Mod base; ulong[2][16][16] keys; ulong n; bool fast; }
-PowBy slqPowKey(Mod a){
+// A residue to raise to many powers (see `slqPowBy`): for each group of bits of the exponent, the keys of the
+// powers that it can give, a^(d·2^(g·j)) for every digit d of g bits, so that a power takes a multiplication per
+// digit that is not 0. Digits of 8 bits in a state of 1,024 rows or more, of 4 in a smaller one, which a table of
+// 256 keys a digit would cost more than it saves. (`bits`: how many bits an exponent can have, from its type; a
+// larger one, or one below 0, is raised as any other.)
+struct PowBy{ Mod base; ulong n, one, below; uint g; bool fast; const(ulong[2])[] keys; }
+PowBy slqPowKey(Mod a,uint bits=64){
 	PowBy r;
 	r.base=a;
 	if(a.n.small&&a.v.small&&a.n.val>0&&a.v.val>=0&&a.v.val<a.n.val){
-		r.fast=true; r.n=a.n.val;
-		auto p=a; // a^(16^j)
-		foreach(j;0..16){
-			auto q=Mod(a.n,Z(1)); // a^(d·16^j)
-			foreach(d;0..16){ r.keys[j][d]=[cast(ulong)q.v.val,slqShoup(cast(ulong)q.v.val,r.n)]; q=slqMul(q,p); }
-			p=q; // (after the last digit q is a^(16·16^j))
+		r.fast=true; r.n=a.n.val; r.one=1%r.n;
+		if(bits>62) bits=62;
+		r.g=qN>=1024?8:4;
+		immutable digits=(bits+r.g-1)/r.g, each=1<<r.g;
+		r.below=1UL<<bits;
+		auto keys=new ulong[2][digits*each];
+		auto p=a; // a^(2^(g·j))
+		foreach(j;0..digits){
+			auto q=Mod(a.n,Z(1)); // a^(d·2^(g·j))
+			foreach(d;0..each){ keys[j*each+d]=[cast(ulong)q.v.val,slqShoup(cast(ulong)q.v.val,r.n)]; q=slqMul(q,p); }
+			p=q; // (after the last d, q is a^(2^g·2^(g·j)))
 		}
+		r.keys=keys;
 	}
 	return r;
 }
 Mod slqPowBy(const ref PowBy k,Z e,uint at=0){
-	if(k.fast&&e.small&&e.val>=0){
-		ulong x=e.val, w=1%k.n;
-		for(uint j=0;x;x>>=4,j++) if(immutable d=x&15) w=slqMulShoup(w,k.keys[j][d][0],k.keys[j][d][1],k.n);
+	if(k.fast&&e.small&&e.val>=0&&cast(ulong)e.val<k.below){
+		ulong x=e.val, w=k.one;
+		immutable g=k.g, each=size_t(1)<<g, mask=each-1;
+		const(ulong[2])* key=k.keys.ptr; // (where the bounds are known: no checks)
+		for(;x;x>>=g,key+=each) if(immutable d=x&mask) w=slqMulShoup(w,key[d][0],key[d][1],k.n);
 		Mod m; m.n=k.base.n; m.v=Z.tiny(cast(long)w); return m;
 	}
 	return slqPow(k.base,e,at);
@@ -18072,7 +18125,7 @@ __gshared string qCurrent;
 __gshared long qStarted, qBegan, qSplit;
 __gshared ulong qRowsRead, qRowsWritten; // by passes over the rows, for the profile
 pragma(inline,true) void qCount(size_t read,size_t written){ qRowsRead+=read; qRowsWritten+=written; }
-__gshared long[string] qSpent;
+__gshared long[string] qSpent, qSharedIn; // (the latter: of that, in loops that threads share)
 __gshared size_t qPeak, qPeakStride; // (and how wide its rows were then: they can be narrowed later)
 void qProfile(string what){
 	if(!qProfiling) return;
@@ -18119,7 +18172,12 @@ void qReport(){
 			fprintf(stderr,"slq2d: memory held at the end %.2f GiB, %.2f GiB of it in huge pages\n",rss/1048576.0,huge/1048576.0);
 		}
 	}
-	foreach(k;keys) fprintf(stderr,"slq2d: %10.3f s  %.*s\n",qSpent[k]/second,cast(int)k.length,k.ptr);
+	// (And of each, what was not in a loop that threads share: what more threads would not make shorter.)
+	foreach(k;keys){
+		immutable alone=(qSpent[k]-qSharedIn.get(k,0))/second;
+		if(alone>=0.0005) fprintf(stderr,"slq2d: %10.3f s  %.*s, %.3f s of it outside the loops that threads share\n",qSpent[k]/second,cast(int)k.length,k.ptr,alone);
+		else fprintf(stderr,"slq2d: %10.3f s  %.*s\n",qSpent[k]/second,cast(int)k.length,k.ptr);
+	}
 }
 // Whether a pass over `rows` rows is split at all, and into how many pieces
 // of at most `most` bytes.
@@ -18147,9 +18205,10 @@ size_t qPieces(size_t rows,size_t most){
 void qShare(size_t units,size_t rows,scope void delegate(size_t,size_t) part,size_t most=0){
 	import core.time : MonoTime;
 	immutable wide=qWide(rows)&&units>=2;
-	// The profile counts a loop that more threads would share, however many there are.
-	immutable began=qProfiling&&wide?MonoTime.currTime.ticks:0;
-	scope(exit) if(began) qSplit+=MonoTime.currTime.ticks-began;
+	// The profile counts a loop that more threads would share, however many there are,
+	// also one that is a single piece because there is one thread (see `qGateBlocks`).
+	immutable began=qProfiling&&qWide(rows)?MonoTime.currTime.ticks:0;
+	scope(exit) if(began){ immutable t=MonoTime.currTime.ticks-began; qSplit+=t; if(qCurrent.length) qSharedIn[qCurrent]+=t; }
 	size_t pieces=wide&&!qInLoop?qPieces(rows,most?most:qItemMax):1;
 	if(pieces>units) pieces=units;
 	if(pieces<=1){ part(0,units); qFence(); return; }
@@ -18296,7 +18355,7 @@ void qQuick(bool one)(QStretch[] todo,const(size_t)[] key){
 	qCount(rows,rows);
 	immutable wide=qWide(rows);
 	immutable began=qProfiling&&wide?MonoTime.currTime.ticks:0;
-	scope(exit) if(began) qSplit+=MonoTime.currTime.ticks-began;
+	scope(exit) if(began){ immutable t=MonoTime.currTime.ticks-began; qSplit+=t; if(qCurrent.length) qSharedIn[qCurrent]+=t; }
 	immutable threads=wide&&qPieces(rows,qItemMax)>=2?qThreads:1;
 	immutable seq=65536/(st*8)>40?65536/(st*8):40;
 	auto m=new Mutex;
@@ -21056,7 +21115,7 @@ bool qOwe(Col c,ulong flip,const double[8] m,bool qubit,scope QIf[] when...){
 // Whether something can wait at all; sees to it that there is room for two tasks more.
 bool qMoreRoom(){
 	if(qAtOnce) return false;
-	if(qOwed+2>qTasks.length) qPay(true);
+	if(qOwed+2>qTasks.length) qPay(true,true);
 	return qFull;
 }
 void qCheckFull(){
@@ -21140,6 +21199,41 @@ bool qFlipsAsFactors(Col c){
 	immutable s0=qScale[0], s1=qScale[1];
 	return s1==s0||s1.re==-s0.re&&s1.im==-s0.im;
 }
+// A phase on the rows where a word of `bits` bits is `v` (`at`), or on those where it is not: `if x=v { phase(φ); }`,
+// `if x≠v { … }`. In a state of 4,096 rows or more it is a gate on the lowest bit of the word under the condition that
+// the others are those of v (after a factor on all rows, where it is the rows where x is not v): that can wait with
+// other gates in a full state (see `qOwe`), where it needs no rows; and H on bits, this, and H on them again is one
+// reflection there (see `qPay`). In a smaller state, which is to be printed to the last digit, the rows that it is
+// for are multiplied by the factor, as the simulator does it.
+void qPointRows(Col c,long v,bool at,Amp f,size_t lo,size_t hi){
+	for(size_t x=lo;x<hi;x+=qMost){
+		immutable n=x+qMost<hi?qMost:hi-x;
+		align(64) long[qMost] w=void; qTake(w.ptr,c,x,n);
+		align(64) double[qMost] re=void, im=void; double* r=re.ptr, s=im.ptr; qTakeAmps(r,s,x,n);
+		foreach(i;0..n) qTurnPartsIf((w[i]==v)==at,r[i],s[i],f);
+		qGiveAmps(r,s,x,n);
+	}
+}
+void qPhaseWhere(Col c,uint bits,long v,bool at,Amp f){
+	import core.bitop : bsr;
+	immutable ulong all=bits>=64?ulong.max:(1UL<<bits)-1;
+	// (The rows that the state has, and those that gates that wait on bits that are the same in all rows yet will make.)
+	immutable uint known=(qN?bsr(qN):0)+qFullNews;
+	if(qExactly(known)||qPhantom||!c.isLive||bits<2||bits>62||(cast(ulong)v&~all)!=0){
+		cast(void)qRowsLater!qPointRows(null,c,v,at,f);
+		return;
+	}
+	if(!at){
+		// All rows, and back where it is v.
+		qScale[0]=qTimes(qScale[0],f); qScale[1]=qTimes(qScale[1],f);
+		immutable d=f.re*f.re+f.im*f.im;
+		f=Amp(f.re/d,-f.im/d);
+	}
+	double[8] m=0;
+	if(v&1){ m[0]=1; m[6]=f.re; m[7]=f.im; }
+	else{ m[0]=f.re; m[1]=f.im; m[6]=1; }
+	qGateIf(c,0,1,false,m,QIf(c,all&~1UL,cast(ulong)v&all&~1UL));
+}
 void qGateIf(Col c,uint shift,ulong flip,bool qubit,const double[8] m,scope QIf[] when...){
 	if(qMayWait()&&qOweIf(c,shift,flip,qubit,m,when)) return;
 	qNarrowNow();
@@ -21197,7 +21291,7 @@ void qGateIf(Col c,uint shift,ulong flip,bool qubit,const double[8] m,scope QIf[
 // And a statement per row, which has to be one that changes nothing but
 // amplitudes and cannot fail. It is called for places in a block (see `qHere`).
 bool qOweRows(void delegate(size_t,size_t) rows){
-	if(qOwed==qTasks.length) qPay(true);
+	if(qOwed==qTasks.length) qPay(true,true);
 	if(qAtOnce||qPhantom||!qOwed&&(qN<qFullFrom||!qFindFull())) return false;
 	auto t=&qTasks[qOwed++];
 	t.bit=0; t.pair=qNoBit; t.rows=rows; t.care=t.value=0;
@@ -22406,7 +22500,508 @@ void qPassSays(bool done,size_t before,bool was){
 		cast(ulong)before,was?"amplitudes".ptr:"rows".ptr,cast(ulong)qN,qDense?"amplitudes".ptr:"rows".ptr,qPass.bits,qPass.low,qPass.old-qPass.low,qPass.bits-qPass.old,qPass.gates,qPass.statements,qPass.roundCount);
 }
 // Does what waits, and sees to it that the rows are there; `more`: only as there is no room for more that waits.
-void qPay(bool more=false){
+// ---- Reflections ----
+// H on each of k bits, a phase where they are one value v, and H on each of them again is, for every value of the
+// other bits, I + (f−1)·|s⟩⟨s| with |s⟩ = H|v⟩: Grover's diffusion, and the reflection of amplitude amplification.
+// Where that waits in a state that is not to be printed to the last digit (see `qExactly`), it is done as that: a
+// pass that sums the amplitudes of the rows that agree on the other bits, each with the sign that v gives it, and
+// one that adds to each row what its group has, in place of the 2k gates, which take more arithmetic for all that
+// passes do them together. (A phase on the rows where the bit of the phase is 0 and one on those where it is 1,
+// under the same condition on the others, are two values, and two sums.)
+struct QReflection{
+	size_t at, len;        // the tasks: from `at`, so many
+	ulong bits;            // the k bits, as known bits
+	uint target;           // the bit of the phase
+	ulong value;           // what the others are where it is done (as known bits)
+	Amp d0, d1;            // its factors, where the target is 0 and where it is 1
+	Amp factor=Amp(1,0);   // what the gates H have besides (a phase on all rows that went into one of them)
+	// A phase where the same bits are some value, just before, as an oracle has it: it goes into the sums and into
+	// what the rows get, and needs no pass of its own.
+	bool pre;
+	uint preTarget;
+	ulong preValue;
+	Amp e0=Amp(1,0), e1=Amp(1,0);
+}
+// Whether a task is H but for a factor, and which.
+bool qIsH(ref const QTask t,ref Amp f){
+	if(t.rows !is null||t.pair!=qNoBit||t.care) return false;
+	const m=t.m;
+	if(m[0]!=m[2]||m[1]!=m[3]||m[0]!=m[4]||m[1]!=m[5]||m[6]!=-m[0]||m[7]!=-m[1]) return false;
+	enum r=0.70710678118654752440;
+	f=Amp(m[0]/r,m[1]/r);
+	return fabs(f.re*f.re+f.im*f.im-1)<1e-12;
+}
+// The first one among the tasks from `from` on, if any, or `count`.
+size_t qFindReflection(size_t count,ref QReflection r,size_t from=0){
+	foreach(i;from..count){
+		ulong seen=0;
+		Amp f=Amp(1,0), g;
+		size_t j=i;
+		while(j<count&&qIsH(qTasks[j],g)&&!(seen>>qTasks[j].bit&1)){ seen|=1UL<<qTasks[j].bit; f=qTimes(f,g); j++; }
+		immutable k=j-i;
+		if(k<2||j>=count) continue;
+		const d=&qTasks[j];
+		if(d.rows !is null||d.pair!=qNoBit||d.m[2]!=0||d.m[3]!=0||d.m[4]!=0||d.m[5]!=0||(d.care>>d.bit&1)||(d.care|1UL<<d.bit)!=seen) continue;
+		ulong again=0;
+		size_t e=j+1;
+		while(e<count&&e-(j+1)<k&&qIsH(qTasks[e],g)&&(seen>>qTasks[e].bit&1)&&!(again>>qTasks[e].bit&1)){ again|=1UL<<qTasks[e].bit; f=qTimes(f,g); e++; }
+		if(again!=seen) continue;
+		r=QReflection(i,e-i,seen,d.bit,d.value,Amp(d.m[0],d.m[1]),Amp(d.m[6],d.m[7]),f);
+		if(i>from){
+			const o=&qTasks[i-1];
+			if(o.rows is null&&o.pair==qNoBit&&o.m[2]==0&&o.m[3]==0&&o.m[4]==0&&o.m[5]==0&&!(o.care>>o.bit&1)&&(o.care|1UL<<o.bit)==seen){
+				r.at=i-1; r.len++;
+				r.pre=true; r.preTarget=o.bit; r.preValue=o.value; r.e0=Amp(o.m[0],o.m[1]); r.e1=Amp(o.m[6],o.m[7]);
+				return i-1;
+			}
+		}
+		return i;
+	}
+	return count;
+}
+// How many of the last tasks could begin a reflection that tasks to come would finish, as an oracle's phase, the gates
+// H, a phase where the bits are a value and some of the gates H again (see `qFindReflection`): where the tasks are
+// so many that they are done before others can wait, these wait for those (at most a fourth of all there can be, so
+// that there is room again). Otherwise a reflection that rounds of Grover's search have at that place is done as
+// gates, and the gates H on the bits of a state that is nearly the same in all rows make most of them nothing.
+size_t qReflectionTail(size_t count){
+	bool isPhase(ref const QTask d){ return d.rows is null&&d.pair==qNoBit&&d.m[2]==0&&d.m[3]==0&&d.m[4]==0&&d.m[5]==0&&!(d.care>>d.bit&1); }
+	bool begins(size_t i){
+		Amp g;
+		size_t j=i;
+		if(isPhase(qTasks[j])) j++;
+		ulong seen=0;
+		while(j<count&&qIsH(qTasks[j],g)&&!(seen>>qTasks[j].bit&1)){ seen|=1UL<<qTasks[j].bit; j++; }
+		if(j==count) return true;
+		if(!isPhase(qTasks[j])||(qTasks[j].care|1UL<<qTasks[j].bit)!=seen) return false;
+		ulong again=0;
+		for(j++;j<count&&qIsH(qTasks[j],g)&&(seen>>qTasks[j].bit&1)&&!(again>>qTasks[j].bit&1);j++) again|=1UL<<qTasks[j].bit;
+		return j==count&&again!=seen;
+	}
+	// (After the last reflection that the tasks have: those before it are done as they are.)
+	size_t end=0;
+	for(QReflection r;;){
+		if(qFindReflection(count,r,end)==count) break;
+		end=r.at+r.len;
+	}
+	immutable most=qTasks.length/4;
+	foreach(i;count>end+most?count-most:end..count) if(begins(i)) return count-i;
+	return 0;
+}
+// The loops of a reflection, by themselves, so that what they add up stays in registers and the compiler sees that
+// they write only the amplitudes (`by` is how far apart amplitudes are: 1 in lumps, the stride in rows). A stretch
+// does not go past a multiple of `qLump`, and in lumps it begins at a multiple of 4 and has a multiple of 4 rows (see
+// `qReflect`), so that vectors of 4 amplitudes are where they would be in arrays of them.
+// A sum of many numbers, with what rounding took from it so far (Kahan's): as good as that of a few. Each block of 32
+// rows of a stretch is added up by itself (pairwise, in vectors in lumps), and that goes into such a sum. The sum of
+// 4,096 rows one after the other could be wrong in the last 12 bits, as it was for Grover's search after 6 rounds on
+// 12 qubits, where the simulator rounds what the gates H make. (And in the same order however many threads there are.)
+struct QSum{
+	double s=0, c=0;
+	pragma(inline,true) void add(double x){ immutable y=x-c, t=s+y; c=(t-s)-y; s=t; }
+}
+struct QSums{
+	QSum re, im;
+	pragma(inline,true) void add(Amp a){ re.add(a.re); im.add(a.im); }
+	pragma(inline,true) Amp get() const{ return Amp(re.s,im.s); }
+}
+// The sum of a stretch.
+Amp qSumOf(const(double)* re,const(double)* im,size_t c,size_t by){
+	QSums sum;
+	size_t j=0;
+	version(LDC) if(by==1){
+		alias V=Lanes!4;
+		pragma(inline,true) double all(V v){ return (v.array[0]+v.array[1])+(v.array[2]+v.array[3]); }
+		pragma(inline,true) V block(const(double)* p){
+			alias L=(k)=>*cast(const(V)*)(p+4*k);
+			return ((L(0)+L(1))+(L(2)+L(3)))+((L(4)+L(5))+(L(6)+L(7)));
+		}
+		for(;j+32<=c;j+=32) sum.add(Amp(all(block(re+j)),all(block(im+j))));
+	}
+	for(;j<c;j+=32){
+		double a=0, b=0;
+		foreach(k;j..(j+32<c?j+32:c)){ a+=re[k*by]; b+=im[k*by]; }
+		sum.add(Amp(a,b));
+	}
+	return sum.get();
+}
+// The signs that a value gives the rows of a reflection: (-1)^popcount(j&m) for the j below `qLump`, as ±1. That of a
+// row is this of its number's bits below `qLumpBits` times that of the others, which are the same in a stretch.
+align(64) __gshared double[4*qLump] qSigns; // (those of a reflection, and those of the next one, see `qReflect`)
+void qSignsOf(ulong m,double* t){
+	t[0]=1;
+	foreach(b;0..qLumpBits){
+		immutable size_t h=size_t(1)<<b;
+		immutable f=(m>>b&1)?-1.0:1.0;
+		foreach(j;0..h) t[h+j]=f*t[j];
+	}
+}
+pragma(inline,true) double qSignOf(ulong x){ import core.bitop : popcnt; return popcnt(x)&1?-1.0:1.0; }
+// The sums of a stretch with the signs of sa and with those of sb (from where the stretch begins), added to A and B.
+void qSignedSumsOf(const(double)* re,const(double)* im,size_t c,size_t by,const(double)* sa,const(double)* sb,ref QSums A,ref QSums B){
+	size_t j=0;
+	version(LDC) if(by==1){
+		alias V=Lanes!4;
+		pragma(inline,true) double all(V v){ return (v.array[0]+v.array[1])+(v.array[2]+v.array[3]); }
+		pragma(inline,true) V block(const(double)* x,const(double)* f){
+			alias L=(k)=>(*cast(const(V)*)(x+4*k))*(*cast(const(V)*)(f+4*k));
+			return ((L(0)+L(1))+(L(2)+L(3)))+((L(4)+L(5))+(L(6)+L(7)));
+		}
+		for(;j+32<=c;j+=32){
+			A.add(Amp(all(block(re+j,sa+j)),all(block(im+j,sa+j))));
+			B.add(Amp(all(block(re+j,sb+j)),all(block(im+j,sb+j))));
+		}
+	}
+	for(;j<c;j+=32){
+		double ar=0, ai=0, br=0, bi=0;
+		foreach(k;j..(j+32<c?j+32:c)){
+			immutable x=re[k*by], y=im[k*by], f=sa[k], g=sb[k];
+			ar+=f*x; ai+=f*y; br+=g*x; bi+=g*y;
+		}
+		A.add(Amp(ar,ai)); B.add(Amp(br,bi));
+	}
+}
+// Adds sa·P+sb·Q to each amplitude of a stretch (where P or Q is 0, that adds nothing: x+0 is x); whether one is
+// nothing then.
+bool qAddSignedTo(double* re,double* im,size_t c,size_t by,const(double)* sa,const(double)* sb,Amp P,Amp Q){
+	bool none=false;
+	version(LDC) if(by==1&&!(c&3)){
+		alias V=Lanes!4;
+		const V pr=P.re, pi=P.im, qr=Q.re, qi=Q.im, least=1e-30;
+		auto kept=qAllKept;
+		for(size_t j=0;j<c;j+=4){
+			auto x=cast(V*)(re+j), y=cast(V*)(im+j);
+			const V f=*cast(const(V)*)(sa+j), g=*cast(const(V)*)(sb+j);
+			const V a=qMulAdd4(g,qr,qMulAdd4(f,pr,*x)), b=qMulAdd4(g,qi,qMulAdd4(f,pi,*y));
+			*x=a; *y=b;
+			kept&=qKept(a*a+b*b,least);
+		}
+		return qAnyGone(kept);
+	}
+	foreach(j;0..c){
+		immutable f=sa[j], g=sb[j];
+		immutable x=re[j*by]+f*P.re+g*Q.re, y=im[j*by]+f*P.im+g*Q.im;
+		re[j*by]=x; im[j*by]=y;
+		none|=!(x*x+y*y>1e-30);
+	}
+	return none;
+}
+// The passes of two reflections, one after the other on the same bits, where they meet: what a row gets from the first
+// and then what it is in the sums of the second. These sums are those that a pass of their own would make (`qSumOf`,
+// `qSignedSumsOf`), in the same order.
+bool qAddToSum(double* re,double* im,size_t c,size_t by,double pr,double pi,ref QSums next){
+	bool none=false;
+	size_t j=0;
+	version(LDC) if(by==1){
+		alias V=Lanes!4;
+		const V P=pr, Q=pi, least=1e-30;
+		pragma(inline,true) double all(V v){ return (v.array[0]+v.array[1])+(v.array[2]+v.array[3]); }
+		auto kept=qAllKept;
+		for(;j+32<=c;j+=32){
+			V[8] x=void, y=void;
+			static foreach(k;0..8){{
+				auto a=cast(V*)(re+j+4*k), b=cast(V*)(im+j+4*k);
+				x[k]=*a+P; y[k]=*b+Q; *a=x[k]; *b=y[k];
+				kept&=qKept(x[k]*x[k]+y[k]*y[k],least);
+			}}
+			next.add(Amp(all(((x[0]+x[1])+(x[2]+x[3]))+((x[4]+x[5])+(x[6]+x[7]))),all(((y[0]+y[1])+(y[2]+y[3]))+((y[4]+y[5])+(y[6]+y[7])))));
+		}
+		none=qAnyGone(kept);
+	}
+	for(;j<c;j+=32){
+		double a=0, b=0;
+		foreach(k;j..(j+32<c?j+32:c)){
+			immutable x=re[k*by]+pr, y=im[k*by]+pi;
+			re[k*by]=x; im[k*by]=y;
+			none|=!(x*x+y*y>1e-30);
+			a+=x; b+=y;
+		}
+		next.add(Amp(a,b));
+	}
+	return none;
+}
+// The same with signs: sa·P+sb·Q for the first (see `qAddSignedTo`), and the sums with the signs of ta and of tb for
+// the second.
+bool qAddSignedToSum(double* re,double* im,size_t c,size_t by,const(double)* sa,const(double)* sb,Amp P,Amp Q,const(double)* ta,const(double)* tb,ref QSums A,ref QSums B){
+	bool none=false;
+	size_t j=0;
+	version(LDC) if(by==1){
+		alias V=Lanes!4;
+		const V pr=P.re, pi=P.im, qr=Q.re, qi=Q.im;
+		pragma(inline,true) double all(V v){ return (v.array[0]+v.array[1])+(v.array[2]+v.array[3]); }
+		pragma(inline,true) double pairs(ref const V[8] x){ return all(((x[0]+x[1])+(x[2]+x[3]))+((x[4]+x[5])+(x[6]+x[7]))); }
+		const V least=1e-30;
+		auto kept=qAllKept;
+		for(;j+32<=c;j+=32){
+			V[8] xa=void, ya=void, xb=void, yb=void;
+			static foreach(k;0..8){{
+				auto a=cast(V*)(re+j+4*k), b=cast(V*)(im+j+4*k);
+				const V f=*cast(const(V)*)(sa+j+4*k), g=*cast(const(V)*)(sb+j+4*k);
+				const V x=qMulAdd4(g,qr,qMulAdd4(f,pr,*a)), y=qMulAdd4(g,qi,qMulAdd4(f,pi,*b));
+				*a=x; *b=y;
+				kept&=qKept(x*x+y*y,least);
+				const V u=*cast(const(V)*)(ta+j+4*k), w=*cast(const(V)*)(tb+j+4*k);
+				xa[k]=x*u; ya[k]=y*u; xb[k]=x*w; yb[k]=y*w;
+			}}
+			A.add(Amp(pairs(xa),pairs(ya))); B.add(Amp(pairs(xb),pairs(yb)));
+		}
+		none=qAnyGone(kept);
+	}
+	for(;j<c;j+=32){
+		double ar=0, ai=0, br=0, bi=0;
+		foreach(k;j..(j+32<c?j+32:c)){
+			immutable f=sa[k], g=sb[k];
+			immutable x=re[k*by]+f*P.re+g*Q.re, y=im[k*by]+f*P.im+g*Q.im;
+			re[k*by]=x; im[k*by]=y;
+			none|=!(x*x+y*y>1e-30);
+			immutable u=ta[k], w=tb[k];
+			ar+=u*x; ai+=u*y; br+=w*x; bi+=w*y;
+		}
+		A.add(Amp(ar,ai)); B.add(Amp(br,bi));
+	}
+	return none;
+}
+// The sums of a stretch whose first row is `from`, for each of the groups that lie in it in turn (`inBlock`, a power
+// of 2 up to 64), with the sign of v, and with that and the sign of bit t: into acc[2*g] and acc[2*g+1].
+void qSumsOf(const(double)* re,const(double)* im,size_t c,size_t by,size_t from,ulong v,uint t,size_t inBlock,Amp* acc){
+	import core.bitop : popcnt;
+	if(inBlock==1){
+		double ar=0, ai=0, br=0, bi=0;
+		foreach(j;0..c){
+			immutable i=from+j, s=popcnt(i&v)&1?-1.0:1.0, sw=(i>>t&1)?-s:s, x=re[j*by], y=im[j*by];
+			ar+=s*x; ai+=s*y; br+=sw*x; bi+=sw*y;
+		}
+		acc[0].re+=ar; acc[0].im+=ai; acc[1].re+=br; acc[1].im+=bi;
+		return;
+	}
+	Amp[128] mine=Amp(0,0);
+	foreach(j;0..c){
+		immutable i=from+j, g=i&(inBlock-1), s=popcnt(i&v)&1?-1.0:1.0, sw=(i>>t&1)?-s:s, x=re[j*by], y=im[j*by];
+		mine[2*g].re+=s*x; mine[2*g].im+=s*y; mine[2*g+1].re+=sw*x; mine[2*g+1].im+=sw*y;
+	}
+	foreach(g;0..2*inBlock){ acc[g].re+=mine[g].re; acc[g].im+=mine[g].im; }
+}
+// Adds p to each amplitude of a stretch; whether one is nothing then.
+bool qAddTo(double* re,double* im,size_t c,size_t by,double pr,double pi){
+	bool none=false;
+	if(by==1) foreach(j;0..c){ immutable x=re[j]+pr, y=im[j]+pi; re[j]=x; im[j]=y; none|=!(x*x+y*y>1e-30); }
+	else foreach(j;0..c){ immutable x=re[j*by]+pr, y=im[j*by]+pi; re[j*by]=x; im[j*by]=y; none|=!(x*x+y*y>1e-30); }
+	return none;
+}
+// Adds to each amplitude of a stretch, of the group g that it is in, s·p[g]+sw·q[g] (p and q one after the other in
+// pq), with s and sw as in qSumsOf; whether one is nothing then.
+bool qAddSigned(double* re,double* im,size_t c,size_t by,size_t from,ulong v,uint t,size_t inBlock,const(Amp)* pq){
+	import core.bitop : popcnt;
+	bool none=false;
+	foreach(j;0..c){
+		immutable i=from+j, g=i&(inBlock-1), p=pq[2*g], q=pq[2*g+1];
+		immutable s=popcnt(i&v)&1?-1.0:1.0, sw=(i>>t&1)?-s:s;
+		immutable x=re[j*by]+s*p.re+sw*q.re, y=im[j*by]+s*p.im+sw*q.im;
+		re[j*by]=x; im[j*by]=y;
+		none|=!(x*x+y*y>1e-30);
+	}
+	return none;
+}
+// Does it to the state as it is now, in which known bit `id` is bit `now[id]` of the number of a row. False if it
+// cannot: where a bit is still the same in all rows, or where the bits are not next to each other in the number, or
+// have more than six bits below them. A group is the rows that agree on the other bits: those above the bits are the
+// same in a block of rows that lie together, and those below them tell the groups in such a block apart.
+// The sums that the pass of a reflection made for the next one, on the same bits (see `qReflect`): for what rows, bits
+// and signs, and those of each piece.
+struct QSummed{ long* base; size_t n; ulong mine, v; uint t; Amp[] sums; }
+__gshared QSummed qSummed;
+bool qReflect(ref const QReflection r,ref const int[64] now,ref bool holes,const(QReflection)* next=null,bool summed=false){
+	import core.bitop : bsr, bsf, popcnt;
+	immutable n=qN;
+	if(!n||(n&(n-1))||qGhost||qN0!=n) return false;
+	ulong mine=0, v=0;
+	uint k=0;
+	foreach(id;0..64) if(r.bits>>id&1){
+		if(now[id]<0||now[id]>=64) return false;
+		mine|=1UL<<now[id]; k++;
+		if(r.value>>id&1) v|=1UL<<now[id];
+	}
+	if(!mine) return false;
+	immutable uint below=bsf(mine);
+	if(k+below>bsr(n)||mine!=((1UL<<k)-1)<<below||below>6) return false;
+	immutable uint t=now[r.target];
+	// (The phase before: on the rows of a group whose bits but its own are w, by e0 or e1 as that is 0 or 1. Those
+	// are two rows of each group, which are seen to by themselves, before the sums and after the rows have their share.)
+	ulong w=0, own=0;
+	if(r.pre){ own=1UL<<now[r.preTarget]; foreach(id;0..64) if(r.preValue>>id&1) w|=1UL<<now[id]; }
+	immutable size_t each=size_t(1)<<k, groups=n>>k, inBlock=size_t(1)<<below, block=each<<below, blocks=n/block;
+	// Pieces of a block, if there are few blocks, so that all threads have something.
+	size_t parts=1;
+	while(blocks*parts<256&&parts*1024<block) parts*=2;
+	immutable size_t units=blocks*parts, span=block/parts;
+	immutable dense=qDense, st=qStride, as=qSlots;
+	auto base=qBuf;
+	// (Only the sums that are needed: a phase on one value has a factor of 1 on the other; and the signs of v only if it
+	// is not 0, as in Grover's diffusion.)
+	immutable c0=Amp(r.d0.re-1,r.d0.im), c1=Amp(r.d1.re-1,r.d1.im);
+	immutable needA=c0.re!=0||c0.im!=0, needB=c1.re!=0||c1.im!=0, plain=!v&&!needB&&!below;
+	// The rows from lo to hi, as stretches of amplitudes that lie together and do not go past a multiple of `qLump`:
+	// (where, how many, the number of the first, how far apart).
+	void stretches(size_t lo,size_t hi,scope void delegate(double*,double*,size_t,size_t,size_t) dg){
+		for(size_t i=lo;i<hi;){
+			immutable m=qLump-(i&(qLump-1)), c=m<hi-i?m:hi-i;
+			if(dense){ auto p=qAmpsAt(base,i); dg(p,p+qImApart,c,i,1); }
+			else{ auto p=cast(double*)(base+i*st+as); dg(p,p+1,c,i,st); }
+			i+=c;
+		}
+	}
+	// With a value or a phase where the bit is 1, the signs of the rows, from tables: those of v, and of v and the bit.
+	immutable signed=!plain&&!below, vb=v^(1UL<<t);
+	// The next reflection, if it follows at once on the same bits: the pass that adds to the rows makes its sums too.
+	// (Also its signs from tables; the sums of a plain one where this one is plain too need none.)
+	ulong v2=0, vb2=0;
+	uint t2=0;
+	bool fused=false, plain2=false;
+	if(next !is null&&!below){
+		ulong mine2=0;
+		foreach(id;0..64) if(next.bits>>id&1){
+			if(now[id]<0||now[id]>=64){ mine2=0; break; }
+			mine2|=1UL<<now[id];
+			if(next.value>>id&1) v2|=1UL<<now[id];
+		}
+		if(mine2==mine&&now[next.target]>=0){
+			t2=now[next.target]; vb2=v2^(1UL<<t2);
+			plain2=!v2&&next.d1.re==1&&next.d1.im==0;
+			fused=true;
+		}
+	}
+	const(double)* sa=qSigns.ptr, sb=sa+qLump, ta=sb+qLump, tb=ta+qLump;
+	immutable general=fused&&!(plain&&plain2);
+	if(signed||general){ qSignsOf(v,qSigns.ptr); qSignsOf(vb,qSigns.ptr+qLump); }
+	if(general){ qSignsOf(v2,qSigns.ptr+2*qLump); qSignsOf(vb2,qSigns.ptr+3*qLump); }
+	// The sums of each piece, for each group in it: with the sign of v, and with that and the sign of the bit of the phase.
+	// (Made by the pass of the reflection before, if it could.)
+	immutable had=summed&&qSummed.base is qBuf&&qSummed.n==n&&qSummed.mine==mine&&qSummed.v==v&&qSummed.t==t&&qSummed.sums.length==2*units;
+	auto sums=had?qSummed.sums:new Amp[2*units*inBlock];
+	qSummed=QSummed.init;
+	qCount(n,0);
+	qProfile("reflection");
+	if(!had) qShare(units,n,(a,b){
+		foreach(u;a..b){
+			immutable lo=u*span;
+			auto mine_=sums[2*u*inBlock..2*(u+1)*inBlock];
+			mine_[]=Amp(0,0);
+			auto acc=mine_.ptr;
+			if(plain) stretches(lo,lo+span,(double* re,double* im,size_t c,size_t from,size_t by){ immutable x=qSumOf(re,im,c,by); acc[0].re+=x.re; acc[0].im+=x.im; });
+			else if(signed) stretches(lo,lo+span,(double* re,double* im,size_t c,size_t from,size_t by){
+				immutable off=from&(qLump-1), high=from-off, fa=qSignOf(high&v), fb=qSignOf(high&vb);
+				QSums x, y;
+				qSignedSumsOf(re,im,c,by,sa+off,sb+off,x,y);
+				immutable X=x.get(), Y=y.get();
+				acc[0].re+=fa*X.re; acc[0].im+=fa*X.im; acc[1].re+=fb*Y.re; acc[1].im+=fb*Y.im;
+			});
+			else stretches(lo,lo+span,(double* re,double* im,size_t c,size_t from,size_t by){ qSumsOf(re,im,c,by,from,v,t,inBlock,acc); });
+		}
+	});
+	pragma(inline,true) Amp at(size_t i){
+		if(dense){ auto q=qAmpsAt(base,i); return Amp(q[0],q[qImApart]); }
+		return *cast(Amp*)(base+i*st+as);
+	}
+	pragma(inline,true) void set(size_t i,Amp a){
+		if(dense){ auto q=qAmpsAt(base,i); q[0]=a.re; q[qImApart]=a.im; }
+		else *cast(Amp*)(base+i*st+as)=a;
+	}
+	// Group g: the block g>>below, and in it what is below the bits.
+	pragma(inline,true) size_t rowOf(size_t g,ulong bits_){ return (g>>below)*block|bits_|(g&(inBlock-1)); }
+	// The rows of the phase before, in each group: which, what they are, and what the phase adds to them.
+	static struct Pre{ size_t i, g; Amp was, more; }
+	// (The same ones in each group, in turn.)
+	immutable size_t perGroup=r.pre?(r.e0.re!=1||r.e0.im!=0)+(r.e1.re!=1||r.e1.im!=0):0;
+	Pre[] pres;
+	if(perGroup){
+		pres.reserve(groups*perGroup);
+		foreach(g;0..groups) foreach(one;0..2){
+			immutable e=one?r.e1:r.e0;
+			if(e.re==1&&e.im==0) continue;
+			immutable i=rowOf(g,w|(one?own:0)), x=at(i), y=qTimes(x,Amp(e.re-1,e.im));
+			pres~=Pre(i,g,x,y);
+		}
+	}
+	auto group=new Amp[2*groups];
+	foreach(g;0..groups){
+		QSums xs, ys;
+		immutable bk=g>>below, in_=g&(inBlock-1);
+		foreach(q;0..parts){
+			immutable u=bk*parts+q;
+			xs.add(sums[2*(u*inBlock+in_)]); ys.add(sums[2*(u*inBlock+in_)+1]);
+		}
+		foreach(ref o;pres[g*perGroup..(g+1)*perGroup]){
+			immutable s=popcnt(o.i&v)&1?-1.0:1.0, sw=(o.i>>t&1)?-s:s;
+			xs.add(Amp(s*o.more.re,s*o.more.im)); ys.add(Amp(sw*o.more.re,sw*o.more.im));
+		}
+		immutable x=xs.get(), y=ys.get();
+		// (What is added to each row: of the first sum times f0−1, of the second times f1−1, over the size of the group.)
+		immutable sx=needA?qTimes(c0,x):Amp(0,0), sy=needB?qTimes(c1,y):Amp(0,0);
+		immutable double over=1.0/each;
+		group[2*g]=Amp(sx.re*over,sx.im*over); group[2*g+1]=Amp(sy.re*over,sy.im*over);
+	}
+	import core.atomic : atomicStore, atomicLoad;
+	shared bool gone=false;
+	qCount(n,n);
+	auto sums2=fused?new Amp[2*units]:null;
+	qShare(units,n,(a,b){
+		bool none=false;
+		foreach(u;a..b){
+			immutable lo=u*span, first=(u/parts)*inBlock;
+			if(fused){
+				// (Here groups do not lie in turn: one to a piece.)
+				auto acc=sums2.ptr+2*u;
+				acc[0]=acc[1]=Amp(0,0);
+				immutable p=group[2*first], q=group[2*first+1];
+				if(!general) stretches(lo,lo+span,(double* re,double* im,size_t c,size_t from,size_t by){
+					QSums x;
+					none|=qAddToSum(re,im,c,by,p.re,p.im,x);
+					immutable X=x.get();
+					acc[0].re+=X.re; acc[0].im+=X.im;
+				});
+				else stretches(lo,lo+span,(double* re,double* im,size_t c,size_t from,size_t by){
+					immutable off=from&(qLump-1), high=from-off, fa=qSignOf(high&v), fb=qSignOf(high&vb), ga=qSignOf(high&v2), gb=qSignOf(high&vb2);
+					QSums x, y;
+					none|=qAddSignedToSum(re,im,c,by,sa+off,sb+off,Amp(fa*p.re,fa*p.im),Amp(fb*q.re,fb*q.im),ta+off,tb+off,x,y);
+					immutable X=x.get(), Y=y.get();
+					acc[0].re+=ga*X.re; acc[0].im+=ga*X.im; acc[1].re+=gb*Y.re; acc[1].im+=gb*Y.im;
+				});
+				continue;
+			}
+			if(plain){
+				immutable p=group[2*first];
+				stretches(lo,lo+span,(double* re,double* im,size_t c,size_t from,size_t by){ none|=qAddTo(re,im,c,by,p.re,p.im); });
+				continue;
+			}
+			auto pq=group.ptr+2*first;
+			if(signed) stretches(lo,lo+span,(double* re,double* im,size_t c,size_t from,size_t by){
+				immutable off=from&(qLump-1), high=from-off, fa=qSignOf(high&v), fb=qSignOf(high&vb);
+				none|=qAddSignedTo(re,im,c,by,sa+off,sb+off,Amp(fa*pq[0].re,fa*pq[0].im),Amp(fb*pq[1].re,fb*pq[1].im));
+			});
+			else stretches(lo,lo+span,(double* re,double* im,size_t c,size_t from,size_t by){ none|=qAddSigned(re,im,c,by,from,v,t,inBlock,pq); });
+		}
+		if(none) atomicStore(gone,true);
+	});
+	// (And what the phase before made of its rows, also in the sums of the next one.)
+	foreach(ref o;pres){
+		auto x=at(o.i);
+		x.re+=o.more.re; x.im+=o.more.im;
+		set(o.i,x);
+		if(!(x.re*x.re+x.im*x.im>1e-30)) atomicStore(gone,true);
+		if(fused){
+			immutable s=popcnt(o.i&v2)&1?-1.0:1.0, sw=popcnt(o.i&vb2)&1?-1.0:1.0;
+			auto acc=sums2.ptr+2*(o.i/span);
+			acc[0].re+=s*o.more.re; acc[0].im+=s*o.more.im; acc[1].re+=sw*o.more.re; acc[1].im+=sw*o.more.im;
+		}
+	}
+	if(atomicLoad(gone)) holes=true;
+	if(fused&&!holes) qSummed=QSummed(qBuf,n,mine,v2,t2,sums2);
+	if(!qUnit(r.factor)) qScale[0]=qTimes(qScale[0],r.factor);
+	if(qTracing) fprintf(stderr,"slq2d: a reflection: %llu %s; %u bits from bit %u, %llu groups%s%s%s%s%s\n",cast(ulong)n,dense?"amplitudes".ptr:"rows".ptr,k,below,cast(ulong)groups,r.pre?", with the phase before".ptr:"".ptr,plain?"".ptr:signed?", with signs".ptr:", with signs and groups that lie in turn".ptr,had?"; the sums from the one before".ptr:"".ptr,fused?"; the sums of the next".ptr:"".ptr,holes?"; rows that are nothing".ptr:"".ptr);
+	qProfile("gate");
+	return true;
+}
+void qPay(bool more=false,bool many=false,size_t tail=size_t.max,bool summed=false){
 	import core.bitop : bsr;
 	immutable count=qOwed;
 	if(!count){ if(!more) qRowsAgain(); return; }
@@ -22423,26 +23018,112 @@ void qPay(bool more=false){
 	bool[qTasks.length] done;
 	bool holes=false;
 	size_t first=0;
-	while(first<count){
-		immutable before=done;
-		bool pass(bool once){
-			immutable n=qN, was=qDense;
-			qPlanPass(count,done,now,bsr(n),once);
-			// (Only the amplitudes if another pass follows, and the state is large.)
-			bool rest=more;
-			if(!rest) foreach(i;first..count) if(!done[i]){ rest=true; break; }
-			immutable r=qPass.gates+qPass.statements&&(!qPass.count||qDoPass(now,holes,rest&&n<<(qPass.bits-qPass.old)>=qDenseFrom&&qSlots<=64)); // (with `once` there can be nothing that it may do; and what is the same for all rows takes no pass)
-			qPassSays(r,n,was);
-			if(!r) done=before;
-			else if(!qUnit(qPass.phase)) qScale[0]=qTimes(qScale[0],qPass.phase);
-			return r;
-		}
-		if(!pass(false)&&!pass(true)) break;
-		while(first<count&&done[first]) first++;
-	}
+	// (What waits before a reflection, in passes; then the reflection, as itself: see `qReflect`. Where tasks are paid
+	// because they are many, the last ones that could begin a reflection wait again, see `qReflectionTail`.)
+	QReflection refl;
+	immutable keep=qExact||!many?0:tail!=size_t.max?tail:qReflectionTail(count);
+	uint limit=qExact?count:cast(uint)qFindReflection(count-keep,refl);
+	immutable atReflection=limit<count-keep;
 	// The known bits, those that differ first, in the order in which they count.
 	Col[64] cols=qFullCol; immutable ulong[64] flips=qFullFlip;
 	void inOrder(){ foreach(id;0..known) if(now[id]>=0){ qFullCol[now[id]]=cols[id]; qFullFlip[now[id]]=flips[id]; } }
+	bool there(ulong m){ import core.bitop : bsf; for(;m;m&=m-1) if(now[bsf(m)]<0) return false; return true; }
+	ulong moved(ulong m){ import core.bitop : bsf; ulong r=0; for(;m;m&=m-1) r|=1UL<<now[bsf(m)]; return r; }
+	// The tasks from `from` on wait again, their bits where they are now, if all of these are there.
+	bool waitAgain(size_t from){
+		foreach(i;from..count){ const x=&qTasks[i]; if(x.rows !is null||!there(1UL<<x.bit)||x.pair!=qNoBit&&!there(1UL<<x.pair)||!there(x.care)) return false; }
+		uint left=0;
+		foreach(i;from..count){
+			auto x=qTasks[i];
+			x.bit=now[x.bit]; if(x.pair!=qNoBit) x.pair=now[x.pair]; x.care=moved(x.care); x.value=moved(x.value);
+			qTasks[left++]=x;
+		}
+		foreach(ref x;qTasks[left..count]) x.rows=null;
+		inOrder();
+		qFull=true; qNotFull=false;
+		qOwed=left;
+		return true;
+	}
+	for(;;){
+		while(first<limit){
+			immutable before=done;
+			bool pass(bool once){
+				immutable n=qN, was=qDense;
+				qPlanPass(limit,done,now,bsr(n),once);
+				// (Only the amplitudes if another pass follows, and the state is large.)
+				bool rest=more||limit<count;
+				if(!rest) foreach(i;first..limit) if(!done[i]){ rest=true; break; }
+				immutable r=qPass.gates+qPass.statements&&(!qPass.count||qDoPass(now,holes,rest&&n<<(qPass.bits-qPass.old)>=qDenseFrom&&qSlots<=64)); // (with `once` there can be nothing that it may do; and what is the same for all rows takes no pass)
+				qPassSays(r,n,was);
+				if(!r) done=before;
+				else if(!qUnit(qPass.phase)) qScale[0]=qTimes(qScale[0],qPass.phase);
+				return r;
+			}
+			if(!pass(false)&&!pass(true)) break;
+			while(first<limit&&done[first]) first++;
+		}
+		if(first==limit&&limit<count&&!holes&&!atReflection){
+			if(waitAgain(limit)){ qProfile(outer); return; }
+			// (Its bits are not all there: then it is done now, after all.)
+			limit=count;
+			continue;
+		}
+		break;
+	}
+	if(first==limit&&limit<count&&!holes){
+		// What follows the reflection waits again, its bits where they are now; if one of them is not there yet,
+		// or the reflection cannot be done as one, all of it is done as it would have been at once (below).
+		bool fits=true;
+		foreach(i;limit+refl.len..count){ const x=&qTasks[i]; if(x.rows is null&&(!there(1UL<<x.bit)||x.pair!=qNoBit&&!there(1UL<<x.pair)||!there(x.care))) fits=false; }
+		// (If another reflection follows at once, this one makes its sums; that one comes next, below, with them.)
+		QReflection next;
+		immutable after=limit+refl.len, follows=after<count-keep&&qFindReflection(count-keep,next,after)==after;
+		if(fits&&qReflect(refl,now,holes,follows?&next:null,summed&&limit==0)){
+			uint left=0;
+			foreach(i;limit+refl.len..count){
+				auto x=qTasks[i];
+				if(x.rows is null){ x.bit=now[x.bit]; if(x.pair!=qNoBit) x.pair=now[x.pair]; x.care=moved(x.care); x.value=moved(x.value); }
+				qTasks[left++]=x;
+			}
+			foreach(ref x;qTasks[left..count]) x.rows=null;
+			inOrder();
+			qFull=true; qNotFull=false;
+			if(holes){
+				// (Rows that came out as nothing go first: then the state is not full, and what follows is done as it comes.)
+				static struct Again{ QTask t; Col c, d; ulong flip, flip2; QIf[] when; }
+				Again[] again;
+				foreach(i;0..left){
+					auto a=Again(qTasks[i],qFullCol[qTasks[i].bit],null,qFullFlip[qTasks[i].bit]);
+					if(a.t.rows is null&&a.t.pair!=qNoBit){ a.d=qFullCol[a.t.pair]; a.flip2=qFullFlip[a.t.pair]; }
+					if(a.t.rows is null) foreach(b;0..64) if(a.t.care>>b&1){ immutable low=qFullFlip[b]&-qFullFlip[b]; a.when~=QIf(qFullCol[b],low,a.t.value>>b&1?low:0); }
+					again~=a;
+				}
+				foreach(ref x;qTasks[0..left]) x.rows=null;
+				qRowsAgain(); qCompact();
+				qFullLost();
+				foreach(i,ref a;again){
+					import core.bitop : bsf;
+					qAtOnce=i==0;
+					scope(exit) qAtOnce=false;
+					if(a.t.rows !is null){
+						auto rows=a.t.rows;
+						if(!qOweRows(rows)) qRowsOf((lo,hi){ for(size_t x=lo;x<hi;x+=qMost) rows(x,x+qMost<hi?x+qMost:hi); },null);
+					}else if(a.d !is null){
+						Amp[4] f;
+						foreach(j,ref x;f) x=Amp(a.t.m[2*j],a.t.m[2*j+1]);
+						qTurnTwo(a.c,cast(uint)bsf(a.flip),a.flip,a.d,cast(uint)bsf(a.flip2),a.flip2,f);
+					}else qGateIf(a.c,cast(uint)bsf(a.flip),a.flip,a.t.qubit,a.t.m,a.when);
+				}
+				qPay(more,many);
+				qProfile(outer);
+				return;
+			}
+			qOwed=left;
+			qPay(more,many,keep,follows); // (the same last ones wait)
+			qProfile(outer);
+			return;
+		}
+	}
 	if(first==count){
 		foreach(ref t;qTasks[0..count]) t.rows=null;
 		inOrder();
@@ -22484,7 +23165,7 @@ void qPay(bool more=false){
 			qTurnTwo(r.c,cast(uint)bsf(r.flip),r.flip,r.d,cast(uint)bsf(r.flip2),r.flip2,f);
 		}else qGateIf(r.c,cast(uint)bsf(r.flip),r.flip,r.t.qubit,r.t.m,r.when);
 	}
-	qPay(more);
+	qPay(more,many);
 	qProfile(outer);
 }
 __gshared size_t qDenseFrom=1<<14; // rows, at least
@@ -22495,6 +23176,12 @@ version(LDC){
 	pragma(LDC_intrinsic,"llvm.fmuladd.v8f64") Lanes!8 qMulAdd8(Lanes!8,Lanes!8,Lanes!8) pure nothrow @nogc @safe;
 	pragma(LDC_intrinsic,"llvm.fmuladd.v4f64") Lanes!4 qMulAdd4(Lanes!4,Lanes!4,Lanes!4) pure nothrow @nogc @safe;
 	template qMulAdd(int N){ static if(N==8) alias qMulAdd=qMulAdd8; else alias qMulAdd=qMulAdd4; }
+	// Of four squared magnitudes, those that are more than `least` (as rows that stay: not if not a number either), all
+	// bits set; and whether one of them that were kept so is not.
+	alias M4=__vector(long[4]);
+	enum M4 qAllKept=-1;
+	pragma(inline,true) M4 qKept(Lanes!4 m,Lanes!4 least){ import ldc.simd : greaterMask; return greaterMask!(Lanes!4)(m,least); }
+	pragma(inline,true) bool qAnyGone(M4 kept){ return (kept.array[0]&kept.array[1]&kept.array[2]&kept.array[3])!=-1; }
 	// As many numbers as a register holds: loops with many of them at hand go by that.
 	static if(__traits(targetHasFeature,"avx512f")) enum int qLanes=8; else enum int qLanes=4;
 	// Those of a vector that a mask is for; the others are 0.
@@ -23009,7 +23696,7 @@ void qGateRewrite(bool single)(ref QBlocks!single w,QCut[] cuts,size_t[] steps,r
 	if(pieces==1){
 		qRoom(2*n);
 		qCount(n,n);
-		piece!true(0,qOld);
+		qShare(1,n,(a,b){ piece!true(0,qOld); });
 		qFlip(parts[0].mid,0);
 		return;
 	}
