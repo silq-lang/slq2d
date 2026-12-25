@@ -16364,8 +16364,16 @@ string slqSays(string kind,string msg,uint at,bool coloured){
 }
 void slqReport(SlqError e){
 	import core.stdc.stdio : fflush;
+	// (In colour where the simulator writes in colour: on Linux, to a terminal that is not `TERM=dumb`, as an
+	// editor's shell is; see `isATTy` in util/terminal.d.)
 	bool terminal=false;
-	version(Posix){ import core.sys.posix.unistd : isatty; terminal=isatty(2)==1; }
+	version(linux){
+		import core.sys.posix.unistd : isatty;
+		import core.stdc.stdlib : getenv;
+		import core.stdc.string : strcmp;
+		auto term=getenv("TERM");
+		terminal=!(term&&!strcmp(term,"dumb"))&&isatty(2)==1;
+	}
 	auto text=e.rendered(terminal);
 	fwrite(text.ptr,1,text.length,stderr);
 	fflush(stderr);

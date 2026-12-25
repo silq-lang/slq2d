@@ -75,6 +75,40 @@ class CommandLineTests(unittest.TestCase):
             with self.subTest(arguments=arguments):
                 self.assertEqual(self.run_tool(self.tools.slq2d, *arguments), self.run_tool(self.tools.silq, *arguments))
 
+    def test_colours_where_the_simulator_writes_them(self):
+        # A message is in colour where it goes to a terminal, as the
+        # simulator writes it, and not where TERM=dumb (an editor's shell).
+        import pty
+
+        def run_on_terminal(tool, term, *arguments):
+            leader, follower = pty.openpty()
+            try:
+                ran = subprocess.run([tool, *arguments], cwd=CLI, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=follower,
+                                     timeout=300, check=False, env={**os.environ, "SLQ2D_CACHE": str(self.work / "cache"), "TERM": term})
+                os.close(follower)
+                follower = -1
+                chunks = []
+                while True:
+                    try:
+                        chunk = os.read(leader, 65536)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                return ran.returncode, ran.stdout, b"".join(chunks).replace(b"\r\n", b"\n")
+            finally:
+                if follower >= 0:
+                    os.close(follower)
+                os.close(leader)
+        for term in ("xterm", "dumb"):
+            for arguments in (("--run", "fails.slq"), ("--run=nope",)):
+                with self.subTest(term=term, arguments=arguments):
+                    expected = run_on_terminal(self.tools.silq, term, *arguments)
+                    got = run_on_terminal(self.tools.slq2d, term, *arguments)
+                    self.assertEqual(got, expected)
+                    self.assertEqual(b"\x1b[" in got[2], term != "dumb")
+
     def test_a_failed_expression_is_in_the_exit_status(self):
         ours = self.run_tool(self.tools.slq2d, "--run=main()", "fails.slq")
         self.assertEqual(ours, self.run_tool(self.tools.silq, "--run=main()", "fails.slq"))
