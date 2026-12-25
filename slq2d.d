@@ -25587,12 +25587,29 @@ string printView(Expression t,Id[] bound=null){
 	// (A value of a union prints as its member: the type of that is the member type of the union, with the
 	// witness. Where the types of the components of a tuple differ only where they mention the variable of
 	// the union, whether they are the same comes from the values: `Tr`.)
+	// (`bound` has a place for each union, named or not, as the value has a witness for each: see `hvPutView`.)
 	for(;;){
 		if(auto ct=cast(ClassicalTy)t) t=ct.inner;
-		else if(auto ut=cast(UnionTy)t){ if(ut.name) bound~=ut.name; t=ut.cod; }
+		else if(auto ut=cast(UnionTy)t){ bound~=ut.name?ut.name:Id(); t=ut.cod; }
 		else break;
 	}
 	if(!t) return ".";
+	// An integer of a width that is a variable of a union, or that and a number, or a number: `W` and where the
+	// witness is and the number, as a classical integer of HQIR does not say its width, which the simulator
+	// compares where it prints a tuple of such (`(2,4)` for an `⋃[n:!ℕ][n':!ℕ]. !uint[n] × !uint[n']`).
+	try if(auto it=isFixedIntTy(t)){
+		long c=0, k=-1;
+		Expression b=it.bits;
+		if(auto ae=cast(AddExp)b) if(auto n=ae.e2.asIntegerConstant()) if(n.get()>=0&&n.get()<=1_000_000){ c=n.get().toLong(); b=ae.e1; }
+		if(auto id=cast(Identifier)b){
+			auto j=bound.countUntil(id.id);
+			if(j>=0) k=j;
+			else b=null;
+		}else if(auto n=b.asIntegerConstant()){
+			if(n.get()>=0&&n.get()<=1_000_000) c+=n.get().toLong(); else b=null;
+		}else b=null;
+		if(b) return format("W%s,%s:.",k,c);
+	}catch(Exception){}
 	if(auto tt=cast(TupleTy)t){
 		immutable uniform=tt.types.length&&tt.types.all!(x=>x==tt.types[0]);
 		bool mentions(Expression x){

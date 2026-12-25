@@ -1032,6 +1032,24 @@ final class Lowering{
 	string view; // how the result of the program is printed (see `hvPutView`), if known
 	bool json;   // `--print-format=json-stream`: the result is a JSON event, as Silq writes it
 	this(Program prog){ this.prog=prog; }
+	// Whether a function of the program applies a gate that makes a superposition: then a function that runs on
+	// classical values for its qubits can get to one (a QFT and its inverse inside, as in an adder), and the call
+	// is lowered as the whole function as well, to be run on a state of its own there (see `VOp.callAsC`).
+	bool superposes(){
+		if(superposesKnown) return superposesMemo;
+		superposesKnown=true;
+		// (Every file of `silq --compile` defines `primitive.H` and the like: what counts is a use of one.)
+		static bool gate(string n){ return n=="qbuiltin.H"||n=="qbuiltin.rX"||n=="qbuiltin.rY"||n=="primitive.H"||n=="primitive.rX"||n=="primitive.rY"; }
+		foreach(f;prog.fns){
+			if(f.name.startsWith("primitive.")) continue;
+			foreach(ref st;f.body){
+				if(gate(st.fn)||st.fn=="func"&&gate(st.tag)) return superposesMemo=true;
+				if(st.kind==Kind.literal&&st.lit&&st.lit.k==Lit.K.func&&gate(st.lit.name)) return superposesMemo=true;
+			}
+		}
+		return superposesMemo=false;
+	}
+	bool superposesKnown, superposesMemo;
 	// The strings, literals, numbers and tags that the words name by number.
 	string[] strs; uint[string] strIds;
 	uint str(string s){
@@ -1659,6 +1677,12 @@ final class Lowering{
 				if(!bits&&(s.qcargs.length||s.qiargs.length||s.qret.length)) fail(f,s,"call_as_classical with quantum arguments outside of a function on classical values");
 				op=VOp.callAsC; target(Variant.asC);
 				more~=[0,0,save,restore];
+				// (The whole function, for where the classical values for its qubits do not do: see `superposes`. Of a
+				// value, each function that it can be is needed as a whole.)
+				if(!isBuiltin(s.fn)&&!s.qcargs.length&&!s.qiargs.length&&!s.qret.length&&superposes()){
+					if(indirect){ valuesCalled(Variant.full); more~=[1]; }
+					else more~=[need(s.fn,Variant.full)+1];
+				}
 				return;
 			case Mode.measure, Mode.qfree, Mode.mfree, Mode.qfreeRev, Mode.mfreeRev:
 				immutable rev=s.mode==Mode.qfreeRev||s.mode==Mode.mfreeRev;
@@ -1789,8 +1813,9 @@ const(ubyte)[] lowerProgram(Program prog,string entry,string print,string view=n
 // what it gives as `silq --run` does. (With `--print-format=json-stream`, the
 // writing of JSON comes before it.)
 string vmProgram(string words,bool json){
-	return format("immutable ubyte[] hqWords=cast(immutable(ubyte)[])import(%(%s%));\nenum hqJson=%s;\n",[words],json)~vmEntry
-		~format("int main(string[] args){ hqVmLoad(hqWords); %sreturn slqMain(args,[&slqEntry0]); }\n",json?"slqJsonStream=true; ":"");
+	// (Not `hqWords`, which the runtime has: `--emit-d` writes both into one module.)
+	return format("immutable ubyte[] hqProgramWords=cast(immutable(ubyte)[])import(%(%s%));\nenum hqJson=%s;\n",[words],json)~vmEntry
+		~format("int main(string[] args){ hqVmLoad(hqProgramWords); %sreturn slqMain(args,[&slqEntry0]); }\n",json?"slqJsonStream=true; ":"");
 }
 private immutable string vmEntry=q"EOD
 void slqEntry0(){
@@ -2774,7 +2799,15 @@ HB hbOfWord(HT t,ulong x){
 	foreach(j;0..t.n) r[j]=((x>>j)&1)!=0;
 	return HB(t,r);
 }
-noreturn hbNotClassical(string what){ slqFail("cannot apply "~what~" to classical values"); }
+// (Where a call on classical values can be run on a state instead, what gets to such a gate says so to it: see
+// `VOp.callAsC`. What was printed by then says whether it can be run again.)
+class HqNotClassical: Exception{ this(string what){ super(what); } }
+__gshared int hqTryingBits;
+__gshared ulong hqPrinted;
+noreturn hbNotClassical(string what){
+	if(hqTryingBits) throw new HqNotClassical(what);
+	slqFail("cannot apply "~what~" to classical values");
+}
 // Bits that go, where they have to be what `want` says (0 where it says nothing).
 void hbGo(HB q,const(bool)[] want=null){
 	if(!hqChecking) return;
@@ -2865,11 +2898,12 @@ void hvPut(HV v){
 void hvPutView(HV v,string view){
 	if(!view.length){ hvPut(v); return; }
 	size_t at=0;
-	hvPutView(v,view,at);
+	hvPutView(v,view,at,null);
 }
 private void hqSkipView(string view,ref size_t at){
 	immutable c=view[at++];
 	if(c=='V'||c=='A'){ hqSkipView(view,at); return; }
+	if(c=='W'){ while(view[at]!=':') at++; at++; hqSkipView(view,at); return; }
 	if(c=='v'){ while(view[at]!=':') at++; at++; hqSkipView(view,at); return; }
 	if(c=='T'){
 		at++;
@@ -2879,9 +2913,12 @@ private void hqSkipView(string view,ref size_t at){
 		foreach(_;0..n) hqSkipView(view,at);
 	}
 }
-private void hvPutView(HV v,string view,ref size_t at){
+// (`wit`: the witnesses of the unions around, outermost first, as the view counts them: see `printView` in slq2d.)
+private void hvPutView(HV v,string view,ref size_t at,HV[] wit){
 	// (A value of a union is the pair of the witness and the member: the view is that of the member.)
-	while(v.k==HK.box&&v.tag==hqUnion&&v.items.length==2) v=v.items[1];
+	while(v.k==HK.box&&v.tag==hqUnion&&v.items.length==2){ wit~=v.items[0]; v=v.items[1]; }
+	// (An integer whose width the view says, for a tuple of such: see below.)
+	if(view[at]=='W'){ while(view[at]!=':') at++; at++; }
 	immutable c=view[at];
 	if(c=='.'){ at++; hvPut(v); return; }
 	if(c=='V'||c=='A'||c=='v'){
@@ -2901,7 +2938,7 @@ private void hvPutView(HV v,string view,ref size_t at){
 		at++;
 		immutable inner=at;
 		slqPut("[");
-		foreach(j,x;items){ if(j) slqPut(","); at=inner; hvPutView(x,view,at); }
+		foreach(j,x;items){ if(j) slqPut(","); at=inner; hvPutView(x,view,at,wit); }
 		at=inner;
 		hqSkipView(view,at);
 		slqPut("]");
@@ -2921,10 +2958,29 @@ private void hvPutView(HV v,string view,ref size_t at){
 	if(view[at+1]=='r'&&items.length){
 		uniform=true;
 		foreach(x;items[1..$]) if(!hvAlike(x,items[0])){ uniform=false; break; }
+		// (Integers whose widths the view says: the widths are compared, as the simulator compares the types, for
+		// what HQIR does not say. A width that is a variable of a union is its witness, and a number beside it.)
+		if(uniform){
+			long[] widths;
+			size_t p=k+1;
+			foreach(j;0..n){
+				if(view[p]=='W'){
+					import std.conv : to;
+					import std.string : indexOf;
+					auto spec=view[p+1..p+view[p..$].indexOf(':')];
+					auto comma=spec.indexOf(',');
+					immutable w=spec[0..comma].to!long, plus=spec[comma+1..$].to!long;
+					if(w<0) widths~=plus;
+					else if(w<wit.length&&wit[w].k==HK.int_&&wit[w].i.small()&&wit[w].i.toLong()>=0&&wit[w].i.toLong()<=1_000_000_000) widths~=wit[w].i.toLong()+plus;
+				}
+				hqSkipView(view,p);
+			}
+			if(widths.length==n) foreach(w;widths[1..$]) if(w!=widths[0]){ uniform=false; break; }
+		}
 	}
 	at=k+1;
 	slqPut(uniform?"[":"(");
-	foreach(j,x;items){ if(j) slqPut(","); hvPutView(x,view,at); }
+	foreach(j,x;items){ if(j) slqPut(","); hvPutView(x,view,at,wit); }
 	slqPut(uniform?"]":n==1?",)":")");
 }
 // The order of `silq --run`: numbers by their values, tuples and arrays by their first components that differ, a shorter one first.
@@ -2975,6 +3031,7 @@ Col hqBit(HQ q){
 	return q.q[0];
 }
 void hqPrint(HV v){
+	hqPrinted++;
 	if(slqJsonStream){ slqPut(`{"event":"print","value":`); hvJson(v); slqPut("}\n"); return; }
 	hvPut(v);
 	slqPut("\n");
@@ -3519,6 +3576,18 @@ void hqVmFull(uint fi,HV[] c,HQ[] qc,HQ[] qi,ref HV[] cr,ref HQ[] qr,HC ctl){
 	qr=new HQ[f.qouts.length];
 	foreach(j,r;f.qouts) qr[j]=qv[r];
 }
+// A call on classical values (without qubits for arguments or results) as the whole function, on a state of
+// one row of its own: the state that is there waits meanwhile.
+void hqAsCOnState(uint fi,HV[] c,ref HV[] cr){
+	auto waiting=qStow();
+	qGrow(qBuf,qBytes,16);
+	qN=1; qN0=1; qA[0]=Amp(1.0,0.0); qPhantom=false; qPoisoned=false;
+	qScale=[Amp(1,0),Amp(1,0)]; qGhost=false; qLazy.on=false; qPaired=false; qFullLost();
+	scope(exit){ auto t=qStow(); qGive(t.buf,t.bytes); qInstall(waiting); }
+	HQ[] qr;
+	hqVmFull(fi,c,null,null,cr,qr,null);
+	if(qr.length) slqFail("slq2d: a call on classical values that gives qubits back; this is a bug in slq2d");
+}
 void hqVmBits(uint fi,HV[] c,HB[] qc,HB[] qi,ref HV[] cr,ref HB[] qr){
 	auto f=&hqVFns[fi];
 	final switch(f.kind){
@@ -3880,9 +3949,40 @@ private void hqVmCall(VMode mode,Q)(ref VS s,HV[] cv,Q[] qv,Q[][] sv,HC k){
 				qi=new HB[s.qia.length]; foreach(j,r;s.qia) qi[j]=qv[r];
 			}
 			final switch(target){
-				case VTarget.indirect: hqCallAsC(c[0],c[1..$],qa,qi,rc,rq); break;
+				case VTarget.indirect:
+					// (As below, with the whole function that the value is.)
+					if(s.more.length>5&&s.more[5]){
+						immutable printed=hqPrinted;
+						hqTryingBits++;
+						try{ hqCallAsC(c[0],c[1..$],qa,qi,rc,rq); hqTryingBits--; }
+						catch(HqNotClassical x){
+							hqTryingBits--;
+							if(hqPrinted!=printed) slqFail("slq2d: unsupported: a call on classical values that prints and then applies "~x.msg);
+							rc=null; rq=null;
+							hqAsCOnState(hqWay(c[0],0),c[0].items~c[1..$],rc);
+						}
+						break;
+					}
+					hqCallAsC(c[0],c[1..$],qa,qi,rc,rq);
+					break;
 				case VTarget.builtin: hqBuiltinAsC(hqVStrs[what],c,qa,qi,rc,rq); break;
-				case VTarget.fn: hqVmBits(what,c,qa,qi,rc,rq); break;
+				case VTarget.fn:
+					// (A function that gets to a gate that makes a superposition, as a QFT does in an adder: run on a
+					// state of its own, from the start, if it has printed nothing by then. See `superposes`.)
+					if(s.more.length>5&&s.more[5]){
+						immutable printed=hqPrinted;
+						hqTryingBits++;
+						try{ hqVmBits(what,c,qa,qi,rc,rq); hqTryingBits--; }
+						catch(HqNotClassical x){
+							hqTryingBits--;
+							if(hqPrinted!=printed) slqFail("slq2d: unsupported: a call on classical values that prints and then applies "~x.msg);
+							rc=null; rq=null;
+							hqAsCOnState(s.more[5]-1,c,rc);
+						}
+						break;
+					}
+					hqVmBits(what,c,qa,qi,rc,rq);
+					break;
 			}
 			static if(mode==VMode.bits) qres(rq);
 			else cres();

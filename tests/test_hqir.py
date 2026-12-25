@@ -19,7 +19,9 @@ PROBES = Path(__file__).resolve().parent / "probes" / "hqir"
 
 # Tests of Silq's own suite whose output does not depend on chance, among them
 # states, unions, errors, arithmetic on more than 64 qubits, functions as
-# values and uncomputation; and those that use the library's fixed-point
+# values, uncomputation, a classical call of an adder that applies a Fourier
+# transform (on a state of its own), integers of widths that unions bind, in a
+# tuple; and those that use the library's fixed-point
 # functions, which hqir does not have (only `silq --compile` for them).
 SUITE = [
     "boolNSub", "opAssignToFunction2", "unpackBottom2", "wildcardVec1", "divbyzero2", "indexOutOfBounds22",
@@ -29,7 +31,7 @@ SUITE = [
     "arraySlice1", "classicalQfreeReverse1", "cnot4", "deutsch_oracle", "testMod6", "tupleUpdate5", "badForget",
     "convertTuple", "doWhile1", "sumArray", "gqsp_fast", "unionValueInType1", "earlyReturn37_1",
     "knownValueEquality1", "loopExitOpenedRenamed1", "vectorToArrayAnnotationEval1", "doWhileBodyHidesParameter1",
-    "phaseQ", "qpe",
+    "phaseQ", "qpe", "draper2", "unionComponentUpdates1",
 ]
 FIXED = ["asinQ", "invQ", "sinQ"]
 
