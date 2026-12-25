@@ -1,0 +1,3975 @@
+// The HQIR frontend of slq2d: what `silq --compile` and `hqir --dump` write,
+// read and translated to D on the runtime of the Silq frontend. A file of
+// HQIR is a list of functions, each a list of statements on registers in SSA
+// form: `$x` holds a classical value, `%x` a quantum one. See README.md.
+module hqir2d;
+
+import std.algorithm, std.array, std.range : zip, iota;
+import std.ascii : isAlpha, isDigit, isAlphaNum, isHexDigit;
+import std.bigint : BigInt;
+import std.conv : to, text;
+import std.format : format;
+import std.string : startsWith, endsWith, stripRight;
+
+// ---- Tokens ----
+// As hqir has them: a line is a statement, `#` starts a comment, brackets are
+// read as blocks of their own, and a JSON object (of a `!debug` record) is one
+// token.
+enum TK{ op, int_, str, ident, reg, block, json }
+struct Tok{
+	TK k;
+	uint line;
+	string s;        // an operator, an identifier, a string, the name of a register, the text of a JSON object
+	char sigil;      // of a register; of a block, its opening bracket
+	BigInt i;
+	Tok[] body;      // of a block
+	uint endLine;    // of a block
+}
+class HqirError: Exception{
+	string file; uint line;
+	this(string file,uint line,string msg){ super(msg); this.file=file; this.line=line; }
+}
+private bool identStart(char c){ return c=='.'||c=='_'||isAlpha(c); }
+private bool identCont(char c){ return c=='.'||c=='_'||c=='-'||isAlphaNum(c); }
+private bool regChar(char c){ return c=='.'||c=='_'||isAlphaNum(c); }
+
+Tok[] tokenize(string text,string file){
+	size_t pos=0;
+	uint line=1;
+	uint end;
+	return tokenizeBlock(text,pos,line,0,file,end);
+}
+private Tok[] tokenizeBlock(string b,ref size_t pos,ref uint line,char lparen,string file,out uint endLine){
+	Tok[] toks;
+	void fail(string msg){ throw new HqirError(file,line,msg); }
+	for(;;){
+		while(pos<b.length){
+			immutable c=b[pos];
+			if(c==' '||c=='\t'||c=='\r'){ pos++; continue; }
+			if(c=='#'){ while(pos<b.length&&b[pos]!='\n') pos++; continue; }
+			break;
+		}
+		if(pos>=b.length){
+			if(lparen) fail("unexpected end of file");
+			break;
+		}
+		immutable at=line;
+		immutable ch=b[pos];
+		if(ch==')'||ch==']'||ch=='}'){
+			immutable want=lparen=='('?')':lparen=='['?']':0;
+			if(ch!=want) fail(lparen?format("open %s with mismatching %s",lparen,ch):format("%s that closes nothing",ch));
+			pos++;
+			break;
+		}
+		if(ch=='{'){
+			// A JSON object, up to its matching brace (outside its strings).
+			immutable start=pos;
+			int depth=0;
+			bool inString=false, escaped=false;
+			for(;pos<b.length;pos++){
+				immutable d=b[pos];
+				if(d=='\n') line++;
+				if(inString){
+					if(escaped) escaped=false;
+					else if(d=='\\') escaped=true;
+					else if(d=='"') inString=false;
+					continue;
+				}
+				if(d=='"') inString=true;
+				else if(d=='{'||d=='[') depth++;
+				else if(d=='}'||d==']'){ if(--depth==0){ pos++; break; } }
+			}
+			if(depth) fail("invalid JSON");
+			Tok t; t.k=TK.json; t.line=at; t.s=b[start..pos];
+			toks~=t;
+			continue;
+		}
+		if(ch=='('||ch=='['){
+			pos++;
+			Tok t; t.k=TK.block; t.line=at; t.sigil=ch;
+			t.body=tokenizeBlock(b,pos,line,ch,file,t.endLine);
+			toks~=t;
+			continue;
+		}
+		if(ch=='\n'){
+			pos++;
+			Tok t; t.k=TK.op; t.line=at; t.s="\n";
+			toks~=t;
+			line++;
+			continue;
+		}
+		if((ch=='<'&&pos+1<b.length&&b[pos+1]=='-')||(ch==':'&&pos+1<b.length&&b[pos+1]=='=')){
+			Tok t; t.k=TK.op; t.line=at; t.s=b[pos..pos+2];
+			pos+=2;
+			toks~=t;
+			continue;
+		}
+		if(ch==':'||ch=='='||ch==','||ch=='!'){
+			Tok t; t.k=TK.op; t.line=at; t.s=b[pos..pos+1];
+			pos++;
+			toks~=t;
+			continue;
+		}
+		if(ch=='$'||ch=='%'){
+			pos++;
+			immutable start=pos;
+			while(pos<b.length&&regChar(b[pos])) pos++;
+			if(pos==start) fail(format("expected the name of a register after %s",ch));
+			Tok t; t.k=TK.reg; t.line=at; t.sigil=ch; t.s=b[start..pos];
+			toks~=t;
+			continue;
+		}
+		if(isDigit(ch)||(ch=='-'&&pos+1<b.length&&isDigit(b[pos+1]))){
+			immutable start=pos;
+			if(ch=='-') pos++;
+			while(pos<b.length&&isDigit(b[pos])) pos++;
+			Tok t; t.k=TK.int_; t.line=at; t.i=BigInt(b[start..pos]);
+			toks~=t;
+			continue;
+		}
+		if(identStart(ch)){
+			immutable start=pos;
+			pos++;
+			while(pos<b.length&&identCont(b[pos])) pos++;
+			Tok t; t.k=TK.ident; t.line=at; t.s=b[start..pos];
+			toks~=t;
+			continue;
+		}
+		if(ch=='"'){
+			pos++;
+			Tok t; t.k=TK.str; t.line=at; t.s=readString(b,pos,line,file);
+			toks~=t;
+			continue;
+		}
+		fail(format("unexpected %s",ch));
+	}
+	endLine=line;
+	return toks;
+}
+private string readString(string b,ref size_t pos,uint line,string file){
+	import std.utf : encode;
+	char[] r;
+	void fail(string msg){ throw new HqirError(file,line,msg); }
+	uint hex(size_t n){
+		if(pos+n>b.length) fail("incomplete hexadecimal escape");
+		uint v=0;
+		foreach(c;b[pos..pos+n]){
+			if(!isHexDigit(c)) fail("invalid hexadecimal escape");
+			v=v*16+(isDigit(c)?c-'0':(c|0x20)-'a'+10);
+		}
+		pos+=n;
+		return v;
+	}
+	for(;;){
+		if(pos>=b.length) fail("unterminated string");
+		immutable c=b[pos++];
+		if(c=='"') return r.idup;
+		if(c!='\\'){ r~=c; continue; }
+		if(pos>=b.length) fail("unterminated string");
+		immutable e=b[pos++];
+		switch(e){
+			case '\\': r~='\\'; break;
+			case '"': r~='"'; break;
+			case '/': r~='/'; break;
+			case '\'': r~='\''; break;
+			case '0': r~='\0'; break;
+			case 'a': r~='\x07'; break;
+			case 'b': r~='\x08'; break;
+			case 't': r~='\t'; break;
+			case 'n': r~='\n'; break;
+			case 'v': r~='\x0B'; break;
+			case 'f': r~='\x0C'; break;
+			case 'r': r~='\r'; break;
+			case 'e': r~='\x1B'; break;
+			case 'x': encode(r,cast(dchar)hex(2)); break;
+			case 'u':{
+				uint v=hex(4);
+				if(v>=0xD800&&v<0xDC00){
+					if(pos+2>b.length||b[pos..pos+2]!="\\u") fail("unpaired surrogate");
+					pos+=2;
+					immutable lo=hex(4);
+					if(lo<0xDC00||lo>=0xE000) fail("unpaired surrogate");
+					v=0x10000+((v-0xD800)<<10)+(lo-0xDC00);
+				}
+				encode(r,cast(dchar)v);
+				break;
+			}
+			case 'U': encode(r,cast(dchar)hex(8)); break;
+			default: fail(format("unknown escape \\%s",e));
+		}
+	}
+}
+// A cursor over the tokens of a block.
+struct Lex{
+	Tok[] t;
+	size_t p;
+	uint endLine;
+	string file;
+	bool any(){ return p<t.length; }
+	uint line(){ return p<t.length?t[p].line:endLine; }
+	noreturn fail(string msg){ throw new HqirError(file,line,msg); }
+	Tok* peek(){ return p<t.length?&t[p]:null; }
+	bool tryOp(string s){ if(p<t.length&&t[p].k==TK.op&&t[p].s==s){ p++; return true; } return false; }
+	void expectOp(string s){ if(!tryOp(s)) fail(format("expected %s",s=="\n"?"the end of the line":"`"~s~"`")); }
+	bool tryIdent(string s){ if(p<t.length&&t[p].k==TK.ident&&t[p].s==s){ p++; return true; } return false; }
+	string tryIdent(){ if(p<t.length&&t[p].k==TK.ident) return t[p++].s; return null; }
+	string expectIdent(){ if(p<t.length&&t[p].k==TK.ident) return t[p++].s; fail("expected a name"); }
+	bool tryInt(out BigInt v){ if(p<t.length&&t[p].k==TK.int_){ v=t[p++].i; return true; } return false; }
+	BigInt expectInt(){ BigInt v; if(!tryInt(v)) fail("expected an integer"); return v; }
+	long expectLong(){ auto v=expectInt(); if(v<long.min||v>long.max) fail("integer out of range"); return v.toLong(); }
+	string expectStr(){ if(p<t.length&&t[p].k==TK.str) return t[p++].s; fail("expected a string"); }
+	bool tryBlock(char lp,out Lex sub){
+		if(p<t.length&&t[p].k==TK.block&&t[p].sigil==lp){ sub=Lex(t[p].body,0,t[p].endLine,file); p++; return true; }
+		return false;
+	}
+	Lex expectBlock(char lp){ Lex sub; if(!tryBlock(lp,sub)) fail(format("expected `%s`",lp)); return sub; }
+	void expectEnd(){ if(any()) fail("unexpected "~describe(t[p])); }
+}
+private string describe(ref Tok t){
+	final switch(t.k){
+		case TK.op: return t.s=="\n"?"end of the line":"`"~t.s~"`";
+		case TK.int_: return text(t.i);
+		case TK.str: return format("%(%s%)",[t.s]);
+		case TK.ident: return t.s;
+		case TK.reg: return t.sigil~t.s;
+		case TK.block: return t.sigil~"…";
+		case TK.json: return "{…}";
+	}
+}
+
+// ---- Values ----
+// The type of a quantum value: what its qubits make up.
+final class QType{
+	enum K{ unit, qubit, vector, tuple }
+	K k;
+	uint length;   // of a vector
+	QType item;    // of a vector
+	QType[] items; // of a tuple
+	private this(K k){ this.k=k; }
+	static QType unit, qubit;
+	static this(){ unit=new QType(K.unit); qubit=new QType(K.qubit); }
+	// As hqir builds them: what holds no qubits is the unit, a tuple of one type a vector.
+	static QType vector(uint n,QType v){
+		if(n==0||v.k==K.unit) return unit;
+		auto r=new QType(K.vector); r.length=n; r.item=v;
+		return r;
+	}
+	static QType tuple(QType[] items){
+		if(!items.length) return unit;
+		if(items.all!(x=>x==items[0])){
+			if(items[0].k==K.unit) return unit;
+			return vector(cast(uint)items.length,items[0]);
+		}
+		auto r=new QType(K.tuple); r.items=items;
+		return r;
+	}
+	uint qubits(){
+		final switch(k){
+			case K.unit: return 0;
+			case K.qubit: return 1;
+			case K.vector: return length*item.qubits();
+			case K.tuple: return items.map!(x=>x.qubits()).sum;
+		}
+	}
+	override bool opEquals(Object o){
+		auto b=cast(QType)o;
+		if(!b||b.k!=k) return false;
+		final switch(k){
+			case K.unit, K.qubit: return true;
+			case K.vector: return length==b.length&&item==b.item;
+			case K.tuple: return items.length==b.items.length&&zip(items,b.items).all!(x=>x[0]==x[1]);
+		}
+	}
+	override size_t toHash() @trusted nothrow{
+		try return hashOf(toString()); catch(Exception) return 0;
+	}
+	override string toString(){
+		final switch(k){
+			case K.unit: return "qt_unit";
+			case K.qubit: return "qt_qubit";
+			case K.vector: return format("qt_vector[%s](%s)",length,item);
+			case K.tuple: return format("qt_tuple(%-(%s,%))",items);
+		}
+	}
+}
+// A classical value written out in the text (`literal[…]`).
+final class Lit{
+	enum K{ null_, bool_, int_, float_, box, func, qtype }
+	K k;
+	bool b;
+	BigInt i;
+	double f;
+	string name; // the tag of a box, the function of a func
+	Lit[] items; // of a box; what a func has been given
+	QType qt;
+	this(K k){ this.k=k; }
+	override string toString(){
+		final switch(k){
+			case K.null_: return "null";
+			case K.bool_: return b?"true":"false";
+			case K.int_: return text(i);
+			case K.float_: return format("%a",f);
+			case K.box: return format("box[%s](%-(%s,%))",name,items);
+			case K.func: return format("func[%s](%-(%s,%))",name,items);
+			case K.qtype: return qt.toString();
+		}
+	}
+}
+// `float(m, e)` is m·2^e.
+double floatOf(BigInt m,long e){
+	import std.math : ldexp;
+	// (Exactly, where the mantissa fits a double, as hqir writes them.)
+	immutable neg=m<0;
+	if(neg) m=-m;
+	long shift=0;
+	while(m>=(BigInt(1)<<53)){ m>>=1; shift++; }
+	auto r=ldexp(cast(double)m.toLong(),cast(int)(e+shift));
+	return neg?-r:r;
+}
+Lit parseLit(ref Lex p){
+	auto line=p.line;
+	if(auto s=p.tryIdent()){
+		switch(s){
+			case "true", "false": auto r=new Lit(Lit.K.bool_); r.b=s=="true"; return r;
+			case "null": return new Lit(Lit.K.null_);
+			case "qt_unit": auto r=new Lit(Lit.K.qtype); r.qt=QType.unit; return r;
+			case "qt_qubit": auto r=new Lit(Lit.K.qtype); r.qt=QType.qubit; return r;
+			case "float":{
+				auto sub=p.expectBlock('(');
+				auto m=sub.expectInt();
+				sub.expectOp(",");
+				auto e=sub.expectLong();
+				sub.expectEnd();
+				auto r=new Lit(Lit.K.float_); r.f=floatOf(m,e);
+				return r;
+			}
+			case "box", "func":{
+				auto sub=p.expectBlock('[');
+				string name;
+				if(s=="box"||sub.any()) name=sub.expectIdent();
+				sub.expectEnd();
+				auto r=new Lit(s=="box"?Lit.K.box:Lit.K.func);
+				r.name=name;
+				auto args=p.expectBlock('(');
+				r.items=parseLits(args);
+				return r;
+			}
+			case "qt_vector":{
+				auto sub=p.expectBlock('[');
+				auto n=sub.expectLong();
+				sub.expectEnd();
+				auto args=p.expectBlock('(');
+				auto item=parseQType(args);
+				args.expectEnd();
+				if(n<0||n>uint.max) p.fail("vector length out of range");
+				auto r=new Lit(Lit.K.qtype); r.qt=QType.vector(cast(uint)n,item);
+				return r;
+			}
+			case "qt_tuple":{
+				auto args=p.expectBlock('(');
+				QType[] items;
+				foreach(x;parseLits(args)){ if(x.k!=Lit.K.qtype) p.fail("expected a quantum type"); items~=x.qt; }
+				auto r=new Lit(Lit.K.qtype); r.qt=QType.tuple(items);
+				return r;
+			}
+			default: throw new HqirError(p.file,line,"unexpected "~s);
+		}
+	}
+	BigInt v;
+	if(p.tryInt(v)){ auto r=new Lit(Lit.K.int_); r.i=v; return r; }
+	p.fail(p.any()?"unexpected "~describe(p.t[p.p]):"expected a value");
+}
+QType parseQType(ref Lex p){
+	auto v=parseLit(p);
+	if(v.k!=Lit.K.qtype) p.fail("expected a quantum type");
+	return v.qt;
+}
+Lit[] parseLits(ref Lex p){
+	Lit[] r;
+	while(p.any()){
+		r~=parseLit(p);
+		if(!p.tryOp(",")) break;
+	}
+	p.expectEnd();
+	return r;
+}
+
+// ---- Functions ----
+struct Reg{ bool q; uint id; }  // `$` or `%`, numbered in its function
+struct Fact{ Reg r; bool v; }    // a condition: that register is 0 or 1
+// What a call does with its callee (and the statements that are no calls).
+enum Mode{
+	none,
+	measure,      // `call`: may measure
+	qfree,        // `qfree_call`
+	qfreeRev,     // `qfree_call_rev`
+	mfree,        // `mfree_call`
+	mfreeRev,     // `mfree_call_rev`
+	circuit,      // `circuit_call`: the callee applies its controls itself
+	circuitRev,   // `circuit_call_rev`
+	classical,    // `classical_call`: what the callee computes classically, without its quantum part
+	asClassical,  // `call_as_classical`: the callee on classical values for its qubits
+}
+enum Kind{ abort, cond, literal, builtin, call, csplit, qsplit, cmerge, qmerge, forget, garbagePut, garbageGet }
+struct Stmt{
+	Fact[] cond;
+	bool never;      // `if[0]`
+	long save=-1;    // of a computation that has its uncomputation in the same function: where what it takes is kept (see `pairs`)
+	long place=-1;   // a location record (`!loc N`), until it is resolved
+	long restore=-1; // of that uncomputation: where it finds what it gives back
+	Kind kind;
+	Mode mode;
+	string fn;       // the function a call calls (none: the first classical argument is the function), or the builtin
+	Lit lit;         // of a literal
+	BigInt[] ints;   // the numbers in a builtin's brackets: `int_linear[b, c…]`, `int_bit_and[b]`
+	string tag;      // in a box builtin's brackets
+	string why;      // of an abort, if it says
+	Reg[] cret, qret, cargs, qcargs, qiargs;
+	long gout=-1, gin=-1; // garbage it puts away or takes back
+	bool whole;      // a call of a whole function (`measure`) that was a classical call and a quantum one (see `mergeCalls`)
+	bool qfreeWhole; // of those, one whose quantum call was `qfree`
+	string file;
+	int line;
+}
+final class Fn{
+	string name, display;
+	Reg[] cargs, qcargs, qiargs, cret, qret;
+	long[] gin, gout;
+	bool[string] attrs;
+	Stmt[] body;
+	uint ncregs, nqregs;
+	string[] cnames, qnames; // as the text has them, by number
+	bool[uint] const0, const1;
+	string file;
+	uint line;
+}
+final class Program{
+	Fn[string] fns;
+	string[] order; // as they come in the files
+}
+// The builtins of `hqir`'s table that are classical, and how many numbers
+// their brackets take (-1: a bias and any number of coefficients; -2: an
+// optional bias; -3: a tag; -4: an optional function name).
+immutable int[string] builtinArgs;
+shared static this(){
+	int[string] r;
+	r["bool_xor"]=0;
+	r["int_linear"]=-1;
+	foreach(n;["int_mul","int_div","int_mod","int_pow","int_gcd","int_cmp_eq","int_cmp_lt"]) r[n]=0;
+	foreach(n;["int_bit_xor","int_bit_or","int_bit_and"]) r[n]=-2;
+	foreach(n;["float_neg","float_add","float_sub","float_mul","float_div","float_pow","float_sqrt","float_cbrt","float_hypot2","float_hypot3",
+		"float_exp","float_exp2","float_expm1","float_log","float_log1p","float_log10","float_log2","float_sin","float_cos","float_tan",
+		"float_asin","float_acos","float_atan","float_atan2","float_cosh","float_sinh","float_tanh","float_acosh","float_asinh","float_atanh",
+		"float_erf","float_erfc","float_tgamma","float_lgamma","float_floor_int","float_ceil_int","float_nearest_int_even","float_from_int",
+		"float_cmp_eq","float_cmp_lt"]) r[n]=0;
+	foreach(n;["box","box_repeat","box_cat","box_index","box_replace","box_slice","box_reverse"]) r[n]=-3;
+	r["func"]=-4;
+	foreach(n;["qt_size","qt_dummy","qt_tuple","qt_vector","qt_array"]) r[n]=0;
+	builtinArgs=cast(immutable)r;
+}
+// Reads the functions of HQIR `text` (from `file`) into `prog`.
+void read(Program prog,string text,string file,const string[string] rename=null){
+	auto toks=tokenize(text,file);
+	if(rename.length) renameIdents(toks,rename);
+	auto lx=Lex(toks,0,0,file);
+	string[2][long] places; // the location records: file and line
+	Fn[] read;
+	scope(success) foreach(f;read) foreach(ref s;f.body) if(s.place>=0) if(auto q=s.place in places){ s.file=(*q)[0]; s.line=(*q)[1].to!int; }
+	while(lx.any()){
+		if(lx.tryOp("\n")) continue;
+		if(lx.tryOp("!")){
+			// A `!debug` record: what the text says of scopes and places, of which slq2d takes the places
+			// (`!debug location N {"file":…,"line":…}`, which statements refer to as `!loc N`).
+			if(!lx.tryIdent("debug")) lx.fail("expected `!debug`");
+			if(lx.tryIdent("location")){
+				long n;
+				BigInt v;
+				if(lx.tryInt(v)){
+					n=v.toLong();
+					if(auto t=lx.peek()) if(t.k==TK.json){
+						try{
+							import std.json : parseJSON, JSONType;
+							auto j=parseJSON(t.s);
+							string f; long l;
+							if(auto x="file" in j) if(x.type==JSONType.string) f=x.str;
+							if(auto x="line" in j) if(x.type==JSONType.integer) l=x.integer;
+							places[n]=[f,l.to!string];
+						}catch(Exception){}
+					}
+				}
+			}
+			while(lx.any()&&!lx.tryOp("\n")) lx.p++;
+			continue;
+		}
+		immutable line=lx.line;
+		if(!lx.tryIdent("def")) lx.fail("expected `def`");
+		auto f=readFunction(lx,file,line);
+		read~=f;
+		if(f.name in prog.fns) throw new HqirError(file,line,format("function %s defined twice",f.name));
+		prog.fns[f.name]=f;
+		prog.order~=f.name;
+	}
+}
+private Fn readFunction(ref Lex p,string file,uint line){
+	auto f=new Fn;
+	f.name=p.expectIdent();
+	f.file=file; f.line=line;
+	uint[string] cnum, qnum;
+	Reg reg(char sigil,string name){
+		if(sigil=='$'){ if(auto r=name in cnum) return Reg(false,*r); f.cnames~=name; return Reg(false,cnum[name]=f.ncregs++); }
+		if(auto r=name in qnum) return Reg(true,*r);
+		f.qnames~=name;
+		return Reg(true,qnum[name]=f.nqregs++);
+	}
+	Reg[] regs(ref Lex q,bool end){
+		Reg[] r;
+		while(q.any()&&q.peek().k==TK.reg){
+			auto t=q.peek();
+			q.p++;
+			r~=reg(t.sigil,t.s);
+			if(!q.tryOp(",")) break;
+		}
+		if(end) q.expectEnd();
+		return r;
+	}
+	long[] garbage(ref Lex q){
+		long[] r;
+		BigInt v;
+		while(q.tryInt(v)){ r~=v.toLong(); if(!q.tryOp(",")) break; }
+		return r;
+	}
+	Lex sub;
+	if(p.tryBlock('(',sub)){
+		foreach(r;regs(sub,true)){
+			if(r.q) f.qcargs~=r;
+			else{
+				if(f.qcargs.length) sub.fail("a classical argument after a quantum one");
+				f.cargs~=r;
+			}
+		}
+	}
+	if(p.tryOp("<-")){
+		foreach(r;regs(p,false)){ if(!r.q) p.fail("expected a quantum register"); f.qiargs~=r; }
+	}
+	if(p.tryOp("!")){ if(!p.tryIdent("garbage_in")) p.fail("expected `garbage_in`"); f.gin=garbage(p); }
+	while(p.tryBlock('[',sub)){ f.attrs[sub.expectIdent()]=true; sub.expectEnd(); }
+	p.expectOp("\n");
+	for(;;){
+		if(p.tryOp("\n")) continue;
+		if(!p.any()) break;
+		if(p.tryOp("!")){ meta(p,f,&reg,&regs); continue; }
+		if(p.tryIdent("return")) break;
+		f.body~=statement(p,f,file,&reg,&regs);
+	}
+	foreach(r;regs(p,false)){ if(r.q) f.qret~=r; else f.cret~=r; }
+	if(p.tryOp("!")){ if(!p.tryIdent("garbage_out")) p.fail("expected `garbage_out`"); f.gout=garbage(p); }
+	if(p.any()) p.expectOp("\n");
+	if(f.display is null) f.display=f.name;
+	return f;
+}
+private void meta(ref Lex p,Fn f,scope Reg delegate(char,string) reg,scope Reg[] delegate(ref Lex,bool) regs){
+	auto kw=p.expectIdent();
+	switch(kw){
+		case "func_name": f.display=p.expectStr(); p.expectOp("\n"); return;
+		case "const_0", "const_1":
+			foreach(r;regs(p,false)) if(r.q) (kw=="const_0"?f.const0:f.const1)[r.id]=true;
+			p.expectOp("\n");
+			return;
+		case "equiv", "var":
+			// What is equivalent to what, and which registers hold which variable of the source: not needed.
+			while(p.any()&&!p.tryOp("\n")) p.p++;
+			return;
+		default: p.fail("unknown `!"~kw~"`");
+	}
+}
+private Stmt statement(ref Lex p,Fn f,string file,scope Reg delegate(char,string) reg,scope Reg[] delegate(ref Lex,bool) regs){
+	Stmt s;
+	s.file=file; s.line=p.line;
+	if(p.tryIdent("if")){
+		auto c=p.expectBlock('[');
+		BigInt v;
+		if(c.tryInt(v)){
+			// `if[0]` never runs, `if[1]` always does.
+			if(v==0) s.never=true;
+			else if(v!=1) c.fail("expected 0 or 1");
+			c.expectEnd();
+		}else{
+			while(c.any()){
+				auto t=c.peek();
+				if(t.k!=TK.reg) c.fail("expected a register");
+				c.p++;
+				auto r=reg(t.sigil,t.s);
+				c.expectOp("=");
+				auto x=c.expectInt();
+				if(x!=0&&x!=1) c.fail("expected 0 or 1");
+				s.cond~=Fact(r,x==1);
+				if(!c.tryOp(",")) break;
+			}
+			c.expectEnd();
+		}
+	}
+	string name=p.tryIdent();
+	if(name is null){
+		foreach(r;regs(p,false)){ if(r.q) s.qret~=r; else s.cret~=r; }
+		p.expectOp(":=");
+		name=p.expectIdent();
+	}
+	Lex a;
+	immutable bracket=p.tryBlock('[',a);
+	switch(name){
+		case "abort":
+			s.kind=Kind.abort;
+			if(bracket&&a.any()) s.why=a.expectStr();
+			break;
+		case "cond": s.kind=Kind.cond; break;
+		case "csplit": s.kind=Kind.csplit; break;
+		case "qsplit": s.kind=Kind.qsplit; break;
+		case "cmerge": s.kind=Kind.cmerge; break;
+		case "qmerge": s.kind=Kind.qmerge; break;
+		case "autoforget": s.kind=Kind.forget; break;
+		case "garbage_put": s.kind=Kind.garbagePut; break;
+		case "garbage_get": s.kind=Kind.garbageGet; break;
+		case "literal":
+			s.kind=Kind.literal;
+			if(!bracket) p.fail("expected `[`");
+			s.lit=parseLit(a);
+			break;
+		case "call", "qfree_call", "qfree_call_rev", "mfree_call", "mfree_call_rev", "circuit_call", "circuit_call_rev", "classical_call", "call_as_classical":
+			s.kind=Kind.call;
+			s.mode=["call":Mode.measure,"qfree_call":Mode.qfree,"qfree_call_rev":Mode.qfreeRev,"mfree_call":Mode.mfree,"mfree_call_rev":Mode.mfreeRev,
+				"circuit_call":Mode.circuit,"circuit_call_rev":Mode.circuitRev,"classical_call":Mode.classical,"call_as_classical":Mode.asClassical][name];
+			if(bracket&&a.any()) s.fn=a.expectIdent();
+			break;
+		default:
+			auto shape=name in builtinArgs;
+			if(!shape) p.fail("unknown operation "~name);
+			s.kind=Kind.builtin;
+			s.fn=name;
+			if(bracket) switch(*shape){
+				case 0: break;
+				case -1:
+					s.ints~=a.expectInt();
+					while(a.tryOp(",")) s.ints~=a.expectInt();
+					break;
+				case -2:{ BigInt v; if(a.tryInt(v)) s.ints~=v; break; }
+				case -3: s.tag=a.expectIdent(); break;
+				case -4: if(a.any()) s.tag=a.expectIdent(); break;
+				default: assert(0);
+			}
+			if(*shape==-1&&!s.ints.length) p.fail("expected the numbers of int_linear");
+			if(*shape==-3&&!s.tag.length) p.fail("expected a tag");
+			break;
+	}
+	if(bracket) a.expectEnd();
+	Lex b;
+	if(p.tryBlock('(',b)){
+		foreach(r;regs(b,true)){
+			if(r.q) s.qcargs~=r;
+			else{
+				if(s.qcargs.length) b.fail("a classical argument after a quantum one");
+				s.cargs~=r;
+			}
+		}
+	}
+	if(p.tryOp("<-")) foreach(r;regs(p,false)){ if(!r.q) p.fail("expected a quantum register"); s.qiargs~=r; }
+	while(p.tryOp("!")){
+		auto kw=p.expectIdent();
+		switch(kw){
+			case "loc":{
+				BigInt v;
+				if(p.tryInt(v)){ s.place=v.toLong(); break; } // (a location record: see `read`)
+				s.file=p.expectStr();
+				p.expectOp(",");
+				s.line=cast(int)p.expectLong();
+				break;
+			}
+			case "garbage_out": s.gout=p.expectLong(); break;
+			case "garbage_in": s.gin=p.expectLong(); break;
+			default: p.fail("unknown annotation `!"~kw~"`");
+		}
+	}
+	if(p.any()) p.expectOp("\n");
+	return s;
+}
+
+// ---- Forgets as uncomputations ----
+// As hqir's materialize_forgets (which hqir runs on everything it reads, so
+// that what it dumps has none): each `autoforget` goes, and right after the
+// last use of what it forgets come the reverses of the statements that
+// computed that, the last first, with copies (`dup`) of what is consumed on
+// the way where it is needed again. A function is then one that can be
+// reversed, and its forgets uncompute. Where that cannot be done (a forget of
+// what a measurement or a consumed argument made), the function stays as it
+// is: a forget then goes as one that the rows tell apart (`hqForget`), and the
+// function cannot be reversed.
+private final class Edit{
+	Stmt[] st;            // by key; 0 and 1 are the ends
+	size_t[] next, prev;
+	bool[] dead;
+	size_t[uint] producer, consumer; // of a quantum register: its statement
+	uint qregs;
+	long gregs;
+	this(Fn f){
+		st=[Stmt.init,Stmt.init]; next=[1,1]; prev=[0,0]; dead=[false,false];
+		qregs=f.nqregs;
+		foreach(ref s;f.body){ insertBefore(1,s); foreach(g;[s.gin,s.gout]) if(g>=gregs) gregs=g+1; }
+	}
+	size_t[] keys(){ size_t[] r; for(auto k=next[0];k!=1;k=next[k]) r~=k; return r; }
+	void note(size_t k){ foreach(r;st[k].qret) producer[r.id]=k; foreach(r;st[k].qiargs) consumer[r.id]=k; }
+	void unnote(size_t k){
+		foreach(r;st[k].qret) if(auto p=r.id in producer) if(*p==k) producer.remove(r.id);
+		foreach(r;st[k].qiargs) if(auto p=r.id in consumer) if(*p==k) consumer.remove(r.id);
+	}
+	size_t make(Stmt s){ st~=s; next~=0; prev~=0; dead~=false; return st.length-1; }
+	size_t insertBefore(size_t at,Stmt s){
+		auto k=make(s);
+		auto p=prev[at];
+		next[p]=k; prev[k]=p; next[k]=at; prev[at]=k;
+		note(k);
+		return k;
+	}
+	size_t insertAfter(size_t at,Stmt s){ return insertBefore(next[at],s); }
+	void remove(size_t k){ unnote(k); next[prev[k]]=next[k]; prev[next[k]]=prev[k]; dead[k]=true; }
+	// Another statement in its place, with registers renamed (`subst_stmt`).
+	void rename(size_t k,scope Reg delegate(Reg) f){
+		unnote(k);
+		auto s=&st[k];
+		foreach(ref x;s.cond) if(x.r.q) x.r=f(x.r);
+		foreach(arr;[&s.qcargs,&s.qiargs,&s.qret]) foreach(ref r;*arr) r=f(r);
+		note(k);
+	}
+	Reg fresh(){ return Reg(true,qregs++); }
+}
+// What a statement is: one that maps basis states to basis states, with
+// nothing but a permutation (qfree).
+private bool qfreeStmt(ref const Stmt s){
+	final switch(s.kind){
+		case Kind.csplit, Kind.cmerge, Kind.qsplit, Kind.qmerge, Kind.garbagePut, Kind.garbageGet: return true;
+		case Kind.call: return s.mode==Mode.qfree||s.mode==Mode.qfreeRev;
+		case Kind.abort, Kind.cond, Kind.literal, Kind.builtin, Kind.forget: return false;
+	}
+}
+// The reverse of a statement's operation (`try_reverse`); false where there is none.
+private bool reversedOp(ref Stmt t){
+	final switch(t.kind){
+		case Kind.csplit: t.kind=Kind.cmerge; return true;
+		case Kind.cmerge: t.kind=Kind.csplit; return true;
+		case Kind.qsplit: t.kind=Kind.qmerge; return true;
+		case Kind.qmerge: t.kind=Kind.qsplit; return true;
+		case Kind.garbagePut: t.kind=Kind.garbageGet; return true;
+		case Kind.garbageGet: t.kind=Kind.garbagePut; return true;
+		case Kind.call:
+			final switch(t.mode){
+				case Mode.qfree: if(!selfAdjoint(t.fn)) t.mode=Mode.qfreeRev; return true;
+				case Mode.qfreeRev: t.mode=Mode.qfree; return true;
+				case Mode.mfree: if(!selfAdjoint(t.fn)) t.mode=Mode.mfreeRev; return true;
+				case Mode.mfreeRev: t.mode=Mode.mfree; return true;
+				case Mode.circuit: t.mode=Mode.circuitRev; return true;
+				case Mode.circuitRev: t.mode=Mode.circuit; return true;
+				case Mode.measure, Mode.none, Mode.classical, Mode.asClassical: return false;
+			}
+		case Kind.abort, Kind.cond, Kind.literal, Kind.builtin, Kind.forget: return false;
+	}
+}
+bool selfAdjoint(string fn){ return fn=="qbuiltin.I"||fn=="qbuiltin.X"||fn=="qbuiltin.Y"||fn=="qbuiltin.H"; }
+// The condition under which a statement consumes its i-th quantum argument, or makes its i-th result.
+private Fact[] consumedUnder(ref const Stmt s,size_t i){
+	auto r=s.cond.dup;
+	if(s.kind==Kind.cmerge&&s.cargs.length) r~=Fact(s.cargs[0],i==1);
+	if(s.kind==Kind.qmerge&&s.qcargs.length) r~=Fact(s.qcargs[0],i==1);
+	return r;
+}
+private Fact[] madeUnder(ref const Stmt s,size_t i){
+	auto r=s.cond.dup;
+	if(s.kind==Kind.csplit&&s.cargs.length) r~=Fact(s.cargs[0],i==1);
+	if(s.kind==Kind.qsplit&&s.qcargs.length) r~=Fact(s.qcargs[0],i==1);
+	return r;
+}
+private Stmt dupStmt(Reg to,Reg from,Fact[] cond,ref const Stmt at){
+	Stmt d;
+	d.cond=cond; d.kind=Kind.call; d.mode=Mode.qfree; d.fn="qbuiltin.dup";
+	d.qret=[to]; d.qcargs=[from]; d.file=at.file; d.line=at.line;
+	return d;
+}
+bool materializeForgets(Fn f,out string why){
+	bool any=false;
+	foreach(ref s;f.body) if(s.kind==Kind.forget&&!s.never) any=true;
+	if(!any) return true;
+	auto w=new Edit(f);
+	bool[size_t] undone;
+	bool[uint] alive, didRecompute, forceDup, forgotten;
+	uint[uint] into; uint[] intoOrder; // to_recompute_into, in order
+	size_t[2][] pairs;
+	foreach(r;f.qcargs) alive[r.id]=true;
+	foreach(r;f.qret) alive[r.id]=true;
+	struct Fail{ string why; }
+	Reg getConst(Reg qr,bool isCond){
+		if(qr.id in alive||qr.id in forgotten||qr.id in forceDup) return qr;
+		auto p=qr.id in into;
+		if(!p) return qr;
+		if(qr.id in didRecompute||isCond){ forceDup[qr.id]=true; return qr; }
+		return Reg(true,*p);
+	}
+	Reg getInput(Reg qr){
+		if(qr.id in forgotten) return qr;
+		auto qr2=w.fresh();
+		assert(qr.id !in into);
+		into[qr.id]=qr2.id; intoOrder~=qr.id;
+		return qr2;
+	}
+	Reg getOutput(Reg qr){
+		if(qr.id in didRecompute) throw new HqirError(f.file,f.line,"register recomputed twice, where a forget is made an uncomputation");
+		didRecompute[qr.id]=true;
+		auto p=qr.id in into;
+		if(!p) throw new HqirError(f.file,f.line,"register not recorded, where a forget is made an uncomputation");
+		return Reg(true,*p);
+	}
+	// The statements that made `start` (and what they took, not alive), to be reversed.
+	bool ensureForgotten(Reg start,ref size_t[] outs){
+		auto stack=[start];
+		while(stack.length){
+			auto qr=stack[$-1]; stack=stack[0..$-1];
+			auto p=qr.id in w.producer;
+			if(!p){ why="Forget depends on consumed argument"; return false; }
+			auto k=*p;
+			if(k in undone) continue;
+			if(!qfreeStmt(w.st[k])){ why="Forget depends on non-qfree statement"; return false; }
+			undone[k]=true;
+			outs~=k;
+			auto s=&w.st[k];
+			foreach(x;s.cond) if(x.r.q&&x.r.id !in alive) stack~=x.r;
+			foreach(r;s.qcargs) if(r.id !in alive) stack~=r;
+			foreach(r;s.qiargs) stack~=r;
+		}
+		return true;
+	}
+	void doUncompute(size_t computeKey,size_t prevKey){
+		auto compute=w.st[computeKey];
+		Stmt u=compute;
+		if(!reversedOp(u)) throw new HqirError(compute.file,compute.line,"a qfree statement that cannot be reversed");
+		foreach(ref x;u.cond) if(x.r.q) x.r=getConst(x.r,true);
+		u.qcargs=compute.qcargs.map!(r=>getConst(r,false)).array;
+		u.qiargs=compute.qret.map!(r=>getInput(r)).array;
+		u.qret=compute.qiargs.map!(r=>getOutput(r)).array;
+		u.cret=null; u.gin=-1; u.gout=-1; u.save=-1; u.restore=-1;
+		auto prev=w.st[prevKey];
+		u.file=prev.file; u.line=prev.line;
+		auto k=w.insertAfter(prevKey,u);
+		pairs~=[computeKey,k];
+	}
+	bool flushForget(bool[uint] regs,size_t prevKey,size_t[size_t] index){
+		size_t[] stmts;
+		foreach(qr;regs.byKey.array.sort) if(!ensureForgotten(Reg(true,qr),stmts)) return false;
+		stmts.sort!((a,b)=>index[a]<index[b]);
+		foreach(k;stmts) doUncompute(k,prevKey);
+		return true;
+	}
+	try{
+		// The forgets go.
+		size_t[] forgets;
+		foreach(k;w.keys) if(w.st[k].kind==Kind.forget&&!w.st[k].never){ forgotten[w.st[k].qiargs[0].id]=true; forgets~=k; }
+		foreach(k;forgets) w.remove(k);
+		size_t[size_t] index;
+		foreach(i,k;w.keys) index[k]=i;
+		// Backward: each is uncomputed after its last use.
+		auto pending=forgotten.dup;
+		auto snapshot=w.keys;
+		foreach_reverse(k;snapshot){
+			auto s=w.st[k];
+			foreach(r;s.qret) if(r.id !in forgotten) alive.remove(r.id);
+			bool[uint] toForget;
+			foreach(r;s.qcargs~s.qiargs~s.qret) if(r.id in pending) toForget[r.id]=true;
+			foreach(x;s.cond) if(x.r.q&&x.r.id in pending) toForget[x.r.id]=true;
+			if(!flushForget(toForget,k,index)) return false;
+			foreach(r;toForget.byKey) pending.remove(r);
+			foreach(r;s.qiargs) alive[r.id]=true;
+		}
+		// (What computes and what uncomputes are a pair: see `pairs` in the translator.)
+		foreach(p;pairs) if(w.st[p[0]].gout<0&&w.st[p[1]].gin<0){ auto g=w.gregs++; w.st[p[0]].gout=g; w.st[p[1]].gin=g; }
+		if(pending.length){ why="forgotten register not flushed"; return false; }
+		// The copies, where what a forget recomputes is needed again.
+		index=null;
+		foreach(i,k;w.keys) index[k]=i;
+		uint[uint] constSubst;
+		foreach(qr;intoOrder){
+			auto qr2=into[qr];
+			auto computeKey=w.producer[qr];
+			auto uncomputeKey=w.consumer[qr2];
+			if(qr !in didRecompute){
+				constSubst[qr2]=qr;
+				auto consume=qr in w.consumer;
+				immutable first=!consume||index[*consume]>index[uncomputeKey];
+				if(first){
+					// (`qr` uncomputed as `qr2`, then consumed as `qr`: a copy right before the uncomputation.)
+					auto at=w.st[uncomputeKey];
+					size_t i=at.qiargs.countUntil!(r=>r.id==qr2);
+					w.insertBefore(uncomputeKey,dupStmt(Reg(true,qr2),Reg(true,qr),consumedUnder(at,i),at));
+				}else{
+					// (`qr` consumed as `qr`, then uncomputed as `qr2`: the consumer takes a copy, `qr` is uncomputed later.)
+					auto consumeKey=*consume;
+					auto qr3=w.fresh();
+					auto c=w.st[consumeKey];
+					size_t i=c.qiargs.countUntil!(r=>r.id==qr);
+					w.insertBefore(consumeKey,dupStmt(qr3,Reg(true,qr),consumedUnder(c,i),c));
+					w.rename(consumeKey,(Reg r)=>r.id==qr?qr3:r);
+					w.rename(uncomputeKey,(Reg r)=>r.id==qr2?Reg(true,qr):r);
+				}
+			}else{
+				// (`qr` computed and consumed, then `qr2` unconsumed and uncomputed.)
+				if(qr !in forceDup) continue;
+				constSubst[qr2]=qr;
+				auto consumeKey=w.consumer[qr];
+				auto unconsumeKey=w.producer[qr2];
+				auto qr3=w.fresh();
+				w.rename(consumeKey,(Reg r)=>r.id==qr?qr3:r);
+				auto c=w.st[consumeKey];
+				size_t i=c.qiargs.countUntil!(r=>r.id==qr3.id);
+				auto g=w.gregs++;
+				auto d=dupStmt(qr3,Reg(true,qr),consumedUnder(c,i),c);
+				d.gout=g;
+				w.insertBefore(consumeKey,d);
+				w.rename(uncomputeKey,(Reg r)=>r.id==qr2?Reg(true,qr):r);
+				auto un=w.st[unconsumeKey];
+				size_t j=un.qret.countUntil!(r=>r.id==qr2);
+				Stmt undo;
+				undo.cond=madeUnder(un,j); undo.kind=Kind.call; undo.mode=Mode.qfreeRev; undo.fn="qbuiltin.dup";
+				undo.qcargs=[Reg(true,qr)]; undo.qiargs=[Reg(true,qr2)]; undo.gin=g; undo.file=un.file; undo.line=un.line;
+				w.insertAfter(unconsumeKey,undo);
+			}
+		}
+		// What is read as a constant: the register it is a copy of.
+		foreach(k;w.keys){
+			auto s=&w.st[k];
+			foreach(ref x;s.cond) if(x.r.q) if(auto p=x.r.id in constSubst) x.r=Reg(true,*p);
+			foreach(ref r;s.qcargs) if(auto p=r.id in constSubst) r=Reg(true,*p);
+		}
+	}catch(HqirError e){ why=e.msg; return false; }
+	Stmt[] body;
+	foreach(k;w.keys) body~=w.st[k];
+	f.body=body;
+	f.nqregs=w.qregs;
+	return true;
+}
+
+// The words of a lowered program, as the runtime reads them (`hqVmLoad`): what
+// both have to agree on. (In this module and, as text, in the runtime.)
+immutable string vmShared=q"EOD
+// The kinds of statements of a lowered function.
+enum VOp: ubyte{ lit, cond, abort, cb, csplit, cmerge, qsplit, qmerge, forget, callCls, callAsC, callQ }
+// `gin`: the half of a garbage pair that uncomputes (it checks nothing that goes); `errPath`: on the state, a
+// qubit of its condition or a value it only reads can be an error.
+enum VFl: ubyte{ gin=1, errPath=2, whole=4 }
+// The classical builtins.
+enum CB: ushort{
+	boolXor, intLinear, intMul, intDiv, intMod, intPow, intGcd, intEq, intLt, intXor, intOr, intAnd,
+	float1, float2, floatHypot3, floatFloorInt, floatCeilInt, floatNearestEven, floatFromInt, floatEq, floatLt,
+	box, boxRepeat, boxCat, boxIndex, boxReplace, boxSlice, boxReverse, func, qtSize, qtDummy, qtTuple, qtVector, qtArray,
+}
+immutable string[] vmFloat1=["neg","sqrt","cbrt","exp","exp2","expm1","log","log1p","log10","log2","sin","cos","tan",
+	"asin","acos","atan","cosh","sinh","tanh","acosh","asinh","atanh","erf","erfc","tgamma","lgamma"];
+immutable string[] vmFloat2=["add","sub","mul","div","pow","hypot2","atan2"];
+// What a call calls: the function value that is its first classical argument, a builtin, or a lowered function.
+enum VTarget: ubyte{ indirect, builtin, fn }
+// A lowered function: its statements, a builtin that a value of it calls, or what it fails with.
+enum VKind: ubyte{ code, builtin, fails }
+// On what it runs: the state, classical values for the qubits, or only what is classical.
+enum VMode: ubyte{ state, bits, cls }
+enum uint vmNone=uint.max;
+enum uint vmMagic=0x31425148; // "HQB1"
+EOD";
+mixin(vmShared);
+
+// ---- Lowering ----
+// Each function is lowered to a function of the runtime's machine for each way
+// in which it is called: as it is (`full`: on the state, with the qubits that
+// the call is controlled by), reversed (`rev`), its classical part alone
+// (`cls`), and on classical values for its qubits (`asC`). A call through a
+// function value goes through a table of them, which has the functions that
+// values can be, with the ways in which the program calls values.
+// As hqir has them: `full`, the function as it is, for main and for a call
+// that measures; `fwd`, its quantum part, for a qfree or an mfree call, where
+// the caller has made the classical part (`cls`, a classical call) already:
+// what is classical goes from it unless what is quantum needs it, prints and
+// aborts included; `rev`, the reverse of that. And the same three on
+// classical values for the qubits (`asC`, for `call_as_classical` and the
+// print function, and `asCFwd` and `asCRev` for the calls in those).
+enum Variant{ full, fwd, rev, cls, asC, asCFwd, asCRev }
+private immutable string[7] variantSuffix=["f","q","r","c","a","g","b"];
+bool onBits(Variant v){ return v==Variant.asC||v==Variant.asCFwd||v==Variant.asCRev; }
+bool onState(Variant v){ return v==Variant.full||v==Variant.fwd||v==Variant.rev; }
+VMode modeOf(Variant v){ return onBits(v)?VMode.bits:onState(v)?VMode.state:VMode.cls; }
+// The builtins of hqir's table that the runtime does itself.
+immutable bool[string] runtimeBuiltins;
+shared static this(){
+	bool[string] r;
+	foreach(n;["qbuiltin.abort","qbuiltin.error","qbuiltin.alloc_unit","qbuiltin.alloc_bitvec","qbuiltin.alloc_0","qbuiltin.alloc_1",
+		"qbuiltin.measure_bitvec","qbuiltin.measure_qubit","qbuiltin.I","qbuiltin.X","qbuiltin.Y","qbuiltin.H","qbuiltin.rX","qbuiltin.rY",
+		"qbuiltin.phase","qbuiltin.dup","qbuiltin.lifted_X","qbuiltin.lifted_xor","qbuiltin.lifted_xnor","qbuiltin.pack","qbuiltin.cat",
+		"silq_builtin.print","silq_builtin.alloc_uint","silq_builtin.cindex_i","silq_builtin.cswap_i","silq_builtin.iaddc",
+		"silq_builtin.iaddq","silq_builtin.iltc","silq_builtin.iltq","silq_builtin.ieqc","silq_builtin.ieqq",
+		// (Silq's library has these, which hqir has not: see `hqFixed`.)
+		"primitive.qfixed.sin","primitive.qfixed.cos","primitive.qfixed.asin","primitive.qfixed.acos","primitive.qfixed.inv"]) r[n]=true;
+	runtimeBuiltins=cast(immutable)r;
+}
+bool isBuiltin(string name){ return (name in runtimeBuiltins)!is null; }
+// Whether a statement runs without the quantum state.
+bool classicalStmt(ref const Stmt s){
+	final switch(s.kind){
+		case Kind.abort, Kind.cond, Kind.literal, Kind.builtin: return true;
+		case Kind.call: return s.mode==Mode.classical||s.mode==Mode.asClassical;
+		case Kind.csplit, Kind.qsplit, Kind.cmerge, Kind.qmerge, Kind.forget, Kind.garbagePut, Kind.garbageGet: return false;
+	}
+}
+final class Lowering{
+	Program prog;
+	uint[string] fnIds;     // the number of a function in the table of values
+	string[] fnNames;
+	bool[7] valueVariants;  // the ways in which the program calls values
+	uint[string] made;      // name|variant: the number of its lowered function
+	string[] madeKeys;      // by number
+	uint[][] bodies;        // by number: the words of each, once lowered
+	string[] queue;
+	string view; // how the result of the program is printed (see `hvPutView`), if known
+	bool json;   // `--print-format=json-stream`: the result is a JSON event, as Silq writes it
+	this(Program prog){ this.prog=prog; }
+	// The strings, literals, numbers and tags that the words name by number.
+	string[] strs; uint[string] strIds;
+	uint str(string s){
+		if(auto p=s in strIds) return *p;
+		immutable r=cast(uint)strs.length;
+		strs~=s;
+		strIds[s]=r;
+		return r;
+	}
+	uint[] lits; uint litCount; uint[string] litIds;
+	uint[] zs; uint zCount;
+	uint[] tags; uint[string] tagIds;
+	uint tag(string name){
+		if(auto p=name in tagIds) return *p;
+		immutable r=cast(uint)tags.length;
+		tags~=str(name);
+		tagIds[name]=r;
+		return r;
+	}
+	// The places in the Silq files that failures name (`slqPlaces` and `slqLines` of the runtime), by the
+	// statements' locations: HQIR has the line, not the column, so the line is marked from its first character.
+	string[] places, lines;
+	uint[string] siteOf, lineOf;
+	string[][string] sourceLines;
+	uint site(string file,uint line){
+		import std.path : extension;
+		import std.file : exists, readText;
+		if(!file.length||!line||file.extension!=".slq") return 0;
+		auto key=format("%s:%s",file,line);
+		if(auto p=key in siteOf) return *p;
+		if(file !in sourceLines){
+			string[] text;
+			try if(exists(file)) text=readText(file).splitter('\n').array;
+			catch(Exception){}
+			sourceLines[file]=text;
+		}
+		auto src=sourceLines[file];
+		string t=line<=src.length?src[line-1]:"";
+		size_t lead=0;
+		while(lead<t.length&&(t[lead]==' '||t[lead]=='\t')) lead++;
+		auto rest=t[lead..$].stripRight;
+		import std.utf : count;
+		string marks=t[0..lead]~(rest.length?"^"~"─".replicate(rest.count>1?rest.count-1:0):"");
+		if(t !in lineOf){ lineOf[t]=cast(uint)lines.length; lines~=t; }
+		places~=format("%s:%s:%s\t%s\t%s",file,line,lead+1,lineOf[t],marks);
+		return siteOf[key]=cast(uint)places.length;
+	}
+	noreturn fail(Fn f,ref const Stmt s,string msg){ throw new HqirError(s.file,s.line,msg~(f?" (in "~f.name~")":"")); }
+	uint fnId(string name){
+		if(auto p=name in fnIds) return *p;
+		immutable r=cast(uint)fnNames.length;
+		fnNames~=name;
+		fnIds[name]=r;
+		// (A function that a value can be may be called in each way in which the program calls values.)
+		foreach(v;0..7) if(valueVariants[v]) need(name,cast(Variant)v);
+		return r;
+	}
+	// That values are called so: each function that a value can be is needed so.
+	void valuesCalled(Variant v){
+		if(valueVariants[v]) return;
+		valueVariants[v]=true;
+		foreach(n;fnNames) need(n,v);
+	}
+	uint need(string name,Variant v){
+		auto key=name~"|"~variantSuffix[v];
+		if(auto p=key in made) return *p;
+		immutable r=cast(uint)madeKeys.length;
+		made[key]=r;
+		madeKeys~=key;
+		bodies~=null;
+		queue~=key;
+		return r;
+	}
+	// A literal, as words (see `hqVmLit`), and its number.
+	uint literal(Lit l){
+		auto key=l.toString();
+		if(auto p=key in litIds) return *p;
+		immutable r=litCount++;
+		litWords(l,lits);
+		litIds[key]=r;
+		return r;
+	}
+	void litWords(Lit l,ref uint[] w){
+		final switch(l.k){
+			case Lit.K.null_: w~=0; return;
+			case Lit.K.bool_: w~=[1,l.b?1:0]; return;
+			case Lit.K.int_: zWords(l.i,w); return;
+			case Lit.K.float_:{ immutable b=*cast(ulong*)&l.f; w~=[4,cast(uint)b,cast(uint)(b>>32)]; return; }
+			case Lit.K.box:
+				w~=[5,tag(l.name),cast(uint)l.items.length];
+				foreach(x;l.items) litWords(x,w);
+				return;
+			case Lit.K.func:
+				w~=[6,fnRef(l.name),cast(uint)l.items.length];
+				foreach(x;l.items) litWords(x,w);
+				return;
+			case Lit.K.qtype: w~=7; qtWords(l.qt,w); return;
+		}
+	}
+	void zWords(BigInt v,ref uint[] w){
+		if(v>=-(BigInt(1)<<62)&&v<(BigInt(1)<<62)){ immutable x=v.toLong(); w~=[2,cast(uint)x,cast(uint)(cast(ulong)x>>32)]; }
+		else w~=[3,str(text(v))];
+	}
+	static void qtWords(QType t,ref uint[] w){
+		final switch(t.k){
+			case QType.K.unit: w~=0; return;
+			case QType.K.qubit: w~=1; return;
+			case QType.K.vector: w~=[2,t.length]; qtWords(t.item,w); return;
+			case QType.K.tuple: w~=[3,cast(uint)t.items.length]; foreach(x;t.items) qtWords(x,w); return;
+		}
+	}
+	// Numbers of a builtin's brackets: their place in the table of numbers.
+	uint numbers(BigInt[] k){
+		immutable r=zCount;
+		foreach(x;k){ zWords(x,zs); zCount++; }
+		return r;
+	}
+	uint fnRef(string name){
+		if(name !in prog.fns&&!isBuiltin(name)) throw new HqirError(null,0,"a value of the function "~name~", which is not defined");
+		return fnId(name);
+	}
+	// Whether running the classical part of a function, or the function on classical values for its
+	// qubits, can abort or print: as that of a statement that aborts, prints, calls a function value
+	// (which can be anything) or calls classically what can. (hqir has every classical call abort; this
+	// is finer, so that what only computes what nothing needs is not made, as the classical parts of the
+	// quantum arithmetic of Silq's library, whose results are quantum.)
+	bool[string] effects;
+	bool effectsKnown;
+	bool stmtEffect(ref const Stmt s){
+		if(s.never) return false;
+		if(s.kind==Kind.abort) return true;
+		if(s.kind!=Kind.call) return false;
+		if(s.mode!=Mode.classical&&s.mode!=Mode.asClassical&&s.mode!=Mode.measure) return false; // (the quantum part neither aborts nor prints)
+		if(!s.fn.length) return true;
+		if(isBuiltin(s.fn)) return s.fn=="silq_builtin.print"||s.fn=="qbuiltin.abort";
+		if(auto p=s.fn in effects) return *p;
+		return true; // (a function that is not there fails where it is called)
+	}
+	// Whether a function can print, in any way in which it is called: a print in a classical call that its
+	// quantum part needs prints as well. (A function value may print if any function prints.)
+	bool[string] prints;
+	bool anyPrints;
+	bool stmtPrints(ref const Stmt s){
+		if(s.never||s.kind!=Kind.call) return false;
+		if(!s.fn.length) return anyPrints;
+		if(isBuiltin(s.fn)) return s.fn=="silq_builtin.print";
+		if(auto p=s.fn in prints) return *p;
+		return true;
+	}
+	void knowEffects(){
+		if(effectsKnown) return;
+		effectsKnown=true;
+		foreach(name;prog.order){ effects[name]=false; prints[name]=false; }
+		// (The functions that values can be: those that a `func` names.)
+		bool[string] values;
+		void lit(Lit l){
+			if(!l) return;
+			if(l.k==Lit.K.func) values[l.name]=true;
+			foreach(x;l.items) lit(x);
+		}
+		foreach(name;prog.order) foreach(ref s;prog.fns[name].body){
+			if(s.kind==Kind.builtin&&s.fn=="func"&&s.tag.length) values[s.tag]=true;
+			if(s.kind==Kind.literal) lit(s.lit);
+		}
+		for(bool changed=true;changed;){
+			changed=false;
+			foreach(name;prog.order){
+				if(!effects[name]) foreach(ref s;prog.fns[name].body) if(stmtEffect(s)){ effects[name]=true; changed=true; break; }
+				if(!prints[name]) foreach(ref s;prog.fns[name].body) if(stmtPrints(s)){ prints[name]=true; changed=true; break; }
+			}
+			if(!anyPrints) foreach(v;values.byKey) if(auto p=v in prints) if(*p){ anyPrints=true; changed=true; break; }
+		}
+		import std.process : environment;
+		if(environment.get("SLQ2D_HQ_EFFECTS","")=="1"){
+			import std.stdio : stderr;
+			size_t np=0, ne=0;
+			foreach(n;prog.order){ np+=prints[n]; ne+=effects[n]; }
+			stderr.writefln("functions %s, that can print %s, that can abort or print %s, function values can print: %s",prog.order.length,np,ne,anyPrints);
+			foreach(v;values.byKey) if(prints.get(v,false)) stderr.writeln("  a value that prints: ",v);
+			foreach(n;prog.order) if(prints[n]) foreach(ref s;prog.fns[n].body) if(s.kind==Kind.call&&s.fn.length&&!isBuiltin(s.fn)&&s.fn !in prog.fns){ stderr.writeln("  calls what is not there: ",n," -> ",s.fn); break; }
+		}
+	}
+	// What of the statements is needed: what is quantum, what has an effect, and what computes what these
+	// read, or what the function gives back (`rets`, if it gives them back).
+	Stmt[] needed(Stmt[] stmts,const(Reg)[] rets){
+		knowEffects();
+		auto keep=new bool[stmts.length];
+		size_t[uint] producer;
+		foreach(i,ref s;stmts) if(!s.never) foreach(r;s.cret) producer[r.id]=i;
+		size_t[] work;
+		void need(size_t i){ if(!keep[i]){ keep[i]=true; work~=i; } }
+		foreach(i,ref s;stmts) if(!s.never&&(!classicalStmt(s)||stmtEffect(s))) need(i);
+		foreach(r;rets) if(!r.q) if(auto p=r.id in producer) need(*p);
+		while(work.length){
+			auto i=work[$-1]; work=work[0..$-1];
+			void use(Reg r){ if(r.q) return; if(auto p=r.id in producer) need(*p); }
+			foreach(r;stmts[i].cargs) use(r);
+			foreach(x;stmts[i].cond) use(x.r);
+		}
+		Stmt[] r;
+		foreach(i,ref s;stmts) if(keep[i]) r~=s;
+		return r;
+	}
+	// A classical call that gives nothing that is used, and the qfree or mfree call of the same function on
+	// the same classical arguments that comes right after it (where only qubits of nothing are made between
+	// them), as Silq writes every call of a function with a quantum part: they are one call of the whole
+	// function, which makes the classical part as it goes, where the two would go through all that the
+	// function computes twice. What fails, fails in it as well. Not where the function can print: its
+	// quantum part can print once more, as in hqir, through the classical calls that it needs. (Nor a call
+	// whose uncomputation is paired with it, see `pairs`.)
+	bool noMerge; // (for tests: `SLQ2D_HQ_MERGE=0`)
+	bool noMemo;  // (for tests: `SLQ2D_HQ_MEMO=0`)
+	bool whyMerge; // (for tests: `SLQ2D_HQ_MERGE=why` says which classical calls stay apart, and why)
+	Stmt[] mergeCalls(Stmt[] stmts,bool onState){
+		if(noMerge) return stmts;
+		knowEffects();
+		// (The classical call is under classical facts; the quantum call can be under quantum ones as well,
+		// which the whole call is then: on the state, what is classical in it runs where the classical facts
+		// hold, as the classical call would, and what is quantum under the quantum facts; on classical values
+		// for the qubits, and on the state where a qubit of them is an error, it is the classical part alone
+		// that runs where they do not hold, see `VFl.whole`.)
+		bool sameCond(ref const Stmt a,ref const Stmt b){
+			size_t k=0;
+			foreach(x;b.cond){
+				if(x.r.q) continue;
+				if(k>=a.cond.length||x.r!=a.cond[k].r||x.v!=a.cond[k].v) return false;
+				k++;
+			}
+			return k==a.cond.length;
+		}
+		static bool nothing(ref const Stmt s){ return s.kind==Kind.call&&s.mode==Mode.qfree&&s.fn=="qbuiltin.alloc_unit"&&!s.cret.length; }
+		auto drop=new bool[stmts.length];
+		foreach(i,ref s;stmts){
+			// (What the classical call gives, the whole call gives as well: nothing between them uses it, as
+			// only allocations of nothing are let be there. So a loop, whose classical part gives what it ends
+			// with, is one call, and not its classical parts and then its quantum parts, each of all it calls.)
+			if(s.never||s.kind!=Kind.call||s.mode!=Mode.classical) continue;
+			if(s.fn.length&&isBuiltin(s.fn)) continue;
+			void why(string w){ import std.stdio : stderr; if(whyMerge) stderr.writeln("not merged (",w,"): ",s.fn.length?s.fn:"(value)"); }
+			if(stmtPrints(s)){ why("prints"); continue; }
+			size_t j=i+1;
+			while(j<stmts.length&&nothing(stmts[j])) j++;
+			if(j>=stmts.length){ why("last"); continue; }
+			auto t=&stmts[j];
+			if(t.never||t.kind!=Kind.call||t.mode!=Mode.qfree&&t.mode!=Mode.mfree){ why(format("next is %s",t.kind==Kind.call?text(t.mode)~" "~t.fn:text(t.kind))); continue; }
+			if(t.fn!=s.fn||t.cargs!=s.cargs||!sameCond(s,*t)||t.gin>=0){
+				static string facts(ref const Stmt x){ return x.cond.map!(f=>format("%s%s=%s",f.r.q?"%":"$",f.r.id,f.v?1:0)).join(","); }
+				why(t.fn!=s.fn?"another function":t.cargs!=s.cargs?"other arguments":!sameCond(s,*t)?format("another condition, %s: [%s] [%s]",onState?"state":"bits",facts(s),facts(*t)):"garbage");
+				continue;
+			}
+			// (A computation whose uncomputation is paired with it stays one: see `pairs`.)
+			t.qfreeWhole=t.mode==Mode.qfree;
+			t.whole=true;
+			t.mode=Mode.measure;
+			t.cret=s.cret.dup;
+			drop[i]=true;
+		}
+		Stmt[] r;
+		foreach(i,ref s;stmts) if(!drop[i]) r~=s;
+		return r;
+	}
+	// The statements of a variant of a function: as they are, the classical part, or reversed.
+	Stmt[] body(Fn f,Variant v){
+		final switch(v){
+			case Variant.full, Variant.asC: return mergeCalls(needed(f.body,f.cret),v==Variant.full); // (statements of its own: `pairs` marks them)
+			case Variant.fwd, Variant.asCFwd: return quantumPart(f);
+			case Variant.cls:
+				Stmt[] r;
+				foreach(s;f.body){
+					// (As hqir's `make_classical`: what has classical results, and what can abort, which a classical
+					// call can, also one without results, as one of a function that prints.)
+					immutable aborts=s.kind==Kind.abort||s.kind==Kind.call&&(s.mode==Mode.classical||s.mode==Mode.asClassical||s.mode==Mode.measure);
+					if(!s.cret.length&&!aborts) continue;
+					if(s.kind==Kind.call&&s.mode==Mode.measure){
+						// (Of a measurement, the classical part of what is called: no qubit is there to measure.)
+						auto t=s;
+						t.mode=Mode.classical;
+						t.qret=null; t.qcargs=null; t.qiargs=null;
+						r~=t;
+						continue;
+					}
+					if(!classicalStmt(s)) fail(f,s,"a classical result of a statement that is not classical, in the classical part of a function");
+					r~=s;
+				}
+				return needed(r,f.cret);
+			case Variant.rev, Variant.asCRev:
+				Stmt[] r;
+				// (The reverse of the quantum part, whose calls that measure are a classical call and an mfree call.)
+				auto fwd=quantumPart(f);
+				foreach(s;fwd) if(classicalStmt(s)) r~=s;
+				foreach_reverse(s;fwd){
+					if(classicalStmt(s)) continue;
+					Stmt t=s;
+					final switch(s.kind){
+						case Kind.csplit: t.kind=Kind.cmerge; break;
+						case Kind.cmerge: t.kind=Kind.csplit; break;
+						case Kind.qsplit: t.kind=Kind.qmerge; break;
+						case Kind.qmerge: t.kind=Kind.qsplit; break;
+						case Kind.garbagePut: t.kind=Kind.garbageGet; break;
+						case Kind.garbageGet: t.kind=Kind.garbagePut; break;
+						case Kind.forget: fail(f,s,"cannot reverse a function that forgets");
+						case Kind.call:
+							final switch(s.mode){
+								case Mode.measure: assert(0); // (see `quantumPart`)
+								case Mode.qfree: t.mode=Mode.qfreeRev; break;
+								case Mode.qfreeRev: t.mode=Mode.qfree; break;
+								case Mode.mfree: t.mode=Mode.mfreeRev; break;
+								case Mode.mfreeRev: t.mode=Mode.mfree; break;
+								case Mode.circuit: t.mode=Mode.circuitRev; break;
+								case Mode.circuitRev: t.mode=Mode.circuit; break;
+								case Mode.none, Mode.classical, Mode.asClassical: assert(0);
+							}
+							// (A gate that is its own inverse is called as it is.)
+							if(s.mode==Mode.qfree||s.mode==Mode.mfree) if(["qbuiltin.I","qbuiltin.X","qbuiltin.Y","qbuiltin.H"].canFind(s.fn)) t.mode=s.mode;
+							break;
+						case Kind.abort, Kind.cond, Kind.literal, Kind.builtin: assert(0);
+					}
+					if(t.cret.length) fail(f,s,"cannot reverse a statement with classical results");
+					t.qret=s.qiargs.dup; t.qiargs=s.qret.dup;
+					swap(t.gin,t.gout);
+					r~=t;
+				}
+				return r;
+		}
+	}
+	// The quantum part of a function, as hqir's `make_quantum` and `trivial_dce` make it: a call that measures
+	// is a classical call (of its classical part) and an mfree call; what is quantum stays, and of what is
+	// classical what that needs (an abort or a print goes: the classical part has made them).
+	Stmt[][string] quantumParts;
+	Stmt[] quantumPart(Fn f){
+		if(auto p=f.name in quantumParts) return (*p).dup;
+		Stmt[] all;
+		foreach(s;f.body){
+			if(s.never) continue;
+			if(s.kind==Kind.call&&s.mode==Mode.measure){
+				if(s.cret.length){
+					Stmt c=s;
+					c.mode=Mode.classical; c.qret=null; c.qcargs=null; c.qiargs=null; c.gin=-1; c.gout=-1;
+					all~=c;
+				}
+				Stmt q=s;
+				q.mode=Mode.mfree; q.cret=null;
+				all~=q;
+				continue;
+			}
+			all~=s;
+		}
+		auto needed=new bool[all.length];
+		size_t[uint] producer;
+		foreach(i,ref s;all) foreach(r;s.cret) producer[r.id]=i;
+		size_t[] work;
+		foreach(i,ref s;all) if(!classicalStmt(s)){ needed[i]=true; work~=i; }
+		while(work.length){
+			auto i=work[$-1]; work=work[0..$-1];
+			void use(Reg r){ if(r.q) return; if(auto p=r.id in producer) if(!needed[*p]){ needed[*p]=true; work~=*p; } }
+			foreach(r;all[i].cargs) use(r);
+			foreach(x;all[i].cond) use(x.r);
+		}
+		Stmt[] r;
+		foreach(i,ref s;all) if(needed[i]) r~=s;
+		quantumParts[f.name]=r;
+		return r.dup;
+	}
+	// Lowers the program: `entry` is run, and `print` makes what it gives a value to print.
+	const(ubyte)[] lower(string entry,string print){
+		auto mf=entry in prog.fns;
+		if(!mf) throw new HqirError(null,0,"no function "~entry~" to run");
+		immutable mainFn=need(entry,Variant.full);
+		auto pf=print in prog.fns;
+		uint printFn=vmNone;
+		// (One that takes what the function gives: else what it gives is printed as it is.)
+		if(pf&&pf.cargs.length==mf.cret.length&&!pf.qcargs.length&&pf.qiargs.length==mf.qret.length)
+			printFn=need(print,mf.qret.length?Variant.asC:Variant.cls);
+		while(queue.length){
+			auto key=queue[0];
+			queue=queue[1..$];
+			auto bar=key.length-2;
+			auto name=key[0..bar];
+			immutable v=cast(Variant)variantSuffix[].countUntil(key[bar+1..$]);
+			immutable n=made[key];
+			if(auto f=name in prog.fns){
+				// (A variant that cannot be made, the reverse of a function that measures,
+				// fails where it is called: a value of the function may never be called so.)
+				// (Lowering it can need more, which makes `bodies` longer: the words are put where it is then.)
+				uint[] b;
+				try b=function_(*f,v);
+				catch(HqirError e) b=header(name,VKind.fails,modeOf(v),false,e.msg);
+				bodies[n]=b;
+			}else bodies[n]=header(name,VKind.builtin,modeOf(v),v==Variant.rev||v==Variant.asCRev,name);
+		}
+		// The words: what runs, the numbers, the tags, the literals, the table of values and the functions;
+		// before them the strings, which lowering the rest names.
+		uint[] w;
+		void list(const(uint)[] xs){ w~=cast(uint)xs.length; w~=xs; }
+		immutable placesId=str(places.join("\n")), linesId=str(lines.join("\n")), viewId=str(view);
+		w~=[mainFn,printFn,mf.qret.length?1:0,viewId,json?1:0,placesId,linesId];
+		w~=zCount; list(zs);
+		list(tags);
+		w~=litCount; list(lits);
+		w~=cast(uint)fnNames.length;
+		foreach(n;fnNames){
+			w~=str(n);
+			foreach(v;0..7){
+				auto p=(n~"|"~variantSuffix[v]) in made;
+				w~=p?*p:vmNone;
+			}
+		}
+		w~=cast(uint)bodies.length;
+		foreach(b;bodies) w~=b;
+		uint[] sw=[vmMagic,1,cast(uint)strs.length];
+		foreach(s;strs){
+			sw~=cast(uint)s.length;
+			auto padded=cast(ubyte[])s.dup~new ubyte[(4-s.length%4)%4];
+			sw~=cast(uint[])padded;
+		}
+		return cast(const(ubyte)[])(sw~w);
+	}
+	// The words of a function that is no lowered statements: what it is, then no registers, arguments or statements.
+	uint[] header(string name,VKind kind,VMode mode,bool rev,string msg){
+		return [str(name),kind,mode,rev?1:0,str(msg),0,0,0,0,0,0,0,0,0,0];
+	}
+	// A call of a function of the program (or of a value) that is qfree, with
+	// its uncomputation in the same function (`!garbage_out g` and `!garbage_in
+	// g`): what it consumes is kept, as copies, and the uncomputation is not
+	// made, but gives back the copies, and what it would consume goes. Rows are
+	// basis states, and what a qfree function made of them is a function of what
+	// is still there: it goes as nothing that tells rows apart. That is what
+	// hqir's garbage variants of a function are for: without either, a function
+	// that computes and uncomputes a call of itself takes time that doubles with
+	// the depth of the recursion (as the comparisons of Silq's library do).
+	bool noPairs; // (for tests: `SLQ2D_HQ_PAIRS=0`)
+	void pairs(Stmt[] stmts){
+		static bool qfreeCall(ref const Stmt s){ return s.kind==Kind.call&&(s.mode==Mode.qfree||s.mode==Mode.qfreeRev||s.qfreeWhole&&s.mode==Mode.measure); }
+		foreach(ref s;stmts){ s.save=-1; s.restore=-1; }
+		if(noPairs) return;
+		size_t[long] computes;
+		foreach(i,ref s;stmts) if(s.gout>=0&&!s.never) computes[s.gout]=i;
+		foreach(i,ref s;stmts){
+			if(s.gin<0||s.never) continue;
+			auto c=s.gin in computes;
+			if(!c||*c>=i) continue;
+			auto t=&stmts[*c];
+			if(!qfreeCall(*t)||!qfreeCall(s)||s.cret.length) continue;
+			if(t.fn.length&&isBuiltin(t.fn)) continue; // (a builtin is quicker made again)
+			if(t.fn!=s.fn||s.qret.length!=t.qiargs.length||s.qiargs.length!=t.qret.length) continue;
+			// (Under the same classical condition.)
+			static string classical(ref const Stmt x){ string r; foreach(f;x.cond) if(!f.r.q) r~=format("%s=%s,",f.r.id,f.v); return r; }
+			if(classical(*t)!=classical(s)) continue;
+			t.save=s.gin; s.restore=s.gin;
+		}
+	}
+	// The words of a lowered function (see `hqVmLoad`).
+	uint[] function_(Fn f,Variant v){
+		auto stmts=body(f,v);
+		{
+			import std.process : environment;
+			if(environment.get("SLQ2D_HQ_DUMPV","")==f.name~"|"~variantSuffix[v]){ auto g=new Fn; g.name=f.name~"|"~variantSuffix[v]; g.cargs=f.cargs; g.qcargs=f.qcargs; g.qiargs=f.qiargs; g.cret=f.cret; g.qret=f.qret; g.body=stmts; dumpFn(g); }
+		}
+		if(v!=Variant.cls) pairs(stmts);
+		immutable mode=modeOf(v);
+		uint[uint] slots; // of what is kept for an uncomputation, by its garbage
+		foreach(ref s;stmts) if(s.save>=0&&cast(uint)s.save !in slots) slots[cast(uint)s.save]=cast(uint)slots.length;
+		immutable reversed=v==Variant.rev||v==Variant.asCRev;
+		Reg[] qins=reversed?f.qret:f.qiargs, qouts=reversed?f.qiargs:f.qret;
+		// (The classical part of a function that does not print and calls others is worth remembering: as
+		// Silq's library computes the lengths of its results, it is called again and again on the same numbers.)
+		uint flags=0;
+		if(v==Variant.cls&&!noMemo){
+			knowEffects();
+			if(!prints.get(f.name,true)&&stmts.any!(x=>x.kind==Kind.call)) flags|=2;
+		}
+		uint[] w=[str(f.name),VKind.code,mode,flags,str(""),f.ncregs,mode==VMode.cls?0:f.nqregs,cast(uint)slots.length];
+		static uint[] ids(Reg[] rs){ return rs.map!(r=>r.id).array; }
+		void list(const(uint)[] xs){ w~=cast(uint)xs.length; w~=xs; }
+		list(ids(f.cargs));
+		if(mode!=VMode.cls){ list(ids(f.qcargs)); list(ids(qins)); list(ids(qouts)); }
+		else{ list(null); list(null); list(null); }
+		// (The reverse and the quantum part give back no classical results.)
+		immutable retC=!reversed&&v!=Variant.fwd&&v!=Variant.asCFwd;
+		list(retC?ids(f.cret):null);
+		w~=retC?1:0;
+		uint[] code;
+		foreach(ref s;stmts) statement(f,v,s,slots,code);
+		list(code);
+		return w;
+	}
+	// One statement: its kind and flags, its length, its conditions, its registers, then what its kind needs.
+	void statement(Fn f,Variant v,ref Stmt s,uint[uint] slots,ref uint[] code){
+		if(s.never) return;
+		immutable mode=modeOf(v);
+		// (What is classical, an abort included, runs where the classical part of the condition holds: as in hqir,
+		// the quantum part says nothing to it. And on what is only classical, there is no quantum part.)
+		immutable classicalOp=s.kind==Kind.abort||s.kind==Kind.literal||s.kind==Kind.cond||s.kind==Kind.builtin;
+		uint[] cc, qc;
+		foreach(x;s.cond){
+			if(!x.r.q) cc~=x.r.id<<1|(x.v?1:0);
+			else if(!classicalOp&&mode!=VMode.cls) qc~=x.r.id<<1|(x.v?1:0);
+		}
+		VOp op;
+		uint aux=0;
+		uint[] more;
+		final switch(s.kind){
+			case Kind.literal: op=VOp.lit; arity(f,s,0,1); more=[literal(s.lit)]; break;
+			case Kind.cond: op=VOp.cond; arity(f,s,3,1); break;
+			case Kind.abort: op=VOp.abort; more=[str(s.why),site(s.file,s.line)]; break;
+			case Kind.builtin: op=VOp.cb; if(!s.cret.length) fail(f,s,"missing classical result"); builtin(f,s,aux,more); break;
+			case Kind.csplit:
+				if(mode==VMode.cls) return;
+				op=VOp.csplit; has(f,s,1,1,0,2,0); break;
+			case Kind.cmerge:
+				if(mode==VMode.cls) return;
+				op=VOp.cmerge; has(f,s,1,2,0,1,0); break;
+			case Kind.qsplit: op=VOp.qsplit; has(f,s,0,1,0,2,0); break;
+			case Kind.qmerge: op=VOp.qmerge; has(f,s,0,2,1,1,0); break;
+			case Kind.forget:
+				if(mode==VMode.bits) return;
+				op=VOp.forget; has(f,s,0,1,0,0,0); break;
+			case Kind.garbagePut, Kind.garbageGet: fail(f,s,"unsupported garbage_put or garbage_get");
+			case Kind.call: call(f,v,s,slots,op,aux,more); break;
+		}
+		uint fl=0;
+		if(mode!=VMode.cls&&s.gin>=0) fl|=VFl.gin;
+		if(wholeApart(s,mode)) fl|=VFl.whole;
+		// A qubit of the condition, or a value that the statement only reads, that is an error: as in hqir, what it
+		// would take goes as an error, and what it would make is one. (A split by a classical value takes what it is.)
+		if(mode==VMode.state&&s.kind!=Kind.csplit&&!classicalOp&&(qc.length||s.qcargs.length)) fl|=VFl.errPath;
+		static uint[] ids(Reg[] rs){ return rs.map!(r=>r.id).array; }
+		uint[] w=[op|fl<<8|aux<<16,0];
+		void list(const(uint)[] xs){ w~=cast(uint)xs.length; w~=xs; }
+		list(cc); list(qc);
+		list(ids(s.cargs));
+		if(mode==VMode.cls){ list(null); list(null); list(ids(s.cret)); list(null); }
+		else{ list(ids(s.qcargs)); list(ids(s.qiargs)); list(ids(s.cret)); list(ids(s.qret)); }
+		w~=more;
+		w[1]=cast(uint)w.length;
+		code~=w;
+	}
+	// Whether a whole call can be one whose quantum part does not run: under a fact of a qubit, or, on the state,
+	// with a quantum argument that it reads, which can be an error (see `VFl.errPath`). Its classical part runs
+	// then, as the classical call would have, whatever the qubits are.
+	static bool wholeApart(ref const Stmt s,VMode mode){
+		return s.kind==Kind.call&&s.whole&&mode!=VMode.cls&&(s.cond.any!(x=>x.r.q)||mode==VMode.state&&s.qcargs.length);
+	}
+	void arity(Fn f,ref Stmt s,size_t c,size_t r){
+		if(s.cargs.length<c) fail(f,s,"missing classical argument");
+		if(s.cret.length<r) fail(f,s,"missing classical result");
+	}
+	void has(Fn f,ref Stmt s,size_t c,size_t qi,size_t qc,size_t qr,size_t cr){
+		if(s.cargs.length<c) fail(f,s,"missing classical argument");
+		if(s.qiargs.length<qi) fail(f,s,"missing quantum argument");
+		if(s.qcargs.length<qc) fail(f,s,"missing const quantum argument");
+		if(s.qret.length<qr) fail(f,s,"missing quantum result");
+		if(s.cret.length<cr) fail(f,s,"missing classical result");
+	}
+	void builtin(Fn f,ref Stmt s,ref uint aux,ref uint[] more){
+		void arity(size_t n){ if(s.cargs.length!=n) fail(f,s,format("%s takes %s arguments",s.fn,n)); }
+		auto name=s.fn;
+		if(name.startsWith("float_")){
+			auto op=name["float_".length..$];
+			if(auto i=vmFloat2.countUntil(op)+1){ arity(2); aux=CB.float2; more=[cast(uint)(i-1)]; return; }
+			if(auto i=vmFloat1.countUntil(op)+1){ arity(1); aux=CB.float1; more=[cast(uint)(i-1)]; return; }
+		}
+		switch(name){
+			case "bool_xor": aux=CB.boolXor; return;
+			case "int_linear":
+				if(s.ints.length!=s.cargs.length+1) fail(f,s,"int_linear has a coefficient for each argument");
+				aux=CB.intLinear; more=[numbers(s.ints)];
+				return;
+			case "int_mul": aux=CB.intMul; return;
+			case "int_div": arity(2); aux=CB.intDiv; return;
+			case "int_mod": arity(2); aux=CB.intMod; return;
+			case "int_pow": arity(2); aux=CB.intPow; return;
+			case "int_gcd": arity(2); aux=CB.intGcd; return;
+			case "int_cmp_eq": arity(2); aux=CB.intEq; return;
+			case "int_cmp_lt": arity(2); aux=CB.intLt; return;
+			case "int_bit_xor", "int_bit_or", "int_bit_and":
+				aux=name=="int_bit_xor"?CB.intXor:name=="int_bit_or"?CB.intOr:CB.intAnd;
+				more=[numbers([s.ints.length?s.ints[0]:BigInt(name=="int_bit_and"?-1:0)])];
+				return;
+			case "float_hypot3": arity(3); aux=CB.floatHypot3; return;
+			case "float_floor_int": arity(1); aux=CB.floatFloorInt; return;
+			case "float_ceil_int": arity(1); aux=CB.floatCeilInt; return;
+			case "float_nearest_int_even": arity(1); aux=CB.floatNearestEven; return;
+			case "float_from_int": arity(1); aux=CB.floatFromInt; return;
+			case "float_cmp_eq": arity(2); aux=CB.floatEq; return;
+			case "float_cmp_lt": arity(2); aux=CB.floatLt; return;
+			case "box": aux=CB.box; more=[tag(s.tag)]; return;
+			case "box_repeat": arity(2); aux=CB.boxRepeat; more=[tag(s.tag)]; return;
+			case "box_cat": aux=CB.boxCat; more=[tag(s.tag)]; return;
+			case "box_index": arity(3); aux=CB.boxIndex; more=[tag(s.tag)]; return;
+			case "box_replace": arity(4); aux=CB.boxReplace; more=[tag(s.tag)]; return;
+			case "box_slice": arity(4); aux=CB.boxSlice; more=[tag(s.tag)]; return;
+			case "box_reverse": arity(2); aux=CB.boxReverse; more=[tag(s.tag)]; return;
+			case "func": aux=CB.func; more=[s.tag.length?fnRef(s.tag):vmNone]; return;
+			case "qt_size": arity(1); aux=CB.qtSize; return;
+			case "qt_dummy": arity(1); aux=CB.qtDummy; return;
+			case "qt_tuple": aux=CB.qtTuple; return;
+			case "qt_vector": arity(2); aux=CB.qtVector; return;
+			case "qt_array": arity(2); aux=CB.qtArray; return;
+			default: fail(f,s,"unknown builtin "~name);
+		}
+	}
+	void call(Fn f,Variant v,ref Stmt s,uint[uint] slots,ref VOp op,ref uint aux,ref uint[] more){
+		immutable mode=modeOf(v), bits=mode==VMode.bits;
+		immutable save=s.save>=0?slots[cast(uint)s.save]+1:0, restore=s.restore>=0&&cast(uint)s.restore in slots?slots[cast(uint)s.restore]+1:0;
+		if(s.restore>=0&&!restore) fail(f,s,"an uncomputation without its computation");
+		immutable indirect=s.fn.length==0;
+		if(indirect&&!s.cargs.length) fail(f,s,"missing classical argument");
+		if(!indirect&&s.fn !in prog.fns&&!isBuiltin(s.fn)) fail(f,s,"call of an undefined function "~s.fn);
+		// What it calls: a value (the ways in which values are called are the ways in which their functions are
+		// needed), a builtin, or a function of the program in the way given.
+		void target(Variant w){
+			if(indirect){ aux=VTarget.indirect; more=[0]; valuesCalled(w); }
+			else if(isBuiltin(s.fn)){ aux=VTarget.builtin; more=[str(s.fn)]; }
+			else{ aux=VTarget.fn; more=[need(s.fn,w)]; }
+		}
+		final switch(s.mode){
+			case Mode.none: assert(0);
+			case Mode.circuit, Mode.circuitRev: fail(f,s,"unsupported circuit_call");
+			case Mode.classical:
+				op=VOp.callCls; target(Variant.cls);
+				more~=[0,0,save,restore];
+				return;
+			case Mode.asClassical:
+				if(!bits&&(s.qcargs.length||s.qiargs.length||s.qret.length)) fail(f,s,"call_as_classical with quantum arguments outside of a function on classical values");
+				op=VOp.callAsC; target(Variant.asC);
+				more~=[0,0,save,restore];
+				return;
+			case Mode.measure, Mode.qfree, Mode.mfree, Mode.qfreeRev, Mode.mfreeRev:
+				immutable rev=s.mode==Mode.qfreeRev||s.mode==Mode.mfreeRev;
+				if(mode==VMode.cls) assert(0); // (in the classical part only what has classical results is left: see `body`)
+				immutable how=rev?2:s.mode==Mode.measure?0:1; // (for a value: the full function, its quantum part, or the reverse)
+				op=VOp.callQ;
+				target(bits?(rev?Variant.asCRev:s.mode==Mode.measure?Variant.asC:Variant.asCFwd):(rev?Variant.rev:s.mode==Mode.measure?Variant.full:Variant.fwd));
+				more~=[how,rev?1:0,save,restore];
+				// (A whole call under facts of qubits: where they do not hold, on classical values for the qubits,
+				// or where one is an error, on the state, the classical part runs, as the classical call did.)
+				if(wholeApart(s,mode)){
+					more~=[indirect?0:need(s.fn,Variant.cls)];
+					if(indirect) valuesCalled(Variant.cls);
+				}
+				return;
+		}
+	}
+}
+
+// The D program of the functions of HQIR files: `entry` is run, `print` makes the value to print of what it gives.
+private void renameIdents(Tok[] ts,const string[string] rename){
+	foreach(ref t;ts){
+		if(t.k==TK.ident) if(auto p=t.s in rename) t.s=*p;
+		if(t.body.length) renameIdents(t.body,rename);
+	}
+}
+// A print function for what the function that runs gives, where the program does not have one (`hqir --dump`
+// leaves out what is not called, as `silq_main_print`): from HQIR that Silq's writer made for it (`text`).
+// The functions that that defines are put in a namespace of their own (`prefix`), but for the builtins of the
+// runtime, and added to the program, if the print function and what it calls and has as values then are all
+// there: not those of the program, which hqir may have changed (as the arguments that a function does not use).
+// Returns its name, or null.
+string addPrint(Program prog,string text,string prefix){
+	auto first=new Program;
+	read(first,text,"(print function)");
+	string[string] rename;
+	foreach(name;first.order) if(!isBuiltin(name)) rename[name]=prefix~name;
+	if("silq_main_print" !in rename) return null;
+	auto fresh=new Program;
+	read(fresh,text,"(print function)",rename);
+	Fn* find(string name){ return name in fresh.fns; }
+	// (What it reaches.)
+	bool[string] seen;
+	string[] todo=[rename["silq_main_print"]];
+	seen[todo[0]]=true;
+	void want(string n){ if(n.length&&n !in seen){ seen[n]=true; todo~=n; } }
+	void lit(const Lit l){
+		if(l is null) return;
+		if(l.k==Lit.K.func) want(l.name);
+		foreach(x;l.items) lit(x);
+	}
+	while(todo.length){
+		auto n=todo[$-1];
+		todo=todo[0..$-1];
+		auto f=find(n);
+		if(!f){ if(isBuiltin(n)) continue; return null; }
+		foreach(ref st;f.body){
+			if(st.kind==Kind.call) want(st.fn);
+			else if(st.kind==Kind.literal) lit(st.lit);
+			else if(st.kind==Kind.builtin&&st.fn=="func") want(st.tag);
+		}
+	}
+	foreach(name;fresh.order) if(name in seen&&name in prog.fns) return null; // (not a name of the program's, as it is in the namespace)
+	foreach(name;fresh.order) if(name in seen){ prog.fns[name]=fresh.fns[name]; prog.order~=name; }
+	return rename["silq_main_print"];
+}
+Program readFiles(string[] files){
+	import std.file : readText;
+	auto prog=new Program;
+	foreach(f;files) read(prog,readText(f),f);
+	return prog;
+}
+// The name of the function to run in a program of HQIR: as Silq names it (`main`), or as HQIR does (`silq_function.main`).
+string entryName(Program prog,string entry){
+	if(entry !in prog.fns&&"silq_function."~entry in prog.fns) return "silq_function."~entry;
+	return entry;
+}
+void dumpFn(Fn f){
+	import std.stdio : stderr;
+	string r(Reg x){ return format("%s%s",x.q?"%":"$",x.id); }
+	string rs(Reg[] xs){ return xs.map!(x=>r(x)).join(", "); }
+	stderr.writefln("def %s(%s%s%s) <- %s",f.name,rs(f.cargs),f.cargs.length&&f.qcargs.length?", ":"",rs(f.qcargs),rs(f.qiargs));
+	foreach(ref s;f.body){
+		string cond=s.cond.length?format("if[%-(%s, %)] ",s.cond.map!(c=>format("%s=%s",r(c.r),c.v?1:0))):s.never?"if[0] ":"";
+		string rets=(s.cret~s.qret).length?rs(s.cret~s.qret)~" := ":"";
+		string what;
+		final switch(s.kind){
+			case Kind.abort: what="abort"; break;
+			case Kind.cond: what="cond"; break;
+			case Kind.literal: what="literal["~s.lit.toString()~"]"; break;
+			case Kind.builtin: what=s.fn; break;
+			case Kind.call: what=format("%s[%s]",s.mode,s.fn); break;
+			case Kind.csplit: what="csplit"; break;
+			case Kind.qsplit: what="qsplit"; break;
+			case Kind.cmerge: what="cmerge"; break;
+			case Kind.qmerge: what="qmerge"; break;
+			case Kind.forget: what="autoforget"; break;
+			case Kind.garbagePut: what="garbage_put"; break;
+			case Kind.garbageGet: what="garbage_get"; break;
+		}
+		string args=rs(s.cargs~s.qcargs);
+		string g=(s.gout>=0?format(" !garbage_out %s",s.gout):"")~(s.gin>=0?format(" !garbage_in %s",s.gin):"");
+		stderr.writefln("\t%s%s%s(%s)%s%s",cond,rets,what,args,s.qiargs.length?" <- "~rs(s.qiargs):"",g);
+	}
+	stderr.writefln("\treturn %s",rs(f.cret~f.qret));
+}
+// The words of a program of HQIR, for the runtime's machine (see `hqVmLoad`):
+// `entry` is run, and `print` makes what it gives a value to print; that is
+// printed as `view` says, which is how Silq prints a value of the type of the
+// result (see `hvPutView`), or as the value alone says, if there is none.
+const(ubyte)[] lowerProgram(Program prog,string entry,string print,string view=null,bool json=false){
+	entry=entryName(prog,entry);
+	// (As hqir does with what it reads: forgets become uncomputations, where they can.)
+	import std.process : environment;
+	if(environment.get("SLQ2D_HQ_FORGETS","")!="0") foreach(name;prog.order) if(auto fn=name in prog.fns){ string why; materializeForgets(*fn,why); }
+	// (For tests: `SLQ2D_HQ_DUMP=f` writes function f after that, as text like HQIR, to standard error.)
+	if(auto only=environment.get("SLQ2D_HQ_DUMP",null)) foreach(name;prog.order) if(auto fn=name in prog.fns) if(name==only) dumpFn(*fn);
+	auto t=new Lowering(prog);
+	t.noPairs=environment.get("SLQ2D_HQ_PAIRS","")=="0";
+	t.noMerge=environment.get("SLQ2D_HQ_MERGE","")=="0";
+	t.whyMerge=environment.get("SLQ2D_HQ_MERGE","")=="why";
+	t.noMemo=environment.get("SLQ2D_HQ_MEMO","")=="0";
+	t.view=view; t.json=json;
+	return t.lower(entry,print);
+}
+// The main module of the program that runs the words of a program of HQIR
+// (`words`: the name of their file, for `import`): it runs `main` and prints
+// what it gives as `silq --run` does. (With `--print-format=json-stream`, the
+// writing of JSON comes before it.)
+string vmProgram(string words,bool json){
+	return format("immutable ubyte[] hqWords=cast(immutable(ubyte)[])import(%(%s%));\nenum hqJson=%s;\n",[words],json)~vmEntry
+		~format("int main(string[] args){ hqVmLoad(hqWords); %sreturn slqMain(args,[&slqEntry0]); }\n",json?"slqJsonStream=true; ":"");
+}
+private immutable string vmEntry=q"EOD
+void slqEntry0(){
+	qReset();
+	HV[] cr; HQ[] qr;
+	hqVmFull(hqVMain,[],[],[],cr,qr,null);
+	immutable view=hqVView, print=hqVPrint;
+	size_t qubits=0;
+	foreach(q;qr) qubits+=q.err?1:q.q.length;
+	if(hqVMainQ&&qubits==0){
+		// (A quantum result without qubits is a classical value, which Silq prints as one: an empty
+		// array of qubits, say.)
+		HV v;
+		HB[] args;
+		foreach(q;qr) args~=HB(q.t,null);
+		if(print!=vmNone){ HV[] pc; HB[] pq; hqVmBits(print,cr,[],args,pc,pq); v=pc.length?pc[$-1]:HV.init; }
+		else v=cr.length==1?cr[0]:hvBox(hqTuple,cr);
+		static if(hqJson) slqJsonState(1,(size_t i){ hvJson(v); },(size_t a,size_t b)=>false);
+		else hvPutView(v,view);
+		slqPut("\n");
+	}else if(hqVMainQ){
+		// Each row: the print function on the bits that it has of the results.
+		Col[] cols; HT[] types;
+		foreach(q;qr){ if(q.err) slqFail("the result is an error"); cols~=q.q; types~=q.t; }
+		qReal();
+		auto vals=new HV[qN];
+		auto reads=new Read[cols.length];
+		foreach(j,c;cols) reads[j]=qRead(c);
+		foreach(i;0..qN){
+			HB[] args; size_t at=0;
+			foreach(t;types){ auto bits=new bool[t.n]; foreach(k;0..t.n) bits[k]=reads[at+k][i]!=0; at+=t.n; args~=HB(t,bits); }
+			if(print!=vmNone){
+				HV[] pc; HB[] pq;
+				hqVmBits(print,cr,[],args,pc,pq);
+				vals[i]=pc.length?pc[$-1]:HV.init;
+			}else{
+				HV[] parts=cr.dup;
+				foreach(a;args){ auto b=new HV[a.v.length]; foreach(k,x;a.v) b[k]=hvBool(x); parts~=hvBox(hqBitvec,b); }
+				vals[i]=parts.length==1?parts[0]:hvBox(hqTuple,parts);
+			}
+		}
+		static if(hqJson) slqJsonState(qN,(size_t i){ hvJson(vals[i]); },(size_t a,size_t b)=>hvCmp(vals[a],vals[b])<0);
+		else qPrintState((size_t i){ hvPutView(vals[i],view); },(size_t a,size_t b)=>hvCmp(vals[a],vals[b])<0);
+		slqPut("\n");
+	}else{
+		HV v;
+		if(print!=vmNone){ HV[] pc; hqVmCls(print,cr,pc); v=pc.length?pc[$-1]:HV.init; }
+		else v=cr.length==1?cr[0]:hvBox(hqTuple,cr);
+		static if(hqJson) slqJsonState(1,(size_t i){ hvJson(v); },(size_t a,size_t b)=>false);
+		else hvPutView(v,view);
+		slqPut("\n");
+	}
+}
+
+EOD";
+// The file of Silq that a function of HQIR was compiled from, as its statements say (`!loc`), if they say one.
+string sourceOf(Program prog,string entry){
+	auto f=entryName(prog,entry) in prog.fns;
+	if(!f) return null;
+	size_t[string] count;
+	static bool silq(string file){ return file.endsWith(".slq")||file.endsWith(".slq)"); }
+	foreach(ref s;f.body) if(silq(s.file)) count[s.file]++;
+	// (Else those of all functions: the function can have no statement with a place.)
+	if(!count.length) foreach(g;prog.fns.byValue) foreach(ref s;g.body) if(silq(s.file)) count[s.file]++;
+	string best;
+	foreach(k,n;count) if(!best.length||n>count[best]||n==count[best]&&k<best) best=k;
+	return best;
+}
+
+// The part of the runtime of generated programs (module slqrt) that programs
+// of HQIR stand on: it is compiled with the rest of the runtime, whose state,
+// columns and gates it uses.
+immutable string hqirRuntime=vmShared~q"EOD
+// ---- HQIR programs ----
+// What the HQIR frontend translates to stands on these: a classical value of
+// any of the kinds that HQIR has, the type of a quantum value, a quantum value
+// as the columns of its qubits (or as their bits, where a function runs on
+// classical values for them), and the qubits that a statement is controlled by.
+
+// A quantum type: what the qubits of a quantum value make up, normalized as
+// hqir does it (what holds no qubits is the unit, a tuple of one type a vector).
+final class HT{
+	enum K: ubyte{ unit, qubit, vector, tuple }
+	K k;
+	uint length; // of a vector
+	HT item;     // of a vector
+	HT[] items;  // of a tuple
+	uint n;      // qubits
+	private this(K k){ this.k=k; }
+	__gshared HT unit, qubit;
+	shared static this(){ unit=new HT(K.unit); qubit=new HT(K.qubit); qubit.n=1; }
+	static HT vector(size_t len,HT v){
+		if(len==0||v.k==K.unit) return unit;
+		if(len>uint.max) slqFail("vector length out of range");
+		auto r=new HT(K.vector); r.length=cast(uint)len; r.item=v; r.n=cast(uint)(len*v.n);
+		return r;
+	}
+	static HT tuple(HT[] items){
+		if(!items.length) return unit;
+		bool same=true;
+		foreach(x;items) if(!x.eq(items[0])){ same=false; break; }
+		if(same) return items[0].k==K.unit?unit:vector(items.length,items[0]);
+		auto r=new HT(K.tuple); r.items=items;
+		foreach(x;items) r.n+=x.n;
+		return r;
+	}
+	bool eq(HT b){
+		if(this is b) return true;
+		if(k!=b.k) return false;
+		final switch(k){
+			case K.unit, K.qubit: return true;
+			case K.vector: return length==b.length&&item.eq(b.item);
+			case K.tuple:
+				if(items.length!=b.items.length) return false;
+				foreach(i,x;items) if(!x.eq(b.items[i])) return false;
+				return true;
+		}
+	}
+	// How many items it has (none for a qubit).
+	long len(){ final switch(k){ case K.qubit: return -1; case K.unit: return 0; case K.vector: return length; case K.tuple: return items.length; } }
+	// The types of its `count` items (a unit has as many units as are asked for).
+	HT[] itemTypes(size_t count){
+		final switch(k){
+			case K.qubit: slqFail("index out of bounds");
+			case K.unit: auto r=new HT[count]; r[]=unit; return r;
+			case K.vector:
+				if(count!=length) slqFail("index out of bounds");
+				auto r=new HT[count]; r[]=item; return r;
+			case K.tuple:
+				if(count!=items.length) slqFail("index out of bounds");
+				return items;
+		}
+	}
+	override string toString(){
+		import std.format : format;
+		final switch(k){
+			case K.unit: return "qt_unit";
+			case K.qubit: return "qt_qubit";
+			case K.vector: return format("qt_vector[%s](%s)",length,item);
+			case K.tuple: return format("qt_tuple(%-(%s,%))",items);
+		}
+	}
+}
+// The tags of boxes, by number.
+__gshared string[] hqTagNames;
+__gshared uint[string] hqTagIds;
+uint hqTag(string s){
+	if(auto p=s in hqTagIds) return *p;
+	immutable r=cast(uint)hqTagNames.length;
+	hqTagNames~=s;
+	hqTagIds[s]=r;
+	return r;
+}
+__gshared uint hqTuple, hqArray, hqRational, hqComplex, hqUnion, hqBitvec, hqQtypes, hqRtti, hqQfunc;
+shared static this(){
+	hqTuple=hqTag("silq.tuple"); hqArray=hqTag("silq.array"); hqRational=hqTag("silq.rational"); hqComplex=hqTag("silq.complex");
+	hqUnion=hqTag("silq.union"); hqBitvec=hqTag("builtin.bitvec"); hqQtypes=hqTag("builtin.qtypes"); hqRtti=hqTag("silq.rtti"); hqQfunc=hqTag("silq.qfunc");
+}
+// A classical value.
+enum HK: ubyte{ null_, bool_, int_, float_, box, func, qtype }
+struct HV{
+	HK k;
+	bool b;
+	uint tag;    // of a box; of a function value, its function
+	Z i;
+	double f;
+	HV[] items;  // of a box; what a function value has been given
+	HT qt;
+}
+pragma(inline,true) HV hvBool(bool b){ HV v; v.k=HK.bool_; v.b=b; return v; }
+pragma(inline,true) HV hvInt(Z i){ HV v; v.k=HK.int_; v.i=i; return v; }
+pragma(inline,true) HV hvInt(long i){ return hvInt(Z(i)); }
+pragma(inline,true) HV hvFloat(double f){ HV v; v.k=HK.float_; v.f=f; return v; }
+HV hvBox(uint tag,HV[] items){ HV v; v.k=HK.box; v.tag=tag; v.items=items; return v; }
+HV hvFunc(uint fn,HV[] args){ HV v; v.k=HK.func; v.tag=fn; v.items=args; return v; }
+HV hvQt(HT t){ HV v; v.k=HK.qtype; v.qt=t; return v; }
+string hvKind(HV v){
+	final switch(v.k){
+		case HK.null_: return "builtin.null";
+		case HK.bool_: return "builtin.bool";
+		case HK.int_: return "builtin.int";
+		case HK.float_: return "builtin.float";
+		case HK.box: return hqTagNames[v.tag];
+		case HK.func: return "builtin.func";
+		case HK.qtype: return "builtin.qt";
+	}
+}
+noreturn hqWrong(string what,HV v){ slqFail("Expected "~what~", got "~hvKind(v)); }
+pragma(inline,true) bool hvB(HV v){ if(v.k!=HK.bool_) hqWrong("bool",v); return v.b; }
+pragma(inline,true) Z hvZ(HV v){ if(v.k!=HK.int_) hqWrong("int",v); return v.i; }
+pragma(inline,true) double hvF(HV v){ if(v.k!=HK.float_) hqWrong("float",v); return v.f; }
+HT hvT(HV v){ if(v.k!=HK.qtype) hqWrong("qtype",v); return v.qt; }
+size_t hvN(HV v,string what){
+	auto z=hvZ(v);
+	// (A size is small: one that a word does not hold could not be one.)
+	if(!z.small||z.val<0) slqFail(what);
+	return cast(size_t)z.val;
+}
+// The `count` items of a box of a tag; a null is a box of nulls of any length and tag.
+HV[] hvItems(HV v,uint tag,size_t count){
+	if(v.k==HK.null_) return new HV[count];
+	if(v.k!=HK.box||v.tag!=tag){
+		import std.format : format;
+		slqFail(v.k==HK.box?format("mismatching tag; got %s, expected %s",hqTagNames[v.tag],hqTagNames[tag]):"Expected box["~hqTagNames[tag]~"], got "~hvKind(v));
+	}
+	if(v.items.length!=count){
+		import std.format : format;
+		slqFail(format("mismatching length; got %s, expected %s",v.items.length,count));
+	}
+	return v.items;
+}
+bool hvEq(HV a,HV b){
+	if(a.k!=b.k) return false;
+	final switch(a.k){
+		case HK.null_: return true;
+		case HK.bool_: return a.b==b.b;
+		case HK.int_: return a.i==b.i;
+		case HK.float_: return a.f==b.f;
+		case HK.box, HK.func:
+			if(a.tag!=b.tag||a.items.length!=b.items.length) return false;
+			foreach(j,x;a.items) if(!hvEq(x,b.items[j])) return false;
+			return true;
+		case HK.qtype: return a.qt.eq(b.qt);
+	}
+}
+
+// ---- Classical builtins ----
+Z hqFloorDiv(Z a,Z b){
+	if(b==Z(0)) slqFail("int division by zero");
+	if(a.small&&b.small){ long x=a.val, y=b.val, q=x/y; if(x%y!=0&&((x<0)!=(y<0))) q--; return Z(q); }
+	BigInt x=a.big, y=b.big, q=x/y, r=x%y;
+	if(r!=0&&((r<0)!=(y<0))) q-=1;
+	return Z(q);
+}
+Z hqFloorMod(Z a,Z b){
+	if(b==Z(0)) slqFail("int division by zero");
+	if(a.small&&b.small){ long x=a.val, y=b.val, r=x%y; if(r!=0&&((r<0)!=(y<0))) r+=y; return Z(r); }
+	BigInt x=a.big, y=b.big, r=x%y;
+	if(r!=0&&((r<0)!=(y<0))) r+=y;
+	return Z(r);
+}
+Z hqPow(Z a,Z n){
+	if(n<Z(0)) slqFail("negative exponent");
+	if(n>Z(uint.max)) slqFail("exponent too large");
+	// (As often as programs of HQIR compute 2^n, for the width n of an integer: by squaring, in words until it does not fit.)
+	if(a.small) return a.pow(n);
+	BigInt r=1, x=a.big;
+	ulong e=cast(ulong)n.toLong();
+	while(e){ if(e&1) r*=x; e>>=1; if(e) x*=x; }
+	return Z(r);
+}
+Z hqGcd(Z a,Z b){
+	if(a.small&&b.small&&a.val!=long.min&&b.val!=long.min){
+		long x=a.val<0?-a.val:a.val, y=b.val<0?-b.val:b.val;
+		while(y){ immutable r=x%y; x=y; y=r; }
+		return Z(x);
+	}
+	BigInt x=a.big, y=b.big;
+	if(x<0) x=-x;
+	if(y<0) y=-y;
+	while(y!=0){ auto r=x%y; x=y; y=r; }
+	return Z(x);
+}
+// (As the runtime of Silq programs has them: Phobos's are wrong for some negative numbers, see `slqBits`.)
+Z hqBits(string op)(Z a,Z b){
+	static if(op=="^") return slqXor(a,b);
+	else static if(op=="&") return slqAnd(a,b);
+	else return slqOr(a,b);
+}
+HV hqLinear(const(Z)[] k,HV[] args){
+	Z r=k[0];
+	foreach(j,a;args) r=r+k[j+1]*hvZ(a);
+	return hvInt(r);
+}
+double hqFloat1(string f)(HV a){
+	static import std.math;
+	immutable x=hvF(a);
+	static if(f=="neg") return -x;
+	else static if(f=="sqrt") return std.math.sqrt(x);
+	else static if(f=="cbrt") return std.math.cbrt(x);
+	else static if(f=="exp") return std.math.exp(x);
+	else static if(f=="exp2") return std.math.exp2(x);
+	else static if(f=="expm1") return std.math.expm1(x);
+	else static if(f=="log") return std.math.log(x);
+	else static if(f=="log1p") return std.math.log1p(x);
+	else static if(f=="log10") return std.math.log10(x);
+	else static if(f=="log2") return std.math.log2(x);
+	else static if(f=="sin") return std.math.sin(x);
+	else static if(f=="cos") return std.math.cos(x);
+	else static if(f=="tan") return std.math.tan(x);
+	else static if(f=="asin") return std.math.asin(x);
+	else static if(f=="acos") return std.math.acos(x);
+	else static if(f=="atan") return std.math.atan(x);
+	else static if(f=="cosh") return std.math.cosh(x);
+	else static if(f=="sinh") return std.math.sinh(x);
+	else static if(f=="tanh") return std.math.tanh(x);
+	else static if(f=="acosh") return std.math.acosh(x);
+	else static if(f=="asinh") return std.math.asinh(x);
+	else static if(f=="atanh") return std.math.atanh(x);
+	else static if(f=="erf"){ import core.stdc.math : erf; return erf(x); }
+	else static if(f=="erfc"){ import core.stdc.math : erfc; return erfc(x); }
+	else static if(f=="tgamma"){ import core.stdc.math : tgamma; return tgamma(x); }
+	else static if(f=="lgamma"){ import core.stdc.math : lgamma; return lgamma(x); }
+	else static assert(0,f);
+}
+double hqFloat2(string f)(HV a,HV b){
+	static import std.math;
+	immutable x=hvF(a), y=hvF(b);
+	static if(f=="add") return x+y;
+	else static if(f=="sub") return x-y;
+	else static if(f=="mul") return x*y;
+	else static if(f=="div") return x/y;
+	else static if(f=="pow") return std.math.pow(x,y);
+	else static if(f=="hypot2") return std.math.hypot(x,y);
+	else static if(f=="atan2") return std.math.atan2(x,y);
+	else static assert(0,f);
+}
+Z hqFloatToInt(double x){
+	import std.math : isFinite;
+	if(!isFinite(x)) slqFail("cannot convert a float that is not finite to an integer");
+	if(x>-9.2e18&&x<9.2e18) return Z(cast(long)x);
+	// (Larger ones exactly: a double is a multiple of a power of two.)
+	import std.math : frexp, ldexp;
+	int e;
+	immutable m=frexp(x,e); // x = m·2^e, 0.5 ≤ |m| < 1
+	BigInt r=cast(long)ldexp(m,53);
+	e-=53;
+	if(e>0) r<<=e; else r>>=-e;
+	return Z(r);
+}
+HV hqFloorInt(HV a){ import std.math : floor; return hvInt(hqFloatToInt(floor(hvF(a)))); }
+HV hqCeilInt(HV a){ import std.math : ceil; return hvInt(hqFloatToInt(ceil(hvF(a)))); }
+HV hqNearestEven(HV a){ import std.math : rint; return hvInt(hqFloatToInt(rint(hvF(a)))); }
+HV hqFromInt(HV a){
+	auto z=hvZ(a);
+	if(z.small) return hvFloat(cast(double)z.val);
+	// (Rounded to nearest, ties to even, as Python's float() of an int.)
+	auto b=z.big;
+	immutable neg=b<0;
+	if(neg) b=-b;
+	int shift=0;
+	while(b>=(BigInt(1)<<63)){ b>>=1; shift++; }
+	import std.math : ldexp;
+	auto r=ldexp(cast(double)b.toLong(),shift); // (close enough: the low bits lost are beyond a double)
+	return hvFloat(neg?-r:r);
+}
+HV hqRepeat(uint tag,HV n,HV v){
+	immutable len=hvN(n,"negative repeat count");
+	if(len>(1<<30)) slqFail("overflow error");
+	auto r=new HV[len];
+	r[]=v;
+	return hvBox(tag,r);
+}
+HV hqCat(uint tag,HV[] args){
+	HV[] r;
+	for(size_t j=0;j+1<args.length;j+=2) r~=hvItems(args[j+1],tag,hvN(args[j],"box_cat: negative length"));
+	return hvBox(tag,r);
+}
+HV hqIndex(uint tag,HV n,HV b,HV ix){
+	immutable len=hvN(n,"box length negative");
+	auto items=hvItems(b,tag,len);
+	auto i=hvZ(ix);
+	if(i<Z(0)||i>=Z(cast(long)len)) slqFail("box index out of bounds");
+	return items[cast(size_t)i.toLong()];
+}
+HV hqReplace(uint tag,HV n,HV b,HV ix,HV v){
+	immutable len=hvN(n,"box length negative");
+	auto items=hvItems(b,tag,len).dup;
+	auto i=hvZ(ix);
+	if(i<Z(0)||i>=Z(cast(long)len)) slqFail("box index out of bounds");
+	items[cast(size_t)i.toLong()]=v;
+	return hvBox(tag,items);
+}
+HV hqSlice(uint tag,HV n,HV b,HV i0,HV i1){
+	immutable len=hvN(n,"box length negative");
+	auto items=hvItems(b,tag,len);
+	auto s=hvZ(i0), e=hvZ(i1);
+	if(s<Z(0)||s>e||e>Z(cast(long)len)) slqFail("box index out of bounds");
+	return hvBox(tag,items[cast(size_t)s.toLong()..cast(size_t)e.toLong()]);
+}
+HV hqReverse(uint tag,HV n,HV b){
+	auto items=hvItems(b,tag,hvN(n,"box length negative")).dup;
+	import std.algorithm : reverse;
+	reverse(items);
+	return hvBox(tag,items);
+}
+HV hqPartial(int fn,HV[] args){
+	if(fn>=0) return hvFunc(fn,args);
+	if(!args.length||args[0].k!=HK.func) slqFail("func: expected function value as first arg");
+	return hvFunc(args[0].tag,args[0].items~args[1..$]);
+}
+HV hqQtSize(HV t){ return hvInt(hvT(t).n); }
+HV hqQtDummy(HV t){ auto r=new HV[hvT(t).n]; r[]=hvBool(false); return hvBox(hqBitvec,r); }
+HV hqQtTuple(HV[] ts){ auto r=new HT[ts.length]; foreach(j,t;ts) r[j]=hvT(t); return hvQt(HT.tuple(r)); }
+HV hqQtVector(HV n,HV t){ return hvQt(HT.vector(hvN(n,"negative vector length"),hvT(t))); }
+HV hqQtArray(HV n,HV b){
+	auto items=hvItems(b,hqQtypes,hvN(n,"negative array length"));
+	auto r=new HT[items.length];
+	foreach(j,t;items) r[j]=hvT(t);
+	return hvQt(HT.tuple(r));
+}
+noreturn hqAbort(string why,uint at){
+	if(hqVmProfiling){ import core.stdc.stdio : fprintf, stderr; fprintf(stderr,"an abort, in:\n"); hqVmDump(); }
+	slqFail(why.length?why:"Aborted",at);
+}
+
+// ---- Quantum values ----
+// The columns of the qubits of a quantum value, in the order of its type; an
+// error, where a statement failed under a quantum condition.
+struct HQ{ HT t; Col[] q; bool err; }
+// How many quantum values have a column: the halves of a value that a qubit
+// splits have the same columns, until they are one again. A column goes when
+// none has it any more.
+pragma(inline,true) void hqHold(Col c){ c.hqRefs++; }
+void hqDrop(Col c){
+	if(c.hqRefs>1){ c.hqRefs--; return; }
+	c.hqRefs=0;
+	qRelease(c);
+}
+void hqDropAll(HQ q){ foreach(c;q.q) hqDrop(c); }
+Col hqColumn(){ auto c=qNew(); c.hqRefs=1; return c; }
+// The same with the bits of the qubits, where a function runs on classical values.
+struct HB{ HT t; bool[] v; }
+// The qubits that a statement is controlled by, and what they have to be; the
+// rows where they are, as a column, once it is asked for.
+final class HC{
+	Col[] c;
+	bool[] v;
+	Col m;        // the column of the rows, if made
+	bool own;     // made for this
+	bool made;
+	bool err;     // a qubit of the condition is an error: the statement makes errors, and checks nothing
+}
+HC hcWith(HC base,HQ q,bool v){
+	auto r=new HC;
+	if(base){ r.c=base.c.dup; r.v=base.v.dup; r.err=base.err; }
+	if(q.err){ r.err=true; return r; }
+	if(q.q.length!=1) slqFail("Failed to evaluate condition quantum part: register not a qubit");
+	r.c~=q.q[0]; r.v~=v;
+	return r;
+}
+HC hcWith(HC base,Col c,bool v){
+	auto r=new HC;
+	if(base){ r.c=base.c.dup; r.v=base.v.dup; r.err=base.err; }
+	r.c~=c; r.v~=v;
+	return r;
+}
+// The rows, as qRows takes them, but without narrowing them first: the reads and
+// views of columns that the caller has taken stay where the columns are. (The
+// narrowing is done at the next pass that can.)
+void hqRows(scope void delegate(size_t,size_t) rows,Col mask){
+	immutable wanted=qNarrowWanted;
+	qNarrowWanted=false;
+	scope(exit) qNarrowWanted|=wanted;
+	qRows(rows,mask);
+}
+// The rows of the condition as a column (null: all of them).
+Col hcMask(HC h){
+	if(h is null||!h.c.length) return null;
+	if(h.made) return h.m;
+	h.made=true;
+	if(h.c.length==1&&h.v[0]){ h.m=h.c[0]; return h.m; }
+	auto m=qNew();
+	qNeed(m,null);
+	auto w=m.v;
+	auto reads=new Read[h.c.length];
+	foreach(j,c;h.c) reads[j]=qRead(c);
+	auto vals=h.v;
+	hqRows((lo,hi){
+		foreach(i;lo..hi){
+			bool all=true;
+			foreach(j,ref r;reads) if((r[i]!=0)!=vals[j]){ all=false; break; }
+			w[i]=all;
+		}
+	},null);
+	h.m=m; h.own=true;
+	return m;
+}
+void hcDone(HC h){
+	if(h&&h.own){ qRelease(h.m); h.own=false; h.made=false; }
+}
+bool hqAnyRow(Col m){
+	// Whether a row with something in it is where the column holds.
+	if(m is null) return qN!=0;
+	auto r=qRead(m);
+	foreach(i;0..qN) if(r[i]) return true;
+	return false;
+}
+HQ hqUnit(){ return HQ(HT.unit,null,false); }
+HQ hqNewQubit(long v,HC ctl){
+	auto c=hqColumn();
+	if(v) qFill(c,1,hcMask(ctl)); else qFill(c,0,null);
+	c.live=true;
+	return HQ(HT.qubit,[c],false);
+}
+// ---- Bad forgets ----
+// As hqir checks them: where a qubit that goes is not 0 (or a condition that
+// may not hold, holds), the probability of those rows adds to the error of
+// the run, and more than 1e-8 of it in all is a bad forget; less is what the
+// arithmetic leaves, and those rows go. The half of a garbage pair that
+// uncomputes checks nothing (`hqChecking`), but its rows go all the same.
+__gshared double hqError=0;
+__gshared bool hqChecking=true;
+enum hqErrorBound=1e-8;
+// (The state is plain, and `bad` reads what was read after the mask was made.)
+void hqRowsGo(Col mask,scope bool delegate(size_t) bad){
+	immutable n=qN;
+	auto mk=mask is null?Read.init:qRead(mask);
+	bool[] gone;
+	double lost=0,total=0;
+	foreach(i;0..n){
+		immutable p=qProb(i);
+		total+=p;
+		if((mask is null||mk[i])&&bad(i)){ if(!gone.length) gone=new bool[n]; gone[i]=true; lost+=p; }
+	}
+	if(!gone.length) return;
+	if(hqChecking&&total>0){
+		immutable pe=lost/total;
+		hqError+=pe*(1-hqError);
+		if(hqError>hqErrorBound) slqFail("bad forget");
+	}
+	qLeave(gone);
+}
+// A value that goes where each of its qubits is what `want` says in each row
+// of the condition (0, where nothing is said): that is checked, and its
+// columns go. (An error goes as it is.)
+void hqGo(HQ q,HC ctl,scope bool delegate(size_t j,size_t i) want=null){
+	if(q.err||ctl&&ctl.err){ hqDropAll(q); return; }
+	if(q.q.length){
+		auto mask=hcMask(ctl);
+		qPlain();
+		auto rs=new Read[q.q.length];
+		foreach(j,c;q.q) rs[j]=qRead(c);
+		hqRowsGo(mask,(size_t i){ foreach(j,ref r;rs) if((r[i]!=0)!=(want is null?false:want(j,i))) return true; return false; });
+	}
+	hqDropAll(q);
+}
+// A qubit that is not needed any more: it is 0.
+void hqFree(HQ q,HC ctl){ hqGo(q,ctl); }
+// One that has the bits of a constant.
+void hqFreeBits(HQ q,bool[] bits,HC ctl){
+	if(q.q.length!=bits.length&&!q.err) slqFail("mismatching quantum type");
+	hqGo(q,ctl,(size_t j,size_t i)=>bits[j]);
+}
+// One that is a copy of others (`dup` turned around): what it is, is what they are.
+void hqUndup(Col[] src,bool srcErr,HQ q,HC ctl){
+	if(srcErr||q.err||ctl&&ctl.err){ hqDropAll(q); return; }
+	if(src.length!=q.q.length) slqFail("mismatching quantum type");
+	auto mask=hcMask(ctl);
+	qPlain();
+	auto ss=new Read[src.length];
+	foreach(j,c;src) ss[j]=qRead(c);
+	hqGo(q,ctl,(size_t j,size_t i)=>ss[j][i]!=0);
+}
+// The qubit of an operation of two others, turned around.
+void hqUnlift(string op)(HQ a,HQ b,HQ q,HC ctl){
+	if(a.err||b.err||q.err||ctl&&ctl.err){ hqDropAll(q); return; }
+	auto mask=hcMask(ctl);
+	qPlain();
+	auto x=qRead(a.q[0]), y=qRead(b.q[0]);
+	hqGo(q,ctl,(size_t j,size_t i){ immutable p=x[i]!=0, q=y[i]!=0; return mixin(op); });
+}
+void hqGate(HQ q,const double[8] m,HC ctl){
+	if(q.err) return;
+	if(q.q.length!=1) slqFail("Expected a qubit");
+	qGate(q.q[0],1,m,hcMask(ctl));
+}
+void hqPhase(double a,HC ctl){ qPhase(a,hcMask(ctl)); }
+bool hqMeasureQubit(HQ q){
+	if(q.q.length!=1) slqFail("Expected a qubit");
+	immutable r=qMeasureCol(q.q[0])!=0;
+	hqDrop(q.q[0]);
+	return r;
+}
+HV hqMeasureBits(HQ q){
+	auto r=new HV[q.q.length];
+	foreach(j,c;q.q){ r[j]=hvBool(qMeasureCol(c)!=0); hqDrop(c); }
+	return hvBox(hqBitvec,r);
+}
+// New columns with the values of others, where the condition holds, and 0 elsewhere.
+Col[] hqCopies(Col[] src,HC ctl,bool flip=false){
+	auto mask=hcMask(ctl);
+	auto r=new Col[src.length];
+	foreach(j,s;src){
+		auto c=hqColumn();
+		qNeed(c,mask);
+		auto w=c.v;
+		auto from=qRead(s), mk=mask is null?Read.init:qRead(mask);
+		hqRows((lo,hi){ foreach(i;lo..hi) if(mask is null||mk[i]) w[i]=(from[i]!=0)^flip; },mask);
+		c.live=true;
+		r[j]=c;
+	}
+	return r;
+}
+// A copy, in every row, for an uncomputation that is not made (see `pairs` in the translator).
+HQ hqClone(HQ src){
+	if(src.err) return src;
+	return HQ(src.t,hqCopies(src.q,null),false);
+}
+HQ hqDup(HQ src,HC ctl){
+	if(src.err) return HQ(src.t,null,true);
+	return HQ(src.t,hqCopies(src.q,ctl),false);
+}
+// A qubit of an operation of two others, where the condition holds, and 0 elsewhere.
+HQ hqLifted(string op)(HQ a,HQ b,HC ctl){
+	if(a.err||b.err) return HQ(HT.qubit,null,true);
+	auto mask=hcMask(ctl);
+	auto c=hqColumn();
+	qNeed(c,mask);
+	auto w=c.v;
+	auto x=qRead(a.q[0]), y=qRead(b.q[0]), mk=mask is null?Read.init:qRead(mask);
+	hqRows((lo,hi){ foreach(i;lo..hi) if(mask is null||mk[i]){ immutable p=x[i]!=0, q=y[i]!=0; w[i]=mixin(op); } },mask);
+	c.live=true;
+	return HQ(HT.qubit,[c],false);
+}
+// The items of a quantum value, by the types of its items.
+HQ[] hqItems(HQ v,HT[] types){
+	if(v.err){ auto r=new HQ[types.length]; foreach(j,t;types) r[j]=HQ(t,null,true); return r; }
+	auto r=new HQ[types.length];
+	size_t at=0;
+	foreach(j,t;types){
+		if(at+t.n>v.q.length) slqFail("mismatching quantum type");
+		r[j]=HQ(t,v.q[at..at+t.n],false);
+		at+=t.n;
+	}
+	if(at!=v.q.length) slqFail("mismatching quantum type");
+	return r;
+}
+HQ hqPack(HV[] types,HQ[] items){
+	if(types.length!=items.length) slqFail("pack: wrong number of items");
+	auto ts=new HT[types.length];
+	Col[] q;
+	bool err=false;
+	foreach(j,t;types){ ts[j]=hvT(t); if(!items[j].err&&!items[j].t.eq(ts[j])) slqFail("mismatching quantum type"); q~=items[j].q; err|=items[j].err; }
+	return HQ(HT.tuple(ts),err?null:q,err);
+}
+HQ[] hqUnpack(HV[] types,HQ v){
+	auto ts=new HT[types.length];
+	foreach(j,t;types) ts[j]=hvT(t);
+	if(!v.err&&!HT.tuple(ts).eq(v.t)) slqFail("mismatching quantum type");
+	return hqItems(v,ts);
+}
+HQ hqCatQ(HV n0,HV t0,HV n1,HV t1,HQ a,HQ b){
+	auto ta=hvT(t0).itemTypes(hvN(n0,"negative length")), tb=hvT(t1).itemTypes(hvN(n1,"negative length"));
+	if(!a.err&&!a.t.eq(hvT(t0))||!b.err&&!b.t.eq(hvT(t1))) slqFail("mismatching quantum type");
+	return HQ(HT.tuple(ta~tb),a.err||b.err?null:a.q~b.q,a.err||b.err);
+}
+HQ[] hqUncat(HV n0,HV t0,HV n1,HV t1,HQ v){
+	auto ta=hvT(t0), tb=hvT(t1);
+	auto items=hvT(t0).itemTypes(hvN(n0,"negative length"))~hvT(t1).itemTypes(hvN(n1,"negative length"));
+	if(v.err) return [HQ(ta,null,true),HQ(tb,null,true)];
+	if(!HT.tuple(items).eq(v.t)) slqFail("mismatching quantum type");
+	if(ta.n+tb.n!=v.q.length) slqFail("mismatching quantum type");
+	return [HQ(ta,v.q[0..ta.n],false),HQ(tb,v.q[ta.n..$],false)];
+}
+// The qubits of the bits of a value of a type, where the condition holds.
+HQ hqAllocBits(HT t,bool[] bits,HC ctl){
+	if(bits.length!=t.n) slqFail("mismatching length");
+	auto mask=hcMask(ctl);
+	auto r=new Col[t.n];
+	foreach(j,b;bits){
+		auto c=hqColumn();
+		if(b) qFill(c,1,mask); else qFill(c,0,null);
+		c.live=true;
+		r[j]=c;
+	}
+	return HQ(t,r,false);
+}
+bool[] hqBitsOf(HV v,size_t n){
+	auto items=v.k==HK.null_&&n==0?null:hvItems(v,hqBitvec,n);
+	auto r=new bool[n];
+	foreach(j,x;items) r[j]=hvB(x);
+	return r;
+}
+HT hqUintType(size_t n){ return HT.vector(n,HT.qubit); }
+// The low bits of a number, as two's complement has them. (Not by shifts of
+// a BigInt, whose `>>` rounds a negative number towards 0.)
+bool[] hqUintBits(size_t n,Z v){
+	auto r=new bool[n];
+	if(v.small){
+		immutable x=v.val;
+		foreach(j;0..n) r[j]=j<63?((x>>j)&1)!=0:x<0;
+		return r;
+	}
+	auto b=v.big;
+	immutable neg=b<0;
+	if(neg) b=-b-1; // (the bits of the complement)
+	foreach(j;0..n){ r[j]=((b%2)!=0)!=neg; b/=2; }
+	return r;
+}
+// A statement per row on the bits of words of qubits: `f` gets the words and writes some of them back.
+void hqOnWords(Col[][] words,Col[] written,HC ctl,scope void delegate(ulong[]) f){
+	foreach(w;words) if(w.length>64) slqFail("quantum arithmetic on more than 64 qubits");
+	auto mask=hcMask(ctl);
+	foreach(c;written) qNeed(c,mask);
+	auto reads=new Read[][](words.length);
+	foreach(j,w;words){ reads[j]=new Read[w.length]; foreach(k,c;w) reads[j][k]=qRead(c); }
+	auto outs=new View[written.length];
+	foreach(j,c;written) outs[j]=c.v;
+	auto mk=mask is null?Read.init:qRead(mask);
+	hqRows((lo,hi){
+		auto vals=new ulong[words.length];
+		foreach(i;lo..hi){
+			if(mask !is null&&!mk[i]) continue;
+			foreach(j,ref rs;reads){ ulong x=0; foreach(k,ref r;rs) if(r[i]) x|=1UL<<k; vals[j]=x; }
+			f(vals);
+		}
+	},mask);
+}
+// Numbers of more bits than a word has, as words, the least significant first.
+pragma(inline,true) size_t hqWords(size_t n){ return (n+63)/64; }
+void hqWAdd(ulong[] x,const(ulong)[] y,size_t n,bool sub){
+	// (x - y is x + ~y + 1; what is beyond n bits goes.)
+	ulong carry=sub;
+	foreach(k;0..x.length){
+		immutable yk=sub?~y[k]:y[k];
+		immutable s1=x[k]+yk, s2=s1+carry;
+		carry=(s1<x[k])|(s2<s1);
+		x[k]=s2;
+	}
+	if(n%64) x[$-1]&=(1UL<<(n%64))-1;
+}
+int hqWCmp(const(ulong)[] x,const(ulong)[] y){
+	foreach_reverse(k;0..x.length) if(x[k]!=y[k]) return x[k]<y[k]?-1:1;
+	return 0;
+}
+ulong[] hqWOf(const(bool)[] bits){
+	auto r=new ulong[hqWords(bits.length)];
+	foreach(j,b;bits) if(b) r[j>>6]|=1UL<<(j&63);
+	return r;
+}
+pragma(inline,true) void hqWRead(ulong[] x,Read[] rs,size_t i){
+	x[]=0;
+	foreach(j,ref r;rs) if(r[i]) x[j>>6]|=1UL<<(j&63);
+}
+pragma(inline,true) bool hqWBit(const(ulong)[] x,size_t j){ return ((x[j>>6]>>(j&63))&1)!=0; }
+void hqAddConst(size_t n,Z v,HQ a,HC ctl,bool sub){
+	if(a.err) return;
+	if(n!=a.q.length) slqFail("mismatching quantum type");
+	if(!n) return;
+	if(n>64){ hqAddWide(n,hqWOf(hqUintBits(n,v)),null,a,ctl,sub); return; }
+	immutable ulong all=n>=64?ulong.max:(1UL<<n)-1;
+	auto mask=hcMask(ctl);
+	foreach(c;a.q) qNeed(c,mask);
+	auto rs=new Read[n];
+	foreach(j,c;a.q) rs[j]=qRead(c);
+	auto ws=new View[n];
+	foreach(j,c;a.q) ws[j]=c.v;
+	auto mk=mask is null?Read.init:qRead(mask);
+	auto vb=hqUintBits(n,v);
+	ulong kk=0;
+	foreach(j,b;vb) if(b) kk|=1UL<<j;
+	hqRows((lo,hi){
+		foreach(i;lo..hi){
+			if(mask !is null&&!mk[i]) continue;
+			ulong x=0;
+			foreach(j,ref r;rs) if(r[i]) x|=1UL<<j;
+			x=(sub?x-kk:x+kk)&all;
+			foreach(j,ref w;ws) w[i]=(x>>j)&1;
+		}
+	},mask);
+}
+// a ± b, or a ± k, in n bits for more than a word, where the condition holds.
+void hqAddWide(size_t n,ulong[] k,Col[] b,HQ a,HC ctl,bool sub){
+	auto mask=hcMask(ctl);
+	foreach(c;a.q) qNeed(c,mask);
+	auto ra=new Read[n];
+	foreach(j;0..n) ra[j]=qRead(a.q[j]);
+	auto rb=new Read[b.length];
+	foreach(j,c;b) rb[j]=qRead(c);
+	auto ws=new View[n];
+	foreach(j,c;a.q) ws[j]=c.v;
+	auto mk=mask is null?Read.init:qRead(mask);
+	immutable nw=hqWords(n);
+	hqRows((lo,hi){
+		auto x=new ulong[nw], y=b.length?new ulong[nw]:k;
+		foreach(i;lo..hi){
+			if(mask !is null&&!mk[i]) continue;
+			hqWRead(x,ra,i);
+			if(b.length) hqWRead(y,rb,i);
+			hqWAdd(x,y,n,sub);
+			foreach(j,ref w;ws) w[i]=hqWBit(x,j);
+		}
+	},mask);
+}
+void hqAddQ(size_t n,HQ b,HQ a,HC ctl,bool sub){
+	if(a.err||b.err) return;
+	if(n!=a.q.length||n!=b.q.length) slqFail("mismatching quantum type");
+	if(!n) return;
+	if(n>64){ hqAddWide(n,null,b.q,a,ctl,sub); return; }
+	immutable ulong all=n>=64?ulong.max:(1UL<<n)-1;
+	auto mask=hcMask(ctl);
+	foreach(c;a.q) qNeed(c,mask);
+	auto ra=new Read[n], rb=new Read[n];
+	foreach(j;0..n){ ra[j]=qRead(a.q[j]); rb[j]=qRead(b.q[j]); }
+	auto ws=new View[n];
+	foreach(j,c;a.q) ws[j]=c.v;
+	auto mk=mask is null?Read.init:qRead(mask);
+	hqRows((lo,hi){
+		foreach(i;lo..hi){
+			if(mask !is null&&!mk[i]) continue;
+			ulong x=0, y=0;
+			foreach(j;0..n){ if(ra[j][i]) x|=1UL<<j; if(rb[j][i]) y|=1UL<<j; }
+			x=(sub?x-y:x+y)&all;
+			foreach(j,ref w;ws) w[i]=(x>>j)&1;
+		}
+	},mask);
+}
+// A qubit that says how two words of qubits compare (`lt`: whether the first is less), where the condition holds.
+HQ hqCompare(bool lt,size_t n,HQ a,Col[] b,bool[] k,HC ctl){
+	if(a.err) return HQ(HT.qubit,null,true);
+	auto mask=hcMask(ctl);
+	auto c=hqColumn();
+	qNeed(c,mask);
+	auto w=c.v;
+	auto ra=new Read[n];
+	foreach(j;0..n) ra[j]=qRead(a.q[j]);
+	auto rb=new Read[b.length];
+	foreach(j,x;b) rb[j]=qRead(x);
+	auto mk=mask is null?Read.init:qRead(mask);
+	if(n>64){
+		auto kw=hqWOf(k);
+		immutable nw=hqWords(n);
+		hqRows((lo,hi){
+			auto x=new ulong[nw], y=rb.length?new ulong[nw]:kw;
+			foreach(i;lo..hi){
+				if(mask !is null&&!mk[i]) continue;
+				hqWRead(x,ra,i);
+				if(rb.length) hqWRead(y,rb,i);
+				immutable d=hqWCmp(x,y);
+				w[i]=lt?d<0:d==0;
+			}
+		},mask);
+	}else{
+		ulong kk=0;
+		foreach(j,x;k) if(x) kk|=1UL<<j;
+		hqRows((lo,hi){
+			foreach(i;lo..hi){
+				if(mask !is null&&!mk[i]) continue;
+				ulong x=0, y=kk;
+				foreach(j;0..n) if(ra[j][i]) x|=1UL<<j;
+				if(rb.length){ y=0; foreach(j;0..n) if(rb[j][i]) y|=1UL<<j; }
+				w[i]=lt?x<y:x==y;
+			}
+		},mask);
+	}
+	c.live=true;
+	return HQ(HT.qubit,[c],false);
+}
+// The qubit of a comparison, turned around: it is what the comparison says.
+void hqUncompare(bool lt,size_t n,HQ a,Col[] b,bool bErr,bool[] k,HQ q,HC ctl){
+	if(a.err||bErr||q.err||ctl&&ctl.err){ hqDropAll(q); return; }
+	if(a.q.length!=n||b.length&&b.length!=n) slqFail("mismatching quantum type");
+	auto mask=hcMask(ctl);
+	qPlain();
+	auto ra=new Read[n];
+	foreach(j;0..n) ra[j]=qRead(a.q[j]);
+	auto rb=new Read[b.length];
+	foreach(j,x;b) rb[j]=qRead(x);
+	if(n>64){
+		auto kw=hqWOf(k);
+		immutable nw=hqWords(n);
+		auto x=new ulong[nw], y=rb.length?new ulong[nw]:kw;
+		hqGo(q,ctl,(size_t j,size_t i){
+			hqWRead(x,ra,i);
+			if(rb.length) hqWRead(y,rb,i);
+			immutable d=hqWCmp(x,y);
+			return lt?d<0:d==0;
+		});
+		return;
+	}
+	ulong kk=0;
+	foreach(j,x;k) if(x) kk|=1UL<<j;
+	hqGo(q,ctl,(size_t j,size_t i){
+		ulong x=0, y=kk;
+		foreach(t;0..n) if(ra[t][i]) x|=1UL<<t;
+		if(rb.length){ y=0; foreach(t;0..n) if(rb[t][i]) y|=1UL<<t; }
+		return lt?x<y:x==y;
+	});
+}
+// What an error asks for: that no row is where the condition holds.
+void hqNever(HC ctl){
+	if(ctl&&ctl.err) return;
+	auto m=hcMask(ctl);
+	if(m is null){ if(hqChecking) slqFail("bad forget"); return; }
+	qPlain();
+	hqRowsGo(m,(size_t i)=>true);
+}
+// Two halves of a value, told apart by a qubit, as one again: where the
+// qubit is 0, the first, where it is 1, the second.
+HQ hqMerge(HQ qc,HQ a,HQ b,HC ctl){
+	if(qc.err||ctl&&ctl.err){ hqDropAll(a); hqDropAll(b); return HQ(a.t,null,true); }
+	return hqMerge(hqBit(qc),a,b,ctl);
+}
+HQ hqMerge(Col qc,HQ a,HQ b,HC ctl){
+	if(a.err&&b.err) return HQ(a.t,null,true);
+	if(a.err||b.err){
+		// The half that failed is where no row may be: the first where qc is 0, the second where it is 1.
+		auto k=hcWith(ctl,qc,b.err);
+		scope(exit) hcDone(k);
+		hqNever(k);
+		return a.err?b:a;
+	}
+	if(!a.t.eq(b.t)) slqFail("merge type mismatch: lhs "~a.t.toString()~" != rhs "~b.t.toString());
+	if(a.q.length!=b.q.length) slqFail("mismatching quantum type");
+	// A qubit that both halves have is theirs; for one that they have in two columns, a column that has the first's
+	// where qc is 0 and the second's where it is 1. (What is left of the two is told by the rest of the rows then.)
+	auto mask=hcMask(ctl);
+	auto r=new Col[a.q.length];
+	foreach(j;0..a.q.length){
+		if(a.q[j] is b.q[j]){ r[j]=a.q[j]; hqDrop(a.q[j]); continue; }
+		auto c=hqColumn();
+		qNeed(c,mask);
+		auto w=c.v;
+		auto x=qRead(a.q[j]), y=qRead(b.q[j]), s=qRead(qc), mk=mask is null?Read.init:qRead(mask);
+		hqRows((lo,hi){ foreach(i;lo..hi) if(mask is null||mk[i]) w[i]=s[i]?y[i]:x[i]; },mask);
+		c.live=true;
+		r[j]=c;
+		hqDrop(a.q[j]); hqDrop(b.q[j]);
+	}
+	return HQ(a.t,r,false);
+}
+void hqForget(HQ q){
+	if(q.err) return;
+	bool gone=false;
+	foreach(c;q.q){ gone|=c.hqRefs<=1; hqDrop(c); }
+	if(gone) qCheckDistinct();
+}
+
+// ---- Quantum values as bits ----
+// Where a function runs on classical values for its qubits (`call_as_classical`,
+// and the print function on each basis state of what `main` gives).
+HB hbNew(HT t,bool[] v){ return HB(t,v); }
+HB hbUnit(){ return HB(HT.unit,null); }
+HB hbQubit(bool b){ return HB(HT.qubit,[b]); }
+bool hbBit(HB q){ if(q.v.length!=1) slqFail("Expected a qubit"); return q.v[0]; }
+HB hbFlip(HB q){ return HB(q.t,[!hbBit(q)]); }
+HB[] hbItems(HB v,HT[] types){
+	auto r=new HB[types.length];
+	size_t at=0;
+	foreach(j,t;types){
+		if(at+t.n>v.v.length) slqFail("mismatching quantum type");
+		r[j]=HB(t,v.v[at..at+t.n]);
+		at+=t.n;
+	}
+	if(at!=v.v.length) slqFail("mismatching quantum type");
+	return r;
+}
+HB hbPack(HV[] types,HB[] items){
+	if(types.length!=items.length) slqFail("pack: wrong number of items");
+	auto ts=new HT[types.length];
+	bool[] v;
+	foreach(j,t;types){ ts[j]=hvT(t); if(!items[j].t.eq(ts[j])) slqFail("mismatching quantum type"); v~=items[j].v; }
+	return HB(HT.tuple(ts),v);
+}
+HB[] hbUnpack(HV[] types,HB v){
+	auto ts=new HT[types.length];
+	foreach(j,t;types) ts[j]=hvT(t);
+	if(!HT.tuple(ts).eq(v.t)) slqFail("mismatching quantum type");
+	return hbItems(v,ts);
+}
+HB hbCat(HV n0,HV t0,HV n1,HV t1,HB a,HB b){
+	auto ta=hvT(t0).itemTypes(hvN(n0,"negative length")), tb=hvT(t1).itemTypes(hvN(n1,"negative length"));
+	if(!a.t.eq(hvT(t0))||!b.t.eq(hvT(t1))) slqFail("mismatching quantum type");
+	return HB(HT.tuple(ta~tb),a.v~b.v);
+}
+HB[] hbUncat(HV n0,HV t0,HV n1,HV t1,HB v){
+	auto ta=hvT(t0), tb=hvT(t1);
+	auto items=ta.itemTypes(hvN(n0,"negative length"))~tb.itemTypes(hvN(n1,"negative length"));
+	if(!HT.tuple(items).eq(v.t)||ta.n+tb.n!=v.v.length) slqFail("mismatching quantum type");
+	return [HB(ta,v.v[0..ta.n]),HB(tb,v.v[ta.n..$])];
+}
+ulong hbWord(HB q){
+	if(q.v.length>64) slqFail("quantum arithmetic on more than 64 qubits");
+	ulong x=0;
+	foreach(j,b;q.v) if(b) x|=1UL<<j;
+	return x;
+}
+HB hbOfWord(HT t,ulong x){
+	auto r=new bool[t.n];
+	foreach(j;0..t.n) r[j]=((x>>j)&1)!=0;
+	return HB(t,r);
+}
+noreturn hbNotClassical(string what){ slqFail("cannot apply "~what~" to classical values"); }
+// Bits that go, where they have to be what `want` says (0 where it says nothing).
+void hbGo(HB q,const(bool)[] want=null){
+	if(!hqChecking) return;
+	foreach(j,b;q.v) if(b!=(want is null?false:want[j])) slqFail("bad forget");
+}
+HV hbMeasureBits(HB q){
+	auto r=new HV[q.v.length];
+	foreach(j,b;q.v) r[j]=hvBool(b);
+	return hvBox(hqBitvec,r);
+}
+
+// ---- The result ----
+// As `silq --run` prints values: numbers as numbers, a tuple whose components
+// are alike (as far as the values tell, which is what HQIR has of the types)
+// in brackets, other tuples in parentheses.
+// (Values of the same type, as far as they tell: of the same kinds, tuples of
+// as many such components, arrays of components of the same kind, at any
+// length, and of a union, members that are alike.)
+bool hvAlike(HV a,HV b){
+	if(a.k!=b.k) return false;
+	if(a.k!=HK.box) return true;
+	if(a.tag==hqUnion&&b.tag==hqUnion) return a.items.length!=2||b.items.length!=2||hvAlike(a.items[1],b.items[1]);
+	if(a.tag!=b.tag) return false;
+	if(a.tag==hqArray){
+		static HV[] items(HV v){ return v.items.length==2&&v.items[1].k==HK.box?v.items[1].items:null; }
+		auto x=items(a), y=items(b);
+		return !x.length||!y.length||hvAlike(x[0],y[0]);
+	}
+	if(a.tag==hqRational||a.tag==hqComplex) return true;
+	if(a.items.length!=b.items.length) return false;
+	foreach(j,x;a.items) if(!hvAlike(x,b.items[j])) return false;
+	return true;
+}
+void hvPut(HV v){
+	final switch(v.k){
+		case HK.null_: slqPut("()"); return;
+		case HK.bool_: slqPut(v.b?"1":"0"); return;
+		case HK.int_: slqPut(v.i.toString()); return;
+		case HK.float_: slqPut(slqReal(v.f)); return;
+		case HK.func: slqPut("<func>"); return;
+		case HK.qtype: slqPut("_"); return;
+		case HK.box:
+			if(v.tag==hqRational){
+				auto n=v.items.length>0?v.items[0]:hvInt(0), d=v.items.length>1?v.items[1]:hvInt(1);
+				slqPut(hvZ(n).toString());
+				if(hvZ(d)!=Z(1)){ slqPut("/"); slqPut(hvZ(d).toString()); }
+				return;
+			}
+			if(v.tag==hqComplex){
+				auto re=v.items.length>0?hvF(v.items[0]):0, im=v.items.length>1?hvF(v.items[1]):0;
+				slqPut(X.of(re,im).toString());
+				return;
+			}
+			if(v.tag==hqUnion){ if(v.items.length==2) hvPut(v.items[1]); else slqPut("???"); return; }
+			if(v.tag==hqArray){
+				HV[] items;
+				if(v.items.length==2&&v.items[1].k==HK.box) items=v.items[1].items;
+				slqPut("[");
+				foreach(j,x;items){ if(j) slqPut(","); hvPut(x); }
+				slqPut("]");
+				return;
+			}
+			if(v.tag==hqTuple){
+				bool alike=v.items.length>0;
+				foreach(x;v.items) if(!hvAlike(x,v.items[0])){ alike=false; break; }
+				slqPut(alike?"[":"(");
+				foreach(j,x;v.items){ if(j) slqPut(","); hvPut(x); }
+				slqPut(alike?"]":v.items.length==1?",)":")");
+				return;
+			}
+			if(v.tag==hqBitvec){
+				slqPut("(");
+				foreach(j,x;v.items){ if(j) slqPut(","); hvPut(x); }
+				slqPut(v.items.length==1?",)":")");
+				return;
+			}
+			if(v.tag==hqRtti||v.tag==hqQfunc){ slqPut("_"); return; }
+			slqPut("???");
+			return;
+	}
+}
+// As Silq prints a value of a type (`view`, from the translator): for each
+// tuple of the type whether its components have the same type, which puts
+// them in brackets, where they are otherwise in parentheses. The view is
+// `Tu<n>:`, `Tn<n>:` or `Tr<n>:` (as the values say) and the views of the n components, `V` or `A` and
+// that of the components of a vector or an array, or `.` for the rest. Where
+// the value is not of that shape, the value says (`hvPut`).
+void hvPutView(HV v,string view){
+	if(!view.length){ hvPut(v); return; }
+	size_t at=0;
+	hvPutView(v,view,at);
+}
+private void hqSkipView(string view,ref size_t at){
+	immutable c=view[at++];
+	if(c=='V'||c=='A'){ hqSkipView(view,at); return; }
+	if(c=='v'){ while(view[at]!=':') at++; at++; hqSkipView(view,at); return; }
+	if(c=='T'){
+		at++;
+		size_t n=0;
+		while(view[at]!=':') n=10*n+(view[at++]-'0');
+		at++;
+		foreach(_;0..n) hqSkipView(view,at);
+	}
+}
+private void hvPutView(HV v,string view,ref size_t at){
+	// (A value of a union is the pair of the witness and the member: the view is that of the member.)
+	while(v.k==HK.box&&v.tag==hqUnion&&v.items.length==2) v=v.items[1];
+	immutable c=view[at];
+	if(c=='.'){ at++; hvPut(v); return; }
+	if(c=='V'||c=='A'||c=='v'){
+		HV[] items;
+		bool shaped=false;
+		size_t len=0;
+		immutable start=at;
+		if(c=='v'){
+			size_t k=at+1;
+			while(view[k]!=':') len=10*len+(view[k++]-'0');
+			at=k; // (at the colon, as at the letter of the other two)
+		}
+		if(v.k==HK.null_){ shaped=true; items=new HV[len]; }
+		else if(v.k==HK.box&&v.tag==hqArray){ shaped=true; items=v.items.length==2&&v.items[1].k==HK.box?v.items[1].items:null; }
+		else if(v.k==HK.box&&(v.tag==hqTuple||v.tag==hqBitvec)){ shaped=true; items=v.items; }
+		if(!shaped){ at=start; hqSkipView(view,at); hvPut(v); return; }
+		at++;
+		immutable inner=at;
+		slqPut("[");
+		foreach(j,x;items){ if(j) slqPut(","); at=inner; hvPutView(x,view,at); }
+		at=inner;
+		hqSkipView(view,at);
+		slqPut("]");
+		return;
+	}
+	// A tuple. (`Tr`: in a member of a union, whose type has the witness for the variable of the union,
+	// components whose types differ only where they mention it have the same type if their values look alike.)
+	size_t k=at+2, n=0;
+	while(view[k]!=':') n=10*n+(view[k++]-'0');
+	HV[] items;
+	bool shaped=false;
+	// (A value that holds nothing is null in HQIR, a tuple of empty arrays as well: its components are.)
+	if(v.k==HK.null_){ shaped=true; items=new HV[n]; }
+	else if(v.k==HK.box&&(v.tag==hqTuple||v.tag==hqBitvec)&&v.items.length==n){ shaped=true; items=v.items; }
+	if(!shaped){ hqSkipView(view,at); hvPut(v); return; }
+	bool uniform=view[at+1]=='u';
+	if(view[at+1]=='r'&&items.length){
+		uniform=true;
+		foreach(x;items[1..$]) if(!hvAlike(x,items[0])){ uniform=false; break; }
+	}
+	at=k+1;
+	slqPut(uniform?"[":"(");
+	foreach(j,x;items){ if(j) slqPut(","); hvPutView(x,view,at); }
+	slqPut(uniform?"]":n==1?",)":")");
+}
+// The order of `silq --run`: numbers by their values, tuples and arrays by their first components that differ, a shorter one first.
+int hvCmp(HV a,HV b){
+	static HV[] seq(HV v){
+		if(v.k==HK.box){
+			if(v.tag==hqArray) return v.items.length==2&&v.items[1].k==HK.box?v.items[1].items:null;
+			if(v.tag==hqUnion) return v.items.length==2?seq(v.items[1]):null;
+			return v.items;
+		}
+		return null;
+	}
+	if(a.k==HK.box&&a.tag==hqUnion&&a.items.length==2) return hvCmp(a.items[1],b);
+	if(b.k==HK.box&&b.tag==hqUnion&&b.items.length==2) return hvCmp(a,b.items[1]);
+	static bool number(HV v){ return v.k==HK.bool_||v.k==HK.int_||v.k==HK.float_||v.k==HK.box&&(v.tag==hqRational||v.tag==hqComplex); }
+	if(number(a)&&number(b)){
+		static double re(HV v){
+			final switch(v.k){
+				case HK.bool_: return v.b;
+				case HK.int_: return v.i.small?v.i.val:v.i.big.toLong(); // (exactness below)
+				case HK.float_: return v.f;
+				case HK.box:
+					if(v.tag==hqRational) return cast(double)hvZ(v.items[0]).big.toLong()/cast(double)hvZ(v.items[1]).big.toLong();
+					return v.items.length?hvF(v.items[0]):0;
+				case HK.null_, HK.func, HK.qtype: return 0;
+			}
+		}
+		if(a.k==HK.int_&&b.k==HK.int_) return a.i<b.i?-1:a.i>b.i?1:0;
+		if(a.k==HK.bool_&&b.k==HK.bool_) return a.b<b.b?-1:a.b>b.b?1:0;
+		immutable x=re(a), y=re(b);
+		return x<y?-1:x>y?1:0;
+	}
+	auto s=seq(a), t=seq(b);
+	if(a.k==HK.box&&b.k==HK.box){
+		foreach(j;0..s.length<t.length?s.length:t.length){ auto c=hvCmp(s[j],t[j]); if(c) return c; }
+		return s.length<t.length?-1:s.length>t.length?1:0;
+	}
+	return a.k<b.k?-1:a.k>b.k?1:0;
+}
+
+// A number too large for a word, from its digits.
+Z hqBigZ(string digits){ return Z(BigInt(digits)); }
+HV hqHypot3(HV a,HV b,HV c){ static import std.math; return hvFloat(std.math.hypot(hvF(a),hvF(b),hvF(c))); }
+// ---- Calls ----
+Col hqBit(HQ q){
+	if(q.err) slqFail("a condition on a qubit that is an error");
+	if(q.q.length!=1) slqFail("Failed to evaluate condition quantum part: register not a qubit");
+	return q.q[0];
+}
+void hqPrint(HV v){
+	if(slqJsonStream){ slqPut(`{"event":"print","value":`); hvJson(v); slqPut("}\n"); return; }
+	hvPut(v);
+	slqPut("\n");
+}
+void hvJson(HV v){
+	// (As `--print-format=json-stream` has values: see `toJSON` in Silq's qsim.d.)
+	static void number(double x){
+		import std.format : format;
+		import std.math : isFinite;
+		import std.algorithm : canFind;
+		if(!isFinite(x)){ slqPut("null"); return; }
+		auto s=format("%.18g",x);
+		slqPut(s.canFind('.')||s.canFind('e')?s:s~".0");
+	}
+	static void integer(Z x){
+		immutable small=Z(long.min)<=x&&x<=Z(long.max);
+		auto s=x.toString();
+		slqPut(small?s:'"'~s~'"');
+	}
+	final switch(v.k){
+		case HK.null_: slqPut("[]"); return;
+		case HK.bool_: slqPut(v.b?"true":"false"); return;
+		case HK.int_: integer(v.i); return;
+		case HK.float_: number(v.f); return;
+		case HK.func: slqPut(`{"type":"function"}`); return;
+		case HK.qtype: slqPut(`{"type":"type"}`); return;
+		case HK.box:
+			if(v.tag==hqUnion&&v.items.length==2){ hvJson(v.items[1]); return; }
+			if(v.tag==hqRational){
+				auto n=v.items.length>0?hvZ(v.items[0]):Z(0), d=v.items.length>1?hvZ(v.items[1]):Z(1);
+				slqPut(`{"d":"`~d.toString()~`","n":"`~n.toString()~`","type":"rational"}`);
+				return;
+			}
+			if(v.tag==hqComplex){
+				slqPut(`{"im":`); number(v.items.length>1?hvF(v.items[1]):0); slqPut(`,"re":`); number(v.items.length>0?hvF(v.items[0]):0); slqPut(`,"type":"complex"}`);
+				return;
+			}
+			if(v.tag==hqRtti||v.tag==hqQfunc){ slqPut(`{"type":"type"}`); return; }
+			HV[] items=v.items;
+			if(v.tag==hqArray) items=v.items.length==2&&v.items[1].k==HK.box?v.items[1].items:null;
+			slqPut("[");
+			foreach(j,x;items){ if(j) slqPut(","); hvJson(x); }
+			slqPut("]");
+			return;
+	}
+}
+void hqArity(string name,size_t c,size_t qc,size_t qi,size_t nc,size_t nqc,size_t nqi){
+	if(c!=nc||qc!=nqc||qi!=nqi) slqFail("wrong arguments for "~name);
+}
+// A builtin on the state (`rev`: reversed), under the qubits of `ctl`.
+void hqBuiltinFull(string name,bool rev,HV[] c,HQ[] qc,HQ[] qi,ref HV[] rc,ref HQ[] rq,HC ctl){
+	rc=null; rq=null;
+	void a(size_t nc,size_t nqc,size_t nqi){ hqArity(name,c.length,qc.length,qi.length,nc,nqc,nqi); }
+	switch(name){
+		case "qbuiltin.alloc_unit": a(0,0,rev); if(!rev) rq=[hqUnit()]; return;
+		case "qbuiltin.alloc_0", "qbuiltin.alloc_1":
+			a(0,0,rev);
+			if(!rev) rq=[hqNewQubit(name=="qbuiltin.alloc_1",ctl)];
+			else{ if(!qi[0].err&&!qi[0].t.eq(HT.qubit)) slqFail("mismatching quantum type"); hqFreeBits(qi[0],[name=="qbuiltin.alloc_1"],ctl); }
+			return;
+		case "qbuiltin.alloc_bitvec":{
+			a(2,0,rev);
+			auto t=hvT(c[0]);
+			if(!rev) rq=[hqAllocBits(t,hqBitsOf(c[1],t.n),ctl)];
+			else{ if(!qi[0].err&&!qi[0].t.eq(t)) slqFail("mismatching quantum type"); hqFreeBits(qi[0],hqBitsOf(c[1],t.n),ctl); }
+			return;
+		}
+		case "qbuiltin.measure_qubit": if(rev) break; a(0,0,1); rc=[hvBool(hqMeasureQubit(qi[0]))]; return;
+		case "qbuiltin.measure_bitvec": if(rev) break; a(1,0,1); rc=[hqMeasureBits(qi[0])]; return;
+		case "qbuiltin.I": a(0,0,1); rq=[qi[0]]; return;
+		case "qbuiltin.X": a(0,0,1); hqGate(qi[0],qX,ctl); rq=[qi[0]]; return;
+		case "qbuiltin.Y": a(0,0,1); hqGate(qi[0],qY,ctl); rq=[qi[0]]; return;
+		case "qbuiltin.H": a(0,0,1); hqGate(qi[0],qH,ctl); rq=[qi[0]]; return;
+		case "qbuiltin.rX": a(1,0,1); hqGate(qi[0],qRotX(rev?-hvF(c[0]):hvF(c[0])),ctl); rq=[qi[0]]; return;
+		case "qbuiltin.rY": a(1,0,1); hqGate(qi[0],qRotY(rev?-hvF(c[0]):hvF(c[0])),ctl); rq=[qi[0]]; return;
+		case "qbuiltin.phase": a(1,0,0); hqPhase(rev?-hvF(c[0]):hvF(c[0]),ctl); return;
+		case "qbuiltin.dup":
+			a(0,1,rev);
+			if(!rev) rq=[hqDup(qc[0],ctl)];
+			else{ if(!qi[0].err&&!qi[0].t.eq(qc[0].t)) slqFail("mismatching quantum type"); hqUndup(qc[0].q,qc[0].err,qi[0],ctl); }
+			return;
+		case "qbuiltin.lifted_X":
+			a(0,1,rev);
+			if(!rev) rq=[hqLifted!"!p"(qc[0],qc[0],ctl)]; else hqUnlift!"!p"(qc[0],qc[0],qi[0],ctl);
+			return;
+		case "qbuiltin.lifted_xor", "qbuiltin.lifted_xnor":
+			a(0,2,rev);
+			if(!rev) rq=[name=="qbuiltin.lifted_xor"?hqLifted!"p!=q"(qc[0],qc[1],ctl):hqLifted!"p==q"(qc[0],qc[1],ctl)];
+			else if(name=="qbuiltin.lifted_xor") hqUnlift!"p!=q"(qc[0],qc[1],qi[0],ctl);
+			else hqUnlift!"p==q"(qc[0],qc[1],qi[0],ctl);
+			return;
+		case "qbuiltin.pack":
+			if(!rev) rq=[hqPack(c,qi)];
+			else{ a(c.length,0,1); rq=hqUnpack(c,qi[0]); }
+			return;
+		case "qbuiltin.cat":
+			if(!rev){ a(4,0,2); rq=[hqCatQ(c[0],c[1],c[2],c[3],qi[0],qi[1])]; }
+			else{ a(4,0,1); rq=hqUncat(c[0],c[1],c[2],c[3],qi[0]); }
+			return;
+		case "qbuiltin.error":
+			a(0,0,rev);
+			hqNever(ctl);
+			if(!rev) rq=[HQ(HT.unit,null,true)]; else hqDropAll(qi[0]);
+			return;
+		case "qbuiltin.abort": hqAbort("",0);
+		case "silq_builtin.print": a(1,0,0); hqPrint(c[0]); return;
+		case "silq_builtin.alloc_uint":{
+			a(2,0,rev);
+			immutable n=hvN(c[0],"negative width");
+			if(!rev) rq=[hqAllocBits(hqUintType(n),hqUintBits(n,hvZ(c[1])),ctl)];
+			else{ if(!qi[0].err&&!qi[0].t.eq(hqUintType(n))) slqFail("mismatching quantum type"); hqFreeBits(qi[0],hqUintBits(n,hvZ(c[1])),ctl); }
+			return;
+		}
+		case "silq_builtin.cindex_i":{
+			a(3,1,rev);
+			immutable n=hvN(c[0],"negative length"), i=hvN(c[2],"index out of bounds");
+			auto t=hvT(c[1]);
+			auto arr=qc[0];
+			if(!arr.err&&!arr.t.eq(HT.vector(n,t))) slqFail("mismatching quantum type");
+			if(i>=n) slqFail("index out of bounds");
+			if(!rev) rq=[arr.err?HQ(t,null,true):HQ(t,hqCopies(arr.q[i*t.n..(i+1)*t.n],ctl),false)];
+			else hqUndup(arr.err?null:arr.q[i*t.n..(i+1)*t.n],arr.err,qi[0],ctl);
+			return;
+		}
+		case "silq_builtin.cswap_i":{
+			a(3,0,2);
+			immutable n=hvN(c[0],"negative length"), i=hvN(c[2],"index out of bounds");
+			auto t=hvT(c[1]);
+			if(i>=n) slqFail("cswap_i: index out of bounds");
+			auto arr=qi[0], item=qi[1];
+			if(!arr.err&&!arr.t.eq(HT.vector(n,t))||!item.err&&!item.t.eq(t)) slqFail("mismatching quantum type");
+			auto ts=new HT[n];
+			ts[]=t;
+			auto items=hqItems(arr,ts);
+			auto old=items[i];
+			items[i]=item;
+			Col[] q;
+			bool err=false;
+			foreach(x;items){ q~=x.q; err|=x.err; }
+			rq=[HQ(HT.vector(n,t),err?null:q,err),old];
+			return;
+		}
+		case "silq_builtin.iaddc":
+			a(2,0,1);
+			hqAddConst(hvN(c[0],"negative width"),hvZ(c[1]),qi[0],ctl,rev);
+			rq=[qi[0]];
+			return;
+		case "primitive.qfixed.sin", "primitive.qfixed.cos", "primitive.qfixed.asin", "primitive.qfixed.acos", "primitive.qfixed.inv":
+			a(name=="primitive.qfixed.inv"?3:2,0,1);
+			hqFixedArgs(name,c);
+			if(!rev){ rq=[hqFixedQ(name,c,qi[0],ctl)]; return; }
+			hqForget(qi[0]); // (what it is is told by the argument, which the caller has)
+			rq=[HQ(hqUintType(hvN(c[0],"number of bits is too large")),null,true)];
+			return;
+		case "silq_builtin.iaddq":
+			a(1,1,1);
+			hqAddQ(hvN(c[0],"negative width"),qc[0],qi[0],ctl,rev);
+			rq=[qi[0]];
+			return;
+		case "silq_builtin.iltc", "silq_builtin.ieqc":{
+			a(2,1,rev);
+			immutable n=hvN(c[0],"negative width");
+			if(!rev) rq=[hqCompare(name=="silq_builtin.iltc",n,qc[0],null,hqUintBits(n,hvZ(c[1])),ctl)];
+			else hqUncompare(name=="silq_builtin.iltc",n,qc[0],null,false,hqUintBits(n,hvZ(c[1])),qi[0],ctl);
+			return;
+		}
+		case "silq_builtin.iltq", "silq_builtin.ieqq":{
+			a(1,2,rev);
+			immutable n=hvN(c[0],"negative width");
+			if(!rev) rq=[qc[1].err?HQ(HT.qubit,null,true):hqCompare(name=="silq_builtin.iltq",n,qc[0],qc[1].q,null,ctl)];
+			else hqUncompare(name=="silq_builtin.iltq",n,qc[0],qc[1].q,qc[1].err,null,qi[0],ctl);
+			return;
+		}
+		default: break;
+	}
+	slqFail("unsupported call of "~name~(rev?" reversed":""));
+}
+// The fixed-point functions of Silq's library (`primitive.qfixed.…`, which the
+// simulator has and hqir has not), as the simulator computes them (see
+// `slqFixed`): `impl(n,x)` and `impl(n,x,c)` of `int_fixed_point_util.slq`, with
+// the number of bits of the argument first. As the library declares them, the
+// argument of `sin` and `cos` is signed and the result of `asin` and `acos` is.
+// The argument is a copy that the caller made (as Silq passes what is `const` in
+// the caller to what is not), and goes; in reverse, what goes is the result,
+// and the copy that comes back is not made again: the caller takes it back as
+// a copy of what it has (an undup), which there is nothing to check for.
+bool hqIsFixed(string name){ return name.length>"primitive.qfixed.".length&&name[0.."primitive.qfixed.".length]=="primitive.qfixed."; }
+void hqFixedArgs(string name,HV[] c){
+	if(name=="primitive.qfixed.inv"&&!(0<=hvF(c[2]))) slqFail("`invQ` argument negative");
+}
+bool[] hqFixed(string name,HV[] c,const(bool)[] x){
+	immutable f=name["primitive.qfixed.".length..$];
+	immutable m=hvN(c[0],"number of bits is too large"), n=hvN(c[1],"number of bits is too large");
+	if(x.length!=m) slqFail("mismatching quantum type");
+	immutable signedIn=f=="sin"||f=="cos";
+	Z v;
+	if(m<62){
+		long w=0;
+		foreach(j,b;x) if(b) w|=1L<<j;
+		if(signedIn&&m&&x[m-1]) w-=1L<<m;
+		v=Z(w);
+	}else{
+		BigInt w=0;
+		foreach_reverse(b;x){ w*=2; if(b) w+=1; }
+		if(signedIn&&x[m-1]){ BigInt t=1; foreach(j;0..m) t*=2; w-=t; }
+		v=Z(w);
+	}
+	Z r;
+	switch(f){
+		case "sin": r=slqFixed!"sin"(v,m,true,Z(cast(long)n),false); break;
+		case "cos": r=slqFixed!"cos"(v,m,true,Z(cast(long)n),false); break;
+		case "asin": r=slqFixed!"asin"(v,m,false,Z(cast(long)n),true); break;
+		case "acos": r=slqFixed!"acos"(v,m,false,Z(cast(long)n),true); break;
+		case "inv": r=slqFixed!"inv"(v,m,false,Z(cast(long)n),false,R.of(hvF(c[2]))); break;
+		default: slqFail("primitive `"~f~"` not supported");
+	}
+	return hqUintBits(n,r);
+}
+HQ hqFixedQ(string name,HV[] c,HQ x,HC ctl){
+	immutable n=hvN(c[1],"number of bits is too large");
+	if(x.err||ctl&&ctl.err){ hqDropAll(x); return HQ(hqUintType(n),null,true); }
+	if(x.q.length!=hvN(c[0],"number of bits is too large")) slqFail("mismatching quantum type");
+	auto mask=hcMask(ctl);
+	auto r=new Col[n];
+	foreach(j;0..n){ r[j]=hqColumn(); qNeed(r[j],mask); }
+	auto outs=new View[n];
+	foreach(j,col;r) outs[j]=col.v;
+	auto ins=new Read[x.q.length];
+	foreach(j,col;x.q) ins[j]=qRead(col);
+	auto mk=mask is null?Read.init:qRead(mask);
+	hqRows((lo,hi){
+		auto bits=new bool[ins.length];
+		foreach(i;lo..hi){
+			if(mask !is null&&!mk[i]) continue;
+			foreach(j,ref rd;ins) bits[j]=rd[i]!=0;
+			foreach(j,b;hqFixed(name,c,bits)) outs[j][i]=b;
+		}
+	},mask);
+	foreach(col;r) col.live=true;
+	hqForget(x);
+	return HQ(hqUintType(n),r,false);
+}
+// The classical part of a builtin: nothing, but to print.
+void hqBuiltinCls(string name,HV[] c,ref HV[] rc){
+	rc=null;
+	if(name=="silq_builtin.print"){ hqPrint(c[0]); return; }
+	if(hqIsFixed(name)){ hqFixedArgs(name,c); return; }
+	if(name=="qbuiltin.measure_qubit"||name=="qbuiltin.measure_bitvec") slqFail("bad call of "~name);
+	if(name=="qbuiltin.abort") hqAbort("",0);
+}
+void hqBuiltinAsC(string name,HV[] c,HB[] qc,HB[] qi,ref HV[] rc,ref HB[] rq){ hqBuiltinAsCDir(name,false,c,qc,qi,rc,rq); }
+// A builtin on classical values for its qubits.
+void hqBuiltinAsCDir(string name,bool rev,HV[] c,HB[] qc,HB[] qi,ref HV[] rc,ref HB[] rq){
+	rc=null; rq=null;
+	void a(size_t nc,size_t nqc,size_t nqi){ hqArity(name,c.length,qc.length,qi.length,nc,nqc,nqi); }
+	switch(name){
+		case "qbuiltin.alloc_unit": a(0,0,rev); if(!rev) rq=[hbUnit()]; return;
+		case "qbuiltin.alloc_0", "qbuiltin.alloc_1":
+			a(0,0,rev);
+			if(!rev) rq=[hbQubit(name=="qbuiltin.alloc_1")]; else hbGo(qi[0],[name=="qbuiltin.alloc_1"]);
+			return;
+		case "qbuiltin.alloc_bitvec":{
+			a(2,0,rev);
+			auto t=hvT(c[0]);
+			if(!rev) rq=[HB(t,hqBitsOf(c[1],t.n))]; else hbGo(qi[0],hqBitsOf(c[1],t.n));
+			return;
+		}
+		case "qbuiltin.measure_qubit": if(rev) break; a(0,0,1); rc=[hvBool(hbBit(qi[0]))]; return;
+		case "qbuiltin.measure_bitvec": if(rev) break; a(1,0,1); rc=[hbMeasureBits(qi[0])]; return;
+		case "qbuiltin.I": a(0,0,1); rq=[qi[0]]; return;
+		case "qbuiltin.X", "qbuiltin.Y": a(0,0,1); rq=[hbFlip(qi[0])]; return;
+		case "qbuiltin.H", "qbuiltin.rX", "qbuiltin.rY": hbNotClassical(name);
+		case "qbuiltin.phase": a(1,0,0); return;
+		case "qbuiltin.dup": a(0,1,rev); if(!rev) rq=[HB(qc[0].t,qc[0].v.dup)]; else hbGo(qi[0],qc[0].v); return;
+		case "qbuiltin.lifted_X": a(0,1,rev); if(!rev) rq=[hbQubit(!hbBit(qc[0]))]; else hbGo(qi[0],[!hbBit(qc[0])]); return;
+		case "qbuiltin.lifted_xor": a(0,2,rev); if(!rev) rq=[hbQubit(hbBit(qc[0])!=hbBit(qc[1]))]; else hbGo(qi[0],[hbBit(qc[0])!=hbBit(qc[1])]); return;
+		case "qbuiltin.lifted_xnor": a(0,2,rev); if(!rev) rq=[hbQubit(hbBit(qc[0])==hbBit(qc[1]))]; else hbGo(qi[0],[hbBit(qc[0])==hbBit(qc[1])]); return;
+		case "qbuiltin.pack":
+			if(!rev) rq=[hbPack(c,qi)];
+			else{ a(c.length,0,1); rq=hbUnpack(c,qi[0]); }
+			return;
+		case "qbuiltin.cat":
+			if(!rev){ a(4,0,2); rq=[hbCat(c[0],c[1],c[2],c[3],qi[0],qi[1])]; }
+			else{ a(4,0,1); rq=hbUncat(c[0],c[1],c[2],c[3],qi[0]); }
+			return;
+		case "qbuiltin.error": slqFail("bad forget with probability 1.0");
+		case "qbuiltin.abort": hqAbort("",0);
+		case "silq_builtin.print": a(1,0,0); hqPrint(c[0]); return;
+		case "silq_builtin.alloc_uint":{
+			a(2,0,rev);
+			immutable n=hvN(c[0],"negative width");
+			if(!rev) rq=[HB(hqUintType(n),hqUintBits(n,hvZ(c[1])))]; else hbGo(qi[0],hqUintBits(n,hvZ(c[1])));
+			return;
+		}
+		case "silq_builtin.cindex_i":{
+			a(3,1,rev);
+			immutable n=hvN(c[0],"negative length"), i=hvN(c[2],"index out of bounds");
+			auto t=hvT(c[1]);
+			if(i>=n) slqFail("index out of bounds");
+			if(!rev) rq=[HB(t,qc[0].v[i*t.n..(i+1)*t.n].dup)]; else hbGo(qi[0],qc[0].v[i*t.n..(i+1)*t.n]);
+			return;
+		}
+		case "silq_builtin.cswap_i":{
+			a(3,0,2);
+			immutable n=hvN(c[0],"negative length"), i=hvN(c[2],"index out of bounds");
+			auto t=hvT(c[1]);
+			if(i>=n) slqFail("cswap_i: index out of bounds");
+			auto v=qi[0].v.dup;
+			auto old=HB(t,v[i*t.n..(i+1)*t.n].dup);
+			v[i*t.n..(i+1)*t.n]=qi[1].v[];
+			rq=[HB(qi[0].t,v),old];
+			return;
+		}
+		case "silq_builtin.iaddc", "silq_builtin.iaddq":{
+			immutable q=name=="silq_builtin.iaddq";
+			a(q?1:2,q,1);
+			immutable n=hvN(c[0],"negative width");
+			if(n>64){
+				if(qi[0].v.length!=n||q&&qc[0].v.length!=n) slqFail("mismatching quantum type");
+				auto x=hqWOf(qi[0].v), y=q?hqWOf(qc[0].v):hqWOf(hqUintBits(n,hvZ(c[1])));
+				hqWAdd(x,y,n,rev);
+				auto r=new bool[n];
+				foreach(j;0..n) r[j]=hqWBit(x,j);
+				rq=[HB(qi[0].t,r)];
+				return;
+			}
+			immutable ulong all=n>=64?ulong.max:(1UL<<n)-1;
+			ulong k=q?hbWord(qc[0]):0;
+			if(!q){ foreach(j,b;hqUintBits(n<64?n:64,hvZ(c[1]))) if(b) k|=1UL<<j; }
+			auto x=hbWord(qi[0]);
+			rq=[hbOfWord(qi[0].t,((rev?x-k:x+k)&all))];
+			return;
+		}
+		case "silq_builtin.iltc", "silq_builtin.ieqc", "silq_builtin.iltq", "silq_builtin.ieqq":{
+			immutable q=name=="silq_builtin.iltq"||name=="silq_builtin.ieqq", lt=name=="silq_builtin.iltc"||name=="silq_builtin.iltq";
+			a(q?1:2,q?2:1,rev);
+			immutable n=hvN(c[0],"negative width");
+			if(n>64){
+				if(qc[0].v.length!=n||q&&qc[1].v.length!=n) slqFail("mismatching quantum type");
+				immutable d=hqWCmp(hqWOf(qc[0].v),q?hqWOf(qc[1].v):hqWOf(hqUintBits(n,hvZ(c[1]))));
+				immutable r=lt?d<0:d==0;
+				if(!rev) rq=[hbQubit(r)]; else hbGo(qi[0],[r]);
+				return;
+			}
+			ulong y=0;
+			if(q) y=hbWord(qc[1]);
+			else foreach(j,b;hqUintBits(n<64?n:64,hvZ(c[1]))) if(b) y|=1UL<<j;
+			immutable x=hbWord(qc[0]);
+			if(!rev) rq=[hbQubit(lt?x<y:x==y)]; else hbGo(qi[0],[lt?x<y:x==y]);
+			return;
+		}
+		case "primitive.qfixed.sin", "primitive.qfixed.cos", "primitive.qfixed.asin", "primitive.qfixed.acos", "primitive.qfixed.inv":
+			a(name=="primitive.qfixed.inv"?3:2,0,1);
+			hqFixedArgs(name,c);
+			if(rev) break;
+			rq=[HB(hqUintType(hvN(c[1],"number of bits is too large")),hqFixed(name,c,qi[0].v))];
+			return;
+		default: break;
+	}
+	slqFail("unsupported call of "~name~(rev?" reversed":"")~" on classical values");
+}
+// ---- The machine that runs programs of HQIR ----
+// slq2d lowers each function of the program, in each way in which it is
+// called, to the words of a function of this machine (see `Lowering` in
+// slq2d's hqir2d.d), and the program to the words of all of them; this reads
+// them and runs `main`. A statement is its kind and flags, its length, the
+// facts of its condition (register·2 + value), classical and quantum, its
+// registers: classical arguments, quantum ones that it reads and that it
+// takes, classical and quantum results; then what its kind needs.
+struct VFn{
+	string name;
+	VKind kind;
+	VMode mode;
+	bool rev;            // of a builtin: called reversed
+	bool memo;           // of a classical part that does not print: what it gives for the same arguments is remembered
+	string msg;          // of a builtin: which; of one that fails: what it says
+	uint ncregs, nqregs, nsaves;
+	const(uint)[] cargs, qcargs, qins, qouts, crets;
+	bool retC;           // whether it gives back its classical results
+	const(uint)[] code;
+}
+__gshared VFn[] hqVFns;
+__gshared string[] hqVStrs;
+__gshared HV[] hqVLits;
+__gshared Z[] hqVZs;
+__gshared uint[] hqVTags;
+__gshared uint hqVMain, hqVPrint;
+__gshared bool hqVMainQ, hqVJson;
+__gshared string hqVView;
+// What a function value can be: a function of the program, each way in which it can be called (its lowered function, or none).
+struct HF{ string name; uint[7] v; }
+__gshared HF[] hqFns;
+HF* hqFnOf(HV f){ if(f.k!=HK.func) hqWrong("func",f); return &hqFns[f.tag]; }
+uint hqWay(HV f,int variant){
+	immutable r=hqFnOf(f).v[variant];
+	if(r==vmNone) slqFail("slq2d: a function value called in a way that was not lowered; this is a bug in slq2d");
+	return r;
+}
+// (`how`: 0 the function as it is, for a call that measures; 1 its quantum part; 2 the reverse of that.)
+void hqCallFull(HV f,HV[] c,HQ[] qc,HQ[] qi,ref HV[] rc,ref HQ[] rq,HC ctl,int how){ hqVmFull(hqWay(f,how==2?2:how==1?1:0),f.items~c,qc,qi,rc,rq,ctl); }
+void hqCallCls(HV f,HV[] c,ref HV[] rc){ hqVmCls(hqWay(f,3),f.items~c,rc); }
+void hqCallAsC(HV f,HV[] c,HB[] qc,HB[] qi,ref HV[] rc,ref HB[] rq){ hqVmBits(hqWay(f,4),f.items~c,qc,qi,rc,rq); }
+void hqCallAsCRev(HV f,HV[] c,HB[] qc,HB[] qi,ref HV[] rc,ref HB[] rq,int how){ hqVmBits(hqWay(f,how==2?6:how==1?5:4),f.items~c,qc,qi,rc,rq); }
+
+// Reads the words of a lowered program.
+void hqVmLoad(const(ubyte)[] blob){
+	if(blob.length%4) slqFail("slq2d: a lowered program of HQIR that is not whole");
+	auto w=new uint[blob.length/4];
+	(cast(ubyte[])w)[]=blob[];
+	size_t at=0;
+	uint next(){ if(at>=w.length) slqFail("slq2d: a lowered program of HQIR that is not whole"); return w[at++]; }
+	const(uint)[] list(){ immutable n=next(); if(at+n>w.length) slqFail("slq2d: a lowered program of HQIR that is not whole"); auto r=w[at..at+n]; at+=n; return r; }
+	if(next()!=vmMagic||next()!=1) slqFail("slq2d: not a lowered program of HQIR of this version");
+	hqVStrs=new string[next()];
+	foreach(ref s;hqVStrs){
+		immutable n=next();
+		immutable words=(n+3)/4;
+		s=cast(string)(cast(ubyte[])w[at..at+words])[0..n].idup;
+		at+=words;
+	}
+	hqVMain=next(); hqVPrint=next(); hqVMainQ=next()!=0; hqVView=hqVStrs[next()]; hqVJson=next()!=0;
+	slqPlaces=hqVStrs[next()]; slqLines=hqVStrs[next()];
+	// (Numbers, each a small one in two words or the digits of a large one.)
+	hqVZs=new Z[next()];
+	{
+		auto zw=list();
+		size_t k=0;
+		foreach(ref z;hqVZs){
+			if(zw[k]==2){ z=Z(cast(long)(zw[k+1]|cast(ulong)zw[k+2]<<32)); k+=3; }
+			else{ z=hqBigZ(hqVStrs[zw[k+1]]); k+=2; }
+		}
+	}
+	auto tagNames=list();
+	hqVTags=new uint[tagNames.length];
+	foreach(j,t;tagNames) hqVTags[j]=hqTag(hqVStrs[t]);
+	hqVLits=new HV[next()];
+	{
+		auto lw=list();
+		size_t k=0;
+		foreach(ref l;hqVLits) l=hqVmLit(lw,k);
+	}
+	hqFns=new HF[next()];
+	foreach(ref e;hqFns){
+		e.name=hqVStrs[next()];
+		foreach(ref v;e.v) v=next();
+	}
+	hqVFns=new VFn[next()];
+	foreach(ref f;hqVFns){
+		f.name=hqVStrs[next()];
+		f.kind=cast(VKind)next(); f.mode=cast(VMode)next();
+		{ immutable fl=next(); f.rev=(fl&1)!=0; f.memo=(fl&2)!=0; }
+		f.msg=hqVStrs[next()];
+		f.ncregs=next(); f.nqregs=next(); f.nsaves=next();
+		f.cargs=list(); f.qcargs=list(); f.qins=list(); f.qouts=list(); f.crets=list();
+		f.retC=next()!=0;
+		f.code=list();
+	}
+}
+HV hqVmLit(const(uint)[] w,ref size_t k){
+	final switch(w[k++]){
+		case 0: return HV.init;
+		case 1: return hvBool(w[k++]!=0);
+		case 2:{ auto r=hvInt(cast(long)(w[k]|cast(ulong)w[k+1]<<32)); k+=2; return r; }
+		case 3: return hvInt(hqBigZ(hqVStrs[w[k++]]));
+		case 4:{ ulong b=w[k]|cast(ulong)w[k+1]<<32; k+=2; return hvFloat(*cast(double*)&b); }
+		case 5:{
+			immutable t=hqVTags[w[k]], n=w[k+1];
+			k+=2;
+			auto items=new HV[n];
+			foreach(ref x;items) x=hqVmLit(w,k);
+			return hvBox(t,items);
+		}
+		case 6:{
+			immutable fn=w[k], n=w[k+1];
+			k+=2;
+			auto items=new HV[n];
+			foreach(ref x;items) x=hqVmLit(w,k);
+			return hvFunc(fn,items);
+		}
+		case 7: return hvQt(hqVmQt(w,k));
+	}
+}
+HT hqVmQt(const(uint)[] w,ref size_t k){
+	final switch(w[k++]){
+		case 0: return HT.unit;
+		case 1: return HT.qubit;
+		case 2:{ immutable n=w[k++]; return HT.vector(n,hqVmQt(w,k)); }
+		case 3:{
+			auto items=new HT[w[k++]];
+			foreach(ref x;items) x=hqVmQt(w,k);
+			return HT.tuple(items);
+		}
+	}
+}
+// The registers of the functions that run, on stacks: a frame is taken where the last one ends, and
+// given back, cleared, when the function returns. (Parts are never moved: a frame that does not fit
+// is in a part after it.)
+struct HStack(T){
+	T[][] parts;
+	size_t part, top;
+	T[] take(size_t n,out size_t[2] mark){
+		mark=[part,top];
+		if(!parts.length) parts~=new T[1<<14];
+		if(top+n>parts[part].length){
+			part++;
+			if(part==parts.length) parts~=new T[n>(1<<16)?n:1<<16];
+			else if(parts[part].length<n) parts[part]=new T[n];
+			top=0;
+		}
+		auto r=parts[part][top..top+n];
+		top+=n;
+		return r;
+	}
+	void give(T[] r,size_t[2] mark){
+		r[]=T.init;
+		part=mark[0]; top=mark[1];
+	}
+}
+__gshared HStack!HV hqCStack;
+__gshared HStack!HQ hqQStack;
+__gshared HStack!HB hqBStack;
+__gshared HStack!(HQ[]) hqSQStack;
+__gshared HStack!(HB[]) hqSBStack;
+// The functions on the state, on classical values for the qubits, and on what is classical alone.
+void hqVmFull(uint fi,HV[] c,HQ[] qc,HQ[] qi,ref HV[] cr,ref HQ[] qr,HC ctl){
+	auto f=&hqVFns[fi];
+	final switch(f.kind){
+		case VKind.builtin: hqBuiltinFull(f.msg,f.rev,c,qc,qi,cr,qr,ctl); return;
+		case VKind.fails: slqFail(f.msg);
+		case VKind.code: break;
+	}
+	if(f.mode!=VMode.state) slqFail("slq2d: a function called on the state that is lowered for another; this is a bug in slq2d");
+	size_t[2] m0, m1, m2;
+	auto cv=hqCStack.take(f.ncregs,m0); scope(exit) hqCStack.give(cv,m0);
+	auto qv=hqQStack.take(f.nqregs,m1); scope(exit) hqQStack.give(qv,m1);
+	auto sv=hqSQStack.take(f.nsaves,m2); scope(exit) hqSQStack.give(sv,m2);
+	hqVmArgs(f,c,qc.length,qi.length,cv);
+	foreach(j,r;f.qcargs) qv[r]=qc[j];
+	foreach(j,r;f.qins) qv[r]=qi[j];
+	hqVmRun!(VMode.state)(f.code,cv,qv,sv,ctl,fi);
+	cr=hqVmResults(f,cv);
+	qr=new HQ[f.qouts.length];
+	foreach(j,r;f.qouts) qr[j]=qv[r];
+}
+void hqVmBits(uint fi,HV[] c,HB[] qc,HB[] qi,ref HV[] cr,ref HB[] qr){
+	auto f=&hqVFns[fi];
+	final switch(f.kind){
+		case VKind.builtin: hqBuiltinAsCDir(f.msg,f.rev,c,qc,qi,cr,qr); return;
+		case VKind.fails: slqFail(f.msg);
+		case VKind.code: break;
+	}
+	if(f.mode!=VMode.bits) slqFail("slq2d: a function called on classical values for its qubits that is lowered for another; this is a bug in slq2d");
+	size_t[2] m0, m1, m2;
+	auto cv=hqCStack.take(f.ncregs,m0); scope(exit) hqCStack.give(cv,m0);
+	auto qv=hqBStack.take(f.nqregs,m1); scope(exit) hqBStack.give(qv,m1);
+	auto sv=hqSBStack.take(f.nsaves,m2); scope(exit) hqSBStack.give(sv,m2);
+	hqVmArgs(f,c,qc.length,qi.length,cv);
+	foreach(j,r;f.qcargs) qv[r]=qc[j];
+	foreach(j,r;f.qins) qv[r]=qi[j];
+	hqVmRun!(VMode.bits)(f.code,cv,qv,sv,null,fi);
+	cr=hqVmResults(f,cv);
+	qr=new HB[f.qouts.length];
+	foreach(j,r;f.qouts) qr[j]=qv[r];
+}
+void hqVmCls(uint fi,HV[] c,ref HV[] cr){
+	auto f=&hqVFns[fi];
+	final switch(f.kind){
+		case VKind.builtin: hqBuiltinCls(f.msg,c,cr); return;
+		case VKind.fails: slqFail(f.msg);
+		case VKind.code: break;
+	}
+	if(f.mode!=VMode.cls) slqFail("slq2d: a classical function that is lowered for another way; this is a bug in slq2d");
+	// (Remembered as a call from registers is, see `hqVmClsAt`: a call through a value comes here.)
+	size_t h=0;
+	HV[] given;
+	if(f.memo){
+		given=c.dup;
+		h=hqMemoHash(fi,given);
+		if(h) if(auto got=hqMemoFind(h,fi,given)){ cr=f.retC?got.dup:null; return; }
+	}
+	size_t[2] m0;
+	auto cv=hqCStack.take(f.ncregs,m0); scope(exit) hqCStack.give(cv,m0);
+	hqVmArgs(f,c,0,0,cv);
+	HQ[] qv; HQ[][] sv;
+	hqVmRun!(VMode.cls)(f.code,cv,qv,sv,null,fi);
+	cr=hqVmResults(f,cv);
+	if(h) hqMemoKeep(h,fi,given,cr?cr.dup:null);
+}
+// What classical parts gave for their arguments (see `memo`): a table of chains by a hash of the
+// function and the arguments, up to a million entries, then emptied. Only small arguments (up to 256
+// values in all) are remembered; numbers that are floats are the same only bit for bit.
+struct HMemo{ size_t h; uint fi; HV[] args, rets; }
+__gshared HMemo[][] hqMemo;
+__gshared size_t hqMemoCount;
+size_t hvHash(HV v,ref size_t budget){
+	if(!budget) return 0;
+	budget--;
+	size_t h=v.k*0x9E3779B97F4A7C15UL;
+	final switch(v.k){
+		case HK.null_: return h;
+		case HK.bool_: return h^v.b;
+		case HK.int_: return h^v.i.toHash();
+		case HK.float_: return h^*cast(ulong*)&v.f;
+		case HK.box, HK.func:
+			h^=v.tag*0x100000001B3UL;
+			// (A large one by where its items are: values are not changed in place, so the same items are the
+			// same value; another copy of them is another value to the table, which only finds less then.)
+			if(v.items.length>64) return h^(cast(size_t)v.items.ptr*0x9E3779B97F4A7C15UL+v.items.length);
+			foreach(x;v.items){ h=(h^hvHash(x,budget))*0x100000001B3UL; if(!budget) return 0; }
+			return h;
+		case HK.qtype: return h^hashOf(v.qt.toString());
+	}
+}
+bool hvSame(HV a,HV b){
+	if(a.k!=b.k) return false;
+	final switch(a.k){
+		case HK.null_: return true;
+		case HK.bool_: return a.b==b.b;
+		case HK.int_: return a.i==b.i;
+		case HK.float_: return *cast(ulong*)&a.f==*cast(ulong*)&b.f;
+		case HK.box, HK.func:
+			if(a.tag!=b.tag||a.items.length!=b.items.length) return false;
+			if(a.items.ptr is b.items.ptr) return true;
+			foreach(j,x;a.items) if(!hvSame(x,b.items[j])) return false;
+			return true;
+		case HK.qtype: return a.qt.eq(b.qt);
+	}
+}
+// The hash of a call, 0 if its arguments are too large to be remembered.
+size_t hqMemoHash(uint fi,const(HV)[] args){
+	size_t budget=256, h=fi*0xC2B2AE3D27D4EB4FUL+1;
+	foreach(a;args){ h=(h^hvHash(cast()a,budget))*0x100000001B3UL; if(!budget) return 0; }
+	return h?h:1;
+}
+HV[] hqMemoFind(size_t h,uint fi,const(HV)[] args){
+	if(!hqMemo.length) return null;
+	foreach(ref e;hqMemo[h&(hqMemo.length-1)]) if(e.h==h&&e.fi==fi&&e.args.length==args.length){
+		bool same=true;
+		foreach(j,a;args) if(!hvSame(cast()a,e.args[j])){ same=false; break; }
+		if(same) return e.rets;
+	}
+	return null;
+}
+void hqMemoKeep(size_t h,uint fi,const(HV)[] args,HV[] rets){
+	if(hqMemoCount>=1<<20){ hqMemo=null; hqMemoCount=0; }
+	if(!hqMemo.length) hqMemo=new HMemo[][](1<<16);
+	auto r=rets is null?new HV[0]:rets; // (found, even if it gives nothing)
+	hqMemo[h&(hqMemo.length-1)]~=HMemo(h,fi,cast(HV[])args,r);
+	hqMemoCount++;
+}
+// A classical call of a lowered function, from the registers of the caller to them.
+void hqVmClsAt(uint fi,const(uint)[] args,const(uint)[] rets,HV[] callerCv){
+	auto f=&hqVFns[fi];
+	if(f.kind!=VKind.code||f.mode!=VMode.cls){
+		size_t[2] m;
+		auto c=hqCStack.take(args.length,m); scope(exit) hqCStack.give(c,m);
+		foreach(j,r;args) c[j]=callerCv[r];
+		HV[] rc;
+		hqVmCls(fi,c,rc);
+		if(rc.length<rets.length) slqFail("slq2d: a call that gives back fewer classical results than it has; this is a bug in slq2d");
+		foreach(j,r;rets) callerCv[r]=rc[j];
+		return;
+	}
+	if(args.length!=f.cargs.length) slqFail("wrong number of classical arguments for "~f.name);
+	size_t[2] m0;
+	auto cv=hqCStack.take(f.ncregs,m0); scope(exit) hqCStack.give(cv,m0);
+	foreach(j,r;f.cargs) cv[r]=callerCv[args[j]];
+	size_t h=0;
+	HV[] given;
+	if(f.memo){
+		given=new HV[args.length];
+		foreach(j,r;args) given[j]=callerCv[r];
+		h=hqMemoHash(fi,given);
+		if(h) if(auto got=hqMemoFind(h,fi,given)){
+			if(rets.length>got.length) slqFail("slq2d: a call that gives back fewer classical results than it has; this is a bug in slq2d");
+			foreach(j,r;rets) callerCv[r]=got[j];
+			return;
+		}
+	}
+	HQ[] qv; HQ[][] sv;
+	hqVmRun!(VMode.cls)(f.code,cv,qv,sv,null,fi);
+	if(rets.length&&(!f.retC||f.crets.length<rets.length)) slqFail("slq2d: a call that gives back fewer classical results than it has; this is a bug in slq2d");
+	if(h){
+		auto got=new HV[f.retC?f.crets.length:0];
+		foreach(j;0..got.length) got[j]=cv[f.crets[j]];
+		hqMemoKeep(h,fi,given,got);
+	}
+	foreach(j,r;rets) callerCv[r]=cv[f.crets[j]];
+}
+private void hqVmArgs(VFn* f,HV[] c,size_t nqc,size_t nqi,HV[] cv){
+	if(c.length!=f.cargs.length) slqFail("wrong number of classical arguments for "~f.name);
+	if(f.mode!=VMode.cls&&(nqc!=f.qcargs.length||nqi!=f.qins.length)) slqFail("wrong number of quantum arguments for "~f.name);
+	foreach(j,r;f.cargs) cv[r]=c[j];
+}
+private HV[] hqVmResults(VFn* f,HV[] cv){
+	if(!f.retC) return null;
+	auto r=new HV[f.crets.length];
+	foreach(j,x;f.crets) r[j]=cv[x];
+	return r;
+}
+// For work on this machine, SLQ_HQ_PROFILE=1: how many statements of each function run, written at the end.
+__gshared ulong[] hqVmCounts;
+__gshared bool hqVmProfiling;
+shared static this(){ import core.stdc.stdlib : getenv; hqVmProfiling=getenv("SLQ_HQ_PROFILE") !is null; }
+__gshared ulong hqVmVisits, hqVmNextDump=1UL<<28;
+__gshared ulong[ulong] hqVmCalls; // (caller·2^32 + callee: how often)
+__gshared uint hqVmCur=uint.max;
+__gshared uint[] hqVmStack; // (the functions that are running, the first first)
+shared static ~this(){ if(hqVmProfiling) hqVmDump(); }
+void hqVmDump(){
+	import core.stdc.stdio : fprintf, stderr;
+	import std.algorithm : sort;
+	size_t[] order;
+	foreach(i,n;hqVmCounts) if(n) order~=i;
+	order.sort!((a,b)=>hqVmCounts[a]>hqVmCounts[b]);
+	ulong total=0; foreach(n;hqVmCounts) total+=n;
+	fprintf(stderr,"statements: %llu\n",total);
+	foreach(i;order[0..order.length<40?order.length:40]) fprintf(stderr,"%12llu %.*s (%d)\n",hqVmCounts[i],cast(int)hqVFns[i].name.length,hqVFns[i].name.ptr,cast(int)hqVFns[i].mode);
+	// (Which calls, from where: of the forty that are made most.)
+	ulong[] keys=hqVmCalls.keys;
+	keys.sort!((a,b)=>hqVmCalls[a]>hqVmCalls[b]);
+	// (First those into a classical part from what is not one.)
+	ulong[] into;
+	foreach(key;keys){ immutable from=cast(uint)(key>>32), to=cast(uint)key; if(hqVFns[to].mode==VMode.cls&&(from==uint.max||hqVFns[from].mode!=VMode.cls)) into~=key; }
+	fprintf(stderr,"calls into classical parts:\n");
+	foreach(key;into[0..into.length<20?into.length:20]){
+		immutable from=cast(uint)(key>>32), to=cast(uint)key;
+		string name(uint f){ return f==uint.max?"(the program)":hqVFns[f].name; }
+		int how(uint f){ return f==uint.max?-1:cast(int)hqVFns[f].mode; }
+		fprintf(stderr,"%12llu %.*s (%d) <- %.*s (%d)\n",hqVmCalls[key],cast(int)name(to).length,name(to).ptr,how(to),cast(int)name(from).length,name(from).ptr,how(from));
+	}
+	// (What is running now: the functions that are, each with how many times it is there in a row.)
+	fprintf(stderr,"running:\n");
+	for(size_t k=0;k<hqVmStack.length;){
+		size_t e=k+1;
+		while(e<hqVmStack.length&&hqVmStack[e]==hqVmStack[k]) e++;
+		auto f=&hqVFns[hqVmStack[k]];
+		fprintf(stderr,"  %.*s (%d) ×%d\n",cast(int)f.name.length,f.name.ptr,cast(int)f.mode,cast(int)(e-k));
+		k=e;
+	}
+	fprintf(stderr,"calls:\n");
+	foreach(key;keys[0..keys.length<40?keys.length:40]){
+		immutable from=cast(uint)(key>>32), to=cast(uint)key;
+		string name(uint f){ return f==uint.max?"(the program)":hqVFns[f].name; }
+		int how(uint f){ return f==uint.max?-1:cast(int)hqVFns[f].mode; }
+		fprintf(stderr,"%12llu %.*s (%d) <- %.*s (%d)\n",hqVmCalls[key],cast(int)name(to).length,name(to).ptr,how(to),cast(int)name(from).length,name(from).ptr,how(from));
+	}
+}
+// The statements of a function, one after the other.
+void hqVmRun(VMode mode,Q)(const(uint)[] code,HV[] cv,Q[] qv,Q[][] sv,HC ctl,uint fi=uint.max){
+	size_t p=0;
+	immutable outer=hqVmCur;
+	if(hqVmProfiling&&fi!=uint.max){
+		if(hqVmCounts.length<hqVFns.length) hqVmCounts.length=hqVFns.length;
+		size_t k=0;
+		for(size_t q=0;q<code.length;q+=code[q+1]) k++;
+		hqVmCounts[fi]+=k;
+		hqVmVisits+=k;
+		hqVmCalls[(cast(ulong)outer<<32)|fi]++;
+		hqVmStack~=fi;
+		if(hqVmVisits>=hqVmNextDump){ hqVmNextDump*=2; hqVmDump(); }
+		hqVmCur=fi;
+	}
+	scope(exit){ if(hqVmProfiling&&fi!=uint.max){ hqVmStack=hqVmStack[0..$-1]; hqVmStack.assumeSafeAppend(); } hqVmCur=outer; }
+	while(p<code.length){
+		immutable len=code[p+1];
+		hqVmStmt!mode(code[p..p+len],cv,qv,sv,ctl);
+		p+=len;
+	}
+}
+private struct VS{
+	VOp op; uint fl, aux;
+	const(uint)[] cc, qc, ca, qca, qia, crt, qrt, more;
+}
+private VS hqVmParse(const(uint)[] s){
+	VS r;
+	r.op=cast(VOp)(s[0]&0xff); r.fl=(s[0]>>8)&0xff; r.aux=s[0]>>16;
+	size_t at=2;
+	const(uint)[] list(){ immutable n=s[at]; auto x=s[at+1..at+1+n]; at+=1+n; return x; }
+	r.cc=list(); r.qc=list(); r.ca=list(); r.qca=list(); r.qia=list(); r.crt=list(); r.qrt=list();
+	r.more=s[at..$];
+	return r;
+}
+private void hqVmStmt(VMode mode,Q)(const(uint)[] words,HV[] cv,Q[] qv,Q[][] sv,HC ctl){
+	auto s=hqVmParse(words);
+	// The classical part of the condition, and on classical values for the qubits the quantum part as well.
+	foreach(x;s.cc) if(hvB(cv[x>>1])!=((x&1)!=0)) return;
+	static if(mode==VMode.bits) foreach(x;s.qc) if(hbBit(qv[x>>1])!=((x&1)!=0)){ if(s.fl&VFl.whole) hqVmWholeCls(s,cv); return; }
+	// On the state, the quantum part makes the control: the rows where its qubits are what it says.
+	static if(mode==VMode.state){
+		HC k=ctl;
+		foreach(x;s.qc) k=hcWith(k,qv[x>>1],(x&1)!=0);
+		scope(exit) if(k!is ctl) hcDone(k);
+		if(s.fl&VFl.errPath){
+			// (A qubit of the condition, or a value that the statement only reads, that is an error: as in hqir,
+			// what it would take goes as an error, and what it would make is one.)
+			bool err=s.qc.length&&k.err;
+			foreach(r;s.qca) err|=qv[r].err;
+			if(err){
+				foreach(r;s.qia) hqDropAll(qv[r]);
+				if(s.fl&VFl.whole) hqVmWholeCls(s,cv);
+				else if(s.crt.length) slqFail("bad forget with classical condition");
+				foreach(r;s.qrt) qv[r]=HQ(HT.unit,null,true);
+				return;
+			}
+		}
+	}else HC k=null;
+	// The half of a garbage pair that uncomputes checks nothing that goes, in all that it calls.
+	static if(mode!=VMode.cls){
+		immutable chk=hqChecking;
+		if(s.fl&VFl.gin) hqChecking=false;
+		scope(exit) hqChecking=chk;
+	}
+	final switch(s.op){
+		case VOp.lit: cv[s.crt[0]]=hqVLits[s.more[0]]; return;
+		case VOp.cond: cv[s.crt[0]]=hvB(cv[s.ca[0]])?cv[s.ca[2]]:cv[s.ca[1]]; return;
+		case VOp.abort: hqAbort(hqVStrs[s.more[0]],s.more[1]);
+		case VOp.cb: cv[s.crt[0]]=hqVmBuiltin(cast(CB)s.aux,s.more,s.ca,cv); return;
+		case VOp.csplit:
+			static if(mode!=VMode.cls){ if(hvB(cv[s.ca[0]])) qv[s.qrt[1]]=qv[s.qia[0]]; else qv[s.qrt[0]]=qv[s.qia[0]]; }
+			return;
+		case VOp.cmerge:
+			static if(mode!=VMode.cls) qv[s.qrt[0]]=hvB(cv[s.ca[0]])?qv[s.qia[1]]:qv[s.qia[0]];
+			return;
+		case VOp.qsplit:
+			static if(mode!=VMode.cls){
+				auto x=qv[s.qia[0]];
+				qv[s.qrt[0]]=x; qv[s.qrt[1]]=x;
+				static if(mode==VMode.state) foreach(c;x.q) hqHold(c);
+			}
+			return;
+		case VOp.qmerge:
+			static if(mode==VMode.bits) qv[s.qrt[0]]=hbBit(qv[s.qca[0]])?qv[s.qia[1]]:qv[s.qia[0]];
+			else static if(mode==VMode.state) qv[s.qrt[0]]=hqMerge(qv[s.qca[0]],qv[s.qia[0]],qv[s.qia[1]],k);
+			return;
+		case VOp.forget:
+			static if(mode==VMode.state) hqForget(qv[s.qia[0]]);
+			return;
+		case VOp.callCls, VOp.callAsC, VOp.callQ:
+			hqVmCall!mode(s,cv,qv,sv,k);
+			return;
+	}
+}
+// The classical part of a whole call (see `mergeCalls` in slq2d), for where its quantum part does not run.
+private void hqVmWholeCls(ref VS s,HV[] cv){
+	immutable target=cast(VTarget)s.aux;
+	if(target==VTarget.fn){ hqVmClsAt(s.more[5],s.ca,s.crt,cv); return; }
+	auto c=new HV[s.ca.length];
+	foreach(j,r;s.ca) c[j]=cv[r];
+	HV[] rc;
+	hqCallCls(c[0],c[1..$],rc);
+	if(rc.length<s.crt.length) slqFail("slq2d: a call that gives back fewer classical results than it has; this is a bug in slq2d");
+	foreach(j,r;s.crt) cv[r]=rc[j];
+}
+private void hqVmCall(VMode mode,Q)(ref VS s,HV[] cv,Q[] qv,Q[][] sv,HC k){
+	immutable target=cast(VTarget)s.aux, what=s.more[0], how=s.more[1], rev=s.more[2]!=0, save=s.more[3], restore=s.more[4];
+	static if(mode!=VMode.cls){
+		if(restore){
+			// (An uncomputation that is not made: see `pairs` in slq2d.)
+			static if(mode==VMode.state) foreach(r;s.qia) hqDropAll(qv[r]);
+			auto kept=sv[restore-1];
+			if(kept.length<s.qrt.length) slqFail("slq2d: an uncomputation without what its computation kept; this is a bug in slq2d");
+			foreach(j,r;s.qrt) qv[r]=kept[j];
+			sv[restore-1]=null;
+			return;
+		}
+		if(save){
+			auto kept=new Q[s.qia.length];
+			foreach(j,r;s.qia){
+				static if(mode==VMode.state) kept[j]=hqClone(qv[r]);
+				else kept[j]=qv[r];
+			}
+			sv[save-1]=kept;
+		}
+	}
+	if(s.op==VOp.callCls&&target==VTarget.fn){ hqVmClsAt(what,s.ca,s.crt,cv); return; }
+	size_t[2] cm;
+	auto c=hqCStack.take(s.ca.length,cm); scope(exit) hqCStack.give(c,cm);
+	foreach(j,r;s.ca) c[j]=cv[r];
+	HV[] rc;
+	void cres(){
+		if(rc.length<s.crt.length) slqFail("slq2d: a call that gives back fewer classical results than it has; this is a bug in slq2d");
+		foreach(j,r;s.crt) cv[r]=rc[j];
+	}
+	void qres(Q[] rq){
+		cres();
+		if(rq.length<s.qrt.length) slqFail("slq2d: a call that gives back fewer quantum results than it has; this is a bug in slq2d");
+		foreach(j,r;s.qrt) qv[r]=rq[j];
+	}
+	final switch(s.op){
+		case VOp.callCls:
+			final switch(target){
+				case VTarget.indirect: hqCallCls(c[0],c[1..$],rc); break;
+				case VTarget.builtin: hqBuiltinCls(hqVStrs[what],c,rc); break;
+				case VTarget.fn: hqVmCls(what,c,rc); break;
+			}
+			cres();
+			return;
+		case VOp.callAsC:{
+			HB[] qa, qi, rq;
+			static if(mode==VMode.bits){
+				qa=new HB[s.qca.length]; foreach(j,r;s.qca) qa[j]=qv[r];
+				qi=new HB[s.qia.length]; foreach(j,r;s.qia) qi[j]=qv[r];
+			}
+			final switch(target){
+				case VTarget.indirect: hqCallAsC(c[0],c[1..$],qa,qi,rc,rq); break;
+				case VTarget.builtin: hqBuiltinAsC(hqVStrs[what],c,qa,qi,rc,rq); break;
+				case VTarget.fn: hqVmBits(what,c,qa,qi,rc,rq); break;
+			}
+			static if(mode==VMode.bits) qres(rq);
+			else cres();
+			return;
+		}
+		case VOp.callQ:
+			static if(mode==VMode.cls) slqFail("slq2d: a quantum call in the classical part of a function; this is a bug in slq2d");
+			else{
+				static if(mode==VMode.bits) alias qs=hqBStack; else alias qs=hqQStack;
+				size_t[2] am, im;
+				auto qa=qs.take(s.qca.length,am); scope(exit) qs.give(qa,am);
+				foreach(j,r;s.qca) qa[j]=qv[r];
+				auto qi=qs.take(s.qia.length,im); scope(exit) qs.give(qi,im);
+				foreach(j,r;s.qia) qi[j]=qv[r];
+				Q[] rq;
+				static if(mode==VMode.bits){
+					final switch(target){
+						case VTarget.indirect: hqCallAsCRev(c[0],c[1..$],qa,qi,rc,rq,how); break;
+						case VTarget.builtin: hqBuiltinAsCDir(hqVStrs[what],rev,c,qa,qi,rc,rq); break;
+						case VTarget.fn: hqVmBits(what,c,qa,qi,rc,rq); break;
+					}
+				}else{
+					final switch(target){
+						case VTarget.indirect: hqCallFull(c[0],c[1..$],qa,qi,rc,rq,k,how); break;
+						case VTarget.builtin: hqBuiltinFull(hqVStrs[what],rev,c,qa,qi,rc,rq,k); break;
+						case VTarget.fn: hqVmFull(what,c,qa,qi,rc,rq,k); break;
+					}
+				}
+				qres(rq);
+			}
+			return;
+		case VOp.lit, VOp.cond, VOp.abort, VOp.cb, VOp.csplit, VOp.cmerge, VOp.qsplit, VOp.qmerge, VOp.forget: assert(0);
+	}
+}
+// The classical builtins.
+HV hqVmBuiltin(CB op,const(uint)[] more,const(uint)[] ca,HV[] cv){
+	HV a(size_t i){ return cv[ca[i]]; }
+	HV[] all(){ auto r=new HV[ca.length]; foreach(j,x;ca) r[j]=cv[x]; return r; }
+	final switch(op){
+		case CB.boolXor:{ bool r=false; foreach(x;ca) r^=hvB(cv[x]); return hvBool(r); }
+		case CB.intLinear:{
+			auto k=hqVZs[more[0]..more[0]+ca.length+1];
+			Z r=k[0];
+			foreach(j,x;ca) r=r+k[j+1]*hvZ(cv[x]);
+			return hvInt(r);
+		}
+		case CB.intMul:{ Z r=Z(1); foreach(x;ca) r=r*hvZ(cv[x]); return hvInt(r); }
+		case CB.intDiv: return hvInt(hqFloorDiv(hvZ(a(0)),hvZ(a(1))));
+		case CB.intMod: return hvInt(hqFloorMod(hvZ(a(0)),hvZ(a(1))));
+		case CB.intPow: return hvInt(hqPow(hvZ(a(0)),hvZ(a(1))));
+		case CB.intGcd: return hvInt(hqGcd(hvZ(a(0)),hvZ(a(1))));
+		case CB.intEq: return hvBool(hvZ(a(0))==hvZ(a(1)));
+		case CB.intLt: return hvBool(hvZ(a(0))<hvZ(a(1)));
+		case CB.intXor:{ Z r=hqVZs[more[0]]; foreach(x;ca) r=hqBits!"^"(r,hvZ(cv[x])); return hvInt(r); }
+		case CB.intOr:{ Z r=hqVZs[more[0]]; foreach(x;ca) r=hqBits!"|"(r,hvZ(cv[x])); return hvInt(r); }
+		case CB.intAnd:{ Z r=hqVZs[more[0]]; foreach(x;ca) r=hqBits!"&"(r,hvZ(cv[x])); return hvInt(r); }
+		case CB.float1:
+			switch(more[0]){
+				static foreach(j,n;vmFloat1) case j: return hvFloat(hqFloat1!n(a(0)));
+				default: assert(0);
+			}
+		case CB.float2:
+			switch(more[0]){
+				static foreach(j,n;vmFloat2) case j: return hvFloat(hqFloat2!n(a(0),a(1)));
+				default: assert(0);
+			}
+		case CB.floatHypot3: return hqHypot3(a(0),a(1),a(2));
+		case CB.floatFloorInt: return hqFloorInt(a(0));
+		case CB.floatCeilInt: return hqCeilInt(a(0));
+		case CB.floatNearestEven: return hqNearestEven(a(0));
+		case CB.floatFromInt: return hqFromInt(a(0));
+		case CB.floatEq: return hvBool(hvF(a(0))==hvF(a(1)));
+		case CB.floatLt: return hvBool(hvF(a(0))<hvF(a(1)));
+		case CB.box: return hvBox(hqVTags[more[0]],all());
+		case CB.boxRepeat: return hqRepeat(hqVTags[more[0]],a(0),a(1));
+		case CB.boxCat: return hqCat(hqVTags[more[0]],all());
+		case CB.boxIndex: return hqIndex(hqVTags[more[0]],a(0),a(1),a(2));
+		case CB.boxReplace: return hqReplace(hqVTags[more[0]],a(0),a(1),a(2),a(3));
+		case CB.boxSlice: return hqSlice(hqVTags[more[0]],a(0),a(1),a(2),a(3));
+		case CB.boxReverse: return hqReverse(hqVTags[more[0]],a(0),a(1));
+		case CB.func: return hqPartial(more[0]==vmNone?-1:cast(int)more[0],all());
+		case CB.qtSize: return hqQtSize(a(0));
+		case CB.qtDummy: return hqQtDummy(a(0));
+		case CB.qtTuple: return hqQtTuple(all());
+		case CB.qtVector: return hqQtVector(a(0),a(1));
+		case CB.qtArray: return hqQtArray(a(0),a(1));
+	}
+}
+
+EOD";

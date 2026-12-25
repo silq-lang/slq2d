@@ -1,0 +1,10 @@
+// The fixed-point functions of the library, which hqir does not have: on
+// classical values, of up to 100 bits.
+import int_fixed_point_util;
+def main(){
+	r:=[];
+	for k in [0..16){
+		r~=[(sinQ[4,8](k as !int[4]),cosQ[4,8](k as !int[4]),asinQ[4,8](k as !uint[4]),acosQ[4,8](k as !uint[4]),invQ[4,8,0.3](k as !uint[4]))];
+	}
+	return (r,sinQ[70,90](12345 as !int[70]),invQ[70,80,0.7](99999 as !uint[70]),asinQ[66,100](77777 as !uint[66]));
+}

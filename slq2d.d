@@ -20,6 +20,7 @@ import ast.scope_, ast.modules, ast.semantic_;
 import ast.reverse: reverseFunction, reverseCallRewriter;
 import astopt, options;
 import util;
+static import hqir2d; // the frontend for HQIR, and the part of the runtime that it uses
 
 class Unsupported: Exception{
 	this(string msg,Expression e){
@@ -17599,6 +17600,7 @@ final class Col{
 	bool isLive;            // holds a variable: is among what tells rows apart
 	bool bit;               // has had a gate: is 0 or 1 in every row
 	bool asked;             // what a condition asks, while its blocks run: no part of the state that a dump shows
+	uint hqRefs;            // of a program of HQIR: how many of its quantum values have the column
 	Z n;                    // the modulus, for a column of residues
 	pragma(inline,true) @property View v(){ return slot==size_t.max?View(&qRunBit,0):View(qBuf+slot,qStride); }
 	pragma(inline,true) @property bool live(){ return isLive; }
@@ -25019,7 +25021,7 @@ void qPrintState(scope void delegate(size_t) show,scope bool delegate(size_t,siz
 	}
 	if(truncated) put(c1.length?"\n+⋯":"⋯");
 }
-EOD";
+EOD"~hqir2d.hqirRuntime;
 // What a program has beside the runtime if it is built for `--print-format=json-stream`: an event a line.
 immutable string jsonRuntime=q"EOD
 void slqJson(double x){
@@ -25422,6 +25424,201 @@ struct Program{
 	string dFile; // out of what; none if it is there
 }
 // (`tables`: what stands after the program. It can be long, so it is not joined with it.)
+// How Silq prints the result of the function `name` of the Silq file at `path`,
+// for the printer of programs of HQIR (see `hvPutView` in hqir2d.d): HQIR has
+// tuples and vectors alike, and numbers of all kinds as integers, so where
+// the Silq file that a program was compiled from is there, the type of the
+// result is taken from it, as the Silq driver of slq2d takes it (`printTypes`).
+// Null, where there is no such file, or it has no such function.
+// What the Silq file that a program of HQIR was compiled from says of the function that runs: how its result
+// is printed (see `printView`), and the function, for a print function where the program has none.
+struct SourceInfo{ string view; FunctionDef fd; }
+SourceInfo sourceInfo(string path,string name){
+	import std.file : exists;
+	import std.path : extension;
+	if(!path.length||path.extension!=".slq"||!exists(path)) return SourceInfo.init;
+	static final class Quiet: ErrorHandler{}
+	auto err=new Quiet;
+	Expression[] exprs; TopScope sc;
+	// (As `silq --compile` reads it, for Silq's writer: with the loops made functions.)
+	astopt.removeLoops=true;
+	try{
+		if(importModule(path,err,exprs,sc,Location.init)||err.nerrors) return SourceInfo.init;
+	}catch(Exception){ return SourceInfo.init; }
+	// (As the simulator prints the result of main: by the type that the function gives, see `formatQValue`.)
+	foreach(e;exprs) if(auto fd=cast(FunctionDef)e) if(fd.name&&fd.name.name==name&&fd.ftype){
+		fd.isMain=name=="main"; // (as Silq's driver has it: the writer names it so)
+		return SourceInfo(printView(fd.ftype.cod),fd);
+	}
+	return SourceInfo.init;
+}
+// The print function of a function, as Silq's writer makes it, which `silq --compile` writes for main (and
+// `hqir --dump` leaves out, as nothing calls it): HQIR with the writer's builtins and the print function, and
+// what the writer makes for it; with `whole`, all of the program, for what the print function calls of it.
+string printFunctionText(FunctionDef fd,bool whole){
+	static import hqir;
+	import std.stdio : File;
+	auto f=File.tmpfile();
+	auto w=new hqir.Writer(f,hqir.Options.init);
+	string tail;
+	if(whole) w.dump([fd]);
+	else f.write(import("__internal/builtins.hqir"));
+	if(!whole||!fd.isMain) tail=w.dumpPrint(w.getFunctionInfo(fd));
+	f.flush();
+	f.rewind();
+	auto r=appender!string;
+	foreach(chunk;f.byChunk(1<<16)) r.put(cast(const(char)[])chunk);
+	return r[]~tail;
+}
+string printView(Expression t,Id[] bound=null){
+	// (A value of a union prints as its member: the type of that is the member type of the union, with the
+	// witness. Where the types of the components of a tuple differ only where they mention the variable of
+	// the union, whether they are the same comes from the values: `Tr`.)
+	for(;;){
+		if(auto ct=cast(ClassicalTy)t) t=ct.inner;
+		else if(auto ut=cast(UnionTy)t){ if(ut.name) bound~=ut.name; t=ut.cod; }
+		else break;
+	}
+	if(!t) return ".";
+	if(auto tt=cast(TupleTy)t){
+		immutable uniform=tt.types.length&&tt.types.all!(x=>x==tt.types[0]);
+		bool mentions(Expression x){
+			bool r=false;
+			if(x) foreach(v;x.freeVars) if(bound.canFind(v.id)){ r=true; break; }
+			return r;
+		}
+		// (Types that differ in no more than what the bound variables make, a length or a width, can be the
+		// same, and then the values say: as `uint[n]` and `uint[m+1]`, but not `uint[n]` and `int[n]`.)
+		bool alike(Expression a,Expression b){
+			if(!mentions(a)&&!mentions(b)) return a==b;
+			auto ca=cast(ClassicalTy)a, cb=cast(ClassicalTy)b;
+			if(ca||cb) return ca&&cb&&alike(ca.inner,cb.inner);
+			if(auto x=cast(VectorTy)a){ auto y=cast(VectorTy)b; return y&&alike(x.next,y.next); }
+			if(auto x=cast(ArrayTy)a){ auto y=cast(ArrayTy)b; return y&&alike(x.next,y.next); }
+			if(auto x=cast(TupleTy)a){
+				auto y=cast(TupleTy)b;
+				return y&&x.types.length==y.types.length&&iota(x.types.length).all!(k=>alike(x.types[k],y.types[k]));
+			}
+			try{
+				auto i=isFixedIntTy(a), j=isFixedIntTy(b);
+				if(i||j) return i&&j&&i.isSigned==j.isSigned;
+			}catch(Throwable){}
+			return true; // (what else the bound variables make: the values say)
+		}
+		immutable mode=uniform?"u":bound.length&&tt.types.any!(x=>mentions(x))&&tt.types.all!(x=>alike(x,tt.types[0]))?"r":"n";
+		return format("T%s%s:",mode,tt.types.length)~tt.types.map!(x=>printView(x,bound)).join;
+	}
+	if(auto vt=cast(VectorTy)t){
+		// (With its length where the type has it as a number: a vector of things that hold nothing is null
+		// in HQIR, and its length is then what the type says.)
+		if(auto len=vt.num.asIntegerConstant()) if(len.get()<=1000000) return format("v%s:",len.get())~printView(vt.next,bound);
+		return "V"~printView(vt.next,bound);
+	}
+	if(auto at=cast(ArrayTy)t) return "A"~printView(at.next,bound);
+	return ".";
+}
+int runHqir(string[] files,ref Cli cli){
+	import std.path : extension;
+	if(!files.all!(f=>f.extension==".hqir")){
+		stderr.writeln("slq2d: files of HQIR and of Silq cannot be run together");
+		return 1;
+	}
+	if(cli.runExp.length||cli.runOn.length||cli.runOnEach.length||cli.andRun.length||cli.roots.length||cli.summary.length||cli.compile||cli.useStdin){
+		stderr.writeln("slq2d: of files of HQIR, only a function without arguments is run (`main`, or the one `--main-function` names)");
+		return 1;
+	}
+	const(ubyte)[] words;
+	try{
+		auto prog=hqir2d.readFiles(files);
+		if(hqir2d.entryName(prog,cli.mainFunction) !in prog.fns) return 0; // (as the simulator: nothing to run)
+		// (The Silq file that the program was compiled from: as its locations say, which hqir keeps with
+		// `--no-strip`, as `compiled_IR(file)`; else one of the same name beside the first file of HQIR.)
+		import std.path : setExtension;
+		import std.file : exists;
+		auto source=hqir2d.sourceOf(prog,cli.mainFunction);
+		if(source.startsWith("compiled_IR(")&&source.endsWith(")")) source=source["compiled_IR(".length..$-1];
+		import std.path : extension;
+		if(!source.length||source.extension!=".slq"||!exists(source)){
+			// (`x.hqir`, or `x.o3.hqir` and so on: `x.slq`.)
+			import std.path : stripExtension;
+			for(auto stem=files[0].stripExtension;;stem=stem.stripExtension){
+				source=stem~".slq";
+				if(exists(source)||stem.extension.length==0) break;
+			}
+		}
+		auto info=sourceInfo(source,cli.mainFunction);
+		// (The print function that Silq writes for main; for another function, or where the program does not
+		// have it, as `hqir --dump` leaves it out, one that Silq's writer makes for it: else what the function
+		// gives is printed as it is.)
+		string print=hqir2d.entryName(prog,cli.mainFunction)=="silq_function.main"?"silq_main_print":null;
+		if(print !in prog.fns&&info.fd){
+			print=null;
+			import std.process : environment;
+			// (`SLQ2D_HQ_PRINT=0`: none; `=show`: what the writer made goes to standard error as well.)
+			immutable how=environment.get("SLQ2D_HQ_PRINT","");
+			if(how!="0"){
+				string made(bool whole){
+					auto text=printFunctionText(info.fd,whole);
+					if(how=="show") stderr.write(text);
+					return text;
+				}
+				try{
+					print=hqir2d.addPrint(prog,made(false),"slq2d.print.");
+					if(!print) print=hqir2d.addPrint(prog,made(true),"slq2d.print.all.");
+				}catch(Throwable e){ print=null; if(how=="show") stderr.writeln("slq2d: no print function: ",e.msg); } // (a program that the writer cannot write)
+			}
+		}
+		words=hqir2d.lowerProgram(prog,cli.mainFunction,print,info.view,cli.json);
+	}catch(hqir2d.HqirError e){
+		stderr.writefln("%s:%s: error: %s",e.file,e.line,e.msg);
+		return 1;
+	}catch(Exception e){
+		stderr.writeln(e.msg);
+		return 1;
+	}
+	// The program is a machine of the runtime that runs the words, which are a file beside it, named by what they are.
+	import std.digest.sha : sha1Of, toHexString;
+	import std.path : baseName, dirName, buildPath, setExtension;
+	auto name=toHexString(sha1Of(words)).idup~".hqw";
+	string code(string file){ return (cli.json?jsonRuntime:"")~hqir2d.vmProgram(file,cli.json); }
+	if(cli.emit){
+		// (The words beside the D file, as its name with `.hqw`; it is compiled with `-J` and their folder.)
+		if(cli.emitPath.length&&cli.emitPath!="-"){
+			static import std.file;
+			auto wordsFile=cli.emitPath.setExtension(".hqw");
+			std.file.write(wordsFile,words);
+			File(cli.emitPath,"w").write("// Generated by slq2d; do not edit.\nmodule slqmain;\n",runtime,code(baseName(wordsFile)));
+		}else{
+			stderr.writeln("slq2d: of a program of HQIR, --emit-d needs a file, beside which its words are written");
+			return 1;
+		}
+		return 0;
+	}
+	Program translated;
+	if(!writeProgram(code(name),null,cli,translated)) return 4;
+	if(translated.dFile.length){
+		static import std.file;
+		auto folder=translated.dFile[0..$-2]~".j";
+		std.file.mkdirRecurse(folder);
+		std.file.write(buildPath(folder,name),words);
+	}
+	words=null;
+	if(!buildProgram(translated,cli)) return 4;
+	if(cli.exePath.length) return 0;
+	// (The program in place of this process, which has read and lowered all of the HQIR, which can be much.)
+	stdout.flush();
+	stderr.flush();
+	version(Posix){
+		import core.sys.posix.unistd : execv;
+		import std.string : toStringz;
+		const(char)*[] argv;
+		foreach(a;[translated.exe]~cli.programArgs) argv~=a.toStringz;
+		argv~=null;
+		execv(argv[0],argv.ptr);
+	}
+	import std.process : spawnProcess, wait;
+	return wait(spawnProcess([translated.exe]~cli.programArgs));
+}
 bool writeProgram(string source,string[] tables,ref Cli cli,out Program r){
 	import std.file, std.path, std.process, std.digest.sha: SHA1, toHexString;
 	auto t=Toolchain(cli);
@@ -25455,7 +25652,11 @@ bool buildProgram(Program p,ref Cli cli){
 	if(!p.dFile.length) return true;
 	auto t=Toolchain(cli);
 	auto stem=p.dFile[0..$-2];
-	scope(exit) foreach(f;[p.dFile,stem~".o",stem~".tmp",stem~".tmp.o"]) discard(f);
+	static void discardFolder(string d){ try{ if(exists(d)) rmdirRecurse(d); }catch(Exception){} }
+	scope(exit){
+		foreach(f;[p.dFile,stem~".o",stem~".tmp",stem~".tmp.o"]) discard(f);
+		discardFolder(stem~".j");
+	}
 	// The runtime is compiled once per compiler and flags and kept beside the programs.
 	auto rtSource=t.runtimeSource;
 	auto rtDir=buildPath(t.cache,"rt-"~toHexString(sha1Of(rtSource~"\0"~t.dc~"\0"~t.built)).idup);
@@ -25479,7 +25680,8 @@ bool buildProgram(Program p,ref Cli cli){
 		used(rtDir);
 	}
 	cleanCache(t.cache,cli.exePath.length?0:1);
-	auto r=execute([t.dc]~t.flags~["-I"~rtDir,"-of="~stem~".tmp","-od="~dirName(stem),p.dFile,buildPath(rtDir,"slqrt.o")]);
+	// (What the program imports, the words of a program of HQIR, is in a folder of its own: see `runHqir`.)
+	auto r=execute([t.dc]~t.flags~["-I"~rtDir,"-J"~stem~".j","-of="~stem~".tmp","-od="~dirName(stem),p.dFile,buildPath(rtDir,"slqrt.o")]);
 	if(r.status!=0){
 		stderr.writeln("slq2d: the D compiler failed on the generated program; this is a bug in slq2d.");
 		stderr.write(r.output);
@@ -25693,6 +25895,9 @@ int main(string[] args){
 		static import lsp;
 		return lsp.runLanguageServer();
 	}
+	// A program of HQIR (see hqir2d.d): its functions, translated, run as a
+	// program of Silq runs, its `main` printed as `silq_main_print` has it.
+	if(files.any!(f=>f.extension==".hqir")) return runHqir(files,cli);
 	version(linux){
 		int told=-1;
 		if(!cli.emit&&!cli.summary.length&&!cli.compile){

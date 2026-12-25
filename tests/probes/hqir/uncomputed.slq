@@ -1,0 +1,14 @@
+// A fixed-point function of a superposition, computed and uncomputed: what is
+// left is the superposition, which the Hadamards turn back into 0. (The
+// simulator keeps the copy that the call consumed: it prints 64 terms.)
+import int_fixed_point_util;
+def main(){
+	x:=0:uint[3];
+	for i in [0..3){ x[i]:=H(x[i]); }
+	y:=asinQ[3,6](x);
+	reverse(asinQ[3,6])(x,y);
+	z:=acosQ[3,5](x);
+	forget(z=acosQ[3,5](x));
+	for i in [0..3){ x[i]:=H(x[i]); }
+	return x;
+}

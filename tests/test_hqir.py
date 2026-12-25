@@ -1,0 +1,116 @@
+"""Programs of HQIR: what `silq --compile` writes for a Silq program, and what
+`hqir -O3 --dump` makes of that, run by slq2d, print what `silq --run` prints
+for the Silq program. (`hqir` is used if it is on PATH or named by HQIR;
+without it, those tests are skipped.)"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import differential  # noqa: E402
+
+PROBES = Path(__file__).resolve().parent / "probes" / "hqir"
+
+# Tests of Silq's own suite whose output does not depend on chance, among them
+# states, unions, errors, arithmetic on more than 64 qubits, functions as
+# values and uncomputation; and those that use the library's fixed-point
+# functions, which hqir does not have (only `silq --compile` for them).
+SUITE = [
+    "boolNSub", "opAssignToFunction2", "unpackBottom2", "wildcardVec1", "divbyzero2", "indexOutOfBounds22",
+    "firstClassFunction1", "earlyReturn8", "abortContinuation3", "captureIndexReplacement3", "swapTuple1",
+    "assignQuantumArray", "bitwiseNegativePowers1", "concatTuple1", "conditionalChainParity1", "conditionalDup5",
+    "distinguishStates", "dynamicTupleSlice3", "forgetSynthesis2", "higherOrderReverse2", "integerPhase",
+    "arraySlice1", "classicalQfreeReverse1", "cnot4", "deutsch_oracle", "testMod6", "tupleUpdate5", "badForget",
+    "convertTuple", "doWhile1", "sumArray", "gqsp_fast", "unionValueInType1", "earlyReturn37_1",
+    "knownValueEquality1", "loopExitOpenedRenamed1", "vectorToArrayAnnotationEval1", "doWhileBodyHidesParameter1",
+    "phaseQ", "qpe",
+]
+FIXED = ["asinQ", "invQ", "sinQ"]
+
+
+class HqirTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tools = differential.find_tools()
+        cls.suite = Path(cls.tools.silq).parent / "test"
+        if not cls.suite.is_dir():
+            raise unittest.SkipTest(f"no test suite beside the Silq interpreter ({cls.suite})")
+        cls.hqir = shutil.which(os.environ.get("HQIR") or "hqir")
+        cls.temporary_directory = tempfile.TemporaryDirectory(prefix="slq2d-hqir-")
+        cls.work = Path(cls.temporary_directory.name)
+
+    @classmethod
+    def tearDownClass(cls):
+        if hasattr(cls, "temporary_directory"):
+            cls.temporary_directory.cleanup()
+
+    def run_tool(self, arguments, cwd, timeout=600):
+        ran = subprocess.run(arguments, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
+                             check=False, env={**os.environ, "SLQ2D_CACHE": str(self.work / "cache")})
+        return ran.returncode, ran.stdout, ran.stderr
+
+    def lowered(self, source: Path, form: str) -> Path:
+        """The HQIR of a Silq file: `silq --compile` (form "c"), or `hqir -O3 --dump` (form "o"), as `NAME.hqir` in a
+        folder of its own beside a link to the Silq file and the files beside it, where slq2d finds it by its name."""
+        folder = self.work / form / source.parent.name
+        if not folder.is_dir():
+            folder.mkdir(parents=True)
+            for file in source.parent.glob("*.slq"):
+                (folder / file.name).symlink_to(file)
+        command = [self.tools.silq, "--compile", "--", str(source)] if form == "c" else \
+            [self.hqir, "--silq-compiler", self.tools.silq, "-O3", "--dump", str(source)]
+        status, text, error = self.run_tool(command, source.parent)
+        self.assertEqual(status, 0, f"{' '.join(command)}: {error[-500:]}")
+        target = folder / (source.stem + ".hqir")
+        target.write_text(text)
+        return target
+
+    def compare(self, source: Path, form: str, expected=None):
+        """slq2d on the HQIR of `source` prints what `silq --run` prints for it (or `expected`), with its status."""
+        if expected is None:
+            expected = self.run_tool([self.tools.silq, "--run", source.name], source.parent)[:2]
+        got = self.run_tool([self.tools.slq2d, str(self.lowered(source, form))], source.parent)
+        self.assertEqual((got[0], got[1]), expected, f"{source.name} ({form}): {got[2][-500:]}")
+
+    def test_compiled(self):
+        for name in SUITE + FIXED:
+            with self.subTest(name):
+                self.compare(self.suite / (name + ".slq"), "c")
+
+    def test_optimized(self):
+        if self.hqir is None:
+            self.skipTest("hqir not found; put it on PATH or set HQIR")
+        # (Without `--all`, hqir leaves out the print function, which nothing calls: slq2d has Silq's writer make it.)
+        for name in SUITE:
+            with self.subTest(name):
+                self.compare(self.suite / (name + ".slq"), "o")
+
+    def test_fixed_point_functions(self):
+        # The library's fixed-point functions, which hqir does not have, on classical values as the simulator
+        # computes them, and on superpositions, where what the simulator leaves of the copies that the calls
+        # consume is not left (see the probes).
+        self.compare(PROBES / "fixed.slq", "c")
+        self.compare(PROBES / "uncomputed.slq", "c", (0, " √1.0000000 · |0⟩\n"))
+        self.compare(PROBES / "condition.slq", "c", (0, "-√0.5625000 · |-4⟩\n+√0.0625000 · |-3⟩\n+√0.0625000 · |-2⟩\n"
+                                                       "+√0.0625000 · |-1⟩\n-√0.0625000 · |0⟩ \n-√0.0625000 · |1⟩ \n"
+                                                       "-√0.0625000 · |2⟩ \n-√0.0625000 · |3⟩ \n"))
+
+    def test_options(self):
+        # Of a program of HQIR, only a function without arguments runs; a Silq file and one of HQIR do not go together.
+        source = self.suite / "boolNSub.slq"
+        lowered = self.lowered(source, "c")
+        for arguments in (["--run=1+2", str(lowered)], [str(lowered), str(source)]):
+            with self.subTest(arguments):
+                status, _, error = self.run_tool([self.tools.slq2d, *arguments], source.parent)
+                self.assertEqual(status, 1, error)
+                self.assertIn("slq2d: ", error)
+
+
+if __name__ == "__main__":
+    unittest.main()

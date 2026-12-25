@@ -42,7 +42,7 @@ interpreter: frontend
 
 # The root modules listed before ast/ and util/ are the set this was found to
 # build with; it has not been minimised.
-$(OUT): slq2d.d $(wildcard .git/modules/silq/HEAD $(SILQ_SRC)/.git/HEAD)
+$(OUT): slq2d.d hqir2d.d $(wildcard .git/modules/silq/HEAD $(SILQ_SRC)/.git/HEAD)
 	@$(MAKE) --no-print-directory frontend SILQ_SRC="$(SILQ_SRC)"
 	@$(MAKE) --no-print-directory build-slq2d SILQ_SRC="$(SILQ_SRC)" OUT="$(OUT)" DFLAGS="$(DFLAGS)"
 
@@ -51,7 +51,7 @@ build-slq2d:
 	@test -f "$(SILQ_SRC)/ast/semantic_.d" || { printf 'No Silq frontend at $(SILQ_SRC): run `git submodule update --init --recursive`, or set SILQ_SRC=/path/to/silq.\n'; exit 2; }
 	@mkdir -p "$(abspath $(dir $(OUT)))/obj" "$(abspath $(dir $(OUT)))/config"
 	@printf '%s\n%s\n' "$(abspath $(SILQ_SRC))/library" "$(ldmd_cmd)" > "$(abspath $(dir $(OUT)))/config/slq2d_config.txt"
-	cd "$(SILQ_SRC)" && $(ldmd_cmd) $(DFLAGS) -J. -Jlibrary -J"$(abspath $(dir $(OUT)))/config" astopt.d help.d hqir.d lsp.d options.d qsim.d "$(abspath slq2d.d)" ast/*.d util/*.d -od="$(abspath $(dir $(OUT)))/obj" -of="$(abspath $(OUT))"
+	cd "$(SILQ_SRC)" && $(ldmd_cmd) $(DFLAGS) -J. -Jlibrary -J"$(abspath $(dir $(OUT)))/config" astopt.d help.d hqir.d lsp.d options.d qsim.d "$(abspath slq2d.d)" "$(abspath hqir2d.d)" ast/*.d util/*.d -od="$(abspath $(dir $(OUT)))/obj" -of="$(abspath $(OUT))"
 
 # Differential tests against the Silq interpreter; they skip if a tool is missing.
 test: $(OUT) interpreter

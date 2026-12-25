@@ -1,0 +1,10 @@
+// A fixed-point function of a superposition as a condition, which is
+// uncomputed after it.
+import int_fixed_point_util;
+def main(){
+	x:=0:int[3];
+	for i in [0..3){ x[i]:=H(x[i]); }
+	if sinQ[3,4](x)>7 { phase(π); }
+	for i in [0..3){ x[i]:=H(x[i]); }
+	return x;
+}
