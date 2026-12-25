@@ -17638,6 +17638,7 @@ __gshared size_t qBytes, qOldBytes; // bytes that each has room for
 __gshared size_t qSlots, qStride=2; // columns per row, and words per row: the amplitude is the last two
 __gshared size_t qN=1, qN0=1;       // rows, and rows of the first run
 __gshared Col[] qOwner;             // which column has which place
+__gshared size_t qFree;             // the places before it are all held (see `qPlace`)
 __gshared Col[] qKey;               // the live columns, the one that counts most first
 __gshared Col qPart;                // the 0/1 column that is 0 in the first run and 1 in the second, if any
 // That column need not have a place in the rows: which run a row is in says
@@ -17882,7 +17883,7 @@ void qReset(){
 	qGrow(qBuf,qBytes,16);
 	qN=1; qN0=1; qA[0]=Amp(1.0,0.0);
 	foreach(c;qOwner) if(c !is null){ c.slot=size_t.max; c.isLive=false; }
-	qOwner=null; qKey=null; qPart=null; qFix=null; qConst=null; qDirty[]=QOrder.init; qLoose=false;
+	qOwner=null; qFree=0; qKey=null; qPart=null; qFix=null; qConst=null; qDirty[]=QOrder.init; qLoose=false;
 	qScale=[Amp(1,0),Amp(1,0)]; qGhost=false; qLazy.on=false; qPaired=false; qOwed=0; qRun.on=false; qDense=false; qFullLost();
 	qNarrowWanted=false; qNarrowed=false; qPatience=0; qWaited=0;
 	// States that a failure left waiting.
@@ -18062,7 +18063,7 @@ void qNarrow(){
 	qBuf=p; qOld=old;
 	auto c=qBytes; qBytes=qOldBytes; qOldBytes=c;
 	qSlots=slots; qStride=st;
-	qOwner=owner;
+	qOwner=owner; qFree=0;
 	foreach(j;0..k) owner[j].slot=j;
 	// (What holds where, and the order of the runs: rows that a column told apart and that are alike now are as they were.)
 	qVerify("narrower rows",false);
@@ -18070,8 +18071,13 @@ void qNarrow(){
 }
 // A column gets its place when it is first written: until then it costs nothing.
 Col qNew(){ return new Col; }
+// A new column gets the first place that is free. The places before `qFree` are all held, and a place that
+// is let go of moves it back: a program of HQIR, where every qubit is a column, has thousands, which were
+// gone through from the first for each.
 void qPlace(Col c){
-	foreach(s,o;qOwner) if(o is null){ qOwner[s]=c; c.slot=s; return; }
+	if(qFree>qOwner.length) qFree=0;
+	foreach(s;qFree..qOwner.length) if(qOwner[s] is null){ qOwner[s]=c; c.slot=s; qFree=s+1; return; }
+	qFree=qOwner.length;
 	qWiden();
 	qPlace(c);
 }
@@ -18082,7 +18088,7 @@ void qRelease(Col c){
 	if(c is qPart){ qReal(); qPart=null; }
 	if(c is qFix) qFix=null;
 	if(c is qConst) qConst=null;
-	if(c.slot!=size_t.max){ qOwner[c.slot]=null; c.slot=size_t.max; if(qSlots>=6) qNarrowWanted=true; }
+	if(c.slot!=size_t.max){ qOwner[c.slot]=null; if(c.slot<qFree) qFree=c.slot; c.slot=size_t.max; if(qSlots>=6) qNarrowWanted=true; }
 }
 // A column is about to be written, on the rows of a mask or on all rows.
 __gshared bool qWrites;
@@ -18126,7 +18132,8 @@ void qTouch(Col c,Col mask){
 	qDirty[1].lose(at);
 }
 // Which of the live columns one is.
-size_t qPlaceOf(Col c){ size_t k=0; while(qKey[k] !is c) k++; return k; }
+// (From the end: what came last is what is asked for most, as an ancilla.)
+size_t qPlaceOf(Col c){ size_t k=qKey.length-1; while(qKey[k] !is c) k--; return k; }
 // Whether only a few rows at a time agree on the first live columns, by a
 // sample: then they are put in order again faster than they are dealt out.
 bool qShortBlocks(size_t columns){
@@ -18176,12 +18183,19 @@ void qSetLive(Col c,bool on){
 	immutable part=c is qPart;
 	if(part){ qReal(); qPart=null; }
 	c.isLive=false;
-	size_t at=0;
-	while(qKey[at] !is c) at++;
+	immutable at=qPlaceOf(c);
 	immutable last=at+1==qKey.length;
-	foreach(k;at..qKey.length-1) qKey[k]=qKey[k+1];
-	qKey=qKey[0..$-1]; qKey.assumeSafeAppend();
-	foreach(ref d;qDirty) if(d&&d.from>at) d.from--;
+	if(qN<=1&&qPart is null&&!last){
+		// (A single row is in the order of any columns: the last one takes the place, and no others move,
+		// as they did in a program of HQIR, where every qubit is a column, for each that went.)
+		qKey[at]=qKey[$-1];
+		qKey=qKey[0..$-1]; qKey.assumeSafeAppend();
+		foreach(ref d;qDirty) if(d&&d.from>at) d.from=at;
+	}else{
+		foreach(k;at..qKey.length-1) qKey[k]=qKey[k+1];
+		qKey=qKey[0..$-1]; qKey.assumeSafeAppend();
+		foreach(ref d;qDirty) if(d&&d.from>at) d.from--;
+	}
 	if(c is qFix) qFix=null;
 	else if(!part&&c !is qConst){
 		if(!last) foreach(ref d;qDirty) d.lose(at);
@@ -19720,6 +19734,7 @@ void qVerify(string where,bool strict=true,bool whole=false){
 	}
 	foreach(c;qKey) if(c.slot==size_t.max&&c !is qPart) fail("a live column without a place",0);
 	foreach(s,c;qOwner) if(c !is null&&c.slot!=s) fail("a column that is not where it is said to be",s);
+	foreach(s;0..qFree<qOwner.length?qFree:qOwner.length) if(qOwner[s] is null) fail("a free place before the first free one",s);
 	if(qPart !is null&&qPart.slot!=size_t.max) foreach(i;0..n) if((qBuf[i*st+qPart.slot]!=0)!=(i>=n0)) fail("the column that tells the runs apart does not",i);
 	size_t[] key;
 	foreach(c;qKey) if(c !is qPart&&c !is qFix) key~=c.slot;
@@ -19834,14 +19849,14 @@ QTab qStow(){
 	t.phantom=qPhantom; t.poisoned=qPoisoned;
 	foreach(c;qOwner) if(c !is null) c.slot=size_t.max;
 	foreach(c;qKey) c.isLive=false;
-	qBuf=null; qBytes=0; qOwner=null; qKey=null; qPart=null; qFix=null; qConst=null;
+	qBuf=null; qBytes=0; qOwner=null; qFree=0; qKey=null; qPart=null; qFix=null; qConst=null;
 	qSlots=0; qStride=2; qN=0; qN0=0; qDirty[]=QOrder.init; qLoose=false;
 	qNarrowWanted=false;
 	return t;
 }
 void qInstall(ref QTab t){
 	qBuf=t.buf; qBytes=t.bytes; qSlots=t.slots; qStride=t.stride; qN=t.n; qN0=t.n0;
-	qOwner=t.owner; qKey=t.key; qPart=t.part; qFix=t.fix; qConst=t.same; qConstValue=t.sameValue; qDirty=t.dirty; qLoose=t.loose;
+	qOwner=t.owner; qFree=0; qKey=t.key; qPart=t.part; qFix=t.fix; qConst=t.same; qConstValue=t.sameValue; qDirty=t.dirty; qLoose=t.loose;
 	qPhantom=t.phantom; qPoisoned=t.poisoned;
 	foreach(s,c;qOwner) if(c !is null) c.slot=s;
 	foreach(c;qKey) c.isLive=true;
@@ -19951,7 +19966,7 @@ void qFork(Col c,int where){
 	});
 	if(narrow){
 		qSlots=ns; qStride=nst;
-		qOwner=owner;
+		qOwner=owner; qFree=0;
 		foreach(j;0..held) owner[j].slot=j;
 	}
 	QTab e;
@@ -20850,6 +20865,7 @@ T qMeasureBy(T,alias at)(){
 	}
 	immutable scale=sqrt(total/kept);
 	foreach(ref f;qScale){ f.re*=scale; f.im*=scale; }
+	qOneRow();
 	return value;
 }
 T qMeasure(T)(const(T)[] vals){
@@ -20909,7 +20925,17 @@ long qMeasureWhole(V)(V v){
 	qDirty[]=QOrder.init;
 	immutable scale=sqrt(total/kept);
 	foreach(ref f;qScale){ f.re*=scale; f.im*=scale; }
+	qOneRow();
 	return value;
+}
+// A state of one row is a basis state times a phase: its amplitude is made of modulus 1, as the simulator
+// divides it by its modulus, and not left with what the rounding of the measurements before it gave it.
+void qOneRow(){
+	if(qN!=1||qGhost||qPhantom) return;
+	qPlain();
+	auto a=&qA[0];
+	immutable m=sqrt(a.re*a.re+a.im*a.im);
+	if(m>0){ a.re/=m; a.im/=m; }
 }
 // While only the amplitudes of a full state are there: the number of a row says what is in it, and only those that stay
 // are written.
