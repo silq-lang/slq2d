@@ -17688,6 +17688,7 @@ final class Col{
 	bool bit;               // has had a gate: is 0 or 1 in every row
 	bool asked;             // what a condition asks, while its blocks run: no part of the state that a dump shows
 	uint hqRefs;            // of a program of HQIR: how many of its quantum values have the column
+	size_t keyAt=size_t.max; // where it stood among the live columns when it was last looked for there (see `qPlaceOf`)
 	Z n;                    // the modulus, for a column of residues
 	pragma(inline,true) @property View v(){ return slot==size_t.max?View(&qRunBit,0):View(qBuf+slot,qStride); }
 	pragma(inline,true) @property bool live(){ return isLive; }
@@ -18158,6 +18159,11 @@ void qNarrow(){
 }
 // A column gets its place when it is first written: until then it costs nothing.
 Col qNew(){ return new Col; }
+// A column that went, made like new (see `hqColumn` of the runtime of HQIR, which keeps them).
+void qRenew(Col c){
+	c.slot=size_t.max; c.into=null; c.mark=false; c.isLive=false; c.bit=false; c.asked=false; c.hqRefs=0;
+	c.keyAt=size_t.max; c.n=Z.init;
+}
 // A new column gets the first place that is free. The places before `qFree` are all held, and a place that
 // is let go of moves it back: a program of HQIR, where every qubit is a column, has thousands, which were
 // gone through from the first for each.
@@ -18220,7 +18226,30 @@ void qTouch(Col c,Col mask){
 }
 // Which of the live columns one is.
 // (From the end: what came last is what is asked for most, as an ancilla.)
-size_t qPlaceOf(Col c){ size_t k=qKey.length-1; while(qKey[k] !is c) k--; return k; }
+// The live columns are added at the end and taken away at the end all the time, in a program of HQIR once for each
+// qubit: the block that holds them keeps its room, without asking the GC each time. (A block that the state did not
+// get from here, as that of a state that was put aside and comes back, gives way to a new one when it is full. Only
+// the state has the block, so no one else sees what is written past the end.)
+__gshared Col* qKeyBlock;
+__gshared size_t qKeyRoom;
+void qKeyAdd(Col c){
+	immutable n=qKey.length;
+	if(qKey.ptr is qKeyBlock&&n<qKeyRoom){ qKey=qKeyBlock[0..n+1]; qKey[n]=c; return; }
+	auto b=new Col[n<8?16:2*n];
+	b[0..n]=qKey[];
+	b[n]=c;
+	qKeyBlock=b.ptr; qKeyRoom=b.length;
+	qKey=b[0..n+1];
+}
+// (Where it stood the last time, if it still stands there: a program of HQIR has thousands of live columns, every
+// qubit, and lets go of them in any order.)
+size_t qPlaceOf(Col c){
+	immutable h=c.keyAt;
+	if(h<qKey.length&&qKey[h] is c) return h;
+	size_t k=qKey.length-1; while(qKey[k] !is c) k--;
+	c.keyAt=k;
+	return k;
+}
 // Whether only a few rows at a time agree on the first live columns, by a
 // sample: then they are put in order again faster than they are dealt out.
 bool qShortBlocks(size_t columns){
@@ -18263,7 +18292,7 @@ void qSetLive(Col c,bool on){
 			qCount(0,qN);
 			qChunks(qN,(lo,hi){ foreach(i;lo..hi) v[i]=0; });
 		}
-		qKey~=c;
+		qKeyAdd(c); c.keyAt=qKey.length-1;
 		qVerify("a column holds a variable");
 		return;
 	}
@@ -18275,12 +18304,12 @@ void qSetLive(Col c,bool on){
 	if(qN<=1&&qPart is null&&!last){
 		// (A single row is in the order of any columns: the last one takes the place, and no others move,
 		// as they did in a program of HQIR, where every qubit is a column, for each that went.)
-		qKey[at]=qKey[$-1];
-		qKey=qKey[0..$-1]; qKey.assumeSafeAppend();
+		qKey[at]=qKey[$-1]; qKey[at].keyAt=at;
+		qKey=qKey[0..$-1];
 		foreach(ref d;qDirty) if(d&&d.from>at) d.from=at;
 	}else{
-		foreach(k;at..qKey.length-1) qKey[k]=qKey[k+1];
-		qKey=qKey[0..$-1]; qKey.assumeSafeAppend();
+		foreach(k;at..qKey.length-1){ qKey[k]=qKey[k+1]; qKey[k].keyAt=k; }
+		qKey=qKey[0..$-1];
 		foreach(ref d;qDirty) if(d&&d.from>at) d.from--;
 	}
 	if(c is qFix) qFix=null;
@@ -19795,8 +19824,9 @@ void qSplitBy(Col c){
 // tells the runs apart is 0 in the first and 1 in the second.
 __gshared bool qChecking, qTracing;
 // (`whole`: between two statements, where the rows are told apart by what holds something, in whatever order they are.)
-void qVerify(string where,bool strict=true,bool whole=false){
-	if(!qChecking) return;
+// (Called wherever rows were rearranged, so the question whether to check is asked where it is called.)
+pragma(inline,true) void qVerify(string where,bool strict=true,bool whole=false){ if(qChecking) qVerifyNow(where,strict,whole); }
+void qVerifyNow(string where,bool strict,bool whole){
 	immutable st=qStride, n=qN, n0=qN0;
 	if(qTracing){
 		// (SLQ_CHECK=2: and what the state is at each of these places.)
@@ -21387,7 +21417,7 @@ void qRunsJoined(){
 	qSettle();
 	auto part=qPart;
 	// (A qubit that was just made holds a variable only from the next step on. The rows are told apart by it already.)
-	if(part !is null&&!part.isLive){ if(part.slot==size_t.max) qStore(part); part.isLive=true; qKey~=part; }
+	if(part !is null&&!part.isLive){ if(part.slot==size_t.max) qStore(part); part.isLive=true; qKeyAdd(part); }
 	if(qN0==0||qN0==qN){
 		if(qPlaceless(part)) qStore(part);
 		if(qN0==0) qScale[0]=qScale[1];

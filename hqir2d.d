@@ -1904,6 +1904,7 @@ final class HT{
 	HT item;     // of a vector
 	HT[] items;  // of a tuple
 	uint n;      // qubits
+	HT[] each;   // of a vector: the type of each item, once asked for (see `itemTypes`)
 	private this(K k){ this.k=k; }
 	__gshared HT unit, qubit;
 	shared static this(){ unit=new HT(K.unit); qubit=new HT(K.qubit); qubit.n=1; }
@@ -1943,7 +1944,9 @@ final class HT{
 			case K.unit: auto r=new HT[count]; r[]=unit; return r;
 			case K.vector:
 				if(count!=length) slqFail("index out of bounds");
-				auto r=new HT[count]; r[]=item; return r;
+				// (Kept, as that of a tuple is: no one writes into it.)
+				if(each.length!=count){ each=new HT[count]; each[]=item; }
+				return each;
 			case K.tuple:
 				if(count!=items.length) slqFail("index out of bounds");
 				return items;
@@ -2230,13 +2233,28 @@ struct HQ{ HT t; Col[] q; bool err; }
 // splits have the same columns, until they are one again. A column goes when
 // none has it any more.
 pragma(inline,true) void hqHold(Col c){ c.hqRefs++; }
+// (A column that went is kept for the next one: a program makes and lets go of one for each qubit, hundreds of
+// thousands, which the GC would have to look through again and again. Nothing has a column whose count is 0.)
+__gshared Col[] hqSpare;
+__gshared size_t hqSpares;
 void hqDrop(Col c){
 	if(c.hqRefs>1){ c.hqRefs--; return; }
 	c.hqRefs=0;
 	qRelease(c);
+	if(hqSpares==hqSpare.length) hqSpare.length=hqSpare.length<64?64:2*hqSpare.length;
+	hqSpare[hqSpares++]=c;
 }
 void hqDropAll(HQ q){ foreach(c;q.q) hqDrop(c); }
-Col hqColumn(){ auto c=qNew(); c.hqRefs=1; return c; }
+Col hqColumn(){
+	if(hqSpares){
+		auto c=hqSpare[--hqSpares];
+		hqSpare[hqSpares]=null;
+		qRenew(c);
+		c.hqRefs=1;
+		return c;
+	}
+	auto c=qNew(); c.hqRefs=1; return c;
+}
 // The same with the bits of the qubits, where a function runs on classical values.
 struct HB{ HT t; bool[] v; }
 // The qubits that a statement is controlled by, and what they have to be; the
@@ -2248,6 +2266,31 @@ final class HC{
 	bool own;     // made for this
 	bool made;
 	bool err;     // a qubit of the condition is an error: the statement makes errors, and checks nothing
+	bool spare;   // one of those that are kept for the next (see `hcFor`)
+	Col[] cs; bool[] vs; // what `c` and `v` are in, then
+}
+// The condition of a statement, with what the qubits of its own have to be (see `hqVmStmt`): one that went before
+// is used again, as the statements under quantum conditions of a program of HQIR make one each.
+__gshared HC[] hcSpare;
+__gshared size_t hcSpares;
+HC hcFor(HQ)(HC base,const(uint)[] qc,HQ[] qv){
+	HC r;
+	if(hcSpares){ r=hcSpare[--hcSpares]; hcSpare[hcSpares]=null; }
+	else{ r=new HC; r.spare=true; }
+	r.m=null; r.own=false; r.made=false; r.err=base?base.err:false;
+	immutable nb=base?base.c.length:0, most=nb+qc.length;
+	if(r.cs.length<most){ r.cs=new Col[most<8?8:2*most]; r.vs=new bool[r.cs.length]; }
+	if(base){ r.cs[0..nb]=base.c[]; r.vs[0..nb]=base.v[]; }
+	size_t k=nb;
+	foreach(x;qc){
+		auto q=qv[x>>1];
+		// (As `hcWith` has it, one by one: a qubit that is an error is left out, and makes the whole one.)
+		if(q.err){ r.err=true; continue; }
+		if(q.q.length!=1) slqFail("Failed to evaluate condition quantum part: register not a qubit");
+		r.cs[k]=q.q[0]; r.vs[k]=(x&1)!=0; k++;
+	}
+	r.c=r.cs[0..k]; r.v=r.vs[0..k];
+	return r;
 }
 HC hcWith(HC base,HQ q,bool v){
 	auto r=new HC;
@@ -2296,6 +2339,11 @@ Col hcMask(HC h){
 }
 void hcDone(HC h){
 	if(h&&h.own){ qRelease(h.m); h.own=false; h.made=false; }
+	if(h&&h.spare){
+		h.cs[0..h.c.length]=null; h.c=null; h.v=null; h.m=null; h.made=false;
+		if(hcSpares==hcSpare.length) hcSpare.length=hcSpare.length<16?16:2*hcSpare.length;
+		hcSpare[hcSpares++]=h;
+	}
 }
 bool hqAnyRow(Col m){
 	// Whether a row with something in it is where the column holds.
@@ -2342,12 +2390,16 @@ void hqRowsGo(Col mask,scope bool delegate(size_t) bad){
 // A value that goes where each of its qubits is what `want` says in each row
 // of the condition (0, where nothing is said): that is checked, and its
 // columns go. (An error goes as it is.)
+// (What the columns read, in places that are kept from one call to the next: a program of HQIR frees a qubit or
+// more in nearly every statement.)
+__gshared Read[] hqGoReads, hqUndupReads;
 void hqGo(HQ q,HC ctl,scope bool delegate(size_t j,size_t i) want=null){
 	if(q.err||ctl&&ctl.err){ hqDropAll(q); return; }
 	if(q.q.length){
 		auto mask=hcMask(ctl);
 		qPlain();
-		auto rs=new Read[q.q.length];
+		if(hqGoReads.length<q.q.length) hqGoReads.length=q.q.length<64?64:2*q.q.length;
+		auto rs=hqGoReads[0..q.q.length];
 		foreach(j,c;q.q) rs[j]=qRead(c);
 		hqRowsGo(mask,(size_t i){ foreach(j,ref r;rs) if((r[i]!=0)!=(want is null?false:want(j,i))) return true; return false; });
 	}
@@ -2366,7 +2418,8 @@ void hqUndup(Col[] src,bool srcErr,HQ q,HC ctl){
 	if(src.length!=q.q.length) slqFail("mismatching quantum type");
 	auto mask=hcMask(ctl);
 	qPlain();
-	auto ss=new Read[src.length];
+	if(hqUndupReads.length<src.length) hqUndupReads.length=src.length<64?64:2*src.length;
+	auto ss=hqUndupReads[0..src.length];
 	foreach(j,c;src) ss[j]=qRead(c);
 	hqGo(q,ctl,(size_t j,size_t i)=>ss[j][i]!=0);
 }
@@ -2447,10 +2500,15 @@ HQ[] hqItems(HQ v,HT[] types){
 HQ hqPack(HV[] types,HQ[] items){
 	if(types.length!=items.length) slqFail("pack: wrong number of items");
 	auto ts=new HT[types.length];
-	Col[] q;
 	bool err=false;
-	foreach(j,t;types){ ts[j]=hvT(t); if(!items[j].err&&!items[j].t.eq(ts[j])) slqFail("mismatching quantum type"); q~=items[j].q; err|=items[j].err; }
-	return HQ(HT.tuple(ts),err?null:q,err);
+	size_t n=0;
+	foreach(j,t;types){ ts[j]=hvT(t); if(!items[j].err&&!items[j].t.eq(ts[j])) slqFail("mismatching quantum type"); n+=items[j].q.length; err|=items[j].err; }
+	if(err) return HQ(HT.tuple(ts),null,true);
+	// (The columns of all, in one array made once.)
+	auto q=new Col[n];
+	size_t at=0;
+	foreach(ref x;items){ q[at..at+x.q.length]=x.q[]; at+=x.q.length; }
+	return HQ(HT.tuple(ts),q,false);
 }
 HQ[] hqUnpack(HV[] types,HQ v){
 	auto ts=new HT[types.length];
@@ -3572,8 +3630,12 @@ void hqVmFull(uint fi,HV[] c,HQ[] qc,HQ[] qi,ref HV[] cr,ref HQ[] qr,HC ctl){
 	foreach(j,r;f.qcargs) qv[r]=qc[j];
 	foreach(j,r;f.qins) qv[r]=qi[j];
 	hqVmRun!(VMode.state)(f.code,cv,qv,sv,ctl,fi);
-	cr=hqVmResults(f,cv);
-	qr=new HQ[f.qouts.length];
+	// (Into what the caller has for them, if it has room: see `hqVmCall`.)
+	if(f.retC){
+		cr=cr.length>=f.crets.length?cr[0..f.crets.length]:new HV[f.crets.length];
+		foreach(j,x;f.crets) cr[j]=cv[x];
+	}else cr=null;
+	qr=qr.length>=f.qouts.length?qr[0..f.qouts.length]:new HQ[f.qouts.length];
 	foreach(j,r;f.qouts) qr[j]=qv[r];
 }
 // A call on classical values (without qubits for arguments or results) as the whole function, on a state of
@@ -3834,8 +3896,7 @@ private void hqVmStmt(VMode mode,Q)(const(uint)[] words,HV[] cv,Q[] qv,Q[][] sv,
 	static if(mode==VMode.bits) foreach(x;s.qc) if(hbBit(qv[x>>1])!=((x&1)!=0)){ if(s.fl&VFl.whole) hqVmWholeCls(s,cv); return; }
 	// On the state, the quantum part makes the control: the rows where its qubits are what it says.
 	static if(mode==VMode.state){
-		HC k=ctl;
-		foreach(x;s.qc) k=hcWith(k,qv[x>>1],(x&1)!=0);
+		HC k=s.qc.length?hcFor(ctl,s.qc,qv):ctl;
 		scope(exit) if(k!is ctl) hcDone(k);
 		if(s.fl&VFl.errPath){
 			// (A qubit of the condition, or a value that the statement only reads, that is an error: as in hqir,
@@ -4005,11 +4066,22 @@ private void hqVmCall(VMode mode,Q)(ref VS s,HV[] cv,Q[] qv,Q[][] sv,HC k){
 						case VTarget.fn: hqVmBits(what,c,qa,qi,rc,rq); break;
 					}
 				}else{
+					// (A function of the program gives its results into room that the call has for them, which goes
+					// when they are where the statement puts them.)
+					size_t[2] rcm, rqm;
+					HV[] rcb; HQ[] rqb;
+					if(target==VTarget.fn){
+						auto g=&hqVFns[what];
+						if(g.kind==VKind.code){ rcb=hqCStack.take(g.crets.length,rcm); rqb=hqQStack.take(g.qouts.length,rqm); rc=rcb; rq=rqb; }
+					}
+					scope(exit) if(rcb.ptr||rqb.ptr){ hqQStack.give(rqb,rqm); hqCStack.give(rcb,rcm); }
 					final switch(target){
 						case VTarget.indirect: hqCallFull(c[0],c[1..$],qa,qi,rc,rq,k,how); break;
 						case VTarget.builtin: hqBuiltinFull(hqVStrs[what],rev,c,qa,qi,rc,rq,k); break;
 						case VTarget.fn: hqVmFull(what,c,qa,qi,rc,rq,k); break;
 					}
+					qres(rq);
+					return;
 				}
 				qres(rq);
 			}
