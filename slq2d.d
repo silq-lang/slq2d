@@ -1877,7 +1877,57 @@ final class Emitter{
 				if(!de) return t;
 				auto s=shapeFor(sfd,de);
 				t.fd=sfd;
-				t.inst=intern(format("%s|M",s.id),s,true,()=>new Env(new Env(s.env,sfd),inner));
+				// A number of the first list that is the length of a vector of qubits or the width of a quantum integer
+				// in the types of the second, and that is given as a constant, is one of the instance, as a parameter that
+				// picks a type is (`def f[N:!ℕ](xs:𝔹^N)` called with 8: a vector of bits that is one word). Not for ever
+				// more of them, as there; nor for 0, or a length of classical values, which gain nothing by it.
+				string[] known;
+				Expression[Declaration] given;
+				if(knownWidths){
+					auto sargs=splitArgs(sfd,sq.arg);
+					foreach(i,p;sfd.params){
+						if(i>=sargs.length||!p.name||!p.vtype||!p.vtype.isClassical()) continue;
+						immutable num=isNumericTy(unclassical(p.vtype));
+						if(num!=NumericType.ℕt&&num!=NumericType.ℤt) continue;
+						bool mentioned=false;
+						bool names(Expression x){
+							bool r=false;
+							walk(x,(y){ if(auto id=cast(Identifier)y) for(auto d=id.meaning;d;d=d.splitFrom) if(d is cast(Declaration)p) r=true; });
+							return r;
+						}
+						void look(Expression t){
+							if(!t||mentioned) return;
+							if(auto ct=cast(ClassicalTy)t) return; // (nothing classical)
+							if(auto vt=cast(VectorTy)t){
+								if(isBoolTy(vt.next)&&!vt.next.isClassical()&&names(vt.num)) mentioned=true;
+								look(vt.next);
+								return;
+							}
+							if(auto it=isFixedIntTy(t)){ if(!it.isClassical&&names(it.bits)) mentioned=true; return; }
+							if(auto at_=cast(ArrayTy)t){ look(at_.next); return; }
+							if(auto tt=cast(TupleTy)t){ foreach(x;tt.types) look(x); return; }
+						}
+						foreach(q;inner.params) look(q.vtype);
+						if(!mentioned) continue;
+						bool computed=false;
+						auto k=constantOf(sargs[i],&computed);
+						BigInt v;
+						if(!k||!constValue(k,v)||v<=0||!constAs(p.vtype,v)) continue;
+						auto key=format("V%s=%s",i,v);
+						if(computed){
+							auto ck=format("%s|M|%s",cast(void*)sfd,key);
+							if(variants.get(sfd,0)>=mostVariants&&ck !in computedFor) continue;
+							computedFor[ck]=true;
+						}
+						given[cast(Declaration)p]=numberExp(v,sargs[i]);
+						known~=key;
+					}
+				}
+				t.inst=intern(format("%s|M%s",s.id,known.length?";"~known.join(";"):""),s,true,(){
+					auto outer=new Env(s.env,sfd);
+					foreach(d,c;given){ outer.constants[d]=c; outer.hasTypes=true; }
+					return new Env(outer,inner);
+				});
 				t.args=splitArgs(sfd,sq.arg)~splitArgs(inner,ce.arg);
 				t.square=t.args.length-splitArgs(inner,ce.arg).length;
 				t.params=sfd.params~inner.params;
@@ -10417,15 +10467,29 @@ final class Emitter{
 		if(n==size_t.max) unsupported(e,"concatenation");
 		if(na==size_t.max&&nb==size_t.max){
 			// Two arrays: side by side they have to be as long as the type says.
-			if(ta.kind!=K.array||tb.kind!=K.array||ta.elems[0].key()!=tb.elems[0].key()) unsupported(e,"concatenation");
+			if(ta.kind!=K.array||tb.kind!=K.array) unsupported(e,"concatenation");
+			if(ta.elems[0].key()!=tb.elems[0].key()){
+				// (Of components of two kinds, as a `0` beside complex numbers: each as the type's components are.)
+				CTy el;
+				if(t.kind==K.bits) el=CTy.bit();
+				else if(t.kind==K.tuple&&t.elems.length&&t.elems.all!(x=>x.key()==t.elems[0].key())) el=t.elems[0];
+				else unsupported(e,"concatenation");
+				auto at=CTy(K.array,0,false,[el]);
+				return coerce("("~coerce(ca,ta,at,e)~"~"~coerce(cb,tb,at,e)~")",at,t,e);
+			}
 			return coerce("("~ca~"~"~cb~")",ta,t,e);
 		}
-		if(na==size_t.max){ if(ta.kind!=K.array||nb>n) unsupported(e,"concatenation"); na=n-nb; }
-		if(nb==size_t.max){ if(tb.kind!=K.array||na>n) unsupported(e,"concatenation"); nb=n-na; }
-		if(na+nb!=n) unsupported(e,"concatenation");
+		bool fits=true;
+		if(na==size_t.max){ if(ta.kind!=K.array) unsupported(e,"concatenation"); if(nb>n) fits=false; else na=n-nb; }
+		if(nb==size_t.max){ if(tb.kind!=K.array) unsupported(e,"concatenation"); if(na>n) fits=false; else nb=n-na; }
+		if(fits&&na+nb!=n) fits=false;
 		auto a=freshLocal(ta),b=freshLocal(tb);
 		line(a~" = "~ca~";");
 		line(b~" = "~cb~";");
+		// What cannot be as long as the type says fails when it runs, after its parts, as in the simulator: there
+		// `m sub n` fails in `xs~vector(m sub n,x)` for an `xs` that is longer than `m` (an instance for numbers that
+		// no call that runs has, for one).
+		if(!fits) return format("slqNever!(%s)(slqNoValue(0,%s,%s))",t.cname(),dString("length mismatch for conversion to vector"),siteCode(e.loc,true));
 		if(t.kind==K.tuple){
 			string[] fields;
 			void take(string src,CTy o,size_t m,size_t at){
@@ -12752,6 +12816,22 @@ final class Emitter{
 			// A vector of bits is split as the array of its bits, and so is a
 			// tuple whose components have one type; any other tuple where
 			// the types of the parts say how many components each takes.
+			// (Bits into parts whose lengths are known add up to it: the bits of the first part are the lowest ones, as
+			// shifts and masks, which needs no array in each row.)
+			if(vt.kind==K.bits){
+				auto p1=cty(ty(ce.e1),ce.e1), p2=cty(ty(ce.e2),ce.e2);
+				static long count(CTy t){ return t.kind==K.bits?t.bits:t.kind==K.tuple?cast(long)t.elems.length:-1; }
+				immutable n1=count(p1), n2=count(p2);
+				if(n1>=1&&n2>=1&&n1+n2==vt.bits&&vt.bits<=64){
+					auto src=freshLocal(vt);
+					line(src~" = "~value~";");
+					static string mask(long n){ return n>=64?"0xFFFFFFFFFFFFFFFFUL":format("0x%XUL",(1UL<<n)-1); }
+					auto w1=format("cast(long)(cast(ulong)%s&%s)",src,mask(n1)), w2=format("cast(long)((cast(ulong)%s>>%s)&%s)",src,n1,mask(n2));
+					assign(unwrap(ce.e1),coerce(w1,CTy(K.bits,cast(int)n1,false),p1,lhs,true),p1,define);
+					assign(unwrap(ce.e2),coerce(w2,CTy(K.bits,cast(int)n2,false),p2,lhs,true),p2,define);
+					return;
+				}
+			}
 			if(vt.kind==K.bits||(vt.kind==K.tuple&&vt.elems.length&&vt.elems.all!(x=>x.key()==vt.elems[0].key()))){
 				auto at=CTy(K.array,0,false,[vt.kind==K.bits?CTy.bit():vt.elems[0]]);
 				assign(lhs,coerce(value,vt,at,lhs),at,define);
@@ -14721,6 +14801,10 @@ final class Emitter{
 		}
 		void typeEffects(Expression t){
 			typeCalls(t,(x){
+				// (A call that can be worked out here neither fails nor ends nor does anything else: there is nothing to do
+				// when the program runs, where it could be once for every row, as `uint[log₂(k)]` for the `k` of a function.)
+				BigInt v;
+				if(cast(CallExp)x&&x.type&&(isInteger(x)||isBoolTy(ty(x)))&&calculated(x,v)) return;
 				if(!cast(LetExp)x){ compute(x); return; }
 				// (What cannot be translated here is left out: it is computed where the type is used.)
 				immutable mark=lines.length, depth=indent;
@@ -17643,8 +17727,9 @@ void qWiden(){
 // in `[H(0) for i in 0..n] as uint[n]`, leaves one word of the n that a row had.
 // The check is made where a statement or a gate begins (`qNarrowNow`), not
 // where a column goes, which can be inside an operation that holds places; not
-// while gates wait (see `qOwe`), nor while the state is apart (see `qFork`),
-// where the states would be joined as two layouts. A state of rows that had to
+// while gates wait (see `qOwe`), nor while the state is apart, where the states
+// would be joined as two layouts (`qFork` narrows the rows that it copies into
+// the two, as they are taken apart). A state of rows that had to
 // be widened again after they were narrowed is narrowed after a few more passes
 // the next time (`qPatience`), and so on: rows that a loop widens and narrows
 // again and again are soon left as they are. (Not a state of fewer than 2^14
@@ -17831,6 +17916,9 @@ void qSetLive(Col c,bool on){
 // superposition never pays for them.
 __gshared size_t qThreads=0, qWanted=0, qParallelRows=0;
 __gshared size_t qThreshold=64<<10, qItemMin=1<<10, qItemMax=16<<20, qChunk=256<<10;
+// What a thread is to have of a loop at least (SLQ_THREAD_BYTES): a loop of less is done by fewer threads, as waking
+// them and handing the pieces around would take longer than the work, and a piece of a few rows is mostly that.
+__gshared size_t qThreadBytes=256<<10;
 __gshared bool qConfigured, qProfiling, qBuckets, qFused;
 // Unless SLQ_SORT or SLQ_STREAM say otherwise, the runtime finds out whether
 // memory sets the pace. In a loop over a state well beyond the caches, one
@@ -17868,6 +17956,7 @@ void qConfigure(){
 	qConfigured=true;
 	if(auto e=getenv("SLQ_THREADS")) qWanted=strtoul(e,null,10);
 	if(auto e=getenv("SLQ_PARALLEL_ROWS")) qParallelRows=strtoul(e,null,10);
+	if(auto e=getenv("SLQ_THREAD_BYTES")) qThreadBytes=strtoul(e,null,10);
 	if(auto e=getenv("SLQ_BUCKET_ROWS")) qBucketRows=strtoul(e,null,10);
 	if(auto e=getenv("SLQ_PROFILE")) qProfiling=e[0]!='0'&&e[0]!=0;
 	if(auto e=getenv("SLQ_FULL_ROWS")){ qFullFrom=strtoul(e,null,10); if(!qFullFrom) qFullFrom=size_t.max; }
@@ -17962,7 +18051,7 @@ shared uint qAsleep;             // threads that sleep
 shared bool qFailed;
 __gshared Throwable qThrown;     // what a piece threw, for the thread that started the loop
 __gshared void delegate(size_t,size_t) qJob;
-__gshared size_t qJobUnits, qJobPieces;
+__gshared size_t qJobUnits, qJobPieces, qJobActive;
 __gshared long qSpinTicks, qBusy, qOffered;
 __gshared bool qTimed; // the pieces of the open loop are timed: for the profile, or to see how the threads fare together
 // When the program ends, the threads have to be gone before the garbage
@@ -18144,7 +18233,8 @@ void qWorker(size_t me){
 void qTake(size_t me){
 	import core.atomic : atomicLoad, atomicOp, cas;
 	import core.time : MonoTime;
-	immutable threads=qThreads, units=qJobUnits, pieces=qJobPieces;
+	immutable threads=qJobActive, units=qJobUnits, pieces=qJobPieces;
+	if(me>=threads) return; // (a thread that takes no part in this loop)
 	auto part=qJob;
 	if(qPinMode==2&&!qStays) qPinHere();
 	void piece(size_t k){
@@ -18175,14 +18265,15 @@ void qTake(size_t me){
 }
 // Shares a loop of `pieces` pieces over [0, units) among the threads and
 // takes part in it.
-void qLoopOver(size_t units,size_t pieces,scope void delegate(size_t,size_t) part,bool sample=false){
+void qLoopOver(size_t units,size_t pieces,scope void delegate(size_t,size_t) part,bool sample=false,size_t active=0){
 	import core.atomic : atomicLoad, atomicStore, atomicOp, cas, pause;
 	import core.thread : Thread;
 	import core.time : MonoTime;
-	immutable threads=qThreads;
+	// (The threads from `active` on take no part; a loop has all of them by default.)
+	immutable threads=active&&active<qThreads?active:qThreads;
 	if(pieces>uint.max/2) pieces=uint.max/2;
-	qJob=part; qJobUnits=units; qJobPieces=pieces;
-	foreach(t;0..threads) atomicStore(qLots[t*8],(cast(ulong)(pieces*t/threads)<<32)|(pieces*(t+1)/threads));
+	qJob=part; qJobUnits=units; qJobPieces=pieces; qJobActive=threads;
+	foreach(t;0..qThreads) atomicStore(qLots[t*8],t<threads?(cast(ulong)(pieces*t/threads)<<32)|(pieces*(t+1)/threads):0UL);
 	atomicStore(qPending,cast(uint)pieces);
 	immutable began=qProfiling?MonoTime.currTime.ticks:0;
 	// One piece alone first, if this loop is to say how the threads fare
@@ -18298,10 +18389,10 @@ void qReport(){
 // Whether a pass over `rows` rows is split at all, and into how many pieces
 // of at most `most` bytes.
 pragma(inline,true) bool qWide(size_t rows){ return qParallelRows?rows>=qParallelRows:rows*qStride*8>qThreshold; }
-size_t qPieces(size_t rows,size_t most){
+size_t qPieces(size_t rows,size_t most,size_t thr=0){
 	if(!qWide(rows)) return 1;
 	if(!qThreads) qInit();
-	immutable thr=qThreads;
+	if(!thr) thr=qThreads;
 	if(thr==1) return 1;
 	if(qParallelRows){
 		immutable least=qParallelRows/4, m=least>1?rows/least:rows;
@@ -18325,10 +18416,13 @@ void qShare(size_t units,size_t rows,scope void delegate(size_t,size_t) part,siz
 	// also one that is a single piece because there is one thread (see `qGateBlocks`).
 	immutable began=qProfiling&&qWide(rows)?MonoTime.currTime.ticks:0;
 	scope(exit) if(began){ immutable t=MonoTime.currTime.ticks-began; qSplit+=t; if(qCurrent.length) qSharedIn[qCurrent]+=t; }
-	size_t pieces=wide&&!qInLoop?qPieces(rows,most?most:qItemMax):1;
+	// (The threads that take part: see `qThreadBytes`. All of them where tests force loops onto the pool.)
+	size_t active=qThreads;
+	if(wide&&!qParallelRows&&qThreadBytes){ immutable can=rows*qStride*8/qThreadBytes; if(can<active) active=can>1?can:1; }
+	size_t pieces=wide&&!qInLoop&&active>1?qPieces(rows,most?most:qItemMax,active):1;
 	if(pieces>units) pieces=units;
 	if(pieces<=1){ part(0,units); qFence(); return; }
-	qLoopOver(units,pieces,part,qAuto&&!qDecided&&most==0&&(qParallelRows||(qDealFrom&&rows*qStride*8>=2*qDealFrom)));
+	qLoopOver(units,pieces,part,qAuto&&!qDecided&&most==0&&(qParallelRows||(qDealFrom&&rows*qStride*8>=2*qDealFrom)),active);
 }
 void qChunks(size_t n,scope void delegate(size_t,size_t) part){ qShare(n,n,part); }
 // The same over fixed blocks of rows, each with its number: for sums and
@@ -19532,28 +19626,59 @@ void qFork(Col c,int where){
 		qProfile(outer);
 		return;
 	}
-	qTake(tb,tbytes,(t0+t1?t0+t1:1)*st*8);
-	qTake(eb,ebytes,(e0+e1?e0+e1:1)*st*8);
+	// The rows are copied anyway: places that hold nothing are left out on
+	// the way, as qNarrow leaves them out (which it does not do while the
+	// state is apart), where that makes the rows narrower by a size. Both
+	// states have the same places then, which joining them again likes.
+	// (A block that needs more places than are left widens its rows again: a
+	// pass, where this saves a part of every pass until the states are one.)
+	immutable as=qSlots;
+	size_t held=0;
+	foreach(o;qOwner) if(o !is null) held++;
+	size_t ns=0;
+	while(ns<held+(qNarrowFrom?1:0)) ns=ns<4?ns+1:ns==4?6:ns<30?ns+8:ns+16;
+	immutable narrow=ns<as&&n*st>=qNarrowFrom, nst=narrow?ns+2:st;
+	size_t[] from;
+	Col[] owner;
+	if(narrow){
+		from=new size_t[held];
+		owner=new Col[ns];
+		size_t k=0;
+		foreach(s,o;qOwner) if(o !is null){ from[k]=s; owner[k]=o; k++; }
+	}
+	void put(long* d,const(long)* s){
+		if(!narrow){ qPut(d,s,st); return; }
+		foreach(j,f;from) d[j]=s[f];
+		foreach(j;held..ns) d[j]=0;
+		d[ns]=s[as]; d[ns+1]=s[as+1];
+	}
+	qTake(tb,tbytes,(t0+t1?t0+t1:1)*nst*8);
+	qTake(eb,ebytes,(e0+e1?e0+e1:1)*nst*8);
 	auto src=qBuf;
 	qCount(n,n);
 	qBlocks(n,(b,lo,hi){
-		long*[4] x=[tb+at[4*b]*st,tb+(t0+at[4*b+1])*st,eb+at[4*b+2]*st,eb+(e0+at[4*b+3])*st];
+		long*[4] x=[tb+at[4*b]*nst,tb+(t0+at[4*b+1])*nst,eb+at[4*b+2]*nst,eb+(e0+at[4*b+3])*nst];
 		foreach(i;lo..hi){
 			immutable j=((m[i]!=0)==one?0:2)+(i>=n0);
-			qPut(x[j],src+i*st,st);
-			x[j]+=st;
+			put(x[j],src+i*st);
+			x[j]+=nst;
 		}
 	});
+	if(narrow){
+		qSlots=ns; qStride=nst;
+		qOwner=owner;
+		foreach(j;0..held) owner[j].slot=j;
+	}
 	QTab e;
-	e.buf=eb; e.bytes=ebytes; e.slots=qSlots; e.stride=st; e.n=e0+e1; e.n0=e0;
+	e.buf=eb; e.bytes=ebytes; e.slots=qSlots; e.stride=qStride; e.n=e0+e1; e.n0=e0;
 	e.owner=qOwner.dup; e.key=qKey.dup; e.part=qPart; e.fix=qFix; e.same=qConst; e.sameValue=qConstValue; e.dirty=qDirty; e.loose=qLoose;
 	e.phantom=qPhantom; e.poisoned=qPoisoned;
 	size_t tn=t0+t1, tn0=t0;
 	bool phantom=qPhantom;
 	// A state without a row gets one that stands for nothing.
-	if(n&&!e.n){ qPut(eb,src,st); e.n=1; e.n0=n0?1:0; e.phantom=true; }
-	if(n&&!tn){ qPut(tb,src,st); tn=1; tn0=n0?1:0; phantom=true; }
-	qGive(qBuf,qBytes);
+	if(n&&!e.n){ put(eb,src); e.n=1; e.n0=n0?1:0; e.phantom=true; }
+	if(n&&!tn){ put(tb,src); tn=1; tn0=n0?1:0; phantom=true; }
+	qGive(src,qBytes);
 	qBuf=tb; qBytes=tbytes; qN=tn; qN0=tn0; qPhantom=phantom;
 	f.other=e;
 	qForks~=f;
@@ -19659,23 +19784,72 @@ bool qUnfork(){
 		qGive(tail,tailBytes);
 		qBuf=buf; qBytes=bytes;
 	}else{
-		long* nb;
-		size_t nbytes;
-		qTake(nb,nbytes,(ne+nt?ne+nt:1)*st*8);
-		qCount(ne+nt,ne+nt);
-		auto eto=nb+(first?0:nt)*st, tto=nb+(first?ne:0)*st;
-		qChunks(ne,(lo,hi){
-			foreach(i;lo..hi){
-				auto s=eb+i*est, d=eto+i*st;
-				foreach(k;0..as) d[k]=from[k]==size_t.max?0:s[from[k]];
-				d[as]=s[eas]; d[as+1]=s[eas+1];
+		// Otherwise a row of the other state becomes one of this layout in runs of words: words copied from where it
+		// has them, and words made up for it: 0, where it has nothing for a variable, and the condition's column 1 where
+		// that is 1 in its rows. (A place that holds nothing in this layout goes with the run before it.)
+		static struct QCopy{ size_t to, from, n; long fill; }
+		QCopy[] plan;
+		void more(size_t to,size_t fr,long fill,bool any){
+			if(plan.length){
+				auto p=&plan[$-1];
+				if(p.to+p.n==to){
+					if(p.from==size_t.max?fr==size_t.max&&p.fill==fill||any:fr!=size_t.max&&p.from+p.n==fr||any&&p.from+p.n<eas){ p.n++; return; }
+				}
 			}
-		});
-		qChunks(nt,(lo,hi){ foreach(i;lo..hi) qPut(tto+i*st,tb+i*st,st); });
-		// (What was made up for the rows that waited is 0, the condition's column too.)
-		if(!f.one&&c.slot!=size_t.max){ immutable slot=c.slot; qCount(0,ne); qChunks(ne,(lo,hi){ foreach(i;lo..hi) eto[i*st+slot]=1; }); }
-		qGive(tb,qBytes); qGive(eb,e.bytes);
-		qBuf=nb; qBytes=nbytes;
+			if(any) fr=size_t.max, fill=0;
+			plan~=QCopy(to,fr,1,fill);
+		}
+		foreach(k;0..as){
+			immutable fr=from[k];
+			if(fr!=size_t.max){ more(k,fr,0,false); continue; }
+			more(k,size_t.max,qOwner[k] is c?(f.one?0:1):0,qOwner[k] is null);
+		}
+		plan~=QCopy(as,eas,2,0); // the amplitude
+		static void across(const(QCopy)[] plan,long* d,const(long)* s){
+			foreach(ref p;plan){
+				if(p.from==size_t.max) foreach(j;0..p.n) d[p.to+j]=p.fill;
+				else foreach(j;0..p.n) d[p.to+j]=s[p.from+j];
+			}
+		}
+		// Rows that have their words where this layout has them keep their places, and get what is made up for them.
+		bool inPlace=est==st&&eas==as;
+		foreach(ref p;plan) if(p.from!=size_t.max&&p.from!=p.to) inPlace=false;
+		if(inPlace){
+			QCopy[] fills;
+			foreach(ref p;plan) if(p.from==size_t.max) fills~=p;
+			auto buf=first?eb:tb, tail=first?tb:eb;
+			size_t bytes=first?e.bytes:qBytes, tailBytes=first?qBytes:e.bytes;
+			qGrow(buf,bytes,(ne+nt)*st*8);
+			if(first){
+				// (The other state's rows are the first run: they stay, and this one's go behind them.)
+				qCount(ne+nt,ne+nt);
+				qChunks(ne,(lo,hi){ foreach(i;lo..hi) across(fills,buf+i*st,null); });
+				qChunks(nt,(lo,hi){ foreach(i;lo..hi) qPut(buf+(ne+i)*st,tail+i*st,st); });
+			}else{
+				qCount(ne,ne);
+				qChunks(ne,(lo,hi){ foreach(i;lo..hi){ auto d=buf+(nt+i)*st; qPut(d,tail+i*st,st); across(fills,d,null); } });
+			}
+			qGive(tail,tailBytes);
+			qBuf=buf; qBytes=bytes;
+		}else if(!first){
+			// The rows of this state are the first run: they stay, and the other's go behind them.
+			auto buf=tb;
+			size_t bytes=qBytes;
+			qGrow(buf,bytes,(ne+nt)*st*8);
+			qCount(ne,ne);
+			qChunks(ne,(lo,hi){ foreach(i;lo..hi) across(plan,buf+(nt+i)*st,eb+i*est); });
+			qGive(eb,e.bytes);
+			qBuf=buf; qBytes=bytes;
+		}else{
+			long* nb;
+			size_t nbytes;
+			qTake(nb,nbytes,(ne+nt?ne+nt:1)*st*8);
+			qCount(ne+nt,ne+nt);
+			qChunks(ne,(lo,hi){ foreach(i;lo..hi) across(plan,nb+i*st,eb+i*est); });
+			qChunks(nt,(lo,hi){ foreach(i;lo..hi) qPut(nb+(ne+i)*st,tb+i*st,st); });
+			qGive(tb,qBytes); qGive(eb,e.bytes);
+			qBuf=nb; qBytes=nbytes;
+		}
 	}
 	qN=ne+nt; qN0=before;
 	qPart=c; qFix=null; qConst=null; qDirty=[QOrder.init,QOrder.init]; if(!ordered) qDirty[first?0:1]=qLost;
