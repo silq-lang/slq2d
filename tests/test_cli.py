@@ -67,6 +67,8 @@ class CommandLineTests(unittest.TestCase):
             ("--check", "--run", "other.slq"),        # the frontend's own check of the functions, then the run
             # An expression that does not parse, or does not type.
             ("--run=1+",), ("--run=nope",), ("--run-on=3", "unit.slq"), ("--run-on-each=[1+]", "sum.slq"),
+            # An order or a complement of numbers that have none.
+            ("--run=(1+2·𝑖)<(3:!int[8])",), ("--run=(3:!uint[70])≥𝑖",), ("--run=~(1/2)",), ("--run=~(1.5:!ℝ)",), ("--run=~(3:!ℂ)",),
             ("--run=1", "missing.slq"),               # a file that cannot be read
         ]
         for arguments in cases:

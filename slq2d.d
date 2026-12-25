@@ -3626,6 +3626,23 @@ final class Emitter{
 		BigInt known;
 		Expression[] reads;
 		if(!constValue(p,known)&&sizeValue(p,known)&&known<(BigInt(1)<<62)) return format("Z(%sL)",known);
+		// Where the calls of the width have been made already, as for `x:=0:uint[f(n)]`, what they gave is
+		// the width from then on, as long as what it reads is what it was: the value knows its width, and in
+		// Silq 73022cbe the call is not made again for it (which shows if it prints).
+		if(!stretch&&!constValue(p,known)&&any(p,x=>cast(CallExp)x!is null)&&!any(p,x=>cast(CallExp)x!is null&&cast(void*)x !in lifted)){
+			Expression[] rs;
+			if(readsNumbers(p,rs)){
+				if(kernel is null) return remembered(p,rs,exprAs(p,z));
+				bool same(Expression x){
+					auto here=exprAs(x,z);
+					return !locals.byKey.any!(k=>mentions(here,k)!=0)&&here==outside(()=>exprAs(x,z));
+				}
+				if(rs.all!(x=>same(x))){
+					auto code=exprAs(p,z);
+					if(!locals.byKey.any!(k=>mentions(code,k)!=0)) return outside(()=>remembered(p,rs,code));
+				}
+			}
+		}
 		if(stretch||constValue(p,known)||!any(p,x=>cast(CallExp)x!is null&&cast(void*)x !in lifted)||!readsNumbers(p,reads)) return exprAs(p,z);
 		bool constant(string code){ return code.startsWith("Z(")&&code.endsWith("L)")&&code[2..$-2].all!(c=>c>='0'&&c<='9'||c=='-'); }
 		string computed(ref Size[] sizes){
@@ -3674,6 +3691,24 @@ final class Emitter{
 	}
 	static struct Size{ Expression p; string[] given; string name; }
 	Size[] sizes, kernelSizes; // what holds them, in the function and in the statement per row
+	// A width that has been computed (`code`), kept for what asks for it again (see `sizeCode`).
+	string remembered(Expression p,Expression[] reads,string code){
+		auto z=CTy(K.big,0,true);
+		static bool constant(string c){ return c.startsWith("Z(")&&c.endsWith("L)")&&c[2..$-2].all!(d=>d>='0'&&d<='9'||d=='-'); }
+		auto given=reads.map!(x=>exprAs(x,z)).filter!(c=>!constant(c)).array;
+		string name=null;
+		foreach(s;sizes) if(s.given==given&&s.p==p) name=s.name;
+		if(!name.length){
+			name=format("sz%s",tmpCounter++);
+			sizes~=Size(p,given,name);
+			locals[name]="Z "~name~";"; locals["h"~name]="bool h"~name~";";
+			foreach(i;0..given.length) locals[format("%s_%s",name,i)]=format("Z %s_%s;",name,i);
+		}
+		line(name~" = "~code~";");
+		foreach(i,g;given) line(format("%s_%s = %s;",name,i,g));
+		line("h"~name~" = true;");
+		return name;
+	}
 	// Whether an expression in a type calls functions that depend on nothing but numbers; and these.
 	bool readsNumbers(Expression p,ref Expression[] reads){
 		bool number(Expression x){
@@ -4567,6 +4602,28 @@ final class Emitter{
 		else if(auto pd=base.meaning in replacedFrom) was=*pd;
 		auto nt=typeForDecl(now);
 		if(!nt||!holdsFunctions(rt(nt))) return;
+		// A slice of a tuple with bounds that are known, `t[0..2]=(λ()⇒3,[6,7])`:
+		// each component in it has what is at its place in the value.
+		if(chain.length==1) if(auto se=cast(SliceExp)chain[0]){
+			Expression t=rt(nt);
+			for(;t;){
+				if(auto ct=cast(ClassicalTy)t) t=ct.inner;
+				else if(auto ut=cast(UnionTy)t) t=ut.cod;
+				else break;
+			}
+			BigInt l,r;
+			if(auto tt=t?t.isTupleTy():null) if(!arrayLike(t)&&constValue(se.l,l)&&constValue(se.r,r)&&l>=0&&l<=r&&r<=tt.length){
+				long[][] places;
+				fnPlaces(rt(nt),null,places);
+				immutable from=l.toLong(), to=r.toLong();
+				foreach(pl;places){
+					if(pl.length&&pl[0]>=from&&pl[0]<to) bindPart(now,placeKey(pl),shapeAt(rhs,place~[pl[0]-from]~pl[1..$]));
+					else if(was) bindPart(now,placeKey(pl),lookAt(was,pl));
+				}
+				boundInLoop~=now;
+				return;
+			}
+		}
 		// Where the component is, in the layout of the new declaration.
 		long[][] prefixes=[[]];
 		long[] within=null; // where what goes to a component is, in the value that is written
@@ -9430,6 +9487,8 @@ final class Emitter{
 		enforce(ut!is null,"slq2d: internal error: a pair without its union");
 		auto was=packing;
 		scope(exit) packing=was;
+		auto layersBefore=layerWitness.dup;
+		scope(exit) layerWitness=layersBefore;
 		// (The type as the program states it, if this is the value of an expression and not a part of one.)
 		Expression stated=null, open=null;
 		if(was&&at&&at.type){
@@ -9443,7 +9502,11 @@ final class Emitter{
 		line(src~" = "~code~";");
 		string witness=null;
 		Expression member=null;
-		if(was){
+		// (A union inside one whose witness was worked out with its own.)
+		if(auto p=ut.name in layerWitness){
+			witness=coerce(*p,CTy(K.big,0,true),to.elems[1],at);
+			layerWitness.remove(ut.name);
+		}else if(was){
 			UnionTy relabeled;
 			Expression search(UnionTy u){
 				Expression found=null;
@@ -9453,6 +9516,14 @@ final class Emitter{
 				if(!found) if(auto v=cast(UnionTy)rt(u)) if(v !is u) found=unionWitness(was,v,relabeled,null,stated);
 				if(!found) if(auto c=was.getClassical()) found=unionWitness(c,u,relabeled);
 				if(!found) if(auto v=cast(UnionTy)namedLike(u,was)) if(v !is u) found=unionWitness(was,v,relabeled,null,stated);
+				// (A witness that is a vector, `x` for `⋃[x:!ℕ^(2·n)]. !ℕ^f(x).length`, where the type of the
+				// variable does not say its length as the domain does: the simulator finds it with the values.)
+				if(!found) if(auto vd=cast(VectorTy)unclassical(u.dom)) if(u.name){
+					try{
+						auto wide=unionTy(u.name,arrayTy(vd.next),u.cod);
+						found=unionWitness(was,wide,relabeled,null,stated);
+					}catch(Exception){ found=null; }
+				}
 				return found;
 			}
 			// (Its type can mention what the unions around it bind.)
@@ -9474,9 +9545,30 @@ final class Emitter{
 				if(witness) member=relabeled.name?relabeled.cod.substitute(relabeled.name,found):relabeled.cod;
 			}
 		}
-		if(!witness) witness=witnessOf(ut,ut.cod,src,from,to.elems[1],at);
+		if(!witness){
+			auto keeping=keepLayers;
+			keepLayers=true;
+			scope(exit) keepLayers=keeping;
+			witness=witnessOf(ut,ut.cod,src,from,to.elems[1],at);
+		}
 		if(!witness) unsupported(at,"union witnesses ("~ut.toString()~")");
 		line(format("%s.f1 = %s;",dst,witness));
+		// (The unions inside can mention the witness: they see it as a variable that holds it, as in `repack`.)
+		VarDecl bound=null;
+		scope(exit) if(bound) given.remove(cast(void*)bound);
+		if(!member&&ut.name&&cast(UnionTy)unclassical(ut.cod)&&ut.cod.freeIdentifiers.any!(id=>id.id==ut.name&&!id.meaning)){
+			auto name=new Identifier(Id.intern(format("`of%s",tmpCounter++)));
+			auto loc=at?at.loc:ut.loc;
+			name.loc=loc;
+			bound=new VarDecl(name);
+			bound.vtype=ut.dom; bound.loc=loc;
+			bound.setSemCompleted();
+			auto use=new Identifier(name.id);
+			use.loc=loc; use.meaning=bound; use.type=ut.dom; use.constLookup=true;
+			use.setSemCompleted();
+			given[cast(void*)bound]=Bound(dst~".f1",to.elems[1]);
+			member=ut.cod.substitute(ut.name,use);
+		}
 		// The member, with the witness where the type mentions it: in a width, a modulus,
 		// and in another union where this one binds more than one name.
 		auto mt=to.elems[0];
@@ -10410,7 +10502,7 @@ final class Emitter{
 			return format("slqPow(%s,%s)",x,y);
 		}
 		if(t.kind==K.real_){
-			// (A bit to the power of something that is not an integer: 1 is the number itself in the simulator, which prints it so.)
+			// (A bit to the power of something that is not an integer: a real, as in the simulator.)
 			auto ta=cty(ty(a),a);
 			if(ta.kind==K.scalar&&ta.bits==1&&!ta.signed){
 				string x,y; both(x,y,expr(a),exprAs(b,t));
@@ -11754,10 +11846,9 @@ final class Emitter{
 		if(auto x=cast(XorExp)e) return binop(e,"slqXor",x.e1,x.e2);
 		if(auto x=cast(UPlusExp)e) return exprAs(x.e,cty(ty(e),e));
 		if(auto x=cast(UBitNotExp)e){
-			// Every bit the other way: of a word in its width, of an integer `-x-1`.
+			// Every bit the other way: of a word in its width, of an integer `-x-1`
+			// (also of a `!𝔹` or a `!ℕ`, whose complement is an integer).
 			auto t=cty(ty(e),e);
-			// (Of a `!𝔹` it is an integer to the frontend, and the other bit to the simulator.)
-			if(isBoolTy(unclassical(ty(x.e)))) return coerce("(cast(long)!("~expr(x.e)~"))",CTy.bit(),t,e);
 			if(t.kind==K.scalar) return wrap(t,"(~("~exprAs(x.e,t)~"))");
 			if(t.kind==K.wide) return norm(t,"slqBitNot("~exprAs(x.e,CTy(K.big,0,true))~")",e);
 			if(t.kind==K.big) return "slqBitNot("~exprAs(x.e,t)~")";
@@ -13265,15 +13356,22 @@ final class Emitter{
 	}
 	// The witness of a union as the lengths of a value of a member say it:
 	// `n` for a `𝔹^n`, a `!ℕ^(n+1)`, a `(!ℕ^n)^2` or a `!ℕ × !𝔹^n`.
-	string witnessOf(UnionTy u,Expression type,string code,CTy ct,CTy wt,Expression at){
+	string witnessOf(UnionTy u,Expression type,string code,CTy ct,CTy wt,Expression at,UnionTy[] layers=null,Expression whole=null){
 		type=unclassical(type);
-		// (What a union inside binds is not known here.)
+		auto z=CTy(K.big,0,true);
+		// A member that does not mention the name: any value, the least (as the frontend's `anyWitness`).
+		if(!layers.length&&!u.cod.freeIdentifiers.any!(id=>id.id==u.name)) if(u.dom.isClassical()){
+			immutable num=isNumericTy(u.dom);
+			if(num!=NumericType.none&&num<=NumericType.ℤt) return coerce("Z(0L)",z,wt,at);
+		}
+		// The unions inside, whose names the member can mention too.
 		while(auto inner=cast(UnionTy)type){
 			if(inner.name==u.name) return null;
+			layers~=inner;
 			if(ct.pair){ code~=".f0"; ct=ct.elems[0]; }
 			type=unclassical(inner.cod);
 		}
-		auto z=CTy(K.big,0,true);
+		if(!whole) whole=type;
 		bool named(Expression e){ auto id=cast(Identifier)e; return id&&id.id==u.name; }
 		bool mentions(Expression e){ return e.freeIdentifiers.any!(id=>id.id==u.name); }
 		if(auto vt=cast(VectorTy)type){
@@ -13281,6 +13379,18 @@ final class Emitter{
 			if(ct.kind==K.array) len=tiny(format("cast(long)(%s).length",code));
 			else if(ct.kind==K.bits) len=format("Z(%sL)",ct.bits);
 			else if(ct.kind==K.tuple) len=format("Z(%sL)",ct.elems.length);
+			if(len&&mentions(vt.num)){
+				// A length that is linear in the names of this union and of the
+				// unions inside: their witnesses together, and those of the ones
+				// inside for when their turn comes (see `layerWitness`). (Where
+				// it has more than one of them, only if the type mentions those
+				// nowhere else: their values are a choice, which nothing else
+				// may constrain.)
+				static size_t occurrences(Expression t,Id name){ size_t n=0; foreach(id;t.freeIdentifiers) if(id.id==name&&!id.meaning) n++; return n; }
+				auto names=([u]~layers).filter!(l=>occurrences(vt.num,l.name)!=0).array;
+				if(names.length<=1||names.all!(l=>occurrences(whole,l.name)==occurrences(vt.num,l.name)))
+					if(auto r=layered([u]~layers,vt.num,len,at)) return coerce(r,z,wt,at);
+			}
 			if(len){
 				// The length says what the variable is where it is the
 				// variable with numbers added and taken away that are known
@@ -13315,10 +13425,132 @@ final class Emitter{
 		}
 		if(auto tt=type.isTupleTy()){
 			if(ct.kind!=K.tuple||ct.elems.length!=tt.length) return null;
-			foreach(k;0..tt.length) if(mentions(tt[k])) if(auto inner=witnessOf(u,tt[k],format("%s.f%s",code,k),ct.elems[k],wt,at)) return inner;
+			foreach(k;0..tt.length) if(mentions(tt[k])) if(auto inner=witnessOf(u,tt[k],format("%s.f%s",code,k),ct.elems[k],wt,at,layers,whole)) return inner;
 			return null;
 		}
 		return null;
+	}
+	// The witnesses of the unions of `layers`, the outermost first, of a value
+	// whose length is `len`, a value of `num`: a sum of their names times what
+	// is known, and of what is known (`+`, `·` by what is known, `sub` of what
+	// is known). The code of the first, or null; the others are kept for the
+	// unions inside, which are converted with the member (see `layerWitness`).
+	string layered(UnionTy[] layers,Expression num,string len,Expression at){
+		auto z=CTy(K.big,0,true);
+		foreach(l;layers){
+			if(!l.dom.isClassical()) return null;
+			immutable kind=isNumericTy(l.dom);
+			if(kind!=NumericType.Bool&&kind!=NumericType.ℕt) return null;
+		}
+		long layerOf(Expression e){
+			auto id=cast(Identifier)e;
+			if(!id||id.meaning) return -1;
+			foreach(i,l;layers) if(l.name==id.id) return i;
+			return -1;
+		}
+		bool mentionsLayer(Expression e){ return e.freeIdentifiers.any!(id=>!id.meaning&&layers.any!(l=>l.name==id.id)); }
+		string known(Expression c){
+			if(!c.type||mentionsLayer(c)) return null;
+			// (A name without a declaration that the layers do not bind is the
+			// variable of that name, as in a type that the frontend computed for
+			// a loop: see `expr1`. The unions around have given theirs as values.)
+			try return exprAs(c,z); catch(Exception){ return null; }
+		}
+		// What a name is below, where the length has it only as a remainder (`-1`: nothing).
+		auto below=new string[layers.length];
+		below[]="Z(-1L)";
+		// The coefficients and the rest, as code of integers.
+		bool linear(Expression e,string scale,string[] coef,ref string rest){
+			if(!mentionsLayer(e)){
+				auto c=known(e);
+				if(!c) return false;
+				rest=format("(%s+%s*%s)",rest,scale,c);
+				return true;
+			}
+			if(auto i=layerOf(e)+1){ coef[i-1]=format("(%s+%s)",coef[i-1],scale); return true; }
+			if(auto add=cast(AddExp)e) return linear(add.e1,scale,coef,rest)&&linear(add.e2,scale,coef,rest);
+			if(auto sub=cast(NSubExp)e){
+				if(mentionsLayer(sub.e2)) return false;
+				auto c=known(sub.e2);
+				if(!c) return false;
+				rest=format("(%s-%s*%s)",rest,scale,c);
+				return linear(sub.e1,scale,coef,rest);
+			}
+			if(auto mul=cast(MulExp)e){
+				foreach(pair;[[mul.e1,mul.e2],[mul.e2,mul.e1]]) if(!mentionsLayer(pair[1])) if(auto c=known(pair[1])) return linear(pair[0],format("(%s*%s)",scale,c),coef,rest);
+				return false;
+			}
+			// (A name that the length has only as `n % k`: as `n`, below `k`.)
+			if(auto mod=cast(ModExp)e) if(auto i=layerOf(mod.e1)+1) if(!mentionsLayer(mod.e2)) if(auto k=known(mod.e2)){
+				size_t uses=0;
+				foreach(id;num.freeIdentifiers) if(id.id==layers[i-1].name&&!id.meaning) uses++;
+				if(uses!=1||isNumericTy(layers[i-1].dom)!=NumericType.ℕt) return false;
+				coef[i-1]=format("(%s+%s)",coef[i-1],scale);
+				below[i-1]=k;
+				return true;
+			}
+			return false;
+		}
+		auto coef=new string[layers.length];
+		coef[]="Z(0L)";
+		string rest="Z(0L)";
+		try{ if(!linear(num,"Z(1L)",coef,rest)) return null; }
+		catch(Exception){ return null; }
+		auto tmp=format("tW%s",tmpCounter++);
+		line(format("Z[%s] %s;",layers.length,tmp));
+		auto truth=layers.map!(l=>isNumericTy(l.dom)==NumericType.Bool?"true":"false").join(",");
+		// (The conversion fails, as in the simulator: where the program has it.)
+		auto conversion=at;
+		foreach_reverse(e;translating) if(auto ta=cast(TypeAnnotationExp)e){ conversion=ta; break; }
+		if(conversion is at) if(auto be=cast(ABinaryExp)at) if(cast(DefineExp)at||cast(AssignExp)at) if(auto ta=cast(TypeAnnotationExp)be.e2) conversion=ta;
+		auto loc=conversion?conversion.loc:layers[0].loc;
+		line(format("if(!slqLayerWitnesses(%s-%s,[%-(%s,%)],[%s],%s[],[%-(%s,%)])) slqFail\x02(%s,%s);",len,rest,coef,truth,tmp,below,undetermined(layers[0],len,conversion),siteCode(loc,true)));
+		if(keepLayers) foreach(j,l;layers[1..$]) layerWitness[l.name]=format("%s[%s]",tmp,j+1);
+		keepLayers=false; // (what is converted to get there keeps nothing)
+		return tmp~"[0]";
+	}
+	// What the simulator says where a union has no witness for a value: as code of a string.
+	string undetermined(UnionTy u,string len,Expression at){
+		// (The type of the value: of its components and its length.)
+		Expression vt=null;
+		if(auto ta=cast(TypeAnnotationExp)at) if(ta.e&&ta.e.type) vt=ty(ta.e);
+		if(!vt&&at&&at.type&&!cast(UnionTy)unclassical(ty(at))) vt=ty(at);
+		string valueType;
+		if(auto et=vt?elementOf(vt):null) valueType=format("%s~\"^\"~(%s).toString()",dString(text(et)),len);
+		else valueType=dString("?");
+		return format("\"cannot determine the value of `%s` for a value of type `\"~%s~\"` in `\"~%s~\"`\"",u.name,valueType,typeText(u));
+	}
+	// A type as the simulator prints it where it runs, with the values of the
+	// variables that it mentions: as code of a string. (Where those are numbers
+	// that its evaluation does not combine with others; otherwise, as written.)
+	string typeText(Expression t){
+		auto z=CTy(K.big,0,true);
+		Identifier[] vars;
+		foreach(id;t.freeIdentifiers) if(id.meaning&&id.type&&isNumericTy(id.type)!=NumericType.none&&ty(id).isClassical()&&!vars.any!(v=>v.id==id.id)) vars~=id;
+		if(!vars.length) return dString(text(t));
+		try{
+			Expression closed=t;
+			string[] marks;
+			foreach(i,v;vars){
+				marks~=text(7_000_001+i*1_000);
+				closed=closed.substitute(v.id,LiteralExp.makeInteger(ℤ(7_000_001+i*1_000)));
+			}
+			auto printed=text(closed.eval());
+			string r;
+			foreach(i,m;marks) if(printed.count(m)!=1) return dString(text(t));
+			// (In the order in which they are printed.)
+			auto order=iota(marks.length).array.sort!((a,b)=>printed.indexOf(marks[a])<printed.indexOf(marks[b])).array;
+			size_t at=0;
+			string[] parts;
+			foreach(i;order){
+				immutable k=printed.indexOf(marks[i]);
+				parts~=dString(printed[at..k]);
+				parts~=format("(%s).toString()",exprAs(vars[i],z));
+				at=k+marks[i].length;
+			}
+			parts~=dString(printed[at..$]);
+			return "("~parts.join("~")~")";
+		}catch(Exception){ return dString(text(t)); }
 	}
 
 	void stmt(Expression e){
@@ -14782,6 +15014,9 @@ final class Emitter{
 		if(branch){
 			void born(Expression x){
 				if(auto tpl=cast(TupleExp)x){ foreach(y;tpl.e) born(y); return; }
+				// (Also the parts of a pattern, `(a:𝔹^1)~(b:𝔹^l):=z`.)
+				if(auto ce=cast(CatExp)x){ born(ce.e1); born(ce.e2); return; }
+				if(auto ta=cast(TypeAnnotationExp)x){ born(ta.e); return; }
 				if(isQVar(x)) quantumBorn[(cast(Identifier)x).meaning.getName]=true;
 			}
 			walk(bodyFd.body_,(sub){
@@ -15747,6 +15982,12 @@ final class Emitter{
 	// values, or `true` or `false` where the types settle it.
 	// While a value of a union type is printed: what holds the witness, if it is a number.
 	string[2][Id] witnessCode;
+	// While the member of a union of layers is converted: the witnesses of the
+	// unions inside that were worked out with the outer one's, by their names
+	// (see `layered`). Only a value that is made a value of the union keeps
+	// them (`keepLayers`), for the conversion of its member.
+	string[Id] layerWitness;
+	bool keepLayers;
 	bool numbersHere; // what is printed is printed where the variables are that its type mentions
 	// A number in a type, as code: written with numbers and with what the unions around bind.
 	string numberCode(Expression e){
@@ -16366,6 +16607,40 @@ long slqArrToBits(const(long)[] a,int n,uint at=0){
 bool slqSameU64(long u,long s){ return s>=0&&u==s; }
 long slqNSub(long a,long b,uint at=0){ if(a<b) slqFail("result of sub is negative",at); return a-b; }
 long slqNSubU(long a,long b,uint at=0){ if(cast(ulong)a<cast(ulong)b) slqFail("result of sub is negative",at); return a-b; }
+// The witnesses of a union of layers, `⋃[n:!ℕ][m:!𝔹]. τ^(2·n+m+k)`, whose
+// member has a length that is a sum of them with coefficients and of what is
+// known: each a natural number or a truth value, each the least that the
+// ones after it leave possible, in the order of the layers (the least first,
+// as the frontend tries them). False if there are none.
+bool slqLayerWitnesses(Z target,const(Z)[] coefs,const(bool)[] truth,Z[] r,const(Z)[] below=null){
+	auto t=target.toLong!"length"();
+	auto c=new long[coefs.length];
+	foreach(i,x;coefs){ c[i]=x.toLong!"length"(); if(c[i]<0) return false; }
+	// (A name that the length has only as `n % k`: its least value is the remainder, which is below `k`.)
+	auto hi=new long[coefs.length];
+	hi[]=long.max;
+	foreach(i,x;below) if(x!=Z(-1L)){ hi[i]=x.toLong!"modulus"()-1; if(hi[i]<0) return false; }
+	bool rec(size_t i,long t){
+		if(i==c.length) return t==0;
+		if(t<0) return false;
+		if(c[i]==0){ r[i]=Z(0); return rec(i+1,t); }
+		bool last=true;
+		foreach(x;c[i+1..$]) if(x) last=false;
+		if(last){
+			// (What is left is this one's.)
+			if(t%c[i]) return false;
+			immutable v=t/c[i];
+			if(truth[i]&&v>1||v>hi[i]) return false;
+			r[i]=Z(v);
+			foreach(j;i+1..c.length) r[j]=Z(0);
+			return true;
+		}
+		immutable most=truth[i]?1:t/c[i], top=most<hi[i]?most:hi[i];
+		foreach(v;0..top+1){ r[i]=Z(v); if(rec(i+1,t-c[i]*v)) return true; }
+		return false;
+	}
+	return rec(0,t);
+}
 // A copy that shares nothing with the original, where Silq duplicates a value.
 // A type as a value: the text that the simulator prints for it.
 struct SlqType{ string text; }
@@ -16978,7 +17253,13 @@ Z slqNat(Z a,uint at=0){ if(a<Z(0)) slqFail("negative value not representable as
 long slqNat(long a,uint at=0){ if(a<0) slqFail("negative value not representable as a natural number",at); return a; }
 Q slqNat(Q a,uint at=0){ if(a.num<Z(0)) slqFail("negative value not representable as a natural number",at); return a; }
 R slqNat(R a,uint at=0){ if(a.flt?a.f<0:a.q.num<Z(0)) slqFail("negative value not representable as a natural number",at); return a; }
-X slqNat(X a,uint at=0){ if(a.cx) slqFail("`>=` for types !ℂ !ℤ is not yet supported",at); slqNat(a.r,at); return a; }
+X slqNat(X a,uint at=0){
+	if(!a.cx){ slqNat(a.r,at); return a; }
+	// (As the simulator converts it: through ℝ, which has no imaginary part.)
+	if(a.im!=0) slqFail("cannot convert `"~a.toString()~"` to `!ℝ`",at);
+	slqNat(R.of(a.re,at),at);
+	return a;
+}
 // A value of (u)int[n] for a width that is not a literal of at most 64: reduced
 // modulo 2^n, and for int[n] taken from the half below zero where the top bit is set.
 pragma(inline,true) Z slqWrapZ(Z a,long n,bool signed,uint at=0){
@@ -17200,11 +17481,13 @@ R slqPow(R a,R b,uint at=0){
 	import std.math : pow;
 	import std.conv : text;
 	immutable x=a.toDouble(), y=b.toDouble();
+	if(x==0&&y<0) slqFail("division by zero",at);
 	immutable r=pow(x,y);
 	if(r!=r) slqFail(text("cannot take `",x,"` to the power of `",y,"`"),at);
 	return R.of(r,at);
 }
-R slqPowBit(long a,R b,uint at=0){ return a?R(Q(Z(1L))):slqPow(R(Q(Z(0L))),b,at); }
+// A bit to the power of a number that is not an integer: both are reals.
+R slqPowBit(long a,R b,uint at=0){ return slqPow(R.of(a?1.0:0.0),b,at); }
 R slqPow(R a,Z e,uint at=0){ return a.flt?slqPow(a,R(Q(e)),at):R(a.q.pow(e,at)); }
 // The real functions of the prelude, computed like the simulator computes them.
 // (Those of Phobos, by their full names: the runtime imports some of the C

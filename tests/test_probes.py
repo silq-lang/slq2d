@@ -700,16 +700,15 @@ class ProbeTests(unittest.TestCase):
         differential.compare_failures(self, self.tools, PROBES, "overflow.slq", positive + others + [(f"v{k}()", "invalid argument") for k in (14, 25, 27, 42)])
 
     def test_conversions_and_operators_between_seldom_types(self):
-        # What cannot be converted, and what has no order or no complement, is refused when it runs.
-        negative, seen = "negative value not representable as a natural number", "is not yet supported"
-        fails = {2: "`>=` for types !ℂ !ℤ " + seen, 18: "`>=` for types !ℂ !ℤ " + seen, 28: "`>=` for types !ℂ !ℤ " + seen,
-                 29: "`<` for types !ℂ !int[8] " + seen, 30: "`>=` for types !uint[70] !ℂ " + seen,
-                 32: "`~` for type !ℚ " + seen, 33: "`~` for type !ℝ " + seen, 34: "`~` for type !ℂ " + seen,
+        # What cannot be converted, and what has no order, is refused when it runs. (An order or a complement of
+        # numbers that have none, as `!ℂ < !int[8]` and `~(1/2)`, does not type since Silq 73022cbe: see test_cli.py.)
+        negative = "negative value not representable as a natural number"
+        fails = {28: "cannot convert `2+1i` to `!ℝ`",
                  4: "cannot convert `0.333333+0.666667i` to `!ℤ`", 5: "cannot convert `0.333333-1e-20i` to `!ℚ`",
                  6: "cannot convert `-0-1i` to `!ℝ`", 14: "cannot convert `1e+20+1e-05i` to `!ℤ`", 9: "length mismatch for conversion to vector",
                  **{k: negative for k in (15, 16, 17, 19, 20, 21, 22, 23, 24, 27)}}
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["converted.slq"],
-                                         [f"c{k}()" for k in range(1, 37) if k not in fails], "converted")
+                                         [f"c{k}()" for k in range(1, 37) if k not in fails and k not in (29, 30, 32, 33, 34)], "converted")
         differential.compare_failures(self, self.tools, PROBES, "converted.slq", [(f"c{k}()", message) for k, message in fails.items()])
 
     def test_bits_of_negative_integers(self):

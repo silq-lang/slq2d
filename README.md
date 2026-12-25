@@ -294,7 +294,6 @@ The two-CPU virtual machine this is written on says little about many cores: its
 - Where a reversed call is given a quantum value for a result that the function makes classical, the simulator first checks that the value is the same in every basis state (`cannot convert quantum value to classical value when reversing a function call`), while here the reversed function finds out, with `bad forget`.
 - A run-time error in a classical operand (a division by a classical zero, an index out of range) is not reported where no basis state gets to it: in a block without gates whose quantum condition holds in none, or behind a `return` that all of them have taken. The simulator runs such code on a state without basis states, or on a copy; slq2d runs it once per basis state, so not at all. (An assertion about classical values is performed there, and what prints is printed, as in the simulator; and a block with gates, or one that would fail whatever it is given, by an index that no such vector has or a call that cannot be turned around, runs in slq2d as well where the function runs on a state; in one that has no superposition, which is ordinary D, the condition is a D `if`, and such a block does not run either.)
 - An array that one expression reads and uses up is what it was where it is read. In the simulator it can have changed by then: `f(w,w)` for a `def f(const a:!ℕ[],b:!ℕ[])` that writes into `b` finds the same in `a`, and `w == g(w)` and `w[g(w)]` compare and read what `g` has made of `w`.
-- A function that computes a length in the type of a parameter or a result (`def f(x:!𝔹^g())`) is called once for it when `f` starts, and three times in the simulator, which shows if `g` prints something.
 - An assignment to one bit of an integer (`x[g()] = 1` for an `x:uint[4]`) computes the index once more in the simulator than here, which shows if `g` prints something.
 - `x div y` with a float among the operands is the float `3.0` in the simulator although its type is an integer; here it is the integer `3`.
 - An exponent of type `ℚ` or `ℝ` that holds an integer (a variable that was given one) makes an exact power in the simulator and a float here.
@@ -320,12 +319,12 @@ The tests compare slq2d with the simulator; they skip if one of the two is missi
 
 `tests/differential.py` is the harness and can be loaded by other projects. With `SLQ2D_STATES=1` in its environment, slq2d translates every function as one that works on the whole state, as if it had a gate in it, which makes any program a test of that translation as well.
 
-`tests/survey.py` runs a whole directory of `.slq` files through both tools, each file with the options its `// args:` line asks for (or only the files that are named after the directory, the records and the number of jobs). On Silq's own `test/` directory at the pinned commit (4,264 files, of which 2,943 run something):
+`tests/survey.py` runs a whole directory of `.slq` files through both tools, each file with the options its `// args:` line asks for (or only the files that are named after the directory, the records and the number of jobs). On Silq's own `test/` directory at the pinned commit (4,346 files, of which 3,019 run something):
 
 | outcome | files |
 |---|---:|
-| same output and exit status, and the same errors with their places and calls | 2,830 |
-| same output and exit status, another message or place of the error | 10 |
+| same output and exit status, and the same errors with their places and calls | 2,919 |
+| same output and exit status, another message or place of the error | 0 |
 | different output or exit status | 0 |
 | the generated D does not compile, or runs too long | 0 |
 | random, and some output of slq2d is one of the simulator's | 98 |
