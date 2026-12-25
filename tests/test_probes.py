@@ -361,9 +361,11 @@ class ProbeTests(unittest.TestCase):
         # also where a bit counts less than the register in the rows (`r6`), where there are more rounds than gates
         # can wait (`r11` to `r13`), in a state of which only the amplitudes go from pass to pass (`r13` to `r15`),
         # and one after the other, where one makes the sums of the next (`r15`: of reflections that are not alike),
-        # and many groups, each with the rows of an oracle's phase (`r16`).
+        # and many groups, each with the rows of an oracle's phase (`r16`); where rounds that are alike are more
+        # than can wait at once, the last of them wait on as what they add up to, and what follows has them done
+        # first (`r17` to `r20`).
         # (`r9`, which is not large, is gates.)
-        self.superposed("reflect.slq", [f"r{k}()" for k in range(1, 17)], "reflect")
+        self.superposed("reflect.slq", [f"r{k}()" for k in range(1, 21)], "reflect")
 
     def test_full_states_whose_bits_look_like_a_sign(self):
         # `f1` and `f5` were wrong where gates wait: the rows of the state differed in bits 2 and up, as if those

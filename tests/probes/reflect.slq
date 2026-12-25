@@ -51,3 +51,10 @@ def r15(){ x:=start[14](); for r in 0..6 { x:=mark(x,4321:!uint[14]); x:=diffuse
 // A small register below a large one in superposition: many groups, each with the rows of the oracle's phase. (Those
 // were looked for among all of them for each group: 22 s for 65,536 groups.)
 def r16(){ y:=start[10](); x:=start[4](); for r in 0..3 { x:=mark(x,5:!uint[4]); x:=diffuse(x,0:!uint[4],π); } measure(y); return x; }
+// More rounds than can wait at once, in a state of amplitudes alone: those that wait at the end wait on, as what they add up
+// to, and what comes after them has them done first: a measurement of another qubit, a statement per row on another
+// register, a gate in the middle of the rounds, a function of the whole state.
+def r17(){ q:=H(0:𝔹); x:=start[14](); for r in 0..60 { x:=mark(x,9876:!uint[14]); x:=diffuse(x,0:!uint[14],π); } measure(q); return (x,0); }
+def r18(){ z:=0:uint[2]; z[0]:=H(z[0]); x:=start[14](); for r in 0..60 { x:=mark(x,321:!uint[14]); x:=diffuse(x,0:!uint[14],π/3); } z+=1; return (x,z); }
+def r19(){ q:=H(0:𝔹); x:=start[14](); for r in 0..60 { x:=mark(x,4321:!uint[14]); x:=diffuse(x,0:!uint[14],π); if r==45 { q:=H(q); } } return (x,q); }
+def r20(){ x:=start[14](); for r in 0..60 { x:=mark(x,77:!uint[14]); x:=diffuse(x,5:!uint[14],1.1); } x:=mark(x,77:!uint[14]); return (x,0); }

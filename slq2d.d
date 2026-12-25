@@ -17514,7 +17514,7 @@ void qReset(){
 	qN=1; qN0=1; qA[0]=Amp(1.0,0.0);
 	foreach(c;qOwner) if(c !is null){ c.slot=size_t.max; c.isLive=false; }
 	qOwner=null; qKey=null; qPart=null; qFix=null; qConst=null; qDirty[]=QOrder.init; qLoose=false;
-	qScale=[Amp(1,0),Amp(1,0)]; qGhost=false; qLazy.on=false; qPaired=false; qOwed=0; qDense=false; qFullLost();
+	qScale=[Amp(1,0),Amp(1,0)]; qGhost=false; qLazy.on=false; qPaired=false; qOwed=0; qRun.on=false; qDense=false; qFullLost();
 	qNarrowWanted=false; qNarrowed=false; qPatience=0; qWaited=0;
 	// States that a failure left waiting.
 	foreach(ref f;qForks) qGive(f.other.buf,f.other.bytes);
@@ -22638,6 +22638,16 @@ struct QReflection{
 	ulong preValue;
 	Amp e0=Amp(1,0), e1=Amp(1,0);
 }
+// Rounds of reflections that wait, with nothing done to the state yet (see `qPay`): the first of them, with the bits
+// where they are, and what they add up to (see `qReflect`). Only where the state is amplitudes, so that what looks at it
+// has what waits done first.
+struct QRun{ bool on; QReflection r; Amp[4][4] Z; bool[2] preRow; bool needA, needB; Amp factor; size_t rounds; }
+__gshared QRun qRun;
+// Whether two reflections are on the same rows of each group, with a phase before on the same rows, if any: then they
+// can be done together (see `qReflect`), whatever their factors are.
+bool qAlike(ref const QReflection a,ref const QReflection b){
+	return a.bits==b.bits&&a.target==b.target&&a.value==b.value&&a.pre==b.pre&&(!a.pre||a.preTarget==b.preTarget&&a.preValue==b.preValue);
+}
 // Whether a task is H but for a factor, and which.
 bool qIsH(ref const QTask t,ref Amp f){
 	if(t.rows !is null||t.pair!=qNoBit||t.care) return false;
@@ -22926,7 +22936,7 @@ bool qAddSigned(double* re,double* im,size_t c,size_t by,size_t from,ulong v,uin
 // and signs, and those of each piece.
 struct QSummed{ long* base; size_t n; ulong mine, v; uint t; Amp[] sums; }
 __gshared QSummed qSummed;
-bool qReflect(ref const QReflection r,ref const int[64] now,ref bool holes,const(QReflection)* next=null,bool summed=false){
+bool qReflect(ref const QReflection r,ref const int[64] now,ref bool holes,const(QReflection)* next=null,bool summed=false,const(QReflection)[] rounds=null,bool hold=false){
 	import core.bitop : bsr, bsf, popcnt;
 	immutable n=qN;
 	if(!n||(n&(n-1))||qGhost||qN0!=n) return false;
@@ -22955,7 +22965,67 @@ bool qReflect(ref const QReflection r,ref const int[64] now,ref bool holes,const
 	// (Only the sums that are needed: a phase on one value has a factor of 1 on the other; and the signs of v only if it
 	// is not 0, as in Grover's diffusion.)
 	immutable c0=Amp(r.d0.re-1,r.d0.im), c1=Amp(r.d1.re-1,r.d1.im);
-	immutable needA=c0.re!=0||c0.im!=0, needB=c1.re!=0||c1.im!=0, plain=!v&&!needB&&!below;
+	// (Rounds of reflections that are alike, one right after the other, as `qPay` finds them, and those that waited
+	// before them (`qRun`): what they do together is worked out below, and done in the passes of one.)
+	immutable carry=qRun.on, many_=carry||rounds.length>1||hold;
+	immutable size_t K=(carry?qRun.rounds:0)+(rounds.length?rounds.length:carry?0:1);
+	bool anyA=c0.re!=0||c0.im!=0, anyB=c1.re!=0||c1.im!=0;
+	if(many_){
+		anyA=anyB=false;
+		foreach(ref x;rounds){ anyA|=x.d0.re!=1||x.d0.im!=0; anyB|=x.d1.re!=1||x.d1.im!=0; }
+		if(carry){ anyA|=qRun.needA; anyB|=qRun.needB; }
+	}
+	immutable needA=anyA, needB=anyB, plain=!v&&!needB&&!below;
+	// The rows of the phase before, in each group: those where it is not 1, in any round. (The same ones in each group.)
+	bool[2] preRow=false;
+	if(r.pre){
+		foreach(ref x;many_?rounds:(&r)[0..1]) foreach(one;0..2){ immutable e=one?x.e1:x.e0; if(e.re!=1||e.im!=0) preRow[one]=true; }
+		if(carry) foreach(one;0..2) preRow[one]|=qRun.preRow[one];
+	}
+	immutable size_t perGroup=preRow[0]+preRow[1];
+	// Rounds together: after them the state is what it was, ψ, and a_0·u_0 + a_1·u_1 + b_0·e_0 + b_1·e_1 in each group,
+	// where u_0 and u_1 have the signs of the two sums (⟨u_t,u_t⟩ is the size of the group, ⟨u_0,u_1⟩ = 0) and e_0, e_1
+	// are the rows of the phase before. Each round adds to the b_s (e_s−1) times the row, ψ(p_s) and what the a_t
+	// and b_s have made of it, and then to the a_t (f_t−1)/size times ⟨u_t,ψ⟩ and what they have made of that. So all
+	// of it is linear in the sums S_0, S_1 of ψ and its rows π_0, π_1: a matrix Z, the same for all groups.
+	Amp[4][4] Z;
+	foreach(ref row;Z) row[]=Amp(0,0);
+	if(many_){
+		if(carry) Z=qRun.Z;
+		double[2][2] sg; // the sign of the row of the phase before, s, in the sum of u_t: sg[s][t]
+		foreach(s_;0..2){ immutable p=w|(s_?own:0); sg[s_][0]=popcnt(p&v)&1?-1.0:1.0; sg[s_][1]=(p>>t&1)?-sg[s_][0]:sg[s_][0]; }
+		foreach(ref x;rounds){
+			if(r.pre) foreach(s_;0..2) if(preRow[s_]){
+				immutable e=s_?x.e1:x.e0, ce=Amp(e.re-1,e.im);
+				if(ce.re==0&&ce.im==0) continue;
+				Amp[4] row;
+				foreach(c;0..4) row[c]=Amp(Z[2+s_][c].re+sg[s_][0]*Z[0][c].re+sg[s_][1]*Z[1][c].re,Z[2+s_][c].im+sg[s_][0]*Z[0][c].im+sg[s_][1]*Z[1][c].im);
+				row[2+s_].re+=1;
+				foreach(c;0..4){ immutable d=qTimes(ce,row[c]); Z[2+s_][c].re+=d.re; Z[2+s_][c].im+=d.im; }
+			}
+			foreach(u_;0..2){
+				immutable f=u_?x.d1:x.d0, ct=Amp((f.re-1)/each,f.im/each);
+				if(ct.re==0&&ct.im==0) continue;
+				Amp[4] row;
+				foreach(c;0..4) row[c]=Amp(each*Z[u_][c].re+sg[0][u_]*Z[2][c].re+sg[1][u_]*Z[3][c].re,each*Z[u_][c].im+sg[0][u_]*Z[2][c].im+sg[1][u_]*Z[3][c].im);
+				row[u_].re+=1;
+				foreach(c;0..4){ immutable d=qTimes(ct,row[c]); Z[u_][c].re+=d.re; Z[u_][c].im+=d.im; }
+			}
+		}
+	}
+	Amp factor=many_?carry?qRun.factor:Amp(1,0):r.factor;
+	if(many_) foreach(ref x;rounds) if(!qUnit(x.factor)) factor=qTimes(factor,x.factor);
+	if(hold){
+		// They wait, as what they add up to, with the bits where they are now; nothing has been done to the state.
+		QReflection m=r;
+		m.bits=mine; m.value=v; m.target=t;
+		if(r.pre){ m.preTarget=now[r.preTarget]; m.preValue=w; }
+		qRun=QRun(true,m,Z,preRow,needA,needB,factor,K);
+		if(qTracing) fprintf(stderr,"slq2d: %llu rounds of a reflection wait\n",cast(ulong)K);
+		qProfile("gate");
+		return true;
+	}
+	qRun.on=false;
 	// The rows from lo to hi, as stretches of amplitudes that lie together and do not go past a multiple of `qLump`:
 	// (where, how many, the number of the first, how far apart).
 	void stretches(size_t lo,size_t hi,scope void delegate(double*,double*,size_t,size_t,size_t) dg){
@@ -23025,17 +23095,15 @@ bool qReflect(ref const QReflection r,ref const int[64] now,ref bool holes,const
 	// Group g: the block g>>below, and in it what is below the bits.
 	pragma(inline,true) size_t rowOf(size_t g,ulong bits_){ return (g>>below)*block|bits_|(g&(inBlock-1)); }
 	// The rows of the phase before, in each group: which, what they are, and what the phase adds to them.
-	static struct Pre{ size_t i, g; Amp was, more; }
 	// (The same ones in each group, in turn.)
-	immutable size_t perGroup=r.pre?(r.e0.re!=1||r.e0.im!=0)+(r.e1.re!=1||r.e1.im!=0):0;
+	static struct Pre{ size_t i, g; Amp was, more; uint one; }
 	Pre[] pres;
 	if(perGroup){
 		pres.reserve(groups*perGroup);
-		foreach(g;0..groups) foreach(one;0..2){
+		foreach(g;0..groups) foreach(uint one;0..2) if(preRow[one]){
 			immutable e=one?r.e1:r.e0;
-			if(e.re==1&&e.im==0) continue;
 			immutable i=rowOf(g,w|(one?own:0)), x=at(i), y=qTimes(x,Amp(e.re-1,e.im));
-			pres~=Pre(i,g,x,y);
+			pres~=Pre(i,g,x,y,one);
 		}
 	}
 	auto group=new Amp[2*groups];
@@ -23045,6 +23113,19 @@ bool qReflect(ref const QReflection r,ref const int[64] now,ref bool holes,const
 		foreach(q;0..parts){
 			immutable u=bk*parts+q;
 			xs.add(sums[2*(u*inBlock+in_)]); ys.add(sums[2*(u*inBlock+in_)+1]);
+		}
+		if(many_){
+			Amp[4] y4=[xs.get(),ys.get(),Amp(0,0),Amp(0,0)];
+			foreach(ref o;pres[g*perGroup..(g+1)*perGroup]) y4[2+o.one]=o.was;
+			Amp[4] z;
+			foreach(i;0..4){
+				Amp acc=Amp(0,0);
+				foreach(c;0..4){ immutable d=qTimes(Z[i][c],y4[c]); acc.re+=d.re; acc.im+=d.im; }
+				z[i]=acc;
+			}
+			group[2*g]=z[0]; group[2*g+1]=z[1];
+			foreach(ref o;pres[g*perGroup..(g+1)*perGroup]) o.more=z[2+o.one];
+			continue;
 		}
 		foreach(ref o;pres[g*perGroup..(g+1)*perGroup]){
 			immutable s=popcnt(o.i&v)&1?-1.0:1.0, sw=(o.i>>t&1)?-s:s;
@@ -23112,15 +23193,15 @@ bool qReflect(ref const QReflection r,ref const int[64] now,ref bool holes,const
 	}
 	if(atomicLoad(gone)) holes=true;
 	if(fused&&!holes) qSummed=QSummed(qBuf,n,mine,v2,t2,sums2);
-	if(!qUnit(r.factor)) qScale[0]=qTimes(qScale[0],r.factor);
-	if(qTracing) fprintf(stderr,"slq2d: a reflection: %llu %s; %u bits from bit %u, %llu groups%s%s%s%s%s\n",cast(ulong)n,dense?"amplitudes".ptr:"rows".ptr,k,below,cast(ulong)groups,r.pre?", with the phase before".ptr:"".ptr,plain?"".ptr:signed?", with signs".ptr:", with signs and groups that lie in turn".ptr,had?"; the sums from the one before".ptr:"".ptr,fused?"; the sums of the next".ptr:"".ptr,holes?"; rows that are nothing".ptr:"".ptr);
+	if(!qUnit(factor)) qScale[0]=qTimes(qScale[0],factor);
+	if(qTracing) fprintf(stderr,"slq2d: a reflection: %llu %s; %u bits from bit %u, %llu groups%s%s%s%s%s; %llu rounds\n",cast(ulong)n,dense?"amplitudes".ptr:"rows".ptr,k,below,cast(ulong)groups,r.pre?", with the phase before".ptr:"".ptr,plain?"".ptr:signed?", with signs".ptr:", with signs and groups that lie in turn".ptr,had?"; the sums from the one before".ptr:"".ptr,fused?"; the sums of the next".ptr:"".ptr,holes?"; rows that are nothing".ptr:"".ptr,cast(ulong)K);
 	qProfile("gate");
 	return true;
 }
 void qPay(bool more=false,bool many=false,size_t tail=size_t.max,bool summed=false){
 	import core.bitop : bsr;
 	immutable count=qOwed;
-	if(!count){ if(!more) qRowsAgain(); return; }
+	if(!count&&!qRun.on){ if(!more) qRowsAgain(); return; }
 	auto outer=qCurrent;
 	qProfile("gate");
 	if(!qThreads) qInit();
@@ -23138,8 +23219,11 @@ void qPay(bool more=false,bool many=false,size_t tail=size_t.max,bool summed=fal
 	// because they are many, the last ones that could begin a reflection wait again, see `qReflectionTail`.)
 	QReflection refl;
 	immutable keep=qExact||!many?0:tail!=size_t.max?tail:qReflectionTail(count);
-	uint limit=qExact?count:cast(uint)qFindReflection(count-keep,refl);
-	immutable atReflection=limit<count-keep;
+	// (Rounds of reflections that waited as what they add up to come before all else: see `qRun`, below.)
+	immutable pending=qRun.on;
+	if(pending) refl=qRun.r;
+	uint limit=pending?0:qExact?count:cast(uint)qFindReflection(count-keep,refl);
+	immutable atReflection=pending||limit<count-keep;
 	// The known bits, those that differ first, in the order in which they count.
 	Col[64] cols=qFullCol; immutable ulong[64] flips=qFullFlip;
 	void inOrder(){ foreach(id;0..known) if(now[id]>=0){ qFullCol[now[id]]=cols[id]; qFullFlip[now[id]]=flips[id]; } }
@@ -23186,17 +23270,35 @@ void qPay(bool more=false,bool many=false,size_t tail=size_t.max,bool summed=fal
 		}
 		break;
 	}
-	if(first==limit&&limit<count&&!holes){
+	if(first==limit&&(limit<count||pending)&&!holes){
 		// What follows the reflection waits again, its bits where they are now; if one of them is not there yet,
 		// or the reflection cannot be done as one, all of it is done as it would have been at once (below).
-		bool fits=true;
-		foreach(i;limit+refl.len..count){ const x=&qTasks[i]; if(x.rows is null&&(!there(1UL<<x.bit)||x.pair!=qNoBit&&!there(1UL<<x.pair)||!there(x.care))) fits=false; }
-		// (If another reflection follows at once, this one makes its sums; that one comes next, below, with them.)
+		// (Reflections that are alike, one right after the other, as the rounds of Grover's search: done together, see
+		// `qReflect`. If another one follows at once, these make its sums; that one comes next, below, with them.)
+		// Rounds that waited (`pending`) go on with those that are alike right at the start.
 		QReflection next;
-		immutable after=limit+refl.len, follows=after<count-keep&&qFindReflection(count-keep,next,after)==after;
-		if(fits&&qReflect(refl,now,holes,follows?&next:null,summed&&limit==0)){
+		QReflection[] rounds=pending?null:[refl];
+		size_t after=pending?0:limit+refl.len;
+		bool follows=after<count-keep&&qFindReflection(count-keep,next,after)==after;
+		while(follows&&qAlike(refl,next)){
+			rounds~=next; after+=next.len;
+			follows=after<count-keep&&qFindReflection(count-keep,next,after)==after;
+		}
+		bool fits=true;
+		foreach(i;after..count){ const x=&qTasks[i]; if(x.rows is null&&(!there(1UL<<x.bit)||x.pair!=qNoBit&&!there(1UL<<x.pair)||!there(x.care))) fits=false; }
+		// Where tasks are done because they are many and the rounds go up to those that wait again, the rounds wait too,
+		// as what they add up to, where the state is only amplitudes (what looks at it then calls this first): so the
+		// rounds of Grover's search are two passes, however many there are.
+		immutable hold=fits&&many&&!follows&&after+keep==count&&rounds.length&&qDense&&!qExact;
+		immutable did=fits&&qReflect(refl,now,holes,follows?&next:null,summed&&limit==0,rounds,hold);
+		if(!did&&qRun.on){
+			// (What waited is done by itself, and the rest as it comes, below.)
+			auto waited=qRun.r;
+			immutable ok=qReflect(waited,now,holes);
+			assert(ok,"slq2d: rounds of reflections that waited cannot be done");
+		}else if(did){
 			uint left=0;
-			foreach(i;limit+refl.len..count){
+			foreach(i;after..count){
 				auto x=qTasks[i];
 				if(x.rows is null){ x.bit=now[x.bit]; if(x.pair!=qNoBit) x.pair=now[x.pair]; x.care=moved(x.care); x.value=moved(x.value); }
 				qTasks[left++]=x;
@@ -23204,6 +23306,7 @@ void qPay(bool more=false,bool many=false,size_t tail=size_t.max,bool summed=fal
 			foreach(ref x;qTasks[left..count]) x.rows=null;
 			inOrder();
 			qFull=true; qNotFull=false;
+			if(hold){ qOwed=left; qProfile(outer); return; }
 			if(holes){
 				// (Rows that came out as nothing go first: then the state is not full, and what follows is done as it comes.)
 				static struct Again{ QTask t; Col c, d; ulong flip, flip2; QIf[] when; }
