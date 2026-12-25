@@ -83,3 +83,15 @@ def k41(){ v:=(1:!ℝ,1:!ℝ); v[0]=1; return (k41f(v,k41g(1)),k41f((1:!ℝ,2),k
 // Passed: with gates.
 def k42f(v:!ℝ^2,q:𝔹){ q:=rotX(v[1],q); if v[0]>0 { v[1]=1/7; } return (v,q); }
 def k42(){ v:=(1:!ℝ,1:!ℝ); v[0]=1; (w,q):=k42f(v,0:𝔹); (x,r):=k42f(w,0:𝔹); return (w,x,measure(q)<2,measure(r)<2); }
+// A tuple or an array that is written out has the type that is written for it: where that mentions a parameter,
+// the simulator converts it component by component where it is returned. In a generic function an integer that
+// the type parameter is ℂ for becomes complex (task: `k((1i,2i),0)`), and beside an integer of a width that is a
+// parameter, an exact number of type ℝ becomes a float.
+def k43f[a:*](const x:a×a,const y:a)⇒(x[0],y);
+def k43g[a:*](const x:a×a,y:a)⇒[x[0],y];
+def k43h[a:*](y:a)⇒(y,1);
+def k43(){ return (k43f((1i,2i),3),k43g((1i,2i),3),k43h[!ℂ](3),k43g((1,2),3:!ℂ)); }
+def k44f(y:!ℝ,n:!ℕ)⇒(y,0:!int[n]);
+def k44g(y:!ℝ)⇒(y,0:!int[3]);
+def k44h(y:!ℂ)⇒[y,y];
+def k44(){ return (k44f(1/3,3),k44g(1/3),k44h(3)); }

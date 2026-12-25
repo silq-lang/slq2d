@@ -48,3 +48,11 @@ def keeps(x:𝔹×(⋃[n:!ℕ]. !int[n+2]))mfree⇒x;
 def widens(x:𝔹×(⋃[n:!ℕ]. !int[n+2]))mfree{ x[1]=some(3); return x; }
 def u10(){ q:=H(0:𝔹); return (keeps(widens((dup(q),some(0)))),q); }
 def u11(){ return keeps(keeps(widens((1:𝔹,some(0))))); }
+// A member written back into a vector of the union whose length is not known: the type of what gives the value
+// says the witness (`c[0]=c[0]`: refused), also where a quantum value is beside it (random programs, batch 44006).
+def u12(w:!ℕ){ c:=vector(w,some(1)); c[0]=c[0]; return c; }
+def u13(w:!ℕ){ q:=H(0:𝔹); c:=vector(w,some(1)); c[0]=c[0]; return (c,q); }
+// A function given a length and a width, both constants of its instance, the width only once what it returns was
+// resolved: the union that it returns knew the length only (refused, random programs, batch 256001).
+def u14_made(w:!ℕ,k:!ℕ){ v:=(-1:int[w]); c:=some(0); x:=(72:int[k]); return (v,c); }
+def u14(w:!ℕ,k:!ℕ){ s:=H(0:𝔹); r:=u14_made(w,k); return (r,s); }

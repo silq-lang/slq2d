@@ -104,3 +104,12 @@ def s39(w3:!ℕ,w8:!ℕ){ v23:=(([(1:int[w3])]:(int[w3])[]),([]:(int[w8])[])); v
 def s40(n:!ℕ,m:!ℕ){ x:=([]:(!int[n])[]); y:=([]:(!int[m])[]); print((x,y)); z:=([1:!int[n]]:(!int[n])[]); print((z,y)); return (x,y); }
 def s41(n:!ℕ,m:!ℕ){ x:=([vector(n,0:𝔹)]:(𝔹^n)[]); y:=([]:(𝔹^m)[]); v:=([]:((𝔹)[])[]); return ((x,y),v); }
 def s42(n:!ℕ,m:!ℕ){ x:=(([]:(int[n])^0),([]:(int[m])^0)); v:=([]:((𝔹)[])[]); return (x,v); }
+// A component of a vector of a union given back: a member and the union, which are not of one type (random
+// programs, batch 44006); and two unions, which are, whatever their members.
+def s43_wide(k:!ℕ)lifted:⋃[n:!ℕ]. !int[n+2]⇒1:!int[k+2];
+def s43(){ c:=vector(2,s43_wide(1)); c[0]=c[0]; d:=vector(2,s43_wide(1)); d[1]=s43_wide(3); return (c,d,(s43_wide(1),s43_wide(3)),(s43_wide(1),1:!int[3])); }
+// Unions that differ only in the name of their bound variable are of one type, whatever their members are; unions
+// that differ otherwise are not, even where their members are the same.
+def s44_other(k:!ℕ)lifted:⋃[m:!ℕ]. !int[m+2]⇒1:!int[k+2];
+def s44_three(k:!ℕ)lifted:⋃[n:!ℕ]. !int[n+3]⇒1:!int[k+3];
+def s44(){ return ((s43_wide(1),s44_other(3)),(s43_wide(2),s44_three(1)),[s43_wide(1),s44_other(3)]); }

@@ -333,7 +333,7 @@ class ProbeTests(unittest.TestCase):
         # The witness of a union is known where the frontend makes a value
         # one of the union and opens it in one definition, or it is what the
         # lengths of the value say.
-        calls = ["u1()", "u2()", "u3()", "u4()", "u5(2)", "u6()", "u7()", "u8()", "u9(2)", "u10()", "u11()"]
+        calls = ["u1()", "u2()", "u3()", "u4()", "u5(2)", "u6()", "u7()", "u8()", "u9(2)", "u10()", "u11()", "u12(2)", "u13(3)", "u14(3,8)"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["unions.slq"], calls, "unions")
 
     def superposed(self, source, calls, tag):
@@ -472,7 +472,7 @@ class ProbeTests(unittest.TestCase):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["witnesses.slq"], calls, "witnesses")
 
     def test_blocks_that_are_values_over_classical_components(self):
-        differential.compare_expressions(self, self.tools, self.work, PROBES, ["lets.slq"], [f"l{k}()" for k in range(1, 14)], "lets")
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["lets.slq"], [f"l{k}()" for k in range(1, 15)], "lets")
 
     def test_conditions_that_a_qubit_is_0(self):
         # The rows where it is 0 are a state of their own for the block, and are joined with the others again.
@@ -645,7 +645,8 @@ class ProbeTests(unittest.TestCase):
         # variable then gets another type).
         calls = ["s1(0,1)", "s1(1,0)", "s1(0,0)", "s1(1,1)", "s2(0,1)", "s2(1,0)", "s2(2,3)", "s2(3,3)", "s2(0,0)", "s2(3,0)", "s3()",
                  "s4()", "s5()", "s6()", "s7(0)", "s7(1)", "s7(2)", "s8(0)", "s8(2)", "s9()", "s10(0,2)", "s10(1,1)", "s11()",
-                 "s12(0,1)", "s12(2,2)", "s13()", "s14()", "s15()", "s16()", "s17()", "s18(3)"]
+                 "s12(0,1)", "s12(2,2)", "s13()", "s14()", "s15()", "s16()", "s17()", "s18(3)",
+                 "s19()", "s20(1)", "s20(2)", "s20(4)"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["swaps.slq"], calls, "swaps")
 
     def test_conversions_between_lengths(self):
@@ -690,7 +691,7 @@ class ProbeTests(unittest.TestCase):
 
     def test_what_stays_exact_in_a_vector(self):
         # `v[0]=3` in a `!ℝ^2` is `3`, until something converts the vector, and then `3.0`.
-        differential.compare_expressions(self, self.tools, self.work, PROBES, ["kinds.slq"], [f"k{k}()" for k in range(1, 43)], "kinds")
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["kinds.slq"], [f"k{k}()" for k in range(1, 45)], "kinds")
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["members.slq"], [f"m{k}()" for k in range(1, 44)], "members")
 
     def test_numbers_that_get_too_large(self):
@@ -728,7 +729,7 @@ class ProbeTests(unittest.TestCase):
     def test_tuples_of_components_of_the_same_type(self):
         # `([1,2],[3,4])` is printed as an array of arrays if the lengths in the
         # types come out the same, however these are written.
-        calls = [f"s{k}()" for k in range(1, 39)] + [f"s{k}({a})" for k in range(39, 43) for a in ("3,8", "3,3")]
+        calls = [f"s{k}()" for k in range(1, 39)] + [f"s{k}({a})" for k in range(39, 43) for a in ("3,8", "3,3")] + ["s43()", "s44()"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["sametypes.slq"], calls, "sametypes")
 
     def test_values_that_are_handed_over(self):

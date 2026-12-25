@@ -25,3 +25,7 @@ def l11(){ v:=(1:!𝔹,0:𝔹,5:!ℕ); q:=H(0:𝔹); r:=H(0:𝔹); if r { if (le
 def l12(){ v:=[0:𝔹,1:𝔹]:𝔹[]; q:=H(0:𝔹); r:=H(0:𝔹); if r { if (let { l:=1; } in v.length>1) { q:=X(q); } } return (v,q,r); }
 // As a number.
 def l13(){ v:=(3:!ℕ,0:𝔹); q:=0:uint[4]; q[0]:=H(q[0]); i:=2; q+=(let { l:=i; } in v[0]); s:=(let { l:=i+1; } in v[0]); return (v,q,s); }
+// A quantum let as the condition of a phase, in a function called under a quantum condition: what can wait is
+// what writes no column (random programs, batch 256005).
+def l14_under[τ:qtype](const c:𝔹,f:τ!→mfree τ,x:τ)mfree:τ{ if c { x:=f(x); } return x; }
+def l14(){ x:=H(0:𝔹); c:=H(0:𝔹); x:=l14_under(c,(λ(y:𝔹)mfree{ if (let { l:=dup(y); } in dup(l)) { phase(π/2); } return y; }),x); return (H(x),c); }

@@ -17,3 +17,7 @@ def s15(){ i:=H(0),j:=H(0); x:=(5:uint[4],2:uint[4]); (x[0][i],x[0][j]):=(x[0][j
 def s16(){ v:=([1:int[8]]:(int[8])^1,[2:int[8]]:(int[8])^1); q:=H(0:𝔹); if q { (v[0],v[1]):=(v[1],v[0]); } return (v,q); }
 def s17(){ v:=vector(3,(0:𝔹,1:int[4])); v[1][1]+=2; q:=H(0:𝔹); if q { for i in 0..5 { (v[i%3],v[(i+1)%3]):=(v[(i+1)%3],v[i%3]); } } else { } return (v,q); }
 def s18(n:!ℕ){ v:=vector(n,vector(n,0:𝔹)); v[1][0]:=X(v[1][0]); q:=H(0:𝔹); if q { repeat 3 { (v[0],v[1]):=(v[1],v[0]); } } return (v,q); }
+// Components that change places in a loop without rounds, in a block under a quantum condition: what the frontend
+// holds them in for that was never made, and nothing was there to go (random programs, batch 52011: undefined in D).
+def s19(){ v:=vector(3,([0:int[2],1:int[2]] coerce int[2]^2)); q:=H(0:𝔹); if q { } else { for i in 1..1 { (v[2],v[0]):=(v[0],v[2]); } } return (v,q); }
+def s20(n:!ℕ){ v:=vector(3,([0:int[2],1:int[2]] coerce int[2]^2)); q:=H(0:𝔹); if q { v[1][0]:=v[1][0]; } else { for i in 1..n { (v[2],v[0]):=(v[0],v[2]); } } return (v,q); }
