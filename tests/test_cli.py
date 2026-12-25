@@ -191,6 +191,20 @@ void main(){
         self.assertEqual(self.run_tool(self.tools.slq2d, f"--exe={binary}", "--root=notmain", "nomain.slq"), (0, "", ""))
         self.assertEqual(self.run_tool(str(binary)), (0, "", ""))
 
+    def test_the_same_program_every_time(self):
+        # What slq2d writes for a program does not depend on where in memory things are. Tables of what is worked
+        # out once for an expression once had the addresses of expressions as keys: a copy of a type's width that was
+        # gone could leave its address to another expression, which was then taken for it. In Silq's
+        # qft_general.slq that made `log₂(N)` in a width a call of `ceil`, in two runs of eight.
+        tests = Path(__file__).resolve().parent.parent / "silq" / "test"
+        programs = set()
+        for _ in range(8):
+            ran = subprocess.run([self.tools.slq2d, "--emit-d", "--run", "qft_general.slq"], cwd=tests, text=True, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, timeout=300, check=False, env={**os.environ, "SLQ2D_CACHE": str(self.work / "cache")})
+            self.assertEqual(ran.returncode, 0, ran.stderr[:2000])
+            programs.add(ran.stdout)
+        self.assertEqual(len(programs), 1)
+
     def test_tables_are_read_only_data(self):
         # A table of numbers of the top level is data that nothing writes. If
         # the D compiler put it where data can be written, the collector

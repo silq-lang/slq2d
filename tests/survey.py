@@ -17,6 +17,11 @@ varies measures something random. It is counted as random if some output of
 slq2d is one of the interpreter's, and apart if none is after thirty runs of
 each. (A random program whose first runs happen to agree counts as the same.)
 
+With SLQ2D_SURVEY_MAINS=1 in the environment, a file whose options run
+nothing but that has a `def main` is run as well, with its options and
+`--run`: most of these are tests of the frontend, but a program that the
+interpreter can run is one that slq2d has to run too.
+
 Prints how many files slq2d refuses (and why), and for the rest whether it
 prints what the interpreter prints. Each child runs in its own process group
 with a memory cap, so a runaway is recorded instead of disturbing the rest.
@@ -61,18 +66,23 @@ def run(cmd, timeout):
         return None, "", "timeout"
 
 
+MAINS = os.environ.get("SLQ2D_SURVEY_MAINS") == "1"
+
+
 def options(path):
     head = path.read_bytes()[:400].decode("utf-8", "replace").lstrip()
     if head.startswith(("// skip", "//skip")):
         return None
     match = re.search(r"^// ?args:(.*)$", head, re.M)
-    if not match:
-        return None
     try:
-        found = shlex.split(match.group(1).split("///")[0])  # (behind that: the errors that the line expects)
+        found = shlex.split(match.group(1).split("///")[0]) if match else []  # (behind that: the errors that the line expects)
     except ValueError:
         return None
-    return found if any(o.split("=")[0] in RUNS for o in found) else None
+    if any(o.split("=")[0] in RUNS for o in found):
+        return found
+    if MAINS and re.search(r"^def main\s*\(", path.read_text(encoding="utf-8", errors="replace"), re.M):
+        return found + ["--run"]
+    return None
 
 
 def printed(ran):

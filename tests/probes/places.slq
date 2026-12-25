@@ -22,3 +22,15 @@ def p10(){ x:=H(0:𝔹); y:=dup(x); f:=()⇒x; g:=()⇒y; fs:=(f,g); (a,b):=fs; 
 def p11(){ x:=1:𝔹; y:=dup(x); f:=()⇒CNOT(x,y); a:=f(); measure(a); return f; }
 def p12(){ x:=1:𝔹; y:=dup(x); f:=()⇒CNOT(x,y); a:=f(); return (measure(a),measure(f)); }
 def p13(){ x:=1:𝔹; y:=dup(x); f:=()⇒CNOT(x,y); return (measure(f),0); }
+// Gates in a comprehension of components that an index picks while the program runs, handed to a function that
+// returns a function: a component of what the comprehension gives is one of those that its components are. (It was
+// refused: the element was found for each component of the vector that it returns, and asked for any component.)
+def q1g[m:!ℕ](const p:(!ℝ×(𝔹!→mfree 𝔹)^m))(q:𝔹^m){ (θ,f):=p; for i in 0..m { q[i]:=f[i](q[i]); } phase(θ); return q; }
+def q1s[n:!ℕ,m:!ℕ](const params:(!ℝ×(𝔹!→mfree 𝔹)^m)^n)(q:𝔹^m){ for p in params { q:=q1g(p)(q); } return q; }
+def p14(){ table:=[[(0,[X,I]),(π,[I,X])],[(0,[X,X]),(π/2,[H,I])]]; k:=(measure(H(H(0:𝔹))) as !ℕ)+1; q:=vector(2,0:𝔹); return q1s([dup(table[j][k]) for j in 0..2])(q); }
+def p15(){
+	table:=[[(0,[X,I]),(π,[I,X])],[(0,[X,X]),(π,[X,I])]];
+	q:=vector(2,0:𝔹);
+	def a(j:!ℕ) ⇒ measure(q1s([dup(table[j][k]) for k in 0..2])(q));
+	return a(1);
+}

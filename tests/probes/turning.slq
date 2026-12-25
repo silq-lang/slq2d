@@ -49,3 +49,8 @@ def q21_rl(c:!𝔹){ y:=[1,2]:!uint[4][]; for j in 0..2 { repeat 2 { y[j]+=j as 
 def q21(){ return q21_rl(true); }
 def q22_rl(c:!𝔹){ y:=0:!𝔹; z:=0:!𝔹; for j in 0..3 { y⊕=1:𝔹; z⊕=y; } y:=H(y); return (y,z); }
 def q22(){ return q22_rl(true); }
+// Read at a quantum index before it is written: the column starts with what the variable held, before the statement
+// that reads it (`x[i]⊕=x[j]` reads `x[j]` first; Silq's test/indexOpAssign8_2.slq).
+def q23(){ x:=[1,1]; i:=H(0); j:=H(0); x[i]⊕=x[j]; return (x,i,j); }
+def q24(){ x:=(1,0,1):!𝔹^3; i:=0:uint[2]; i[0]:=H(i[0]); x[i+1]⊕=x[i]; return (x,i); }
+def q25(){ x:=[1,0,1,1]:!𝔹[]; i:=H(0); y:=x[i]; x[1]⊕=y; return (x,i); }

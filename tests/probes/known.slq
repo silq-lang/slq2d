@@ -50,3 +50,6 @@ def k19f(n:!ℕ,x:!ℤ){ a:=x as !int[n]; b:=a as !𝔹^n; c:=b as !uint[n]; ret
 def k19()⇒k19f(5,-3);
 // A loop that makes it longer.
 def k20(){ x:=():𝔹^0; for n in 0..4 { x:=x~(H(0:𝔹),); } return x; }
+// A condition on numbers that a conversion changes: `294 coerce !uint[7]` is 38, so the block is not taken (it was
+// taken to be, and the other said that it does not run). Found by tests/random_programs.py, batch 84007.
+def k21(){ r:=0; if ((116:!uint[7])-(1:!uint[7]))≤((294) coerce !uint[7]) { r=1; } else { r=2; } if (300 as !uint[8])=44 { r+=10; } return r; }

@@ -391,7 +391,7 @@ class ProbeTests(unittest.TestCase):
     def test_widths_and_lengths_that_are_known(self):
         # A function has an instance for the widths that it is called with, or one for all of them.
         from unittest import mock
-        calls = [f"k{k}()" for k in range(1, 21) if k not in (7, 8, 14)]
+        calls = [f"k{k}()" for k in range(1, 22) if k not in (7, 8, 14)]
         self.superposed("known.slq", calls, "known")
         with mock.patch.dict(os.environ, {"SLQ2D_WIDTHS": "0"}):
             self.superposed("known.slq", calls, "unknown")
@@ -492,8 +492,9 @@ class ProbeTests(unittest.TestCase):
         self.superposed("partial.slq", [f"p{k}()" for k in range(1, 37)], "partial")
 
     def test_what_makes_a_classical_variable_quantum(self):
-        # An update, a component at a quantum index, or a loop, before its first round.
-        self.superposed("turning.slq", [f"q{k}()" for k in range(1, 23)], "turning")
+        # An update, a component at a quantum index, or a loop, before its first round; also where a statement reads it
+        # at a quantum index before one writes it (q23, q24).
+        self.superposed("turning.slq", [f"q{k}()" for k in range(1, 26)], "turning")
 
     def test_what_is_only_evaluated_if_it_is_needed(self):
         # `x[i] &&= f()` does not call `f` if `x[i]` is false, which shows if `f` prints something or measures.
@@ -986,7 +987,7 @@ class ProbeTests(unittest.TestCase):
         # Each place of a tuple or an array holds one function, which the
         # variable, the parameter or the result knows; a function that was
         # called for the only time is printed without what the call used up.
-        calls = [f"p{i}()" for i in range(1, 7)] + ["p7(3)"] + [f"p{i}()" for i in range(8, 14)]
+        calls = [f"p{i}()" for i in range(1, 7)] + ["p7(3)"] + [f"p{i}()" for i in range(8, 15)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["places.slq"], calls, "places")
 
     def test_what_computing_a_function_does(self):
@@ -1063,7 +1064,7 @@ class ProbeTests(unittest.TestCase):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["never.slq"], calls, "never")
         import subprocess
         for call in ["n1(true)", "n2(true,(1,0))", "n3(true,H(0:𝔹))", "n4(true)", "n5(true)", "n8(true)", "n9(true)", "n10(false)", "n11(true)", "n12(false)",
-                     "n13(false)", "n14(true)", "n15(false)", "n16(false)"]:
+                     "n13(false)", "n14(true)", "n15(false)", "n16(false)", "n17()", "n18()", "n19(0)"]:
             with self.subTest(call=call):
                 reference, ours = [subprocess.run([tool, f"--run={call}", "never.slq"], cwd=PROBES, text=True, stdout=subprocess.PIPE,
                                                   stderr=subprocess.PIPE, timeout=300, check=False) for tool in (self.tools.silq, self.tools.slq2d)]
