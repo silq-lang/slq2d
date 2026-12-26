@@ -94,6 +94,8 @@ class ProbeTests(unittest.TestCase):
         failing += [("fd1()", "`7` is not a canonical representative modulo `7`"), ("fd2()", "bad forget"), ("fe1()", "assertion failure")]
         failing += [("fe2()", "assertion failure"), ("fe3()", "assertion failure"), ("fe4()", message), ("fe5()", "index out of bounds")]
         failing += [("fe6()", message), ("fe7()", "division by zero"), ("fe8()", "division by zero"), ("fe9()", "index out of bounds")]
+        failing += [("fg1()", "division by zero"), ("fg2()", "index out of bounds"), ("fg3()", "index out of bounds"), ("fg4()", message)]
+        failing += [(f"fg{k}()", "division by zero") for k in (5, 6, 7)]
         differential.compare_failures(self, self.tools, PROBES, "ghosts.slq", failing)
         calls = ["ok1()", "ok2()", "ok3(4)", "ok4()", "ok6()", "ok8()", "ok9()", "ok10()", "ok11()", "ok12()", "ok13()", "ok14()", "ok15()", "ok16()", "ok17()", "ok18()", "ok19()", "ok20()", "ok21()", "ok22()", "ok23()",
                  "ok24()", "ok25()", "ok26()", "ok27()", "ok28()", "ok29()", "ok30()"]
@@ -101,6 +103,9 @@ class ProbeTests(unittest.TestCase):
         # What the block that the state takes defines and changes is not touched by the ghost of the other, and what
         # follows a block that returned starts from the other.
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["ghosts.slq"], [f"dv{k}()" for k in range(1, 17)], "ghosts-defined")
+        # What a `lifted` function gives for classical values counts in a ghost, whatever its types are; and what the
+        # types call quantum cannot fail there.
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["ghosts.slq"], [f"cv{k}()" for k in range(1, 10)], "ghosts-values")
 
     def test_dead_branches_can_be_skipped(self):
         # `--skip-dead-branches`: no ghosts. What fails in the simulator only in a block that no basis state takes, or
@@ -528,6 +533,12 @@ class ProbeTests(unittest.TestCase):
             with self.subTest(k=k):
                 self.assertEqual(*[subprocess.run([tool, f"--run=h{k}()", "samefunctions.slq"], cwd=PROBES, text=True, capture_output=True,
                                                   timeout=300, check=True).stdout for tool in (self.tools.slq2d, self.tools.silq)])
+
+    def test_values_of_lifted_functions_in_superpositions(self):
+        good = [1, 2, 3, 5, 7, 9, 10, 12, 14, 17, 19]
+        self.superposed("byvalue.slq", [f"g{k}()" for k in good], "byvalue")
+        differential.compare_failures(self, self.tools, PROBES, "byvalue.slq", [
+            (f"g{k}()", "division by zero") for k in (4, 6, 8, 15, 16, 18)] + [("g11()", "index out of bounds"), ("g13()", "assertion failure")])
 
     def test_random_functions_that_change_what_they_captured(self):
         import random_captures

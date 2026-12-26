@@ -1,0 +1,41 @@
+// Calls of `lifted` functions on classical values in functions that work on a superposition (see
+// `test_values_of_lifted_functions_in_superpositions`): such a call is made once, and where it fails at a place that its
+// types call quantum, that is a failure only if a basis state gets there.
+def shared(const x:int[8],const y:int[8])lifted:int[8]{ z:=x div y; return z+1; }
+def f(const q:𝔹,n:!ℕ)lifted:int[8]{
+	if q{ y:=1:int[8]; }
+	else{ c:=shared(n as !int[8],n as !int[8]); y:=c:int[8]; }
+	return y;
+}
+def g1(){ p:=H(0:𝔹); r:=f(1:𝔹,0); return (p,r); }
+def g2(){ r:=f(1:𝔹,0); return r; }
+def g3(){ p:=H(0:𝔹); r:=f(1:𝔹,1); return (p,r); }
+def g4(){ p:=H(0:𝔹); r:=f(p,0); return (p,r); }
+def h(const q:𝔹,n:!ℕ){
+	p:=H(0:𝔹);
+	if q{ y:=1:int[8]; }
+	else{ c:=shared(n as !int[8],n as !int[8]); y:=c:int[8]; }
+	return (p,y);
+}
+def g5(){ return h(1:𝔹,0); }
+def g6(){ return h(0:𝔹,0); }
+def g7(){ // (a block of its own, with a gate in it)
+	p:=H(0:𝔹); q:=0:𝔹; y:=0:int[8]; n:=0;
+	if q{ p:=H(p); c:=shared(n as !int[8],n as !int[8]); y+=c; }
+	return (p,q,y);
+}
+def g8(){ p:=H(0:𝔹); q:=0:𝔹; y:=0:int[8]; n:=0; if p{ q:=H(q); c:=shared(n as !int[8],n as !int[8]); y+=c; } return (p,q,y); }
+def g9(){ p:=H(0:𝔹); q:=0:𝔹; y:=0:int[8]; n:=2; if q{ p:=H(p); c:=shared(n as !int[8],n as !int[8]); y+=c; } return (p,q,y); }
+def pick(const a:int[8][],const i:int[8])lifted:int[8]{ return dup(a[i]); }
+def g10(){ p:=H(0:𝔹); q:=0:𝔹; ks:=[1:!int[8],2:!int[8]]; n:=5; if q{ y:=pick(ks,n as !int[8]):int[8]; }else{ y:=1:int[8]; } return (p,q,y); }
+def g11(){ p:=H(0:𝔹); ks:=[1:!int[8],2:!int[8]]; n:=5; if p{ y:=pick(ks,n as !int[8]):int[8]; }else{ y:=1:int[8]; } return (p,y); }
+def g12(){ p:=H(0:𝔹); q:=0:𝔹; n:=0; if q{ c:=shared(n as !int[8],n as !int[8]); k:=c+1; assert(k==1); y:=k:int[8]; }else{ y:=1:int[8]; } return (p,q,y); }
+def g13(){ p:=H(0:𝔹); q:=0:𝔹; n:=0; if q{ c:=shared(n as !int[8],n as !int[8]); k:=c+1; assert(k==2); y:=k:int[8]; }else{ y:=1:int[8]; } return (p,q,y); }
+def inner(const q:𝔹,n:!ℕ){ r:=H(0:𝔹); c:=shared(n as !int[8],n as !int[8]); y:=c:int[8]; if q{ y+=1; } return (r,y); }
+def g14(){ p:=H(0:𝔹); q:=0:𝔹; if q{ (r,y):=inner(1:𝔹,0); }else{ (r,y):=(0:𝔹,1:int[8]); } return (p,q,r,y); }
+def g15(){ p:=H(0:𝔹); if p{ (r,y):=inner(1:𝔹,0); }else{ (r,y):=(0:𝔹,1:int[8]); } return (p,r,y); }
+def g16(){ p:=H(0:𝔹); q:=dup(p); n:=0; if q{ c:=shared(n as !int[8],n as !int[8]); y:=c:int[8]; }else{ c:=shared(n as !int[8],1:!int[8]); y:=c:int[8]; } return (p,q,y); }
+def g17(){ p:=H(0:𝔹); q:=1:𝔹; n:=0; if q{ return (p,q,1:int[8]); } c:=shared(n as !int[8],n as !int[8]); return (p,q,c:int[8]); }
+def late(const p:𝔹,n:!ℕ){ r:=H(0:𝔹); if p{ return (r,1:int[8]); } c:=shared(n as !int[8],n as !int[8]); return (r,c:int[8]); }
+def g18(){ p:=H(0:𝔹); r:=late(p,0); return (p,r); }
+def g19(){ p:=1:𝔹; r:=late(p,0); return (p,r); }

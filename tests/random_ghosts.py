@@ -4,11 +4,13 @@ where the block that the state does not take runs as a ghost (`ghostBlock` in
 slq2d.d). The two blocks of a condition define the same variables, or change
 those from before, numbers and arrays, classical and quantum; there are loops,
 returns and calls, and what is classical in either block fails now and then.
-Each is called on basis states, and once on a superposition (`g…`), where it
-runs for each row and the ghosts after the rows. What slq2d prints, or fails
-with, has to be what the simulator does. (Where a call on a superposition fails
-in two places, slq2d can tell the other one: it comes to them row by row, the
-simulator statement by statement. Those are counted apart.)
+Each is called on basis states, also in a loop with the same classical arguments
+(`h…`), where it runs without ghosts once it is known that nothing classical
+fails, and once on a superposition (`g…`), where it runs for each row and the
+ghosts after the rows. What slq2d prints, or fails with, has to be what the
+simulator does. (Where a call on a superposition fails in two places, slq2d can
+tell the other one: it comes to them row by row, the simulator statement by
+statement. Those are counted apart.)
 
     python3 tests/random_ghosts.py SILQ SLQ2D FIRST COUNT
 
@@ -30,15 +32,29 @@ def lowered(n:!ℕ,const x:int[8])lifted:int[8]{ k:=n sub 1; return x+(k as !int
 def picked(const a:int[8][],i:!ℕ)lifted:int[8]{ return dup(a[i]); }
 def either(const q:𝔹,n:!ℕ,const x:int[8])lifted:int[8]{ if q{ y:=x+(1:!int[8]); } else{ y:=x+((n sub 2) as !int[8]); } return y; }
 def early(const q:𝔹,n:!ℕ)lifted:int[8]{ if q{ return 1:int[8]; } k:=n sub 2; return k as int[8]; }
+def chosen(const a:int[8][],const x:int[8])lifted:int[8]{ return dup(a[x]); }
+def counted(c:!int[8]^3,i:!ℕ,const q:𝔹,const x:int[8])lifted:!int[8]^3×int[8]{
+	d:=c;
+	d[0]+=1;
+	if q{ y:=x+d[0]; }else{ y:=x+d[i]; }
+	d[i]=d[0]+(less(i+1) as !int[8]);
+	return (d,y);
+}
+def spread(v:int[8]^20,i:!ℕ,const q:𝔹,const x:int[8])lifted:int[8]^20{ w:=dup(v); w[1]+=x; if q{ w[i]=dup(x); }else{ w[i+15]+=1; } return w; }
+def broad(const x:int[8],const q:𝔹)lifted:int[8]^20{ v:=vector(20,dup(x)); if q{ v[3]+=1; } return v; }
+def total(const x:int[8],const y:int[8])lifted:int[8]{ return x+y; }
+def shared(const x:int[8],const y:int[8])lifted:int[8]{ z:=x div y; return z+1; }
+def among(const a:int[8][],const x:int[8])lifted:int[8]{ return dup(a[x]); }
 """
 
 
 class Function:
     """One function: its variables by kind, as they are where the text has got to."""
 
-    def __init__(self, rng: random.Random, name: str):
+    def __init__(self, rng: random.Random, name: str, earlier: list[str] | None = None):
         self.rng = rng
         self.name = name
+        self.earlier = earlier or []  # functions that it can call
         self.count = 0
         self.loops = 0
         # kinds: n (!ℕ), c (!int[8]), y (int[8]), N (!ℕ[]), C (!int[8]^3), Y (int[8]^3), L (int[8][])
@@ -95,6 +111,10 @@ class Function:
             return f"{r.choice(lists)}[{self.index()}]"
         if depth and pick < 0.65:
             return f"({self.classical(0)}+{self.classical(0)})"
+        if depth and pick < 0.77:
+            # (Functions whose types are quantum: what they give for something classical is classical.)
+            return r.choice([f"total({self.classical(0)},{self.classical(0)})", f"shared({self.classical(0)},{r.choice(['1:!int[8]', self.classical(0)])})",
+                             f"among([{self.classical(0)},{self.classical(0)},{self.classical(0)}]:!int[8][],{self.index()} as !int[8])"])
         return f"({self.nat(1)} as !int[8])"
 
     def quantum(self, depth: int = 2) -> str:
@@ -115,9 +135,29 @@ class Function:
             return f"either({self.condition()},{self.nat(1)}+{r.choice('222220')},{r.choice(known)})"
         if pick < 0.88:
             return f"early({self.condition()},{self.nat(1)}+{r.choice('222220')})"
-        if pick < 0.94:
+        if pick < 0.90:
             return f"(if {self.condition()} then {self.quantum(depth - 1)} else {self.quantum(depth - 1)})"
+        if pick < 0.95 and known:
+            x = r.choice(known)
+            return r.choice([
+                f"counted({self.value('C')},{self.index()},{self.condition()},{x})[1]",
+                f"spread(broad({x},{self.condition()}),{r.choice('0123')},{self.condition()},{x})[{self.index()}]",
+                f"broad({x},{self.condition()})[{self.index()}]",
+                self.call() if self.earlier and depth and not self.loops else f"broad({x},q0)[1]",
+                self.call() if self.earlier and depth and not self.loops else f"dup({x})",
+                f"chosen({r.choice(self.names('L'))},{x})" if r.random() < 0.3 else f"lowered(1,{x})",
+            ])
+        if pick < 0.985 and self.names("L"):
+            return r.choice([f"among({r.choice(self.names('L'))},{self.index()} as int[8])", f"dup({r.choice(self.names('L'))}[{self.index()} as int[8]])",
+                             f"(({self.nat(1)} as int[8]) div ({self.nat(1)}+{r.choice('1110')} as int[8]))"])
         return f"({self.classical()} as int[8])"
+
+    def call(self) -> str:
+        """A component of what an earlier function gives."""
+        r = self.rng
+        known = self.names("y")
+        return (f"{r.choice(self.earlier)}({self.condition()},{self.condition()},{r.choice(known)},{r.choice(known)},"
+                f"{self.nat(1)},{self.nat(1)},{r.choice(self.names('L'))})[{r.randrange(2)}]")
 
     def condition(self) -> str:
         r = self.rng
@@ -280,7 +320,7 @@ def batch(number: int, functions: int = 24) -> tuple[str, list[str]]:
     rng = random.Random(f"ghosts {number}")
     texts, calls = [HELPERS], []
     for k in range(functions):
-        texts.append(Function(rng, f"f{k}").text())
+        texts.append(Function(rng, f"f{k}", [f"f{j}" for j in range(max(0, k - 4), k)]).text())
         for _ in range(3):
             args = [f"{rng.randrange(2)}:𝔹", f"{rng.randrange(2)}:𝔹", f"{rng.randrange(5)}:int[8]", f"{rng.randrange(5)}:int[8]",
                     str(rng.randrange(5)), str(rng.randrange(5)), "[" + ",".join(f"{rng.randrange(5)}:int[8]" for _ in range(rng.randrange(1, 5))) + "]"]
@@ -289,6 +329,15 @@ def batch(number: int, functions: int = 24) -> tuple[str, list[str]]:
         args[rng.choice([2, 3])] = "dup(x)"
         texts.append(f"def g{k}(){{ q:=H(0:𝔹); x:=(if q then {rng.randrange(5)}:int[8] else {rng.randrange(5)}:int[8]); r:=f{k}({','.join(args)}); return (q,x,r); }}")
         calls.append(f"g{k}()")
+        # (With the same classical arguments again and again, and others that are quantum: at the second such call it is
+        # found out whether anything classical can fail, and if not, the others run without ghosts.)
+        same = f"{rng.randrange(1, 5)},{rng.randrange(1, 5)}"
+        values = [f"{rng.randrange(5)}:int[8]" for _ in range(rng.randrange(1, 5))]
+        for _ in range(4):
+            calls.append(f"f{k}({rng.randrange(2)}:𝔹,{rng.randrange(2)}:𝔹,{rng.randrange(5)}:int[8],{rng.randrange(5)}:int[8],{same},[{','.join(values)}])")
+        repeated = f"f{k}(i%2=1,(i div 2)%2=1,(i%5) as !int[8],((3*i+1)%5) as !int[8],{same},[{','.join(['(i%4) as !int[8]'] * len(values))}])"
+        texts.append(f"def h{k}(){{ r:=[]:int[8][]; for i in 0..6{{ r~=[{repeated}[0]]; r~=[{repeated}[1]]; }} return r; }}")
+        calls.append(f"h{k}()")
     return "\n".join(texts) + "\n", calls
 
 
@@ -310,7 +359,7 @@ def compare(silq: str, slq2d: str, number: int, functions: int = 24, failures: i
     different: list[str] = []
     with tempfile.TemporaryDirectory(prefix="slq2d-ghosts-") as work:
         # A function that the frontend refuses is left out: which those are, it says by the lines.
-        pieces = re.split(r"(?m)^(?=def [f]\d+\()", text)
+        pieces = re.split(r"(?m)^(?=def f\d+\()", text)
         path = Path(work) / "ghosts.slq"
         for _ in range(len(pieces)):
             path.write_text("".join(pieces), encoding="utf-8")
@@ -328,14 +377,14 @@ def compare(silq: str, slq2d: str, number: int, functions: int = 24, failures: i
                 return [f"batch {number}: {said(output + error)}"], count
             count["not Silq"] += len(pieces) - len(kept)
             pieces = kept
-        there = {name for piece in pieces for name in re.findall(r"(?m)^def ([fg]\d+)\(", piece)}
+        there = {name for piece in pieces for name in re.findall(r"(?m)^def ([fgh]\d+)\(", piece)}
         calls = [call for call in calls if call.split("(")[0] in there]
         good, bad = [], []
         for call in calls:
             status, output, error = run([silq, f"--run={call}", "ghosts.slq"], work, 120)
             (bad if said(output + error) else good).append((call, output, said(output + error)))
-        for kind in "fg":
-            part = [one for one in good if one[0].startswith(kind)]
+        for kind in ("fh", "g"):
+            part = [one for one in good if one[0][0] in kind]
             if not part:
                 continue
             arguments = [f"--run={part[0][0]}"] + [f"--and-run={call}" for call, _, _ in part[1:]]
@@ -352,8 +401,18 @@ def compare(silq: str, slq2d: str, number: int, functions: int = 24, failures: i
                     count["same"] += 1
         rng = random.Random(number)
         for call, _, expected in rng.sample(bad, min(failures, len(bad))):
+            # (Behind calls with the same classical arguments that do not fail, if there are any.)
+            key = call.split(":int[8],", 2)[-1].split(",[")[0], call.split("(")[0], call.count(":int[8]")
+            before = [] if call[0] != "f" else [(one, told) for one, told, _ in good
+                                                if (one.split(":int[8],", 2)[-1].split(",[")[0], one.split("(")[0], one.count(":int[8]")) == key]
+            if before:
+                arguments = [f"--run={before[0][0]}"] + [f"--and-run={one}" for one, _ in before[1:]] + [f"--and-run={call}"]
+                status, output, error = run([slq2d, "--no-cache", "--dflags=-O0", *arguments, "ghosts.slq"], work, 1200)
+                if (output, said(error)) != ("".join(told for _, told in before), expected):
+                    different.append(f"batch {number}: {call} after {[one for one, _ in before]}: silq {expected[:200]!r}, slq2d {output.strip()!r} {said(output + error)[:200]!r}")
+                    continue
             status, output, error = run([slq2d, "--dflags=-O0", f"--run={call}", "ghosts.slq"], work, 1200)
-            if call.startswith("g") and said(output + error) not in ("", expected):
+            if call[0] == "g" and said(output + error) not in ("", expected):
                 count["elsewhere"] += 1
             elif said(output + error) != expected:
                 different.append(f"batch {number}: {call}: silq {expected[:200]!r}, slq2d {output.strip()!r} {said(output + error)[:200]!r}")

@@ -181,3 +181,41 @@ def fe8(){ return gone6(0:𝔹,1:𝔹,0); }
 def gone7(const q:𝔹,const y:int[8][],i:!ℕ)lifted:int[8]{ x:=dup(y); if q{ return 1:int[8]; } else{ x~=[2:int[8]]; } return dup(x[i]); }
 def dv16(){ return gone7(1:𝔹,[5:int[8],6:int[8]],2); }
 def fe9(){ return gone7(1:𝔹,[5:int[8],6:int[8]],3); }
+// A `lifted` function gives something classical for classical arguments, also
+// one whose types are quantum: that counts in a ghost as anywhere. (What such
+// a function gave was left out there: `cv1` divided by 0, `fg2` did not fail.)
+def next(const x:int[32])lifted:int[32]{ return x+1; }
+def over(const q:𝔹,n:!int[32])lifted:int[32]{ if q{ k:=next(n); y:=(12 div k):int[32]; } else{ y:=0:int[32]; } return y; }
+def cv1(){ return (over(0:𝔹,0:!int[32]),over(1:𝔹,1:!int[32]),over(0:𝔹,3:!int[32]),over(0:𝔹,0:!int[32])); }
+def fg1(){ return (over(0:𝔹,2:!int[32]),over(0:𝔹,-(1:!int[32]))); }
+def within(const q:𝔹,n:!int[32],const a:int[8][])lifted:int[8]{ if q{ k:=next(n); y:=dup(a[k]); } else{ y:=0:int[8]; } return y; }
+def cv2(){ return within(0:𝔹,0:!int[32],[3:int[8],4:int[8]]); }
+def fg2(){ return within(0:𝔹,1:!int[32],[3:int[8],4:int[8]]); }
+def filled(n:!ℕ,const x:int[8])lifted:int[8][]{ return vector(n,x+1):int[8][]; }
+def third(const q:𝔹,x:!int[8],const a:int[8][])lifted:int[8]{ if q{ v:=filled(3,x); y:=dup(a[v[2]]); } else{ y:=0:int[8]; } return y; }
+def cv3(){ return third(0:𝔹,0:!int[8],[3:int[8],4:int[8]]); }
+def fg3(){ return third(0:𝔹,1:!int[8],[3:int[8],4:int[8]]); }
+def lessened(const x:int[32],n:!ℕ)lifted:int[32]{ k:=n sub 1; return x+(k as int[32]); }
+def called(const q:𝔹,n:!ℕ)lifted:int[32]{ if q{ k:=lessened(next(2:!int[32]),n); y:=(12 div k):int[32]; } else{ y:=0:int[32]; } return y; }
+def cv4(){ return (called(0:𝔹,1),called(1:𝔹,2)); }
+def fg4(){ return called(0:𝔹,0); }
+// Where something fails in it that its types call quantum, that is no failure
+// in a ghost, and it gives 0.
+def broken(const x:int[32])lifted:int[32]{ y:=0:int[32]; z:=(5:!int[32]) div y; return x+z; }
+def used(const q:𝔹,n:!int[32],const a:int[8][])lifted:int[8]{ if q{ k:=broken(n); y:=dup(a[k]); } else{ y:=0:int[8]; } return y; }
+def cv5(){ return used(0:𝔹,7:!int[32],[3:int[8],4:int[8]]); }
+def fg5(){ return used(1:𝔹,7:!int[32],[3:int[8],4:int[8]]); }
+// The type of an expression says whether it is classical, not what it is made
+// of: a lookup at the quantum index `n as int[32]` cannot fail in a ghost.
+def typed(const q:𝔹,n:!ℕ,const a:int[8][])lifted:int[8]{ if q{ y:=a[n as int[32]]+([1,2]:!int[8][])[n as int[32]]; } else{ y:=0:int[8]; } return y; }
+def cv6(){ return typed(0:𝔹,7,[3:int[8],4:int[8]]); }
+def quotient(const q:𝔹,n:!ℕ)lifted:int[32]{ if q{ y:=(n as int[32]) div (n as int[32]); } else{ y:=0:int[32]; } return y; }
+def cv7(){ return (quotient(0:𝔹,0),quotient(1:𝔹,3)); }
+// Functions as values, and one that calls itself.
+def held(const q:𝔹,n:!int[32],m:!int[32])lifted:int[32]{ f:=λ(const x:int[32])lifted:int[32]{ return x+m; }; if q{ k:=f(n); y:=(12 div k):int[32]; } else{ y:=0:int[32]; } return y; }
+def cv8(){ return held(0:𝔹,0:!int[32],1:!int[32]); }
+def fg6(){ return held(0:𝔹,2:!int[32],-(2:!int[32])); }
+def counted(const x:int[32],n:!ℕ)lifted:int[32]{ if n=0{ return dup(x); } return counted(x,n sub 1)+1; }
+def after(const q:𝔹,n:!ℕ)lifted:int[32]{ if q{ k:=counted(-(3:!int[32]),n); y:=(12 div k):int[32]; } else{ y:=0:int[32]; } return y; }
+def cv9(){ return (after(0:𝔹,2),after(0:𝔹,4)); }
+def fg7(){ return after(0:𝔹,3); }

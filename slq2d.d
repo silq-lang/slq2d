@@ -3951,7 +3951,8 @@ final class Emitter{
 	// Whether what `helper` can fail on in `e`, not counting what is inside
 	// its operands, is classical.
 	bool failsClassically(Expression e,string helper){
-		bool classical(Expression x){ return !x||isType(x)||x.type&&ty(x).isClassical()||!mentionsQuantum(x); }
+		// (The type says it: `a[n as int[32]]` is a lookup at a quantum index, whatever `n` is, as in the simulator.)
+		bool classical(Expression x){ return !x||isType(x)||(x.type?ty(x).isClassical():!mentionsQuantum(x)); }
 		// Whether every index down to the component that is read or written is
 		// classical, and one of them can be out of range.
 		bool indices(Expression x){
@@ -4098,12 +4099,19 @@ final class Emitter{
 	// of its call, the statement that has that, and so on: that is how a failure
 	// finds out which calls it happened in, and it costs nothing before.
 	enum callMark='\x03';
-	// (`version_`: the name of its second version, if that is what is called.)
-	string called(Inst inst,string[] args,Location loc,string version_=null){
+	// (`version_`: the name of its second version, if that is what is called. `byValue`: see `classicalHere`.)
+	enum valueCall="slqByValue!", valueCallFor="slqByValueFor!", valueCallKept="slqByValueKept!";
+	static string withoutValueCall(string what){ foreach(p;[valueCall,valueCallFor,valueCallKept]) if(what.startsWith(p)) return what[p.length..$]; return what; }
+	string keptError; // what is computed now is computed before a quantum condition says which basis states get to it: where a failure of such a call is kept
+	bool keptUsed;
+	string called(Inst inst,string[] args,Location loc,string version_=null,bool byValue=false){
 		noteCall(inst);
+		auto how=!byValue?"":!branch||kernel!is null?valueCall:keptError.length?valueCallKept:valueCallFor;
+		if(how==valueCallKept){ keptUsed=true; args=keptError~args; }
+		else if(how==valueCallFor) args=mask~args;
 		auto fd=inst.merged?templateBody(inst.fd):inst.fd;
 		immutable library=fd.boolAttribute(Id.s!"artificial")||inst.fd.boolAttribute(Id.s!"artificial");
-		return format("%s%s%s%s%s(%s)",callMark,site(loc),library?"!":"",callMark,version_.length?version_:inst.name,args.join(","));
+		return format("%s%s%s%s%s%s(%s)",callMark,site(loc),library?"!":"",callMark,how,version_.length?version_:inst.name,args.join(","));
 	}
 	// The program without the marks: as text to be read, or as text to be built
 	// after `before` lines of something else, with the table. A statement is a
@@ -4139,7 +4147,7 @@ final class Emitter{
 				if(i%2==0){ r.put(parts[i]); continue; }
 				if(!build) continue;
 				auto what=callee(parts[i+1]);
-				if(times[what]==1){ calls.put(text(number," ",parts[i]," ",what,"\n")); continue; }
+				if(times[what]==1){ calls.put(text(number," ",parts[i]," ",withoutValueCall(what),"\n")); continue; }
 				named~=format("pragma(inline,true) auto ref slqCall%s(A...)(auto ref A a){ return %s%s%s%s(a); }",named.length,callMark,parts[i],callMark,what);
 				r.put(text("slqCall",named.length-1));
 				parts[i+1]=parts[i+1][what.length..$];
@@ -6410,7 +6418,7 @@ final class Emitter{
 			if(auto se=cast(SliceExp)l) return target(se.e);
 			walk(l,(y){ if(auto i=cast(Identifier)y) if(i.meaning) here[i.meaning.getName]=true; });
 		}
-		void value(Expression x){ if(!stop&&x&&!hasEffect(x)) hoistClassical(x,here); else if(x&&hasEffect(x)) stop=true; }
+		void value(Expression x){ if(!stop&&x&&!hasEffect(x)) hoistClassical(x,here,true); else if(x&&hasEffect(x)) stop=true; }
 		void each(Expression e){
 			if(stop||!e) return;
 			if(auto ce=cast(CompoundExp)e){ foreach(x;ce.s) each(x); return; }
@@ -6431,27 +6439,45 @@ final class Emitter{
 		}
 		each(ie.then); each(ie.othw);
 	}
-	void hoistClassical(Expression e,bool[string] avoid=null){
+	// Something classical is computed once, before the rows. Under a quantum condition a failure in a call that its types
+	// call quantum (see `classicalHere`) is one only if a basis state gets there: what failed is kept, and the first that needs the value fails.
+	void hoisted(Expression e,CTy t,bool under){
+		auto tmp=freshLocal(t);
+		auto savedError=keptError, savedUsed=keptUsed;
+		immutable mark=lines.length;
+		if(under&&!keptError.length){
+			keptError=format("e%s",tmpCounter++);
+			keptUsed=false;
+			line(keptError~" = null;");
+		}
+		scope(exit){ keptError=savedError; keptUsed=savedUsed; }
+		line(tmp~" = "~expr(e)~";");
+		auto code=tmp;
+		if(keptError!=savedError){
+			if(keptUsed){ locals[keptError]="SlqError "~keptError~";"; code=format("slqGiven(%s,%s)",tmp,keptError); }
+			else lines=lines[0..mark]~lines[mark+1..$];
+		}
+		lifted[cast(void*)e]=Lifted(code,false,t);
+	}
+	// (`under`: a quantum condition says which basis states get to it.)
+	void hoistClassical(Expression e,bool[string] avoid=null,bool under=false){
 		if(!e||cast(void*)e in lifted) return;
 		if(cast(IteExp)e||cast(LetExp)e||cast(LambdaExp)e||cast(CompoundExp)e) return;
 		// (What reads one of `avoid` is not computed before: its parts that do not may be.)
 		if(avoid.length&&any(e,x=>cast(Identifier)x&&(cast(Identifier)x).meaning&&(cast(Identifier)x).meaning.getName in avoid)){
-			if(auto ce=cast(CallExp)e){ hoistClassical(ce.arg,avoid); return; }
-			foreach(x;e.components) hoistClassical(x,avoid);
+			if(auto ce=cast(CallExp)e){ hoistClassical(ce.arg,avoid,under); return; }
+			foreach(x;e.components) hoistClassical(x,avoid,under);
 			return;
 		}
 		bool trivial=cast(LiteralExp)e||cast(Identifier)e||(cast(TypeAnnotationExp)e&&cast(LiteralExp)bare(e));
 		if(ty(e)&&ty(e).isClassical()&&!mentionsQuantum(e)&&!isUnit(ty(e))){
 			if(trivial||cast(Type)e||isType(e)) return;
-			auto t=cty(ty(e),e);
-			auto tmp=freshLocal(t);
-			line(tmp~" = "~expr(e)~";");
-			lifted[cast(void*)e]=Lifted(tmp,false,t);
+			hoisted(e,cty(ty(e),e),under);
 			return;
 		}
-		if(auto ce=cast(CallExp)e){ hoistClassical(ce.arg,avoid); return; }
+		if(auto ce=cast(CallExp)e){ hoistClassical(ce.arg,avoid,under); return; }
 		if(auto ta=cast(TypeAnnotationExp)e){
-			if(hasTypeAlready(ta)){ hoistClassical(ta.e,avoid); return; }
+			if(hasTypeAlready(ta)){ hoistClassical(ta.e,avoid,under); return; }
 			// (A classical value as a residue or an integer of a width that is only known when the program runs, the
 			// same in every row: `y := 1:ℤstar[n]`, which would be checked to be a unit for every row otherwise.)
 			if(ta.e&&ty(ta.e)&&ty(ta.e).isClassical()&&!mentionsQuantum(ta.e)&&!hasEffect(ta.e)&&ty(ta)&&!isUnit(ty(ta))){
@@ -6459,14 +6485,12 @@ final class Emitter{
 				// (Not where the width or the modulus calls a function: what that computes, and prints, the conversion has
 				// already, where the value is made, see `sizesRun`.)
 				if((t.kind==K.mod||t.kind==K.wide)&&!(t.param&&any(t.param,x=>cast(CallExp)x!is null))){
-					auto tmp=freshLocal(t);
-					line(tmp~" = "~expr(ta)~";");
-					lifted[cast(void*)ta]=Lifted(tmp,false,t);
+					hoisted(ta,t,under);
 					return;
 				}
 			}
 		}
-		foreach(x;e.components) hoistClassical(x,avoid);
+		foreach(x;e.components) hoistClassical(x,avoid,under);
 	}
 	// Emits `emitBody` as the body of a loop over a range of rows, in a nested
 	// function that the runtime calls for pieces of the state; rows outside the
@@ -11545,7 +11569,8 @@ final class Emitter{
 					for(size_t i=2;i<parts.length;i+=2){
 						auto e=parts[i].indexOf('(');
 						if(e<0) continue;
-						auto c=&calls.require(parts[i][0..e],Calls());
+						auto what=parts[i][0..e];
+						auto c=&calls.require(withoutValueCall(what),Calls());
 						c.times++; c.from=k; c.looped=loops.length!=0;
 					}
 				}
@@ -13122,7 +13147,7 @@ final class Emitter{
 			handedTo=requestHanded(inst,ownArgs,lentArgs);
 			if(ownVia&&handing) handing.calls~=handedTo[1..$];
 		}else request(inst);
-		auto code=resultOf(ce,called(inst,cargs,ce.loc,handedTo),rc);
+		auto code=resultOf(ce,called(inst,cargs,ce.loc,handedTo,classicalHere(ce,inst)),rc);
 		if(branch&&kernel!is null&&hasCtx(inst)&&ce.newFunctionVar&&holdsQuantum(inst.shape)){
 			// A function that could be called once goes on as what it still
 			// holds: what its body consumed is no longer there.
@@ -13143,6 +13168,15 @@ final class Emitter{
 		return code;
 	}
 
+	// Whether what a call gives is classical where it is called, while the function gives something quantum: a `lifted`
+	// function on classical values, `k:=larger(n,1)` for `def larger(const a:int[32],const b:int[32])lifted:int[32]`. In a
+	// ghost, where a function does nothing about what is quantum in it, the value counts then (see `slqByValue`). In a function that
+	// works on a superposition it is made once, for all basis states that get to it: a failure that the types call quantum
+	// is one if there are any.
+	bool classicalHere(CallExp ce,Inst inst){
+		if(skipDead&&!(branch&&kernel is null)||!ce.type||isType(ce)||typeLike(ce.type)||isFunTy(ce.type)) return false;
+		return !isQuantum(ty(ce))&&isQuantum(codOf(inst));
+	}
 	static Expression[] splitArgs(FunctionDef fd,Expression arg){
 		Expression[] args;
 		if(auto tpl=cast(TupleExp)arg){ if(fd.isTuple) args=tpl.e; else args=[arg]; }
@@ -17594,7 +17628,7 @@ void slqFindCalls(SlqError e){
 		import std.array : split;
 		import std.conv : to;
 		import std.format : format;
-		import std.string : fromStringz, lastIndexOf, strip, endsWith, startsWith;
+		import std.string : fromStringz, indexOf, lastIndexOf, strip, endsWith, startsWith;
 		if(!slqCalls.length||!e.frames.length) return;
 		string[string] calls; // the place of the call, by its line and by what is called
 		foreach(l;slqCalls.split('\n')) if(l.length){ auto w=l.split(' '); calls[w[0]~" "~w[2]]=w[1]; }
@@ -17627,18 +17661,18 @@ void slqFindCalls(SlqError e){
 			char[8192] buf;
 			size_t now=0;
 			string fn;
-			bool named=false; // (a line with the function comes before each line with the place)
+			bool named=false, through=false; // (a line with the function comes before each line with the place)
 			while(fgets(buf.ptr,buf.length,pipe) !is null){
 				auto l=buf.ptr.fromStringz.strip;
 				if(l.startsWith("0x")){ now=to!size_t(l[2..$],16); named=false; continue; }
-				if(!named){ fn=slqFunctionOf(l); if(!fn&&l in isName) fn=l.idup; named=true; continue; }
+				if(!named){ fn=slqFunctionOf(l); if(!fn&&l in isName) fn=l.idup; through=l.indexOf("slqByValue")>=0; named=true; continue; }
 				named=false;
 				size_t line=0;
 				immutable colon=l.lastIndexOf(':');
 				if(colon>=0&&l[0..colon].endsWith(slqModule)) foreach(c;l[colon+1..$]){ if(c<'0'||c>'9') break; line=line*10+(c-'0'); }
-				// (Of a place in another file, the runtime's, the name is that of the function that the code was inlined
-				// into, as the symbols have it, which the next level says: it calls nothing of the program.)
-				else if(colon<0||!l.startsWith("??")) fn=null;
+				// (A place in another file is one of the runtime's. The name is that of the function that the code was inlined
+				// into, which the next level says; and what the runtime calls for the program, that calls, see `slqByValue`.)
+				else if(through||!l.startsWith("??")) continue;
 				found[now]~=Level(line,fn);
 			}
 		}
@@ -17735,6 +17769,57 @@ pragma(inline,true) bool slqDrops(uint at){ static if(slqGhosts) return slqGhost
 // (see `qGhostRows`).
 int slqRows;
 bool qGhostPass;
+// A call whose result is classical for what makes it, of a function that has quantum types: a `lifted` one on classical
+// values. In a ghost what it gives counts, so it is made there as it is elsewhere, with ghosts of its own. Where something
+// fails in it at a place that is not classical, that is no failure there, and it gives zeros, as in the simulator.
+// (What tells the calls that a failure happened in looks through functions of these names, see `slqFindCalls`.)
+// (Called in one place, which is not inlined: where the compiler puts a function in two places and joins them, the places
+// of the calls in it are lost.)
+pragma(inline,false) void slqByValueCall(alias f,R,A...)(ref R r,ref A a){ r=f(a); }
+pragma(inline,false) auto slqByValue(alias f,A...)(A a){
+	typeof(f(a)) r;
+	void call(){ slqByValueCall!f(r,a); }
+	if(!slqGhost) call();
+	else if(slqByValueError(&call)) slqByValueZeros(&call,r);
+	return r;
+}
+// In a function that works on a superposition it is made once, for all basis states that get to it, those of `mask`: such a
+// failure is one if there are any. Where a quantum condition that is not looked at yet says which, what failed is kept
+// (the first), and a basis state that needs the value fails with it.
+pragma(inline,false) auto slqByValueFor(alias f,A...)(Col mask,A a){
+	typeof(f(a)) r;
+	void call(){ slqByValueCall!f(r,a); }
+	if(auto e=slqByValueError(&call)){ if(qTaken(mask)) throw e; slqByValueZeros(&call,r); }
+	return r;
+}
+pragma(inline,false) auto slqByValueKept(alias f,A...)(ref SlqError kept,A a){
+	typeof(f(a)) r;
+	void call(){ slqByValueCall!f(r,a); }
+	if(auto e=slqByValueError(&call)){ if(kept is null) kept=e; slqByValueZeros(&call,r); }
+	return r;
+}
+pragma(inline,true) T slqGiven(T)(T v,SlqError kept){ if(kept !is null&&!slqGhost) slqFailWith(kept); return v; }
+pragma(inline,false) noreturn slqFailWith(SlqError e){ throw e; }
+// What fails in it that is not classical; null if nothing does.
+// (In a function of its own: with LDC 1.42 a `try` around a call of the function that it is in does not catch what that
+// call throws.)
+SlqError slqByValueError(scope void delegate() call){
+	immutable g=slqGhost;
+	slqGhost=0;
+	scope(exit) slqGhost=g;
+	try{ call(); return null; }
+	catch(SlqError e){ if(e.classical) throw e; return e; }
+}
+// Zeros, of the lengths that a ghost finds.
+void slqByValueZeros(R)(scope void delegate() call,ref R r){
+	static if(slqGhosts){
+		slqGhost++;
+		scope(exit) slqGhost--;
+		call();
+		r=slqDup(r);
+		slqZeroOut(r);
+	}else r=R.init;
+}
 // A failure that a ghost goes on after, at a place that is not classical.
 void slqFailQ(string msg,uint at){ if(!slqDrops(at)) slqFail(msg,at); }
 // The place that a component of a quantum value is written at, in a ghost: a copy of its own, of what lies there.
@@ -22149,6 +22234,15 @@ void qGhostRows(scope void delegate(size_t,size_t) rows,Col mask=null){
 	scope(exit){ qRunBit=saved; slqGhost=g; slqRows=r; qGhostPass=p; }
 	try rows(qN,qN+1);
 	catch(SlqError e){ slqGhost=g+1; if(e.classical) throw e; }
+}
+// Whether a basis state gets to a statement under a mask.
+bool qTaken(Col mask){
+	if(qPhantom) return false;
+	qReal();
+	if(mask is null) return qN!=0;
+	auto m=qRead(mask);
+	foreach(i;qFrom(mask)..qN) if(m[i]) return true;
+	return false;
 }
 // ---- Statements per row ----
 // The rows of a mask start here: at the second run if the mask is the column
