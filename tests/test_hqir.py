@@ -119,6 +119,27 @@ class HqirTests(unittest.TestCase):
                 with self.subTest(name=name, form=form):
                     self.compare(folder / f"main_{name}.slq", form)
 
+    def test_the_machine_is_built_once(self):
+        # Programs that are different run on the same executable; with --exe and --emit-d their words go with them.
+        folder = self.work / "once"
+        folder.mkdir()
+        cache = {**os.environ, "SLQ2D_CACHE": str(folder / "cache")}
+
+        def output(*arguments):
+            ran = subprocess.run([*map(str, arguments)], cwd=folder, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600, check=False, env=cache)
+            self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+            return ran.stdout
+
+        for name, text, want in (("one", "x:=1:uint[4]; x+=2; return x;", " √1.0000000 · |3⟩\n"), ("two", "x:=H(0:𝔹); y:=dup(x); return (x,y);", " √0.5000000 · |[0,0]⟩\n+√0.5000000 · |[1,1]⟩\n")):
+            (folder / f"{name}.slq").write_text(f"def main(){{ {text} }}\n", encoding="utf-8")
+            (folder / f"{name}.hqir").write_text(output(self.tools.silq, "--compile", f"{name}.slq"), encoding="utf-8")
+            self.assertEqual(output(self.tools.slq2d, f"{name}.hqir"), want)
+            output(self.tools.slq2d, f"--exe=./{name}", f"{name}.hqir")
+            self.assertEqual(output(f"./{name}"), want)
+            output(self.tools.slq2d, f"--emit-d={name}.d", f"{name}.hqir")
+            self.assertTrue((folder / f"{name}.words").stat().st_size > 100)
+        self.assertEqual(len([x for x in (folder / "cache").iterdir() if len(x.name) == 40]), 1)
+
     def test_options(self):
         # Of a program of HQIR, only a function without arguments runs; a Silq file and one of HQIR do not go together.
         source = self.suite / "boolNSub.slq"

@@ -18817,6 +18817,23 @@ string slqQuoted(string s){
 	foreach(c;s){ if(c=='"'||c=='\\') r~='\\'; r~=c; }
 	return r~"\"";
 }
+// The words of a program that is a table and not D code (see hqir2d.d): the same executable runs all of them.
+// slq2d hands them over as an open file that has no name any more; its number is in the environment.
+const(ubyte)[] slqWords(){
+	import core.stdc.stdlib : getenv, atoi;
+	import core.sys.posix.stdlib : unsetenv;
+	import core.sys.posix.unistd : read, close, lseek;
+	import core.stdc.stdio : SEEK_SET, SEEK_END;
+	auto e=getenv("SLQ2D_WORDS");
+	if(e is null){ fprintf(stderr,"error: this program is run by slq2d, which gives it what to do\n"); return null; }
+	immutable f=atoi(e), n=lseek(f,0,SEEK_END);
+	unsetenv("SLQ2D_WORDS");
+	if(n<=0||lseek(f,0,SEEK_SET)!=0) return null;
+	auto r=new ubyte[cast(size_t)n];
+	for(size_t at=0;at<r.length;){ immutable k=read(f,r.ptr+at,r.length-at); if(k<=0) return null; at+=k; }
+	close(f);
+	return r;
+}
 // Options of the generated program; slq2d passes its own on.
 int slqProgram(string[] args,void function()[] entries){
 	import std.random : rndGen;
@@ -25853,6 +25870,18 @@ bool qIsH(ref const QTask t,ref Amp f){
 	f=Amp(m[0]/r,m[1]/r);
 	return fabs(f.re*f.re+f.im*f.im-1)<1e-12;
 }
+// Whether a task is a phase where these bits are one value, and its factors. (Or it is [a,b;b,a], like `X`, on one more
+// bit where they are: with H on that bit before and after it, which are nothing together, it is a phase on all of them.)
+bool qIsPhase(ref const QTask d,ref ulong bits,ref Amp d0,ref Amp d1){
+	if(d.rows !is null||d.pair!=qNoBit||(d.care>>d.bit&1)) return false;
+	const m=d.m;
+	immutable one=1UL<<d.bit;
+	if((d.care|one)==bits&&m[2]==0&&m[3]==0&&m[4]==0&&m[5]==0){ d0=Amp(m[0],m[1]); d1=Amp(m[6],m[7]); return true; }
+	if(d.care!=bits||m[0]!=m[6]||m[1]!=m[7]||m[2]!=m[4]||m[3]!=m[5]) return false;
+	d0=Amp(m[0]+m[2],m[1]+m[3]); d1=Amp(m[0]-m[2],m[1]-m[3]);
+	bits|=one;
+	return true;
+}
 // The first one among the tasks from `from` on, if any, or `count`.
 size_t qFindReflection(size_t count,ref QReflection r,size_t from=0){
 	foreach(i;from..count){
@@ -25863,15 +25892,17 @@ size_t qFindReflection(size_t count,ref QReflection r,size_t from=0){
 		immutable k=j-i;
 		if(k<2||j>=count) continue;
 		const d=&qTasks[j];
-		if(d.rows !is null||d.pair!=qNoBit||d.m[2]!=0||d.m[3]!=0||d.m[4]!=0||d.m[5]!=0||(d.care>>d.bit&1)||(d.care|1UL<<d.bit)!=seen) continue;
+		ulong bits=seen;
+		Amp d0, d1;
+		if(!qIsPhase(*d,bits,d0,d1)) continue;
 		ulong again=0;
 		size_t e=j+1;
 		while(e<count&&e-(j+1)<k&&qIsH(qTasks[e],g)&&(seen>>qTasks[e].bit&1)&&!(again>>qTasks[e].bit&1)){ again|=1UL<<qTasks[e].bit; f=qTimes(f,g); e++; }
 		if(again!=seen) continue;
-		r=QReflection(i,e-i,seen,d.bit,d.value,Amp(d.m[0],d.m[1]),Amp(d.m[6],d.m[7]),f);
+		r=QReflection(i,e-i,bits,d.bit,d.value,d0,d1,f);
 		if(i>from){
 			const o=&qTasks[i-1];
-			if(o.rows is null&&o.pair==qNoBit&&o.m[2]==0&&o.m[3]==0&&o.m[4]==0&&o.m[5]==0&&!(o.care>>o.bit&1)&&(o.care|1UL<<o.bit)==seen){
+			if(o.rows is null&&o.pair==qNoBit&&o.m[2]==0&&o.m[3]==0&&o.m[4]==0&&o.m[5]==0&&!(o.care>>o.bit&1)&&(o.care|1UL<<o.bit)==bits){
 				r.at=i-1; r.len++;
 				r.pre=true; r.preTarget=o.bit; r.preValue=o.value; r.e0=Amp(o.m[0],o.m[1]); r.e1=Amp(o.m[6],o.m[7]);
 				return i-1;
@@ -25895,7 +25926,8 @@ size_t qReflectionTail(size_t count){
 		ulong seen=0;
 		while(j<count&&qIsH(qTasks[j],g)&&!(seen>>qTasks[j].bit&1)){ seen|=1UL<<qTasks[j].bit; j++; }
 		if(j==count) return true;
-		if(!isPhase(qTasks[j])||(qTasks[j].care|1UL<<qTasks[j].bit)!=seen) return false;
+		ulong bits=seen; Amp d0, d1;
+		if(!qIsPhase(qTasks[j],bits,d0,d1)) return false;
 		ulong again=0;
 		for(j++;j<count&&qIsH(qTasks[j],g)&&(seen>>qTasks[j].bit&1)&&!(again>>qTasks[j].bit&1);j++) again|=1UL<<qTasks[j].bit;
 		return j==count&&again!=seen;
@@ -27674,7 +27706,6 @@ void qPrintState(scope void delegate(size_t) show,scope bool delegate(size_t,siz
 	import std.algorithm : sort, SwapStrategy;
 	if(!qN){ cputchar('0'); return; }
 	qPlain();
-	auto order=qInOrder(less);
 	// The arithmetic of the simulator, to the last bit, as that decides whether
 	// an angle of nothing is printed as 0.0000000 or as -0.0000000: π with the
 	// precision of `real` beside angles that are doubles (so a negative real
@@ -27690,11 +27721,21 @@ void qPrintState(scope void delegate(size_t) show,scope bool delegate(size_t,siz
 	immutable double arg1=argNorm(0.0+pi);
 	bool anyArg=false;
 	double maxAbs=0;
-	foreach(i;order){
-		immutable a=absOf(qA[i]);
-		if(a>maxAbs) maxAbs=a;
-		immutable th=argOf(qA[i]);
-		if(!(argClose(0.0,th)||argClose(arg1,th))) anyArg=true;
+	// (Most rows are looked at with little arithmetic: whether one could be as large as the largest so far, by its square.)
+	enum double nearly=1-1e-12;
+	{
+		double most=-1;
+		foreach(i;0..qN){
+			immutable x=qA[i];
+			if(x.re*x.re+x.im*x.im>=most){
+				immutable a=absOf(x);
+				if(a>maxAbs||!i){ maxAbs=a; most=a*a*nearly; }
+			}
+			if(!anyArg&&x.im!=0){
+				immutable th=argOf(x);
+				if(!(argClose(0.0,th)||argClose(arg1,th))) anyArg=true;
+			}
+		}
 	}
 	double scale=1.0;
 	string suffix="";
@@ -27704,10 +27745,44 @@ void qPrintState(scope void delegate(size_t) show,scope bool delegate(size_t,siz
 		if(ex>0){ scale=std.math.pow(10.0,ex); suffix=format("e-%s",ex); }
 	}
 	// (What the terms have in common is taken from all of them, also if only the largest are printed.)
-	bool truncated=false;
-	if(qFmtTop){
-		order.sort!((a,b)=>absOf(qA[a])>absOf(qA[b]),SwapStrategy.stable);
-		if(qFmtTerms<order.length){ order=order[0..qFmtTerms]; truncated=true; }
+	immutable truncated=qFmtTop&&qFmtTerms<qN;
+	size_t[] order;
+	// The largest first; of two that are as large, the one whose value comes first.
+	bool before(double a,size_t i,double b,size_t j){ return a>b||a==b&&less(i,j); }
+	if(truncated){
+		// A heap of those that are the largest so far, the last of them on top: the others are looked at once.
+		static struct Term{ double a; size_t i; }
+		auto heap=new Term[qFmtTerms];
+		size_t n=0;
+		void down(size_t k){
+			auto t=heap[k];
+			for(;;){
+				auto c=2*k+1;
+				if(c>=n) break;
+				if(c+1<n&&before(heap[c].a,heap[c].i,heap[c+1].a,heap[c+1].i)) c++;
+				if(!before(t.a,t.i,heap[c].a,heap[c].i)) break;
+				heap[k]=heap[c];
+				k=c;
+			}
+			heap[k]=t;
+		}
+		double least=-1;
+		foreach(i;0..qN){
+			immutable x=qA[i];
+			if(x.re*x.re+x.im*x.im<least) continue;
+			immutable a=absOf(x);
+			if(n<heap.length){
+				heap[n++]=Term(a,i);
+				if(n==heap.length) foreach_reverse(k;0..n/2) down(k);
+			}else if(n&&before(a,i,heap[0].a,heap[0].i)){ heap[0]=Term(a,i); down(0); }
+			if(n&&n==heap.length) least=heap[0].a*heap[0].a*nearly;
+		}
+		heap.sort!((a,b)=>before(a.a,a.i,b.a,b.i));
+		order=new size_t[n];
+		foreach(k,ref t;heap) order[k]=t.i;
+	}else{
+		order=qInOrder(less);
+		if(qFmtTop) order.sort!((a,b)=>absOf(qA[a])>absOf(qA[b]),SwapStrategy.stable);
 	}
 	void put(string s){ fwrite(s.ptr,1,s.length,stdout); }
 	void pad(size_t count){ foreach(_;0..count) cputchar(' '); }
@@ -27809,7 +27884,7 @@ Usage: slq2d [OPTION]... [FILE]...
 Translates Silq to D, builds the result with the D compiler of the Silq
 checkout slq2d was built with, and runs it. The options of the Silq simulator
 mean what they mean there; without any of the --run options the main function
-of FILE is run.
+of FILE is run. Programs of HQIR (.hqir) are run as well.
 
 --run                 run the main function (the default)
 --run-on=exp          run the main function on the argument given by exp
@@ -28528,41 +28603,56 @@ int runHqir(string[] files,ref Cli cli){
 		stderr.writeln(e.msg);
 		return 1;
 	}
-	// The program is a machine of the runtime that runs the words, which are a file beside it, named by what they are.
+	return runWords((file)=>(cli.json?jsonRuntime:"")~hqir2d.vmProgram(file,cli.json),words,"HQIR",cli);
+}
+// Runs a program that is a machine of the runtime and the words that it runs: `code` is the machine, with the words of a
+// file or, without its name, those that it is handed (see `slqWords`).
+int runWords(string delegate(string) code,const(ubyte)[] words,string what,ref Cli cli){
 	import std.digest.sha : sha1Of, toHexString;
-	import std.path : baseName, dirName, buildPath, setExtension;
-	auto name=toHexString(sha1Of(words)).idup~".hqw";
-	string code(string file){ return (cli.json?jsonRuntime:"")~hqir2d.vmProgram(file,cli.json); }
+	import std.path : baseName, buildPath, setExtension;
+	static import std.file;
 	if(cli.emit){
-		// (The words beside the D file, as its name with `.hqw`; it is compiled with `-J` and their folder.)
+		// (The words beside the D file, as its name with `.words`; it is compiled with `-J` and their folder.)
 		if(cli.emitPath.length&&cli.emitPath!="-"){
-			static import std.file;
-			auto wordsFile=cli.emitPath.setExtension(".hqw");
+			auto wordsFile=cli.emitPath.setExtension(".words");
 			std.file.write(wordsFile,words);
 			File(cli.emitPath,"w").write("// Generated by slq2d; do not edit.\nmodule slqmain;\n",ghostSetting(cli.noGhosts),runtime,code(baseName(wordsFile)));
 		}else{
-			stderr.writeln("slq2d: of a program of HQIR, --emit-d needs a file, beside which its words are written");
+			stderr.writeln("slq2d: of a program of ",what,", --emit-d needs a file, beside which its words are written");
 			return 1;
 		}
 		return 0;
 	}
+	version(Posix) immutable apart=!cli.exePath.length; else enum apart=false;
+	// (Words that are in the program are a file for the compiler, named by what they are.)
+	auto name=apart?null:toHexString(sha1Of(words)).idup~".words";
 	Program translated;
 	if(!writeProgram(code(name),null,cli,translated)) return 4;
-	if(translated.dFile.length){
-		static import std.file;
+	if(translated.dFile.length&&!apart){
 		auto folder=translated.dFile[0..$-2]~".j";
 		std.file.mkdirRecurse(folder);
 		std.file.write(buildPath(folder,name),words);
 	}
-	words=null;
 	if(!buildProgram(translated,cli)) return 4;
 	if(cli.exePath.length) return 0;
-	// (The program in place of this process, which has read and lowered all of the HQIR, which can be much.)
 	stdout.flush();
 	stderr.flush();
+	// The program in place of this process, which has read and translated all of it, which can be much.
 	version(Posix){
-		import core.sys.posix.unistd : execv;
+		import core.sys.posix.unistd : execv, write;
+		import core.sys.posix.stdio : fileno;
+		import core.stdc.stdio : tmpfile, fflush;
 		import std.string : toStringz;
+		auto handed=tmpfile();
+		if(handed is null){ stderr.writeln("slq2d: no temporary file can be written"); return 4; }
+		immutable f=fileno(handed);
+		for(auto rest=words;rest.length;){
+			immutable k=write(f,rest.ptr,rest.length);
+			if(k<=0){ stderr.writeln("slq2d: a temporary file cannot be written"); return 4; }
+			rest=rest[k..$];
+		}
+		import std.process : environment;
+		environment["SLQ2D_WORDS"]=text(f);
 		const(char)*[] argv;
 		foreach(a;[translated.exe]~cli.programArgs) argv~=a.toStringz;
 		argv~=null;

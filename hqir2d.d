@@ -1809,13 +1809,13 @@ const(ubyte)[] lowerProgram(Program prog,string entry,string print,string view=n
 	return t.lower(entry,print);
 }
 // The main module of the program that runs the words of a program of HQIR
-// (`words`: the name of their file, for `import`): it runs `main` and prints
+// (`words`: the name of their file, for `import`; null: slq2d hands them over, see `slqWords`): it runs `main` and prints
 // what it gives as `silq --run` does. (With `--print-format=json-stream`, the
 // writing of JSON comes before it.)
 string vmProgram(string words,bool json){
 	// (Not `hqWords`, which the runtime has: `--emit-d` writes both into one module.)
-	return format("immutable ubyte[] hqProgramWords=cast(immutable(ubyte)[])import(%(%s%));\nenum hqJson=%s;\n",[words],json)~vmEntry
-		~format("int main(string[] args){ hqVmLoad(hqProgramWords); %sreturn slqMain(args,[&slqEntry0]); }\n",json?"slqJsonStream=true; ":"");
+	return (words.length?format("immutable ubyte[] hqProgramWords=cast(immutable(ubyte)[])import(%(%s%));\n",[words]):"")~format("enum hqJson=%s;\n",json)~vmEntry
+		~format("int main(string[] args){ hqVmLoad(%s); %sreturn slqMain(args,[&slqEntry0]); }\n",words.length?"hqProgramWords":"slqWords()",json?"slqJsonStream=true; ":"");
 }
 private immutable string vmEntry=q"EOD
 void slqEntry0(){
