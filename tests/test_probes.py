@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -96,6 +97,7 @@ class ProbeTests(unittest.TestCase):
         failing += [("fe6()", message), ("fe7()", "division by zero"), ("fe8()", "division by zero"), ("fe9()", "index out of bounds")]
         failing += [("fg1()", "division by zero"), ("fg2()", "index out of bounds"), ("fg3()", "index out of bounds"), ("fg4()", message)]
         failing += [(f"fg{k}()", "division by zero") for k in (5, 6, 7)]
+        failing += [("ge1()", "index out of bounds"), ("ge2()", "index out of bounds"), ("ge3()", message), ("ge4()", "index out of bounds"), ("ge5()", message)]
         differential.compare_failures(self, self.tools, PROBES, "ghosts.slq", failing)
         calls = ["ok1()", "ok2()", "ok3(4)", "ok4()", "ok6()", "ok8()", "ok9()", "ok10()", "ok11()", "ok12()", "ok13()", "ok14()", "ok15()", "ok16()", "ok17()", "ok18()", "ok19()", "ok20()", "ok21()", "ok22()", "ok23()",
                  "ok24()", "ok25()", "ok26()", "ok27()", "ok28()", "ok29()", "ok30()"]
@@ -106,6 +108,27 @@ class ProbeTests(unittest.TestCase):
         # What a `lifted` function gives for classical values counts in a ghost, whatever its types are; and what the
         # types call quantum cannot fail there.
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["ghosts.slq"], [f"cv{k}()" for k in range(1, 10)], "ghosts-values")
+        # Functions that are called again with the same classical arguments, which run without ghosts then.
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["ghosts.slq"], [f"ag{k}()" for k in range(1, 6)], "ghosts-again")
+
+    def test_places_that_cannot_fail_make_no_ghosts(self):
+        # A vector of a known length, an index that the counters of the loops around, the arguments of the calls and the
+        # constants of the program keep in range, also of a table or of a vector whose length is computed: a block with
+        # nothing but these needs no ghost. (The last function of the file does, for an `n` that could be 0.)
+        import subprocess
+        source = (PROBES / "nofail.slq").read_text(encoding="utf-8")
+        calls = re.findall(r"(?m)^def (n\d+)\(\)", source)
+        self.assertGreater(len(calls), 10)
+        def emitted(*names):
+            ran = subprocess.run([self.tools.slq2d, "--emit-d", f"--run={names[0]}()", *(f"--and-run={name}()" for name in names[1:]), "nofail.slq"],
+                                 cwd=PROBES, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600, check=False)
+            self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+            return ran.stdout.count(") {{\n") - ran.stdout.count("static if (slqK")
+        for name in calls[:-1]:
+            with self.subTest(name=name):
+                self.assertEqual(emitted(name), 0)
+        self.assertGreater(emitted(calls[-1]), 0)
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["nofail.slq"], [f"{name}()" for name in calls], "nofail")
 
     def test_dead_branches_can_be_skipped(self):
         # `--skip-dead-branches`: no ghosts. What fails in the simulator only in a block that no basis state takes, or

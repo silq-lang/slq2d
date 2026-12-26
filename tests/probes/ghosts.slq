@@ -219,3 +219,29 @@ def counted(const x:int[32],n:!ℕ)lifted:int[32]{ if n=0{ return dup(x); } retu
 def after(const q:𝔹,n:!ℕ)lifted:int[32]{ if q{ k:=counted(-(3:!int[32]),n); y:=(12 div k):int[32]; } else{ y:=0:int[32]; } return y; }
 def cv9(){ return (after(0:𝔹,2),after(0:𝔹,4)); }
 def fg7(){ return after(0:𝔹,3); }
+// A function that has run for some classical arguments and lengths and did not
+// fail runs without ghosts for them from then on. What it gives is the same,
+// and so is what fails in it for what a basis state holds (`ge1`, at the fourth
+// call), for another length (`ge2`), and in a call with other arguments
+// (`ge3`), also where the classical arguments are arrays that it writes into
+// (`ag2`), or too long to be compared each time (`ag4`, `ge4`).
+def again(const q:𝔹,n:!ℕ,const a:int[8][],const x:int[8])lifted:int[8]{ if q{ y:=a[x]+((n sub 1) as !int[8]); } else{ y:=a[n sub 1]-x; } return y; }
+def ag1(){ a:=[5,6,7]:int[8][]; r:=[]:int[8][]; for i in 0..6{ r~=[again(i%2=1,2,a,(i%3) as !int[8])]; } return (a,r); }
+def ge1(){ a:=[5,6,7]:int[8][]; r:=[]:int[8][]; for i in 0..6{ r~=[again(i%2=1,2,a,(i%4) as !int[8])]; } return (a,r); }
+def ge2(){ r:=[]:int[8][]; for i in 0..5{ r~=[again(1:𝔹,2,vector(if i<3 then 3 else 1,1:int[8]):int[8][],0:int[8])]; } return r; }
+def ge3(){ a:=[5,6,7]:int[8][]; r:=[]:int[8][]; for i in 0..5{ r~=[again(1:𝔹,if i<4 then 2 else 0,a,0:int[8])]; } return (a,r); }
+def tallied(c:!ℕ[],const q:𝔹,i:!ℕ)lifted:!ℕ[]×int[8]{ d:=c; d[i]+=1; if q{ y:=(d[i] sub 1) as int[8]; } else{ y:=(d[0]+2 sub i) as int[8]; } d[0]+=i; return (d,y); }
+def ag2(){ c:=[1,2,3]:!ℕ[]; r:=[]:int[8][]; for i in 0..9{ r~=[tallied(c,i%2=1,i%3)[1]]; if i=5{ c=tallied(c,0:𝔹,1)[0]; } } return (c,r); }
+def deep(const q:𝔹,n:!ℕ)lifted:int[8]{ if n=0{ return 0:int[8]; } if q{ y:=deep(q,n sub 1)+1; } else{ y:=deep(q,n sub 1)+2; } return y; }
+def ag3(){ return (deep(0:𝔹,5),deep(1:𝔹,5),deep(1:𝔹,6),deep(0:𝔹,6)); }
+def looked(const t:!ℕ[],const q:𝔹,i:!ℕ)lifted:int[32]{ if q{ y:=t[i] as int[32]; } else{ y:=t[i+1] as int[32]; } return y; }
+def squares(n:!ℕ){ t:=[]:!ℕ[]; for i in 0..n{ t~=[i*i%7]; } return t; }
+def ag4(){ t:=squares(700); r:=[]:int[32][]; for i in 0..6{ r~=[looked(t,i%2=1,i%3)]; } return r; }
+def ge4(){ t:=squares(700); r:=[]:int[32][]; for i in 696..700{ r~=[looked(t,1:𝔹,i)]; } return r; }
+// Where a function measures, what is classical in it depends on what is
+// quantum: that it has run for some classical arguments says nothing about the
+// next call with them (`ge5` fails in the last one only).
+def measured(q:𝔹,const p:𝔹,n:!ℕ){ m:=measure(q); if p{ y:=1:int[8]; } else{ y:=((n sub m) as !int[8]):int[8]; } return measure(y); }
+def more(q:𝔹,const p:𝔹,n:!ℕ){ return measured(q,p,n)+1; }
+def ag5(){ p:=1:𝔹; r:=[]:!int[8][]; for i in 0..6{ r~=[more(i%2=1,p,1)]; } return (measure(p),r); }
+def ge5(){ p:=1:𝔹; r:=[]:!int[8][]; for i in 0..5{ r~=[more(i=4,p,0)]; } return (measure(p),r); }

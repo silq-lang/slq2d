@@ -213,6 +213,21 @@ void main(){
         subprocess.run([compiler, "-of=around", "around.d", "slqmain.d"], cwd=self.work, check=True)
         self.assertEqual(self.run_tool(str(self.work / "around")),
                          (0, "5|division by zero|nomain.slq:2:24: error: division by zero\ndef tenth(n:!ℕ){ return 10 div n; }\n                        ^───────\n", ""))
+        # One that runs ghosts has two versions, and is a function of its name all the same.
+        module = self.run_tool(self.tools.slq2d, "--emit-d", "--root=stepped", "nomain.slq")[1]
+        self.assertIn("(bool slqW=true)(", module)
+        (self.work / "slqmain.d").write_text(module, encoding="utf-8")
+        (self.work / "around.d").write_text("""import slqmain, std.stdio, std.traits;
+void main(){
+    Parameters!slq_stepped[1] n=Z(3);
+    auto step=&slq_stepped;
+    foreach(q;0..3) write(step(q&1,n)," ");
+    try step(0,Z(0));
+    catch(SlqError e) write(e.msg);
+}
+""", encoding="utf-8")
+        subprocess.run([compiler, "-of=around", "around.d", "slqmain.d"], cwd=self.work, check=True)
+        self.assertEqual(self.run_tool(str(self.work / "around")), (0, "3 2 3 result of sub is negative", ""))
         # Also as a header that the D compiler makes of them, which holds the
         # functions that are put where they are called.
         apart = self.work / "apart"

@@ -1,0 +1,50 @@
+// Blocks of quantum conditions in which nothing classical can fail: they need
+// no ghost where the state does not take them (see `test_places_that_cannot_fail_make_no_ghosts`).
+table:=([3,1,4,1,5,9,2,6]:!int[32][]);
+FOUND:=40;
+N:=8;
+SIZE:=100;
+RECORD:=50;
+PLAYERS:=4;
+FIELD:=7;
+State:=int[32]^(SIZE+RECORD*PLAYERS);
+def recordOf(player:!ℕ):!ℕ ⇒ SIZE+RECORD*player;
+// a vector of a known length
+def f1(const c:𝔹,x:int[32])lifted:int[32]×int[32]^40{ if c{ return (x,vector(FOUND,0:int[32])); } return (x,vector(40,x)); }
+def n1(){ return f1(0:𝔹,2:int[32])[0]; }
+// the counter of a loop with known bounds, for a vector, a table and a component that is written
+def f2(const c:𝔹,const v:int[32]^8)lifted:int[32]{ r:=0:int[32]; if c{ for i in 0..N{ r+=v[i]; } } return r; }
+def n2(){ return f2(0:𝔹,vector(8,2:int[32])); }
+def f3(const c:𝔹)lifted:int[32]{ r:=0:int[32]; if c{ for i in 0..8{ r+=table[i]; } } return r; }
+def n3(){ return f3(0:𝔹); }
+def f4(const c:𝔹,x:int[32])lifted:int[32]^8{ r:=vector(8,x); if c{ for i in 0..N{ r[i]=x+(i as int[32]); } } return r; }
+def n4(){ return f4(0:𝔹,1:int[32]); }
+// a constant index into a global table
+def f5(const c:𝔹,x:int[32])lifted:int[32]{ r:=x; if c{ r+=table[5]; } return r; }
+def n5(){ return f5(0:𝔹,2:int[32]); }
+// a field of the record of a player, where the player is the counter of a loop, is given by one, or is a constant
+def f6(const c:𝔹,const p:State)lifted:State{ q:=dup(p); if c{ for k in 0..PLAYERS{ q[recordOf(k)+FIELD]=q[recordOf(k)+3]+1; } } return q; }
+def n6(){ return f6(0:𝔹,vector(SIZE+RECORD*PLAYERS,1:int[32]))[107]; }
+def f7(const c:𝔹,const p:State,player:!ℕ)lifted:State{ q:=dup(p); me:=recordOf(player); if c{ q[me+FIELD]=q[me+3]+1; } return q; }
+def n7(){ p:=vector(SIZE+RECORD*PLAYERS,1:int[32]); for k in 0..PLAYERS{ p=f7(0:𝔹,p,k); } return p[107]; }
+def f8(const c:𝔹,const p:State)lifted:State{ q:=dup(p); if c{ q[recordOf(2)+FIELD]=3:int[32]; } return q; }
+def n8(){ return f8(0:𝔹,vector(SIZE+RECORD*PLAYERS,1:int[32]))[107]; }
+// a pixel of a picture whose size is a parameter
+def f9[width:!ℕ,height:!ℕ](const c:𝔹)lifted:uint[8]^(width*height){
+	pixels:=vector(width*height,0:uint[8]);
+	for row in 0..height{ for column in 0..width{ if c{ pixels[row*width+column]=7:uint[8]; } } }
+	return pixels;
+}
+def n9(){ return f9[5,3](0:𝔹)[4]; }
+// `sub` that cannot be negative, a power, a slice
+def f10(const c:𝔹,x:int[32])lifted:int[32]{ r:=x; if c{ for i in 1..5{ r+=(i sub 1) as int[32]; r+=(2^i) as int[32]; } } return r; }
+def n10(){ return f10(0:𝔹,2:int[32]); }
+def longer(const v:int[32][])lifted:int[32]{ return (v.length+1) as int[32]; }
+def f11(const c:𝔹,const x:int[32]^20)lifted:int[32]{ r:=0:int[32]; if c{ r+=x[2..6][3]; for i in 0..4{ r+=longer(x[i..i+4]); } } return r; }
+def n11(){ return f11(0:𝔹,vector(20,2:int[32])); }
+// a counter of `𝔹`: `for i in 0..1`
+def f12(const c:𝔹,const v:int[32]^20)lifted:int[32]{ r:=0:int[32]; for i in 0..1{ k:=i; if c{ r+=v[k+19]; } } return r; }
+def n12(){ return f12(0:𝔹,vector(20,2:int[32])); }
+// one that can fail, as what `t[k]` is, is not known
+def f13(const c:𝔹,x:int[32],n:!ℕ)lifted:int[32]{ r:=x; if c{ r+=(n sub 1) as int[32]; } return r; }
+def n13(){ t:=[1,0,2]:!ℕ[]; r:=0:int[32]; for k in 0..1{ r+=f13(0:𝔹,2:int[32],t[k]); } return r; }
