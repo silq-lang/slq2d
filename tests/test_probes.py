@@ -557,6 +557,25 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual(*[subprocess.run([tool, f"--run=h{k}()", "samefunctions.slq"], cwd=PROBES, text=True, capture_output=True,
                                                   timeout=300, check=True).stdout for tool in (self.tools.slq2d, self.tools.silq)])
 
+    def test_arithmetic_fails_where_it_is_needed(self):
+        differential.compare_failures(self, self.tools, PROBES, "putoff.slq", [
+            *((f"d{k}()", "division by zero") for k in range(1, 37)), *((f"s{k}()", "result of sub is negative") for k in range(1, 5)),
+            ("s5()", "division by zero"), ("c1(0)", "division by zero")])
+
+    def test_arithmetic_on_what_is_classical_though_its_type_is_quantum(self):
+        # It is done at once, so that it fails where it is written: what a parameter was given says so, and not its type.
+        byte, bits = "3:!int[8]", "3:!uint[8]"
+        two = "[3:!int[8],4:!int[8]]"
+        differential.compare_failures(self, self.tools, PROBES, "atonce.slq", [
+            *((f"a{k}({byte})", "division by zero") for k in (1, 2, 3, 4, 5)), *((f"a{k}({two})", "division by zero") for k in (6, 7, 8)),
+            ("a9((3:!int[8],0:!𝔹))", "division by zero"),
+            *((f"b1({x})", "division by zero") for x in (f"{byte},0:!int[8]", "3:int[8],0:!int[8]", f"{byte},0:int[8]")),
+            (f"b2({byte},0)", "division by zero"), *((f"b{k}({byte})", "division by zero") for k in range(3, 10)),
+            *((f"c{k}({byte})", "division by zero") for k in (2, 3, 4, 9)), *((f"c{k}({bits})", "result of sub is negative") for k in (5, 6, 7, 8)),
+            *((f"d{k}({byte})", "division by zero") for k in (1, 2, 3, 6, 7)), ("d4(1:!𝔹)", "division by zero"),
+            *((f"d5({x},0:!int[8])", "division by zero") for x in (byte, "3:int[8]")), (f"t0({two})", "division by zero"),
+            *((f"m{k}()", "division by zero") for k in range(1, 31) if k != 22)])
+
     def test_what_follows_a_return_in_order(self):
         # What follows a condition with a `return` in one of its blocks comes after both, in what is printed and in what fails,
         # and the block that returns has what was there before the condition.
@@ -569,6 +588,16 @@ class ProbeTests(unittest.TestCase):
         for number in (1, 2, 3):
             with self.subTest(batch=number):
                 self.assertEqual(random_returns.compare(silq, slq2d, number)[0], [])
+
+    def test_first_of_several_failures(self):
+        index, sub, zero = "index out of bounds", "result of sub is negative", "division by zero"
+        def states(name, *said):
+            return [(call, told) for call, told in zip((f"r({name},0)", f"r({name},1)", f"u({name})", f"v({name})"), said) if told]
+        differential.compare_failures(self, self.tools, PROBES, "firstfailure.slq", [
+            *((f"m{k}()", index) for k in range(1, 9)),
+            *states("f1", zero, zero, zero, zero), *states("f2", index, index, index, index), *states("f3", None, index, sub, None),
+            *states("f4", sub, sub, sub, sub), *states("f5", sub, sub, sub, sub), *states("f6", None, index, index, index),
+            *states("f7", None, index, sub, None)])
 
     def test_values_of_lifted_functions_in_superpositions(self):
         good = [1, 2, 3, 5, 7, 9, 10, 12, 14, 17, 19]

@@ -978,6 +978,7 @@ final class Emitter{
 	// The functions are collected again, with what the last round found.
 	void newRound(){
 		changed=false;
+		foreseenCalls=null; foreseenReturns=null; scanLoops=null;
 		callGraph=null; effectMemo=null; effectsSettled=false; hasGates=false; printsReferences=false;
 		inQuantumBlocks=null; saysInQuantumBlock=false; afterReturns=null; assertsItself=null;
 		targetMemo=null; dispatchMemo=null; reverseMemo=null;
@@ -3951,11 +3952,90 @@ final class Emitter{
 	string here(string helper){
 		immutable classical=translating.length&&failsClassically(translating[$-1],helper);
 		if(wholeSize&&wholeSize.loc.line&&wholeSize.loc.rep.length) return siteCode(wholeSize.loc,classical);
+		if(waits(helper)) if(auto x=neededAt()){
+			auto when=x is translating[$-1]?null:classicalWhen(translating[$-1]);
+			if(when.length&&!classical) foreach_reverse(e;translating) if(e.loc.line&&e.loc.rep.length) return waitingSite(x.loc,e.loc,when).text;
+			return siteCode(x.loc,classical);
+		}
 		// (Qubits that are read as something else are that once something is done with them, in the simulator.)
 		bool later=false;
 		if(helper=="slqWordToMod"||helper=="slqModToWord"||helper=="slqSameModulus") if(translating.length) if(auto ta=cast(TypeAnnotationExp)translating[$-1]) later=ta.e.type&&isQuantum(ty(ta.e));
 		foreach_reverse(e;translating) if(e.loc.line&&e.loc.rep.length&&!(later&&(cast(TypeAnnotationExp)e||cast(TupleExp)e||cast(VectorExp)e||cast(DivExp)e))) return siteCode(e.loc,classical);
 		return classical?"0x80000000":"0";
+	}
+	// Arithmetic on quantum values is done, in the simulator, where the result is needed: that is where it fails. (Its values
+	// say whether they are quantum. A parameter of a quantum type that was given something classical is classical, and what is
+	// computed from that is computed at once. So which place it is, a failure finds out from the calls: `waitingSite`.)
+	static bool waits(string helper){
+		switch(helper){
+			case "slqFdiv","slqFdivU","slqFmod","slqFmodU","slqNSub","slqNSubU","slqPow","slqPowBy","slqPowBit": return true;
+			default: return false;
+		}
+	}
+	// That is the expression around it of which a value of its own is made (the frontend makes a block of one that reads
+	// variables that go on, `let t := x div y in t`), a call that is given it, an index or a condition that it is in, or the
+	// statement. Null where that has no place, and for arithmetic that is classical.
+	Expression neededAt(){
+		if(!translating.length||!translating[$-1].type||!isQuantum(ty(translating[$-1]))) return null;
+		Expression inner=null;
+		bool within(Expression x){ return x&&any(x,y=>y is inner); }
+		foreach_reverse(x;translating){
+			bool needs=x.implicitDup;
+			if(inner){
+				if(auto ce=cast(CallExp)x) needs|=within(ce.arg);
+				else if(auto ie=cast(IndexExp)x) needs|=within(ie.a);
+				else if(cast(LetExp)x||cast(IteExp)x||cast(DefineExp)x||cast(AssignExp)x||cast(AAssignExp)x||cast(ReturnExp)x||cast(ForgetExp)x||cast(AssertExp)x) needs=true;
+			}
+			if(needs) return x.loc.line&&x.loc.rep.length?x:null;
+			inner=x;
+		}
+		return null;
+	}
+	// When the value of an expression of a quantum type is classical: `c` always, `1+3` if parameters 1 and 3 of the function
+	// that is being translated were given something classical, null if it never is, or if that is not known.
+	string classicalWhen(Expression e){
+		while(e&&cast(TypeAnnotationExp)e){
+			auto ta=cast(TypeAnnotationExp)e;
+			if(ta.type&&isQuantum(ty(ta))&&ta.e.type&&ty(ta.e)!=ty(ta)) return null; // (what is converted to a quantum type is quantum)
+			e=ta.e;
+		}
+		if(!e||!e.type) return null;
+		if(!isQuantum(ty(e))) return "c";
+		string both(Expression[] parts...){
+			bool[string] of;
+			foreach(x;parts){
+				auto r=classicalWhen(x);
+				if(!r.length) return null;
+				if(r!="c") foreach(k;r.split('+')) of[k]=true;
+			}
+			return of.length?of.keys.sort.join("+"):"c";
+		}
+		if(auto id=cast(Identifier)e){
+			auto defs=id.meaning?definitions():null;
+			if(!defs) return null;
+			auto name=id.meaning.getName;
+			auto of=name in defs.of;
+			if(!of||(*of).length!=1||(*of)[0].parameter<0||name in defs.written||name in defs.unclear) return null;
+			return (*of)[0].parameter.text;
+		}
+		if(auto ie=cast(IndexExp)e) return both(ie.e,ie.a);
+		if(auto te=cast(TupleExp)e) return both(te.e);
+		if(auto ve=cast(VectorExp)e) return both(ve.e);
+		if(auto ue=cast(AUnaryExp)e) return both(ue.e);
+		if(auto be=cast(ABinaryExp)e) return cast(CatExp)be?null:both(be.e1,be.e2);
+		return null;
+	}
+	// The place `needed`, where something that waits is needed, or `own`, its own, if it did not wait (see `classicalWhen`).
+	string[] siteWaits;
+	uint waitingSite(Location needed,Location own,string when){
+		immutable a=site(needed), b=site(own);
+		if(!a||!b||a==b) return a;
+		auto key=format("%s %s %s",a,b,when);
+		if(auto k=key in siteOf) return *k;
+		sitePlaces~=sitePlaces[a-1];
+		immutable k=cast(uint)sitePlaces.length;
+		siteWaits~=format("%s %s %s",k,b,when);
+		return siteOf[key]=k;
 	}
 	// Whether what `helper` can fail on in `e`, not counting what is inside
 	// its operands, is classical.
@@ -4261,13 +4341,15 @@ final class Emitter{
 	string keptError; // what is computed now is computed before a quantum condition says which basis states get to it: where a failure of such a call is kept
 	bool keptUsed;
 	string called(Inst inst,string[] args,Location loc,string version_=null,bool byValue=false){
+		string passed;
+		if(statedOf is inst&&statedClassical.length) passed=";"~iota(statedClassical.byKey.maxElement+1).map!(k=>statedClassical.get(k,null)).join(",");
 		noteCall(inst);
 		auto how=!byValue?"":!branch||kernel!is null?valueCall:keptError.length?valueCallKept:valueCallFor;
 		if(how==valueCallKept){ keptUsed=true; args=keptError~args; }
 		else if(how==valueCallFor) args=mask~args;
 		auto fd=inst.merged?templateBody(inst.fd):inst.fd;
 		immutable library=fd.boolAttribute(Id.s!"artificial")||inst.fd.boolAttribute(Id.s!"artificial");
-		return format("%s%s%s%s%s%s(%s)",callMark,site(loc),library?"!":"",callMark,how,version_.length?version_:inst.name,args.join(","));
+		return format("%s%s%s%s%s%s%s(%s)",callMark,site(loc),library?"!":"",passed,callMark,how,version_.length?version_:inst.name,args.join(","));
 	}
 	static string functionIn(string what){ // (the function that a call is of: `slq_f` in `slqByValue!slq_f` and in `slq_f!slqW`)
 		import std.ascii: isAlphaNum;
@@ -4815,6 +4897,9 @@ final class Emitter{
 		immutable savedBlock=inQuantumBlock, savedReturned=returnedSome;
 		inQuantumBlock=0; returnedSome=false;
 		scope(exit){ inQuantumBlock=savedBlock; returnedSome=savedReturned; }
+		auto savedLoops=scanLoops;
+		scanLoops=null;
+		scope(exit) scanLoops=savedLoops;
 		callGraph[inst]=[];
 		effectMemo[inst]=0;
 		effectsSettled=false;
@@ -5152,6 +5237,7 @@ final class Emitter{
 		}
 		if(auto re=cast(ReturnExp)e){
 			scan(re.e,inst);
+			if(re.e&&isInteger(re.e)) foreseenReturns[inst]~=ForeseenReturn(re.e,scanLoops);
 			if(inQuantumBlock) returnedSome=true;
 			void returned(Shape sh){
 				// (One of the functions that it returns.)
@@ -5199,6 +5285,7 @@ final class Emitter{
 			// (What is left of a function that was called for the only time is that function.)
 			if(ce.newFunctionVar) bindFn(ce.newFunctionVar,shapeOf(ce.e));
 			auto t=target(ce);
+			if(t.inst) foreseenCalls[inst]~=ForeseenCall(t.inst,t,null,scanLoops);
 			if(t.inst){ callGraph[inst]~=t.inst; if(inQuantumBlock) inQuantumBlocks[t.inst]=true; if(returnedSome) afterReturns[t.inst]=true; explore(t.inst); }
 			else if(t.fd&&(inQuantumBlock||returnedSome)&&says(t.fd)) saysInQuantumBlock=true;
 			if(!t.inst&&t.fd&&!preludeTemplate(ce,t)) effectMemo[inst]|=gateName(t.fd)?1:measures(t.fd)?2:dumps(t.fd)?8:says(t.fd)?4:0;
@@ -5221,7 +5308,7 @@ final class Emitter{
 		if(auto vfe=cast(VectorForExp)e){
 			foreach(x;e.components) scan(x,inst);
 			// The element of a comprehension is a function of its own.
-			if(vfe.fd){ auto ci=instanceOf(vfe.fd); bindElement(vfe,ci); callGraph[inst]~=ci; if(inQuantumBlock) inQuantumBlocks[ci]=true; if(returnedSome) afterReturns[ci]=true; explore(ci); }
+			if(vfe.fd){ auto ci=instanceOf(vfe.fd); bindElement(vfe,ci); foreseenCalls[inst]~=ForeseenCall(ci,Target.init,vfe,scanLoops); callGraph[inst]~=ci; if(inQuantumBlock) inQuantumBlocks[ci]=true; if(returnedSome) afterReturns[ci]=true; explore(ci); }
 			return;
 		}
 		if(auto we=cast(WithExp)e){
@@ -5262,7 +5349,10 @@ final class Emitter{
 		auto savedBound=boundInLoop;
 		if(dw) boundInLoop=null;
 		if((bdy||dw)&&returnsSome(e,inQuantumBlock!=0)) returnedSome=true;
+		auto loopsBefore=scanLoops;
+		if(auto fe=cast(ForExp)e) scanLoops=loopsBefore~fe;
 		foreach(x;e.components) scan(x,inst);
+		scanLoops=loopsBefore;
 		if(bdy) backEdges(bdy);
 		if(dw){
 			backEdgesDoWhile(dw);
@@ -6824,15 +6914,18 @@ final class Emitter{
 		line("\t}");
 		line("}");
 		if(!stretch) line(format("// slqK%s}",kid));
-		if(once||shaped.length||probes) line("qProbe(&"~name~(anyRow||mask=="null"?"":","~mask)~");");
+		if(once||shaped.length||probes){
+			auto probe="qProbe(&"~name~(anyRow||mask=="null"?"":","~mask)~")";
+			line(format("static if (slqK%s) qGhostSays(&%s,%s,true,{ %s; }); else %s;",kid,name,mask,probe,probe));
+		}
 		foreach(l;shaped) line(l);
 		if(stretch){
 			enforce(!once&&!shaped.length&&!probes&&!after.length&&!afterwards.length&&!defined.length,"slq2d: internal error: a statement per row that has to be done as a whole");
 			line(name~"(0,qn);");
 			return;
 		}
-		if(!once) line("qRows(&"~name~","~mask~");");
-		line(format("static if (slqK%s) qGhostRows(&%s,%s);",kid,name,mask));
+		if(!once) line(format("static if (slqK%s) qRowsAndGhost(&%s,%s); else qRows(&%s,%s);",kid,name,mask,name,mask));
+		else line(format("static if (slqK%s) qGhostRows(&%s,%s);",kid,name,mask));
 		foreach(l;after) line(l);
 		foreach(l;afterwards) line(l);
 		foreach(n;defined){ auto said=numbers.get(n,["0",null]); valueHas(n,said[0],said[1]); }
@@ -8865,7 +8958,8 @@ final class Emitter{
 		ownArgs=0; ownVia=false; lentArgs=0;
 		Inst stated=null;
 		Expression[int] integers;
-		scope(success){ ownArgs=own; ownVia=via; lentArgs=lentHere; statedOf=stated; statedArguments=integers; statedCounters=null; }
+		string[int] classicalArgs; // (see `classicalWhen`)
+		scope(success){ ownArgs=own; ownVia=via; lentArgs=lentHere; statedOf=stated; statedArguments=integers; statedCounters=null; statedClassical=classicalArgs; }
 		passedColumns=null; passedIn=null; passedSame=null;
 		immutable shown=columns&&(effect(inst)&8)!=0;
 		// Where what is in the square brackets reads what the arguments
@@ -8988,6 +9082,10 @@ final class Emitter{
 			if((ct.kind==K.big||ct.kind==K.scalar)&&!(columns&&isQuantum(rtIn(inst.env,t.params[i].vtype)))){
 				auto pi=parameterIndex(inst,t.params[i]);
 				if(pi>=0) integers[cast(int)pi]=a;
+			}
+			if(t.params[i].vtype&&isQuantum(rtIn(inst.env,t.params[i].vtype))&&ct.kind!=K.fn){
+				auto pi=parameterIndex(inst,t.params[i]);
+				if(auto when=classicalWhen(a)) if(pi>=0) classicalArgs[cast(int)pi]=when;
 			}
 			// A `const` parameter that the function would copy, or hand on: is what it gets given to it?
 			bool keeps=false;
@@ -10562,15 +10660,15 @@ final class Emitter{
 	}
 	Span[void*] spanMemo;     // in the function being translated
 	Span[string] spanOfName;
-	Definitions[void*] definitionsMemo;
+	Definitions[void*][2] definitionsMemo; // (`f[n]` of `def f[…](…)` is another function than `f[n](x)`)
 	string[string] counters;  // the counters of the loops around, in a function that works on one state
 	ForExp[string] loopsAround; // the loops around what is asked about whose counters' names mean nothing else there
 	Definitions definitions(){ return cur?definitions(cur):null; }
 	Definitions definitions(Inst inst){
 		auto key=cast(void*)inst.fd;
-		if(auto p=key in definitionsMemo) return *p;
+		if(auto p=key in definitionsMemo[inst.merged]) return *p;
 		auto inner=inst.merged?templateBody(inst.fd):null;
-		return definitionsMemo[key]=new Definitions(inner?[inst.fd,inner]:[inst.fd]);
+		return definitionsMemo[inst.merged][key]=new Definitions(inner?[inst.fd,inner]:[inst.fd]);
 	}
 	Span span(Expression e){
 		if(!e||!e.type||!cur) return Span.init;
@@ -10682,13 +10780,19 @@ final class Emitter{
 		Returned[] returned; // if the result is an integer
 		Span[int] assumed;   // what it went by, of its parameters and of the results of others
 		Span[Inst] results;
+		// What `settleSpans` found when it looked at it last, and by what.
+		bool looked;
+		Span[int] by;
+		Span[Inst] byResults;
+		Span[int][] passes; // for each of the calls
+		Span gives;
 	}
 	Occurring[string] occurring;
 	string translatingAs;    // the name of what is being translated
 	Span[int][Inst] assumed; // of the parameters
 	Span[Inst] results;
 	bool[Inst] entered;      // called from outside too
-	bool settling;           // `settleSpans` asks
+	Occurring* settling;     // `settleSpans` asks, about what occurs here
 	Span parameterSpan(Inst inst,int k){
 		if(insideCalls) return Span.init; // (what is asked about is another function, and what is known of its parameters can change)
 		if(auto p=inst in assumed) if(auto q=k in *p) return *q;
@@ -10699,7 +10803,8 @@ final class Emitter{
 		auto t=target(ce);
 		if(!t.inst||!t.fd||preludeBuiltin(t.fd)||gateName(t.fd)) return Span.init;
 		auto r=results.get(t.inst,Span.init);
-		if(!settling) if(auto o=translatingAs in occurring) o.results[t.inst]=r;
+		if(settling) settling.byResults[t.inst]=r;
+		else if(auto o=translatingAs in occurring) o.results[t.inst]=r;
 		// (Where the function is one expression of its parameters, what it gives here can be known better than what it
 		// gives over all calls: `recordOf(player)` of `def recordOf(player:!ℕ):!ℕ ⇒ LV_SIZE+PLAYER*player`, for the
 		// counter of a loop.)
@@ -10748,53 +10853,119 @@ final class Emitter{
 	Inst statedOf;                // the call whose arguments were translated last, and
 	Expression[int] statedArguments; // the integers among them, or
 	ForExp[int] statedCounters;      // of which loop they are the number
+	string[int] statedClassical;     // and those of quantum types that can be classical (see `classicalWhen`)
 	void noteCall(Inst inst){
 		auto c=Called(inst,statedOf is inst,null,null,env,loopsAround);
 		if(c.stated){ c.arguments=statedArguments; c.counters=statedCounters; }
-		statedOf=null; statedArguments=null; statedCounters=null;
+		statedOf=null; statedArguments=null; statedCounters=null; statedClassical=null;
 		if(auto o=translatingAs in occurring) o.calls~=c;
 	}
 	static bool within(Span a,Span b){ return !b.known||a.known&&a.lo>=b.lo&&a.hi<=b.hi; }
+	// Before the first function is translated: the scan over the whole program has seen the calls and the `return`s, with
+	// the loops around them. What that says is what nearly all functions are translated by, once. (Where it is not what the
+	// translation finds, which leaves out blocks that never run, and makes calls of its own, `refine` has the function translated again.)
+	static struct ForeseenCall{ Inst inst; Target t; VectorForExp vfe; ForExp[] loops; }
+	static struct ForeseenReturn{ Expression e; ForExp[] loops; }
+	ForeseenCall[][Inst] foreseenCalls;
+	ForeseenReturn[][Inst] foreseenReturns;
+	ForExp[] scanLoops;
+	void foresee(){
+		auto savedCur=cur; auto savedEnv=env;
+		scope(exit){ cur=savedCur; env=savedEnv; }
+		// (By name: what is asked here declares types, and the program has to be the same each time.)
+		foreach(inst;callGraph.keys.sort!((a,b)=>a.name<b.name)){
+			cur=inst; env=inst.env;
+			auto defs=definitions();
+			ForExp[string] around(ForExp[] loops){
+				ForExp[string] r;
+				foreach(fe;loops) if(defs&&defs.plainCounter(fe)) r[Definitions.counterName(fe)]=fe; else r.remove(Definitions.counterName(fe));
+				return r;
+			}
+			Occurring o;
+			o.inst=inst;
+			foreach(ref c;foreseenCalls.get(inst,null)){
+				auto called=Called(c.inst,true,null,null,inst.env,around(c.loops));
+				if(c.vfe){
+					if(c.vfe.fe.aggr.isRange()) called.counters=[cast(int)parameterIndex(c.inst,c.vfe.fd.params[0]): c.vfe.fe];
+					else called.stated=false;
+				}else if(c.t.packed) called.stated=false;
+				else try foreach(i,a;c.t.args){
+					bool skip;
+					auto ct=passed(paramCTy(c.inst,c.t.params[i],a,skip));
+					if(skip||ct.kind!=K.big&&ct.kind!=K.scalar||needsBranch(c.inst)&&isQuantum(rtIn(c.inst.env,c.t.params[i].vtype))) continue;
+					auto pi=parameterIndex(c.inst,c.t.params[i]);
+					if(pi>=0) called.arguments[cast(int)pi]=a;
+				}catch(Exception){ called.stated=false; }
+				o.calls~=called;
+			}
+			foreach(ref r;foreseenReturns.get(inst,null)) o.returned~=Returned(r.e,inst.env,around(r.loops));
+			occurring[inst.name]=o;
+		}
+		settleSpans();
+		occurring=null;
+	}
 	int refinements;
 	enum mostRefinements=3;
 	bool[Inst] pinned; // for which nothing is assumed any more
 	// What is known, starting from nothing: every round goes by the one
 	// before, so that what is known in the end holds whenever that stops.
-	void settleSpans(){
+	// `onward`: starting from what was known, if that holds, which it does
+	// if by it, every call gives and every function returns what it says.
+	void settleSpans(bool onward=false){
 		auto savedCur=cur; auto savedEnv=env; auto savedMemo=spanMemo; auto savedNamed=spanOfName; auto savedLoops=loopsAround;
-		scope(exit){ cur=savedCur; env=savedEnv; spanMemo=savedMemo; spanOfName=savedNamed; loopsAround=savedLoops; settling=false; }
-		settling=true;
-		assumed=null; results=null;
+		scope(exit){ cur=savedCur; env=savedEnv; spanMemo=savedMemo; spanOfName=savedNamed; loopsAround=savedLoops; settling=null; }
 		auto names=occurring.keys.sort.array;
+		void look(Occurring* o){
+			settling=o;
+			cur=o.inst;
+			env=null; spanMemo=null; spanOfName=null;
+			o.by=assumed.get(o.inst,null); o.byResults=null; o.looked=true;
+			void at(Env there,ForExp[string] loops){
+				if(env !is there){ env=there; spanMemo=null; spanOfName=null; }
+				loopsAround=loops;
+			}
+			o.passes=new Span[int][](o.calls.length);
+			foreach(i,ref c;o.calls) if(c.stated){
+				at(c.env,c.loops);
+				foreach(k,x;c.arguments) o.passes[i][k]=integerSpan(x);
+				foreach(k,fe;c.counters) o.passes[i][k]=spanOfCounter(fe);
+			}
+			foreach(i,ref r;o.returned){
+				at(r.env,r.loops);
+				auto x=integerSpan(r.e);
+				o.gives=i?o.gives.join(x):x;
+			}
+			settling=null;
+		}
+		if(!onward){ assumed=null; results=null; }
 		foreach(round;0..200){
 			Span[int][Inst] given;
 			Span[Inst] gives;
-			bool[Inst] unclear;
+			bool[Inst] unclear, there;
 			foreach(name;names){
 				auto o=name in occurring;
-				cur=o.inst;
-				env=null; spanMemo=null; spanOfName=null;
-				void at(Env there,ForExp[string] loops){
-					if(env !is there){ env=there; spanMemo=null; spanOfName=null; }
-					loopsAround=loops;
-				}
-				foreach(ref c;o.calls){
+				there[o.inst]=true;
+				// (What was found holds as long as what it went by is the same.)
+				if(!o.looked||o.by!=assumed.get(o.inst,null)||o.byResults.byKeyValue.any!(x=>x.value!=results.get(x.key,Span.init))) look(o);
+				foreach(i,ref c;o.calls){
 					if(!c.stated||c.inst in entered||c.inst in pinned){ unclear[c.inst]=true; continue; }
-					at(c.env,c.loops);
-					Span[int] here;
-					foreach(k,x;c.arguments) here[k]=integerSpan(x);
-					foreach(k,fe;c.counters) here[k]=spanOfCounter(fe);
-					if(auto sofar=c.inst in given) foreach(k,ref x;*sofar) x=x.join(here.get(k,Span.init));
-					else given[c.inst]=here;
+					if(auto sofar=c.inst in given) foreach(k,ref x;*sofar) x=x.join(o.passes[i].get(k,Span.init));
+					else given[c.inst]=o.passes[i].dup;
 				}
 				// (In a function that works on a superposition, not every `return` is one in D.)
-				if(!needsBranch(o.inst)) foreach(i,ref r;o.returned){
-					at(r.env,r.loops);
-					auto x=integerSpan(r.e);
-					gives[o.inst]=i?gives[o.inst].join(x):x;
+				if(o.returned.length&&!needsBranch(o.inst)){
+					if(auto sofar=o.inst in gives) *sofar=sofar.join(o.gives);
+					else gives[o.inst]=o.gives;
 				}
 			}
 			foreach(inst;unclear.byKey) given[inst]=null;
+			if(onward){
+				onward=false;
+				bool holds=true;
+				foreach(inst,ref known;assumed) if(auto now=inst in given) foreach(k,ref x;known) if(!within((*now).get(k,Span.init),x)) holds=false;
+				foreach(inst,ref x;results) if(inst in there&&!within(gives.get(inst,Span.init),x)) holds=false;
+				if(!holds){ assumed=null; results=null; continue; }
+			}
 			bool same=gives==results;
 			if(same) foreach(inst,ref g;given) if(g!=assumed.get(inst,null)){ same=false; break; }
 			assumed=given; results=gives;
@@ -10804,7 +10975,7 @@ final class Emitter{
 	bool refine(){
 		immutable last=refinements>=mostRefinements;
 		refinements++;
-		settleSpans();
+		settleSpans(true);
 		string[] again;
 		foreach(name;occurring.keys.sort){
 			auto o=name in occurring;
@@ -18145,10 +18316,29 @@ version(LDC){
 // program that has it, its place (see `slqPlaces`), with `!` if what it calls
 // is of the library, and what it calls. And from which line on the program is
 // in which function (`-`: none of these).
-__gshared string slqCalls, slqFunctions, slqModule, slqModuleName;
+// After the place, `;` and for each parameter of a quantum type when it is
+// given something classical: `c` always, `1+3` if parameters 1 and 3 of the
+// function that calls were. By that, a failure of arithmetic on quantum values
+// has its place: where the result is needed, or where it stands if its values
+// were classical (`slqWaits`: the one, the other, and which parameters).
+__gshared string slqCalls, slqFunctions, slqModule, slqModuleName, slqWaits;
+bool slqGivenClassical(string which,string[] passed){
+	import std.array : split;
+	import std.conv : to;
+	if(which=="c") return true;
+	if(!which.length||!passed.length) return false;
+	auto by=passed[0].split(',');
+	foreach(k;which.split('+')){
+		immutable i=to!size_t(k);
+		if(i>=by.length||!slqGivenClassical(by[i],passed[1..$])) return false;
+	}
+	return true;
+}
 // The function of the program that a symbol is of (`_D7slqmain5slq_fFlZ…` is of `slq_f`), or null: where the compiler
 // has lost the line that an inlined call was at, the function is still known by it.
 string slqFunctionOf(const(char)[] symbol){
+	enum given="slqmain_"; // (`slqmain_slq_f_1`: a version of one in a program that was compiled in parts, see `inParts`)
+	if(symbol.length>given.length+2&&symbol[0..given.length]==given) return symbol[given.length..$-2].idup;
 	if(symbol.length<2||symbol[0..2]!="_D") return null;
 	size_t i=2;
 	const(char)[] name(){
@@ -18224,15 +18414,28 @@ void slqFindCalls(SlqError e){
 			}
 		}
 		string inner="-"; // the function that what is around it called
+		string[] passed; // what the calls give
 		foreach(f;e.frames) if(auto levels=cast(size_t)f-base-1 in found) foreach(level;*levels){
 			immutable line=level.line;
-			if(inner!="-"&&line) if(auto c=to!string(line)~" "~inner in calls){
-				immutable library=(*c)[$-1]=='!';
-				immutable at=to!uint(library?(*c)[0..$-1]:*c);
-				if(library&&!e.calls.length) e.at=at;
-				else if(at) e.calls~=at;
+			auto outer=line?functionAt(line):level.fn.length?level.fn:"-";
+			if(inner!="-"&&line){
+				if(auto c=to!string(line)~" "~inner in calls){
+					immutable given=(*c).indexOf(';');
+					auto place=given>=0?(*c)[0..given]:*c;
+					immutable library=place[$-1]=='!';
+					immutable at=to!uint(library?place[0..$-1]:place);
+					if(library&&!e.calls.length) e.at=at;
+					else if(at) e.calls~=at;
+					passed~=given>=0?(*c)[given+1..$]:null;
+				}else if(outer!=inner) passed~=null;
 			}
-			inner=line?functionAt(line):level.fn.length?level.fn:"-";
+			inner=outer;
+		}
+		if(slqWaits.length) foreach(l;slqWaits.split('\n')){
+			auto w=l.split(' ');
+			if(to!uint(w[0])!=e.at) continue;
+			if(slqGivenClassical(w[2],passed)) e.at=to!uint(w[1]);
+			break;
 		}
 	}
 }
@@ -22940,6 +23143,50 @@ void qGhostRows(scope void delegate(size_t,size_t) rows,Col mask=null){
 	scope(exit){ qRunBit=saved; slqGhost=g; slqRows=r; qGhostPass=p; }
 	try rows(qN,qN+1);
 	catch(SlqError e){ slqGhost=g+1; if(e.classical) throw e; }
+}
+// The simulator meets the first failure in the order of the program, block after block, and a row only one in a block that it
+// takes. So if a row fails, what is said is what fails first in all of the blocks: for something classical, the ghost pass
+// finds that, and for what the row holds, the row itself, which goes over the statement once more, with the ghosts of the
+// blocks that it does not take. (Of several rows that fail for what they hold, the first one is asked.)
+void qGhostSays(scope void delegate(size_t,size_t) rows,Col mask,bool probing,scope void delegate() run){
+	try run();
+	catch(SlqError e){
+		qProbing=probing;
+		scope(exit) qProbing=false;
+		if(e.classical) qGhostRows(rows,mask);
+		else if(qGhostFails(rows,mask)) qRowSays(rows,mask,e.at);
+		throw e;
+	}
+}
+bool qGhostFails(scope void delegate(size_t,size_t) rows,Col mask){
+	try qGhostRows(rows,mask);
+	catch(SlqError e) return true;
+	return false;
+}
+void qRowSays(scope void delegate(size_t,size_t) rows,Col mask,uint at){
+	qReal();
+	qGrow(qBuf,qBytes,(qN+1)*qStride*8);
+	Read m;
+	if(mask !is null) m=qRead(mask);
+	immutable saved=qRunBit, r=slqRows, p=qGhostPass;
+	scope(exit){ qRunBit=saved; slqRows=r; qGhostPass=p; }
+	foreach(src;qFrom(mask)..qN) if(mask is null||m[src]){
+		void again(bool ghosts){
+			qPut(qBuf+qN*qStride,qBuf+src*qStride,qStride);
+			qRunBit=src>=qN0;
+			if(mask !is null&&mask.slot!=size_t.max) mask.v[qN]=1;
+			slqRows=ghosts?0:1; qGhostPass=ghosts;
+			rows(qN,qN+1);
+		}
+		bool fails=false;
+		try again(false);
+		catch(SlqError e){ if(e.at!=at) return; fails=true; }
+		if(fails) return again(true);
+	}
+}
+void qRowsAndGhost(scope void delegate(size_t,size_t) rows,Col mask){
+	qGhostSays(rows,mask,false,{ qRows(rows,mask); });
+	qGhostRows(rows,mask);
 }
 // Whether a basis state gets to a statement under a mask.
 bool qTaken(Col mask){
@@ -27925,6 +28172,175 @@ void used(string f){
 struct Program{
 	string exe;   // what is built
 	string dFile; // out of what; none if it is there
+	size_t parts=1; // in how many parts (see `inParts`)
+}
+// ---- Programs in parts ----
+// The D compiler works on one processor, and takes longer for a large program than its translation. So such a program is
+// compiled in parts, by as many compilers at the same time. Each gets the whole text (its lines stay what they are, for the
+// tables that name the calls that an error happened in), in which a function has its body only in the part that it belongs
+// to (`slqHas`) and is declared in the others. LLVM puts no function in place of its calls across parts, so
+// - a function of few lines, and one that is always put in place of its calls, has its body everywhere: it is a template,
+//   which a part has if it calls it, and of which the linker keeps one;
+// - functions that call each other are together where that can be: they are taken in the order in which they are reached
+//   from what runs, each before those that it calls, and that order is cut into parts of the same length.
+// A table of the program has its values in the first part; the others know how long it is. The rest (structs, functions that
+// convert one into another) is in every part, and the linker takes the first.
+size_t partSmall=1500; // the length of a function that has its body everywhere
+enum partSize=250_000; // how long the functions of a part are together, at least: about as many seconds as a compiler needs to start
+size_t partsFor(string source,ref Cli cli,ref Toolchain t){
+	import std.process: environment;
+	import std.parallelism: totalCPUs;
+	import std.path: baseName;
+	import std.file: readText;
+	version(linux){}else return 1;
+	auto dc=baseName(t.dc);
+	if(!dc.canFind("ldc")&&!dc.canFind("ldmd")||cli.dflags.canFind("-flto")||cli.dflags.canFind("-betterC")||cli.dflags.canFind("-output-")) return 1;
+	// (For tests: how many, also of a small program, and after a colon the length of a function that has its body everywhere.)
+	if(auto asked=environment.get("SLQ2D_PARTS","").split(':')) try{
+		if(asked.length>1) partSmall=to!size_t(asked[1]);
+		return max(1,min(to!size_t(asked[0]),256));
+	}catch(Exception){}
+	size_t length=0;
+	foreach(l;source.splitter('\n')) if(l.startsWith("\t")) length+=l.length;
+	auto r=min(length/partSize,cast(size_t)totalCPUs);
+	if(r<2) return 1;
+	// (A compiler needs some 250 MB to read the program, and all of them together some 400 MB more to compile it.)
+	try foreach(l;readText("/proc/meminfo").splitter('\n')) if(l.startsWith("MemAvailable:")){
+		immutable mb=to!size_t(l["MemAvailable:".length..$].strip.split(' ')[0])/1024;
+		r=min(r,mb*4/5>400?(mb*4/5-400)/250:1);
+	}catch(Exception){}
+	return max(r,1);
+}
+void inParts(ref string source,ref string[] tables,size_t count){
+	import std.ascii: isAlphaNum;
+	auto lines=source.split('\n');
+	static struct Fn{ size_t first,last; string before,ret,name,args; bool versions,everywhere; size_t length,part; size_t[] calls; }
+	Fn[] fns;
+	size_t[string] byName;
+	enum own="@slqOwnFrame ", inlined="pragma(inline,true) ";
+	for(size_t i=0;i<lines.length;i++){
+		auto l=lines[i];
+		immutable put=l.startsWith(inlined~own);
+		if(!put&&!l.startsWith(own)||!l.endsWith(" {")) continue;
+		size_t last=i+1;
+		while(last<lines.length&&lines[last]!="}") last++;
+		// (The body of a function that has two versions can be in an `else`.)
+		for(;;){
+			if(last+1<lines.length&&lines[last+1]=="}") last++;
+			else if(last+2<lines.length&&!lines[last+1].length&&lines[last+2]=="}") last+=2;
+			else break;
+		}
+		if(last>=lines.length) break;
+		auto head=l[(put?inlined~own:own).length..$-2];
+		immutable k=head.indexOf(" slq_");
+		if(k<0) continue;
+		size_t e=k+1;
+		while(e<head.length&&(isAlphaNum(head[e])||head[e]=='_')) e++;
+		auto f=Fn(i,last,put?inlined:"",head[0..k],head[k+1..e],head[e..$]);
+		enum version_="(bool slqW=true)";
+		f.versions=f.args.startsWith(version_);
+		if(f.versions) f.args=f.args[version_.length..$];
+		foreach(x;lines[i..last+1]) f.length+=x.length;
+		f.everywhere=put||f.length<partSmall;
+		byName[f.name]=fns.length;
+		fns~=f;
+		i=last;
+	}
+	size_t[] mentioned(string[] text){
+		size_t[] r; bool[size_t] seen;
+		foreach(l;text) for(size_t i=0;;){
+			immutable k=l.indexOf("slq_",i);
+			if(k<0) break;
+			size_t e=k;
+			while(e<l.length&&(isAlphaNum(l[e])||l[e]=='_')) e++;
+			i=e;
+			if(auto f=l[k..e] in byName) if(*f !in seen){ seen[*f]=true; r~=*f; }
+		}
+		return r;
+	}
+	foreach(ref f;fns) f.calls=mentioned(lines[f.first+1..f.last]);
+	// What runs, and then what it calls, one after the other.
+	size_t[] order; bool[size_t] seen;
+	size_t total=0;
+	void reach(size_t start){
+		size_t[] todo=[start];
+		while(todo.length){
+			immutable k=todo[$-1];
+			todo.length-=1; todo.assumeSafeAppend();
+			if(k in seen) continue;
+			seen[k]=true;
+			if(!fns[k].everywhere){ order~=k; total+=fns[k].length; }
+			foreach_reverse(c;fns[k].calls) if(c !in seen) todo~=c;
+		}
+	}
+	bool atTop(string l){ return l.startsWith("void slqEntry")||l.startsWith("int main(")||l.startsWith("shared static this()"); }
+	foreach(l;lines) if(atTop(l)) foreach(k;mentioned([l])) reach(k);
+	foreach(k;0..fns.length) reach(k);
+	size_t so=0;
+	foreach(k;order){ fns[k].part=min(count-1,total?so*count/total:0); so+=fns[k].length; }
+	// (`f(…)` for `f!true(…)` is another instance of the template for the D compiler than `f!true`, and only the part that has
+	// `f` could make it.)
+	string saying(string l){
+		size_t done=0;
+		string r;
+		for(size_t i=0;;){
+			immutable k=l.indexOf("slq_",i);
+			if(k<0) break;
+			size_t e=k;
+			while(e<l.length&&(isAlphaNum(l[e])||l[e]=='_')) e++;
+			i=e;
+			if(e==l.length||l[e]!='(') continue;
+			auto f=l[k..e] in byName;
+			if(!f||!fns[*f].versions) continue;
+			immutable passed=k&&l[k-1]=='!'; // (`slqByValue!f(…)`)
+			r~=l[done..k]~(passed?"(":"")~l[k..e]~"!true"~(passed?")":"");
+			done=e;
+		}
+		return done?r~l[done..$]:l;
+	}
+	{
+		size_t next=0;
+		foreach(i,ref l;lines){
+			if(next<fns.length&&i==fns[next].first){ next++; continue; }
+			l=saying(l);
+		}
+	}
+	foreach(ref l;lines) if(atTop(l)) l="static if(slqHas!0) "~l;
+	foreach(ref f;fns){
+		auto head=f.before~own~f.ret~" "~f.name;
+		if(f.everywhere){ if(!f.versions) lines[f.first]=head~"()"~f.args~" {"; continue; }
+		auto declared=f.ret~" "~f.name~f.args~";";
+		if(f.versions){
+			// (The compiler finds out of a function in a template that it is `pure` and so on, where it has its body, and makes that a
+			// part of its name for the linker: so it is given one.)
+			auto named=format("pragma(mangle,\"slqmain_%s_\"~(slqW?\"1\":\"0\")) ",f.name);
+			lines[f.first]=format("template %s(bool slqW=true){ static if(slqHas!%s){ %s%s%s {",f.name,f.part,named,head,f.args);
+			// (Both versions are there whoever calls them.)
+			lines[f.last]=format("} } else %s%s } static if(slqHas!%s){ alias slqBoth1%s=%s!true, slqBoth0%s=%s!false; }",named,declared,f.part,f.name,f.name,f.name,f.name);
+		}else{
+			lines[f.first]=format("static if(slqHas!%s){ %s%s {",f.part,head,f.args);
+			lines[f.last]="} } else "~declared;
+		}
+	}
+	source=lines.join("\n")~"\n"~iota(1,count).map!(k=>format("version(SlqPart%s) enum slqPart=%s; else ",k,k)).join~
+		"version(SlqWhole) enum slqPart=-1; else enum slqPart=0;\nenum slqHas(int k)=slqPart<0||slqPart==k;\n";
+	tables=tables.map!((string table){
+		enum start="immutable long[] ", of="cast(immutable(long)[])";
+		auto t=table.strip;
+		immutable e=t.indexOf(" = ");
+		if(!t.startsWith("immutable ")||e<0||!t.endsWith(";")||t.indexOf(';')!=t.length-1&&t.indexOf('"')<0) return table;
+		auto declared=t[0..e], value=t[e+3..$-1];
+		if(value.length<4096) return table;
+		// (A slice whose place and length the compiler knows: a function that gives it, of an array that the first part has.)
+		if(t.startsWith(start)&&value.startsWith(of)){
+			auto name=declared[start.length..$], given=value[of.length..$];
+			size_t n=0;
+			if(given.startsWith("x\"")){ foreach(char c;given[2..$-1]) if(c>='0'&&c<='9'||c>='a'&&c<='f'||c>='A'&&c<='F') n++; n/=16; }
+			else foreach(char c;given) if(c=='L') n++;
+			return format("static if(slqHas!0) immutable long[%s] %s_all = %s; else extern immutable long[%s] %s_all; pragma(inline,true) @property immutable(long)[] %s(){ return %s_all[]; }",n,name,value,n,name,name,name);
+		}
+		return format("static if(slqHas!0) %s else extern %s;",t,declared);
+	}).array;
 }
 // (`tables`: what stands after the program. It can be long, so it is not joined with it.)
 // How Silq prints the result of the function `name` of the Silq file at `path`,
@@ -28176,6 +28592,9 @@ bool writeProgram(string source,string[] tables,ref Cli cli,out Program r){
 			return true;
 		}
 	}
+	// (In how many parts depends on what is free now. It is the same program however it is built.)
+	r.parts=partsFor(source,cli,t);
+	if(r.parts>1) inParts(source,tables,r.parts);
 	r.dFile=r.exe~"."~text(thisProcessID)~".d";
 	auto to=File(r.dFile,"w");
 	to.write("// Generated by slq2d; do not edit.\nmodule slqmain;\nimport slqrt;\n",source);
@@ -28216,6 +28635,11 @@ bool buildProgram(Program p,ref Cli cli){
 		used(rtDir);
 	}
 	cleanCache(t.cache,cli.exePath.length?0:1);
+	if(p.parts>1){
+		if(buildInParts(p,t,rtDir,stem)){ rename(stem~".tmp",p.exe); return true; }
+		// (What one compiler cannot do in parts, for whatever reason, it does as a whole.)
+		t.flags~=versionFlag(t.dc,"SlqWhole");
+	}
 	// (What the program imports, the words of a program of HQIR, is in a folder of its own: see `runHqir`.)
 	auto r=execute([t.dc]~t.flags~["-I"~rtDir,"-J"~stem~".j","-of="~stem~".tmp","-od="~dirName(stem),p.dFile,buildPath(rtDir,"slqrt.o")]);
 	if(r.status!=0){
@@ -28225,6 +28649,27 @@ bool buildProgram(Program p,ref Cli cli){
 	}
 	rename(stem~".tmp",p.exe);
 	return true;
+}
+string versionFlag(string dc,string name){ import std.path: baseName; return (baseName(dc).canFind("ldmd")?"-version=":"--d-version=")~name; }
+bool buildInParts(Program p,ref Toolchain t,string rtDir,string stem){
+	import std.process, std.path: buildPath;
+	import std.file: readText;
+	string of(size_t k,string what){ return format("%s.p%s.%s",stem,k,what); }
+	scope(exit) foreach(k;0..p.parts){ discard(of(k,"o")); discard(of(k,"txt")); }
+	Pid[] running;
+	bool good=true;
+	foreach(k;0..p.parts){
+		auto args=[t.dc]~t.flags~["-I"~rtDir,"-J"~stem~".j","-c","-of="~of(k,"o")]~(k?[versionFlag(t.dc,format("SlqPart%s",k)),"--fno-moduleinfo"]:[])~[p.dFile];
+		try{ auto told=File(of(k,"txt"),"w"); running~=spawnProcess(args,File("/dev/null","r"),told,told); }
+		catch(Exception){ good=false; break; }
+	}
+	foreach(pid;running) if(wait(pid)!=0) good=false;
+	if(good){
+		auto r=execute([t.dc]~t.flags~["-of="~stem~".tmp"]~iota(p.parts).map!(k=>of(k,"o")).array~[buildPath(rtDir,"slqrt.o"),"-L--allow-multiple-definition"]);
+		good=r.status==0;
+		if(!good&&environment.get("SLQ2D_PARTS_SHOW","").length) stderr.writeln(r.output);
+	}else if(environment.get("SLQ2D_PARTS_SHOW","").length) foreach(k;0..p.parts) try stderr.writeln(readText(of(k,"txt"))); catch(Exception){}
+	return good;
 }
 int buildAndRun(Program p,ref Cli cli){
 	import std.process: spawnProcess, wait;
@@ -28283,15 +28728,15 @@ version(linux){
 		}
 		status=WEXITSTATUS(how);
 		auto parts=said.split('\0');
-		if(status!=0||parts.length!=3) return Apart.ended;
-		p=Program(parts[0],parts[1]);
+		if(status!=0||parts.length!=4) return Apart.ended;
+		p=Program(parts[0],parts[1],to!size_t(parts[2]));
 		return Apart.translated;
 	}
 	// In the process that translates, at its end.
 	int tell(int told,Program p){
 		import core.sys.posix.unistd: write, close;
 		import core.stdc.errno: errno, EINTR;
-		auto said=p.exe~"\0"~p.dFile~"\0";
+		auto said=p.exe~"\0"~p.dFile~"\0"~p.parts.text~"\0";
 		while(said.length){
 			auto n=write(told,said.ptr,said.length);
 			if(n<0&&errno==EINTR) continue;
@@ -28304,6 +28749,64 @@ version(linux){
 }
 
 extern(C) __gshared string[] rt_options=["gcopt=cleanup:none"]; // (nothing is collected at the end)
+// Most of what the frontend and the translation make stays, so that collecting finds little, in a tenth of the time that
+// the translation of a large program takes. So nothing is collected while there is memory: not before the process has
+// taken a third of what there was for it when it began. A thread looks at that every 20 ms. (One without the collector's
+// memory, which goes before the process does; and it has ended by then.)
+version(linux) struct CollectLate{
+	import core.sys.posix.pthread: pthread_t, pthread_create, pthread_join;
+	import core.memory: GC;
+	private static __gshared size_t most;
+	private static __gshared int[2] ends=[-1,-1];
+	private pthread_t thread;
+	private static size_t residentMemory() nothrow @nogc{
+		import core.sys.posix.fcntl: open, O_RDONLY;
+		import core.sys.posix.unistd: read, close, sysconf, _SC_PAGESIZE;
+		immutable f=open("/proc/self/statm",O_RDONLY);
+		if(f<0) return 0;
+		char[128] text=void;
+		immutable n=read(f,text.ptr,text.length);
+		close(f);
+		size_t pages=0; int k=0; // (the second number)
+		foreach(i;0..n){
+			if(text[i]==' '){ if(++k==2) break; }
+			else if(k==1) pages=pages*10+(text[i]-'0');
+		}
+		return pages*sysconf(_SC_PAGESIZE);
+	}
+	private static extern(C) void* watch(void*) nothrow{
+		import core.sys.posix.poll: poll, pollfd, POLLIN;
+		import core.stdc.errno: errno, EINTR;
+		for(;;){
+			auto end=pollfd(ends[0],POLLIN);
+			immutable r=poll(&end,1,20);
+			if(r>0||r<0&&errno!=EINTR) return null;
+			if(residentMemory()>=most){ GC.enable(); return null; }
+		}
+	}
+	void start(){
+		import core.sys.posix.unistd: pipe;
+		import core.sys.posix.fcntl: fcntl, F_SETFD, FD_CLOEXEC;
+		import core.sys.posix.sys.resource: getrlimit, rlimit, RLIMIT_AS, RLIM_INFINITY;
+		import std.file: readText;
+		try foreach(l;readText("/proc/meminfo").splitter('\n')) if(l.startsWith("MemAvailable:")) most=(to!size_t(l["MemAvailable:".length..$].strip.split(' ')[0])<<10)/3;
+		catch(Exception) return;
+		rlimit r;
+		if(getrlimit(RLIMIT_AS,&r)==0&&r.rlim_cur!=RLIM_INFINITY) most=min(most,cast(size_t)r.rlim_cur/3);
+		if(most<256<<20||pipe(ends)!=0) return;
+		foreach(f;ends) fcntl(f,F_SETFD,FD_CLOEXEC);
+		GC.disable();
+		if(pthread_create(&thread,null,&watch,null)!=0){ GC.enable(); thread=pthread_t.init; }
+	}
+	void end(){
+		import core.sys.posix.unistd: close;
+		if(thread is pthread_t.init) return;
+		close(ends[1]);
+		pthread_join(thread,null);
+		close(ends[0]);
+		thread=pthread_t.init;
+	}
+}
 int main(string[] args){
 	import util.optparse;
 	import std.file: exists;
@@ -28446,6 +28949,7 @@ int main(string[] args){
 			}
 		}
 	}
+	version(linux){ CollectLate late; late.start(); scope(exit) late.end(); }
 	ErrorHandler err;
 	if(!cli.jsonOut.length) err=driverHandler=new DriverHandler();
 	else if(cli.jsonOut=="-") err=new JSONErrorHandler(stdout,false);
@@ -28642,6 +29146,7 @@ int main(string[] args){
 		}
 		foreach(fd;entries~roots){ auto inst=top(fd); em.entered[inst]=true; em.request(inst); }
 		foreach(fd;roots) em.asked[top(fd).name]=true;
+		if(environment.get("SLQ2D_FORESEE","1")!="0") em.foresee(); // (without it, the program is the same, and takes longer to translate)
 		emitPending();
 		foreach(i,fd;entries){
 			auto inst=top(fd);
@@ -28699,7 +29204,7 @@ int main(string[] args){
 			}
 		}
 		emitPending();
-		if(em.sitePlaces.length) program~="shared static this(){ slqPlaces="~dString(em.sitePlaces.join("\n"))~"; slqLines="~dString(em.siteLines.join("\n"))~"; }\n";
+		if(em.sitePlaces.length) program~="shared static this(){ slqPlaces="~dString(em.sitePlaces.join("\n"))~"; slqLines="~dString(em.siteLines.join("\n"))~";"~(em.siteWaits.length?" slqWaits="~dString(em.siteWaits.join("\n"))~";":"")~" }\n";
 		program=em.structDecls.join("\n")~"\n"~em.widenings.byValue.array.sort.join("\n")~"\n"~em.settledBodies()~program;
 		// A D program that is only written out, of functions that are only
 		// translated (`--emit-d` with `--root`s and nothing to run), is a

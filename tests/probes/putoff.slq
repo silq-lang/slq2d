@@ -1,0 +1,45 @@
+// Arithmetic on quantum values that fails (see `test_arithmetic_fails_where_it_is_needed`): the simulator does it where the
+// result is needed, for a value of its own, a call, an index, a condition or the statement, and names that place.
+def h(const x:int[8])lifted:int[8]{ return x+1; }
+def d1(){ a:=1:int[8]; b:=0:int[8]; z:=(3:int[8]) div b; return (z,a,b); }
+def d2(){ a:=1:int[8]; b:=0:int[8]; z:=1+((3:int[8]) div b); return (z,a,b); }
+def d3(){ a:=1:int[8]; b:=0:int[8]; z:=-(((3:int[8]) div b)); return (z,a,b); }
+def d4(){ a:=1:int[8]; b:=0:int[8]; z:=[a,(3:int[8]) div b]; return (z,a,b); }
+def d5(){ a:=1:int[8]; b:=0:int[8]; z:=1+h((3:int[8]) div b); return (z,a,b); }
+def d6(){ a:=1:int[8]; b:=0:int[8]; z:=h(1+((3:int[8]) div b)); return (z,a,b); }
+def d7(){ a:=1:int[8]; b:=0:int[8]; z:=dup(a); z+=((3:int[8]) div b); return (z,a,b); }
+def d8(){ a:=1:int[8]; b:=0:int[8]; z:=[a,b][(((3:int[8]) div b)) as int[8]]; return (z,a,b); }
+def d9(){ a:=1:int[8]; b:=0:int[8]; z:=if ((3:int[8]) div b)≥1 then dup(a) else dup(b); return (z,a,b); }
+def d10(){ a:=1:int[8]; b:=0:int[8]; z:=(1+((3:int[8]) div b)):int[8]; return (z,a,b); }
+def d11(){ a:=1:int[8]; b:=0:int[8]; z:=dup(((3:int[8]) div b)); return (z,a,b); }
+def d12(){ a:=1:int[8]; b:=0:int[8]; z:=(((3:int[8]) div b)≥1)&&(a==1); return (z,a,b); }
+def d13(){ a:=1:int[8]; b:=0:int[8]; z:=1:int[8]; if ((3:int[8]) div b)==1{ z+=1; } return (z,a,b); }
+def d14(){ a:=1:int[8]; b:=0:int[8]; z:=1:int[8]; if a==1{ z+=((3:int[8]) div b); } return (z,a,b); }
+def d15(){ a:=1:int[8]; b:=0:int[8]; if a==1{ z:=1+((3:int[8]) div b); }else{ z:=1:int[8]; } return (z,a,b); }
+def d16(){ a:=1:int[8]; b:=0:int[8]; z:=dup(a); with{ t:=1+((3:int[8]) div b); }do{ z+=t; } return (z,a,b); }
+def d17(){ a:=1:int[8]; b:=0:int[8]; z:=1:int[8]; forget(z=((3:int[8]) div b)); z:=1; return (z,a,b); }
+def d18(){ a:=1:int[8]; b:=0:int[8]; z:=0:int[8]; for i in 0..1{ z+=1+((3:int[8]) div b); } return (z,a,b); }
+def d19(){ a:=1:int[8]; b:=0:int[8]; z:=(3:int[8]) div (0:int[8]); return (z,a,b); }
+def d20(){ a:=1:int[8]; b:=0:int[8]; z:=1+((3:int[8]) div (0:int[8])); return (z,a,b); }
+def d21(){ a:=1:int[8]; b:=0:int[8]; z:=-(((3:int[8]) div (0:int[8]))); return (z,a,b); }
+def d22(){ a:=1:int[8]; b:=0:int[8]; z:=[a,(3:int[8]) div (0:int[8])]; return (z,a,b); }
+def d23(){ a:=1:int[8]; b:=0:int[8]; z:=1+h((3:int[8]) div (0:int[8])); return (z,a,b); }
+def d24(){ a:=1:int[8]; b:=0:int[8]; z:=h(1+((3:int[8]) div (0:int[8]))); return (z,a,b); }
+def d25(){ a:=1:int[8]; b:=0:int[8]; z:=dup(a); z+=((3:int[8]) div (0:int[8])); return (z,a,b); }
+def d26(){ a:=1:int[8]; b:=0:int[8]; z:=[a,b][(((3:int[8]) div (0:int[8]))) as int[8]]; return (z,a,b); }
+def d27(){ a:=1:int[8]; b:=0:int[8]; z:=if ((3:int[8]) div (0:int[8]))≥1 then dup(a) else dup(b); return (z,a,b); }
+def d28(){ a:=1:int[8]; b:=0:int[8]; z:=(1+((3:int[8]) div (0:int[8]))):int[8]; return (z,a,b); }
+def d29(){ a:=1:int[8]; b:=0:int[8]; z:=dup(((3:int[8]) div (0:int[8]))); return (z,a,b); }
+def d30(){ a:=1:int[8]; b:=0:int[8]; z:=(((3:int[8]) div (0:int[8]))≥1)&&(a==1); return (z,a,b); }
+def d31(){ a:=1:int[8]; b:=0:int[8]; z:=1:int[8]; if ((3:int[8]) div (0:int[8]))==1{ z+=1; } return (z,a,b); }
+def d32(){ a:=1:int[8]; b:=0:int[8]; z:=1:int[8]; if a==1{ z+=((3:int[8]) div (0:int[8])); } return (z,a,b); }
+def d33(){ a:=1:int[8]; b:=0:int[8]; if a==1{ z:=1+((3:int[8]) div (0:int[8])); }else{ z:=1:int[8]; } return (z,a,b); }
+def d34(){ a:=1:int[8]; b:=0:int[8]; z:=dup(a); with{ t:=1+((3:int[8]) div (0:int[8])); }do{ z+=t; } return (z,a,b); }
+def d35(){ a:=1:int[8]; b:=0:int[8]; z:=1:int[8]; forget(z=((3:int[8]) div (0:int[8]))); z:=1; return (z,a,b); }
+def d36(){ a:=1:int[8]; b:=0:int[8]; z:=0:int[8]; for i in 0..1{ z+=1+((3:int[8]) div (0:int[8])); } return (z,a,b); }
+def s1(){ c:=1:uint[8]; d:=2:uint[8]; z:=1+(c sub d); return (z,c,d); }
+def s2(){ c:=1:uint[8]; d:=2:uint[8]; z:=[dup(c),c sub d]; return (z,c,d); }
+def s3(){ z:=[(1:uint[8]) sub (2:uint[8])]; return z; }
+def s4(){ q:=H(0:𝔹); c:=1:uint[8]; d:=2:uint[8]; if q{ d-=1; } z:=1+(c sub d); return (q,z,c,d); }
+def s5(){ q:=H(0:𝔹); a:=1:int[8]; if q{ a-=1; } z:=1+(3:int[8]) % a; return (q,z,a); }
+def c1(n:!ℕ){ return 1+(3 div n); } // (classical arithmetic fails where it is written)

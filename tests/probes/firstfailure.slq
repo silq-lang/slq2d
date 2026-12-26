@@ -1,0 +1,90 @@
+// Several things fail in one call on a superposition (see `test_first_of_several_failures`): the simulator goes through the
+// program block after block, for all basis states, and tells the first. (m1–m8: all of them classical, in different blocks.)
+def picked(const a:int[8][],i:!ℕ)lifted:int[8]{ return dup(a[i]); }
+def e1(const q0:𝔹,const q1:𝔹,const l:int[8][])lifted:int[8]{
+	if q1{
+		if q0{ y:=dup(l[1]); }else{ y:=dup(l[0]); }
+		return y;
+	}else{ }
+	z:=picked(l,1);
+	return z;
+}
+def e2(const q0:𝔹,const q1:𝔹,const l:int[8][])lifted:int[8]{
+	if q1{
+		if q0{ y:=dup(l[1]); }else{ y:=dup(l[0]); }
+	}else{
+		y:=picked(l,1);
+	}
+	return y;
+}
+def e3(const q1:𝔹,const l:int[8][])lifted:int[8]{
+	if q1{ y:=dup(l[1]); }else{ y:=picked(l,1); }
+	return y;
+}
+def e4(const q1:𝔹,const l:int[8][])lifted:int[8]{
+	if q1{ y:=dup(l[1]); return y; }
+	return picked(l,1);
+}
+def e5(const q1:𝔹,const q2:𝔹,const l:int[8][])lifted:int[8]{
+	if q1{ if q2{ y:=dup(l[1]); }else{ y:=dup(l[0]); } return y; }
+	return picked(l,1);
+}
+def m1(){ q:=H(0:𝔹); r:=e1(0:𝔹,q,[0:int[8]]); return (q,r); }
+def m2(){ q:=H(0:𝔹); r:=e2(0:𝔹,q,[0:int[8]]); return (q,r); }
+def m3(){ q:=H(0:𝔹); r:=e3(q,[0:int[8]]); return (q,r); }
+def m4(){ q:=H(0:𝔹); r:=e4(q,[0:int[8]]); return (q,r); }
+def m5(){ q:=H(0:𝔹); p:=H(0:𝔹); r:=e5(q,p,[0:int[8]]); return (q,p,r); }
+def m6(){ q:=H(0:𝔹); r:=e1(1:𝔹,q,[0:int[8]]); return (q,r); }
+def m7(){ q:=1:𝔹; r:=e1(0:𝔹,q,[0:int[8]]); return (q,r); }
+def m8(){ q:=0:𝔹; r:=e1(0:𝔹,q,[0:int[8]]); return (q,r); }
+// (Some for what a basis state holds, others classical: `r`, `u` and `v` call these on different states.)
+def chosen(const a:int[8][],const x:int[8])lifted:int[8]{ return dup(a[x]); }
+def early(const q:𝔹,n:!ℕ)lifted:int[8]{ if q{ return 1:int[8]; } k:=n sub 2; return k as int[8]; }
+def f1(const q:𝔹,const l:int[8][],const x:int[8],n:!ℕ)lifted:int[8]{ // classical first, then for a row
+	if q{ y:=(n div (n+0)) as int[8]; }else{ y:=dup(x); }
+	return y+chosen(l,x);
+}
+def f2(const q:𝔹,const l:int[8][],const x:int[8],n:!ℕ)lifted:int[8]{ // for a row, then classical
+	y:=chosen(l,x);
+	if q{ y+=(n div (n+0)) as int[8]; }
+	return y;
+}
+def f3(const q:𝔹,const l:int[8][],const x:int[8],n:!ℕ)lifted:int[8]{ // both in other blocks
+	if q{ y:=chosen(l,x); }else{ y:=(n sub 1) as int[8]; }
+	return y;
+}
+def f4(const q:𝔹,const l:int[8][],const x:int[8],n:!ℕ)lifted:int[8]{
+	if q{ y:=(n sub 1) as int[8]; }else{ y:=chosen(l,x); }
+	return y;
+}
+def f5(const q:𝔹,const l:int[8][],const x:int[8],n:!ℕ)lifted:int[8]{ // in a function
+	y:=early(q,n);
+	return y+dup(l[x]);
+}
+def f6(const q:𝔹,const l:int[8][],const x:int[8],n:!ℕ)lifted:int[8]{
+	y:=dup(l[x]);
+	return y+early(q,n);
+}
+def f7(const q:𝔹,const l:int[8][],const x:int[8],n:!ℕ)lifted:int[8]{ // in a loop
+	y:=0:int[8];
+	for i in 0..3{ if q{ y+=dup(l[x+(i as !int[8])]); }else{ y+=(n sub i) as int[8]; } }
+	return y;
+}
+def r(f:!(const 𝔹×const int[8][]×const int[8]×!ℕ!→ lifted int[8]),o:!𝔹){
+	q:=H(0:𝔹); if o{ q:=X(q); }
+	x:=(if q then 4:int[8] else 0:int[8]);
+	r:=f(q,[0:int[8],2:int[8]],x,0);
+	return (q,x,r);
+}
+def u(f:!(const 𝔹×const int[8][]×const int[8]×!ℕ!→ lifted int[8])){
+	q:=H(0:𝔹);
+	x:=(if q then 0:int[8] else 4:int[8]);
+	r:=f(q,[0:int[8],2:int[8]],x,0);
+	return (q,x,r);
+}
+def v(f:!(const 𝔹×const int[8][]×const int[8]×!ℕ!→ lifted int[8])){
+	q:=H(0:𝔹);
+	x:=(if q then 4:int[8] else 5:int[8]);
+	r:=f(q,[0:int[8],2:int[8]],x,0);
+	return (q,x,r);
+}

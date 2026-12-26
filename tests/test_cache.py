@@ -85,6 +85,23 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(self.run_slq2d("program.slq"), (0, "8\n", ""))
         self.assertEqual(self.run_slq2d("--run=part()*2", "part.slq"), (0, "14\n", ""))
 
+    def test_a_program_in_parts(self):
+        # A large program is compiled in parts, by several D compilers at the same time. It does the same, fails in the same
+        # places and calls, and to the cache it is the same program.
+        probes = Path(__file__).resolve().parent / "probes"
+        for source, calls, status in (("ghosts.slq", ["ag1()", "ag3()", "dv1()", "dv5()"], 0), ("ghosts.slq", ["ge1()"], 1), ("longtables.slq", ["t1()", "t4()", "t8()"], 0),
+                                      ("gates.slq", ["b1()", "b7()", "b14()"], 0), ("errors.slq", ["r1()"], 1), ("closures.slq", ["h1()", "h2()", "h3()"], 0)):
+            arguments = [f"--run={calls[0]}", *(f"--and-run={call}" for call in calls[1:]), str(probes / source)]
+            whole = self.run_slq2d(*arguments, SLQ2D_PARTS="1")
+            self.assertEqual(whole[0], status, whole)
+            before = self.programs()
+            self.assertEqual(self.run_slq2d(*arguments, SLQ2D_PARTS="3:0"), whole)
+            self.assertEqual(self.programs(), before)
+            # (How many parts, and up to which length a function is in each of them.)
+            for parts in ("2:0", "3:0", "7:300"):
+                with self.subTest(source=source, parts=parts):
+                    self.assertEqual(self.run_slq2d("--no-cache", *arguments, SLQ2D_PARTS=parts, SLQ2D_PARTS_SHOW="1"), whole)
+
     def test_a_build_makes_room(self):
         self.write(1)
         self.assertEqual(self.run_slq2d("program.slq"), (0, "1\n", ""))

@@ -1,0 +1,82 @@
+// Arithmetic on values that are classical though their types are quantum (see
+// `test_arithmetic_on_what_is_classical_though_its_type_is_quantum`): a parameter keeps what it is given as it is.
+def a1(const x:int[8])lifted{ return (x+1) div 0; }
+def a2(const x:int[8])lifted{ return dup(x) div 0; }
+def a3(const x:int[8])lifted{ z:=x+1; return z div 0; }
+def a4(const x:int[8])lifted{ z:=dup(x); return z div 0; }
+def a5(x:int[8])lifted{ z:=x; return z div 0; }
+def a6(const l:int[8][])lifted{ return l[1] div 0; }
+def a7(const l:int[8][])lifted{ return dup(l[1]) div 0; }
+def a8(const l:int[8]^2)lifted{ return l[1] div 0; }
+def a9(const l:int[8]×𝔹)lifted{ return l[0] div 0; }
+def b1(const x:int[8],const y:int[8])lifted{ return x div y; }
+def b2(const x:int[8],const c:!𝔹)lifted{ return (if c then x else x+1) div 0; }
+def b3(const x:int[8])lifted{ return (x+x) div 0; }
+def b4(const x:int[8])lifted{ return (x:int[8]) div 0; }
+def b5(const x:int[8])lifted{ return ((x,x+1)[1]) div 0; }
+def b6(const x:int[8])lifted{ return ([x,x+1][1]) div 0; }
+def b7(const x:int[8])lifted{ y:=0:int[8]; for i in 0..2{ y=x div 0; } return y; }
+def b8(const x:int[8])lifted{ y:=0:int[8]; for i in 0..2{ y+=x div 0; } return y; }
+def b9(const x:int[8])lifted{ g:=(const z:int[8])lifted⇒z div 0; return g(x); }
+def c2(const x:int[8])lifted{ return -x div 0; }
+def c3(const x:int[8])lifted{ return (x&3) div 0; }
+def c4(const x:int[8])lifted{ if x<5{ return x div 0; } return 0:int[8]; }
+def c5(const x:uint[8])lifted{ return (x sub 200) div 1; }
+def c6(const x:uint[8])lifted{ return x sub 200; }
+def c7(const x:uint[8])lifted{ y:=x sub 200; return y; }
+def c8(const x:uint[8])lifted{ y:=[x sub 200]; return y; }
+def c9(const x:int[8])lifted{ y:=(x div 0,x); return y; }
+def d1(const x:int[8])lifted{ w:=(x,x); return w[0] div 0; }
+def d2(const x:int[8])lifted{ w:=[x,x]; return w[0] div 0; }
+def d3(const x:int[8])lifted{ return let t:=x+1 in t div 0; }
+def d4(const x:𝔹)lifted{ return (x coerce int[8]) div 0; }
+def d5(const x:int[8],const y:!int[8])lifted{ return x div y; }
+def d6(const x:int[8])lifted{ y:=dup(x); y=x div 0; return y; }
+def d7(const x:int[8])lifted{ y:=dup(x); y div=0; return y; }
+def t0(const l:!int[8][])lifted{ return a6(l); }
+def u1(x:int[8]){ y:=x div 0; return (x,y); }
+def u2(const x:int[8]){ y:=x div 0; return y; }
+def u3(const x:int[8])lifted{ y:=x div 0; return y; }
+def u4(const x:int[8])lifted{ y:=dup(x); z:=y div 0; return z; }
+def u5(const x:!int[8])lifted{ y:=(x:int[8]) div 0; return y; }
+def u6(const x:!int[8])lifted{ w:=x:int[8]; y:=w div 0; return y; }
+def u7(const x:!int[8])lifted{ y:=(x as int[8]) div 0; return y; }
+def u8(const x:int[8])lifted{ return u3(x)+1; }
+def u9(const x:int[8])lifted{ y:=u3(x)+1; return y; }
+def more(const x:int[8])lifted:int[8]{ return x+1; }
+def v1(const x:!int[8])lifted{ y:=more(x) div 0; return y; }
+def v2(const x:!int[8]){ y:=more(x) div 0; return y; }
+def v3(const x:!int[8]){ y:=more(x); z:=y div 0; return z; }
+def v4(const q:𝔹,const x:!int[8])lifted{ if q{ y:=more(x) div 0; }else{ y:=0:int[8]; } return y; }
+def v5(const q:𝔹,const x:!int[8])lifted{ if q{ y:=u3(x); }else{ y:=0:int[8]; } return y; }
+def v6(const q:𝔹,const x:!int[8])lifted{ if q{ z:=more(x); y:=z div 0; }else{ y:=0:int[8]; } return y; }
+def m1(){ return u1(3:!int[8]); }
+def m2(){ return u1(3:int[8]); }
+def m3(){ return u2(3:!int[8]); }
+def m4(){ x:=3:int[8]; r:=u2(x); return (x,r); }
+def m5(){ return u3(3:!int[8]); }
+def m6(){ x:=3:int[8]; r:=u3(x); return (x,r); }
+def m7(){ return u4(3:!int[8]); }
+def m8(){ x:=3:int[8]; r:=u4(x); return (x,r); }
+def m9(){ return u5(3:!int[8]); }
+def m10(){ return u6(3:!int[8]); }
+def m11(){ return u7(3:!int[8]); }
+def m12(){ return u8(3:!int[8]); }
+def m13(){ x:=3:int[8]; r:=u8(x); return (x,r); }
+def m14(){ return u9(3:!int[8]); }
+def m15(){ x:=3:int[8]; r:=u9(x); return (x,r); }
+def m16(){ return v1(3:!int[8]); }
+def m17(){ return v2(3:!int[8]); }
+def m18(){ return v3(3:!int[8]); }
+def m19(){ return v4(1:𝔹,3:!int[8]); }
+def m20(){ return v4(0:𝔹,3:!int[8]); }
+def m21(){ return v5(1:𝔹,3:!int[8]); }
+def m22(){ return v5(0:𝔹,3:!int[8]); }
+def m23(){ return v6(1:𝔹,3:!int[8]); }
+def m24(){ return v6(0:𝔹,3:!int[8]); }
+def m25(){ q:=H(0:𝔹); r:=v4(q,3:!int[8]); return (q,r); }
+def m26(){ q:=H(0:𝔹); r:=v5(q,3:!int[8]); return (q,r); }
+def m27(){ q:=H(0:𝔹); r:=v6(q,3:!int[8]); return (q,r); }
+def m28(){ q:=H(0:𝔹); r:=u3(3:!int[8]); return (q,r); }
+def m29(){ q:=H(0:𝔹); r:=u1(3:!int[8]); return (q,r); }
+def m30(){ q:=H(0:𝔹); x:=(if q then 3:int[8] else 3:int[8]); r:=u3(x); return (q,x,r); }
