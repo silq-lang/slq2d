@@ -79,6 +79,24 @@ class ProbeTests(unittest.TestCase):
         ran = differential.run_binary(differential.build(self.tools, self.work, PROBES, "wide.slq", ["u1"], "wide-u1"))
         self.assertEqual((ran.returncode, ran.stdout.strip()), (0, "100000000000000000000"), ran.stderr)
 
+    def test_blocks_that_no_basis_state_takes(self):
+        # The simulator runs a block under a quantum condition that no basis
+        # state takes on a ghost state, where what is classical fails as
+        # anywhere, in a function that is called too, also after a failure
+        # of the ghost's own quantum values; and so the code after a `return`
+        # that every basis state has taken. What goes on runs as it did.
+        message = "result of sub is negative"
+        failing = [(f"fa{k}()", message) for k in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16)]
+        failing += [("fa12()", "division by zero"), ("fa13()", "division by zero"), ("fa14()", "index out of bounds")]
+        failing += [(f"fa{k}()", "index out of bounds") for k in (17, 18, 19, 20, 21, 22)]
+        failing += [("fb1()", message), ("fb2()", message), ("fc1()", message), ("fc2()", message), ("fc3()", "index out of bounds"), ("fc4()", message)]
+        failing += [("fd1()", "`7` is not a canonical representative modulo `7`"), ("fd2()", "bad forget"), ("fe1()", "assertion failure")]
+        failing += [("fe2()", "assertion failure"), ("fe3()", "assertion failure")]
+        differential.compare_failures(self, self.tools, PROBES, "ghosts.slq", failing)
+        calls = ["ok1()", "ok2()", "ok3(4)", "ok4()", "ok6()", "ok8()", "ok9()", "ok10()", "ok11()", "ok12()", "ok13()", "ok14()", "ok15()", "ok16()", "ok17()", "ok18()", "ok19()", "ok20()", "ok21()", "ok22()", "ok23()",
+                 "ok24()", "ok25()", "ok26()", "ok27()", "ok28()", "ok29()", "ok30()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["ghosts.slq"], calls, "ghosts")
+
     def test_fields_of_words(self):
         # LLVM made wrong code of these on processors with AVX-512: some of the
         # numbers were -1.
@@ -889,7 +907,8 @@ class ProbeTests(unittest.TestCase):
                  ("p4()", "incompatible number of bits for `pun`: `3` vs `4`"),
                  *[(f"{call}(3)", "inconsistent moduli in conversion: `!ℤmod[3]` vs `!ℤmod[4]`") for call in ("p5", "p6", "p8")],
                  ("p7(3)", "inconsistent moduli in conversion: `!ℤstar[3]` vs `!ℤstar[4]`"),
-                 ("l1(1,2)", "result of sub is negative"), ("l2(1,2)", "result of sub is negative"), ("l3()", "inconsistent array lengths for forget")]
+                 ("l1(1,2)", "result of sub is negative"), ("l2(1,2)", "result of sub is negative"), ("l3()", "inconsistent array lengths for forget"),
+                 ("q1(3)", "result of sub is negative"), ("q1(0)", "result of sub is negative")]
         differential.compare_failures(self, self.tools, PROBES, "errors.slq", calls)
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["errors.slq"], ["n1()", "n2()", "n3()", "o6()", "p9(3)"], "noerrors")
 

@@ -89,3 +89,9 @@ def l1(n:!ℕ,k:!ℕ){ x:=vector(2,0:!𝔹); return x coerce !𝔹^twice(n sub k
 def l2(n:!ℕ,k:!ℕ):!𝔹^(1+(n sub k)){ return [0] coerce !𝔹^(1+(n sub k)); }
 def zeros(k:!ℕ)mfree:!𝔹[]⇒vector(k,0:!𝔹);
 def l3(){ w:=[0,0]:!𝔹[]; reverse(zeros)(3,w); }
+// A failure in the argument of a call of the function itself, which has not
+// begun: the notes are of the calls on the way there (Silq's
+// recursiveFunctionReturn12, where the call that fails was the runtime's,
+// inlined, which the symbols name as the function that it is in).
+def q1(n:!ℕ){ return q2(n)+q1(n sub 1); }
+def q2(n:!ℕ){ if n≠0 { return q1(n sub 1)+1; } return 0:!𝔹; }

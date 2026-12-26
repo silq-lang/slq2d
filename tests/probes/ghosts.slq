@@ -1,0 +1,129 @@
+// Blocks under quantum conditions that no basis state takes, and the code after
+// a `return` that all of them have taken: the simulator runs them on a ghost
+// state, where what is classical fails as anywhere (see `ghostBlock`).
+def f(n:!ℕ)qfree:!ℕ{ return n sub 1; }
+def h(x:uint[3],const k:!ℕ)qfree{ m:=k sub 1; return x; }
+def g(x:uint[3],const k:!ℕ)qfree{ t:=[1:uint[3],2:uint[3]]; y:=t[x+5]; m:=k sub 1; forget(y); return x; }
+
+// Failures: of a statement, of an operand, in a function that is called, after
+// a quantum failure of the ghost, in the other block, in a loop, in a
+// conditional value, in a block inside another one.
+def fa1(){ q:=0:𝔹; r:=0:uint[3]; if q { x:=0 sub 1; r+=x; } return (q,r); }
+def fa2(){ q:=0:𝔹; r:=0:uint[3]; if q { r:=h(r,0 sub 1); } return (q,r); }
+def fa3(){ q:=0:𝔹; r:=0:uint[3]; if q { r:=h(r,0); } return (q,r); }
+def fa4(){ q:=1:𝔹; r:=0:uint[3]; if q { r+=1; } else { r+=f(0); } return (q,r); }
+def fa5(){ q:=0:𝔹; r:=0:uint[3]; k:=0:!ℕ; if q { for i in 0..2 { r+=f(k); } } return (q,r); }
+def fa6(){ q:=0:𝔹; r:=if q then f(0) as uint[3] else 1:uint[3]; return (q,r); }
+def fa7(){ q:=0:𝔹; k:=0:!ℕ; r:=0:uint[3]; if q&&k=0 { r+=f(k); } return (q,r); }
+def fa8(){ q:=0:𝔹; r:=0:uint[3]; if q { if r=0 { r+=f(0); } } return (q,r); }
+def fa9(){ q:=1:𝔹; r:=0:uint[3]; if q { r+=1; } else { if r=0 { r+=1; } else { r+=f(0); } } return (q,r); }
+def fa10(){ q:=0:𝔹; r:=0:uint[3]; t:=[1:uint[3],2:uint[3]]; if q { r+=t[r+5]; x:=0 sub 1; } return (q,r); }
+def fa11(){ q:=0:𝔹; r:=0:uint[3]; if q { r:=g(r,0); } return (q,r); }
+def fa12(){ q:=0:𝔹; r:=0:uint[3]; k:=0:!ℕ; if q { r+=1 div k; } return (q,r); }
+def fa13(){ q:=0:𝔹; r:=0:uint[3]; k:=0:!ℕ; if q { r+=(3:uint[3]) div r; x:=1 div k; } return (q,r); }
+def fa14(){ q:=0:𝔹; r:=0:uint[3]; k:=5:!ℕ; a:=[1,2,3]:!ℕ[]; if q { r+=a[k] as uint[3]; } return (q,r); }
+def fa15(){ q:=0:𝔹; r:=0:uint[3]; k:=1:!ℕ; if q { r+=f(k); if r=7 { r+=f(k sub 1); } } return (q,r); }
+
+// After a `return` that every basis state has taken: as a ghost up to the end,
+// also in the rounds of a loop that follow.
+def r1(const x:𝔹)mfree:uint[2]{ if x { return 1:uint[2]; } y:=0 sub 1; return y as uint[2]; }
+def r2(const x:𝔹)mfree:uint[2]{ for i in 0..3 { if x { return i as uint[2]; } y:=f(2 sub i); } return 3:uint[2]; }
+def fb1(){ q:=1:𝔹; return (r1(q),q); }
+def fb2(){ q:=1:𝔹; return (r2(q),q); }
+
+// What goes on fine: the ghost writes nothing that is not its own, a `return`
+// in it ends its block, and a block that cannot fail is not run.
+def s1(a:uint[3]^4,k:!ℕ)qfree:uint[3]^4{ a[k]+=1; return a; }
+def s2(a:uint[3][],k:!ℕ)qfree:uint[3][]{ a[k]+=1; return a; }
+def ok1(){ q:=0:𝔹; a:=vector(4,1:uint[3]); if q { a[2]+=3; a=s1(a,1); } return (q,a); }
+def ok2(){ q:=1:𝔹; a:=vector(4,1:uint[3]); if q { a[0]+=1; } else { a[2]+=3; a=s1(a,1); } return (q,a); }
+def ok3(n:!ℕ){ q:=0:𝔹; a:=array(n,1:uint[3]); r:=0:uint[3]; if q { r+=a[1]; b:=s2(dup(a),1); r+=b[2]; forget(b); } return (q,a,r); }
+def ok4(){ q:=0:𝔹; r:=0:uint[3]; if q { c:=[0,0,0]:!ℕ[]; c[1]=2; r+=f(c[1]); } return (q,r); }
+def ok5(const x:𝔹)mfree:uint[3]^2{ a:=vector(2,0:uint[3]); if x { a[0]+=1; return a; } a[1]+=2; return a; }
+def ok6(){ q:=1:𝔹; return (ok5(q),q); }
+def ok7(const x:𝔹)mfree:uint[3]{ for i in 0..3 { if x { return i as uint[3]; } } return 5:uint[3]; }
+def ok8(){ q:=1:𝔹; p:=0:𝔹; return (ok7(q),ok7(p),q,p); }
+def fa16(){ q:=0:𝔹; r:=0:uint[3]; if q { if r=0 { r+=1; } else { r+=f(0); } } return (q,r); }
+def ok9(){ q:=0:𝔹; r:=0:uint[3]; if q { if r=0 { r+=1; } else { r+=f(1); } } return (q,r); }
+def ok10(){ q:=1:𝔹; r:=0:uint[3]; s:=if q then r+1 else r+2; return (q,r,s); }
+def rec(x:uint[3],n:!ℕ)qfree:uint[3]{ if n=0 { return x; } y:=x+1; forget(x=y-1); return rec(y,n sub 1); }
+def ok11(){ q:=0:𝔹; r:=0:uint[3]; if q { r:=rec(r,3); } return (q,rec(r,2)); }
+
+// With a superposition: a block that no row takes, of a function that is
+// called on each row, and of one that works on the superposition.
+def fc1(){ s:=H(0:𝔹); q:=0:𝔹; r:=0:uint[3]; if q { r:=h(r,0); } return (q,r,s); }
+def fc2(){ s:=H(0:𝔹); q:=1:𝔹; return (r1(q),s,q); }
+def fc3(){ s:=H(0:𝔹); r:=0:uint[3]; if s { r:=g(r,0); } return (r,s); }
+def ok12(){ s:=H(0:𝔹); q:=0:𝔹; r:=0:uint[3]; if q { r:=h(r,1); } return (q,r,s); }
+// A block that does more than change variables where they are runs apart, on
+// a row that is there for nothing else if no row takes it.
+def fc4(){ s:=H(0:𝔹); q:=0:𝔹; r:=0:uint[3]; if q { r:=g(r,0); y:=H(0:𝔹); y:=H(y); forget(y=0); } return (q,r,s); }
+
+// Residues: a value that is not a unit, after a `return` that every basis state
+// has taken (as in Silq's test of the sum of two points of secp256k1), and a
+// word that is no representative, in a block that no basis state takes; what is
+// classical still fails.
+F := ℤmod[7];
+U := ℤstar[7];
+def gm(a:F,b:F)lifted:F{ if a=b { return a; } return a/(a-b pun U); }
+def ok13(){ return measure(gm(3:F,3:F)); }
+def ok14(){ x:=3:F; y:=3:F; r:=gm(x,y); return measure(x,y,r); }
+def ok15(){ x:=0:𝔹; w:=7:uint[3]; if x { v:=w pun F; forget(v=w pun F); } return measure(x,w); }
+def fd1(){ x:=1:𝔹; w:=7:uint[3]; if x { v:=w pun F; forget(v=w pun F); } return measure(x,w); }
+// Forgets: of a quantum value in a ghost no failure, of a classical one as anywhere.
+def ok16(){ x:=0:𝔹; y:=1:uint[3]; if x { forget(y=4); y:=4:uint[3]; } return measure(x,y); }
+def fd2(){ x:=0:𝔹; if x { c:=3; forget(c=4); } return measure(x); }
+// A number that is known indexes a vector of a length that is known: in
+// range it cannot fail, and the ghost is left out; out of range it fails.
+N := 3;
+def fa17(){ q:=0:𝔹; v:=vector(3,1:!ℕ); r:=0:uint[3]; if q { r+=v[5]; } return measure(q,r); }
+def fa18(){ q:=0:𝔹; v:=vector(N,1:!ℕ); r:=0:uint[3]; if q { r+=v[N]; } return measure(q,r); }
+def fa19(){ q:=0:𝔹; v:=vector(N,1:uint[3]); if q { v[N+1]+=1; } return measure(q,v); }
+def ok17(){ q:=0:𝔹; v:=vector(N,1:!ℕ); r:=0:uint[3]; if q { r+=v[N-1]; } return measure(q,r); }
+def ok18(){ q:=0:𝔹; v:=vector(N,1:uint[3]); if q { v[2]+=1; } return measure(q,v); }
+// A block that has run as a ghost is not run again for the same classical
+// values, and a call in a ghost gives what it gave for the same: a value of
+// another iteration runs it again, and a classical array that it gave is a
+// copy that the ghost can change.
+def mk(n:!ℕ)lifted:!ℕ[]{ return array(n,1:!ℕ); }
+def fa20(){ q:=0:𝔹; a:=[1,2,3]:!ℕ[]; r:=0:uint[3]; for i in 0..5 { if q { r+=a[i] as uint[3]; } } return measure(q,r); }
+def fa21(){ q:=0:𝔹; r:=0:uint[3]; for i in 0..3 { if q { a:=mk(2); r+=a[i] as uint[3]; } } return measure(q,r); }
+def ok19(){ q:=0:𝔹; r:=0:uint[3]; for i in 0..2 { if q { a:=mk(2); x:=a[0]; a[0]=5; r+=a[x] as uint[3]; } } return measure(q,r); }
+def ok20(){ q:=0:𝔹; r:=0:uint[3]; for i in 0..3 { if q { a:=mk(i+1); r+=a[i] as uint[3]; } } return measure(q,r); }
+// An index that the types know to be out of range, in a classical block: it
+// fails where that runs, also in a ghost, and nowhere else (beyond-the-end,
+// which made a program without a superposition work on one).
+def be0(const x:int[32])lifted:int[32]^2{ r:=vector(2,0:int[32]); r[0]=x; if 0=1 { r[2]=x; } return r; }
+def be1(const x:int[32])lifted:int[32]^2{ r:=vector(2,0:int[32]); r[0]=x; if 1=1 { r[2]=x; } return r; }
+def ok21(){ x:=3:int[32]; s:=0:int[32]; if x=5 { s=be0(x)[0]; } return measure(x,s); }
+def fa22(){ x:=3:int[32]; s:=0:int[32]; if x=5 { s=be1(x)[0]; } return measure(x,s); }
+// The block of a quantum condition that runs after the other starts with the
+// classical variables as they were before that one, also inside a ghost.
+def cv(const q:𝔹,k:!ℕ)mfree:uint[3]{ a:=[1,2]:!ℕ[]; if q { k=5; return k as uint[3]; } else { return a[k] as uint[3]; } }
+def ok22(){ q:=1:𝔹; r:=cv(q,1); return measure(q,r); }
+def cw(const q:𝔹,k:!ℕ)mfree:uint[3]{ a:=[1,2]:!ℕ[]; p:=0:𝔹; if q { if p { k=5; return k as uint[3]; } else { return a[k] as uint[3]; } } return 0:uint[3]; }
+def ok23(){ q:=0:𝔹; r:=cw(q,1); return measure(q,r); }
+// Where every way through a quantum condition returns, the block that no basis
+// state takes too, nothing goes on after it, also inside a ghost (Silq's test
+// earlyReturn41_4); where one way of a ghost gets to the end, what is classical
+// after it fails.
+def rt(const x:𝔹,y:!𝔹)mfree:uint[3]{ if x { if y { return 1:uint[3]; } } else { if y { return 2:uint[3]; } } assert(!y); return 0:uint[3]; }
+def ok24(){ x:=0:𝔹; r:=rt(x,true); return measure(x,r); }
+def ok25(){ x:=1:𝔹; r:=rt(x,false); return measure(x,r); }
+def rn(const x:𝔹,const z:𝔹,y:!𝔹)mfree:uint[3]{ if x { if z { if y { return 1:uint[3]; } } else { if y { return 2:uint[3]; } } assert(!y); } return 0:uint[3]; }
+def ok26(){ x:=0:𝔹; z:=0:𝔹; r:=rn(x,z,true); return measure(x,z,r); }
+def rm(const x:𝔹,const z:𝔹,y:!𝔹)mfree:uint[3]{ if x { if z { if y { return 1:uint[3]; } } assert(!y); } return 0:uint[3]; }
+def fe1(){ x:=0:𝔹; z:=1:𝔹; r:=rm(x,z,true); return measure(x,z,r); }
+def ok27(){ x:=1:𝔹; z:=1:𝔹; a:=rt(x,true); b:=rn(x,z,true); return measure(x,z,a,b); }
+def ok28(){ x:=1:𝔹; z:=1:𝔹; a:=rt(x,true); b:=rn(x,z,false); return measure(x,z,a,b); }
+// Under another quantum condition, a condition whose ways all return ends the
+// block of that one, as a `return` would: its other block, where no basis state
+// is, goes on.
+def rq(const x:𝔹,const z:𝔹,y:!𝔹)mfree:uint[3]{ if x { if z { return 1:uint[3]; } else { return 2:uint[3]; } } assert(!y); return 0:uint[3]; }
+def rp(const x:𝔹,const z:𝔹,y:!𝔹)mfree:uint[3]{ if x { if z { if y { return 1:uint[3]; } } else { if y { return 2:uint[3]; } } } assert(!y); return 0:uint[3]; }
+def rs(const x:𝔹,const z:𝔹,y:!𝔹,c:!𝔹)mfree:uint[3]{ if x { if c { for i in 0..2 { if z { return 1:uint[3]; } else { return 2:uint[3]; } } } assert(!y); } return 0:uint[3]; }
+def ru(const x:𝔹,const z:𝔹,const w:𝔹,y:!𝔹)mfree:uint[3]{ if x { if z { if w { return 1:uint[3]; } else { return 2:uint[3]; } } else { return 3:uint[3]; } } else { return 4:uint[3]; } assert(!y); return 0:uint[3]; }
+def fe2(){ x:=1:𝔹; z:=1:𝔹; r:=rq(x,z,true); return measure(x,z,r); }
+def fe3(){ x:=1:𝔹; z:=1:𝔹; r:=rp(x,z,true); return measure(x,z,r); }
+def ok29(){ x:=1:𝔹; z:=1:𝔹; r:=rs(x,z,true,true); return measure(x,z,r); }
+def ok30(){ x:=1:𝔹; z:=0:𝔹; w:=1:𝔹; r:=ru(x,z,w,true); return measure(x,z,w,r); }
