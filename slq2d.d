@@ -6255,10 +6255,12 @@ final class Emitter{
 	// does the simulator, which runs a block whether or not a basis state gets to it, and fails there if that does
 	// (`if q { y += 5 div k; }` for a `k` of 0 where no basis state has q), and so it is not computed for every row
 	// (`if x[i] { y ·= c^(2^i); }`). Not past what has an effect, which is to come first; not inside a classical
-	// condition or a loop, whose blocks may not run.
+	// condition or a loop, whose blocks may not run; and not what reads a variable that the block defines before,
+	// which the statement per row defines (`if q { a := [1,2]: !ℕ[]; r += a[0]; }`).
 	void hoistUnder(IteExp ie){
 		bool stop=false;
-		void value(Expression x){ if(!stop&&x&&!hasEffect(x)) hoistClassical(x); else if(x&&hasEffect(x)) stop=true; }
+		bool[void*] here;
+		void value(Expression x){ if(!stop&&x&&!hasEffect(x)) hoistClassical(x,here); else if(x&&hasEffect(x)) stop=true; }
 		void each(Expression e){
 			if(stop||!e) return;
 			if(auto ce=cast(CompoundExp)e){ foreach(x;ce.s) each(x); return; }
@@ -6268,14 +6270,26 @@ final class Emitter{
 				else stop=true;
 				return;
 			}
-			if(cast(DefineExp)e||cast(AAssignExp)e||cast(AssignExp)e){ auto ab=cast(ABinaryExp)e; if(hasEffect(ab.e1)){ stop=true; return; } value(ab.e2); return; }
+			if(cast(DefineExp)e||cast(AAssignExp)e||cast(AssignExp)e){
+				auto ab=cast(ABinaryExp)e;
+				if(hasEffect(ab.e1)){ stop=true; return; }
+				value(ab.e2);
+				if(cast(DefineExp)e) walk(ab.e1,(y){ if(auto i=cast(Identifier)y) if(i.meaning) here[cast(void*)i.meaning]=true; });
+				return;
+			}
 			stop=true;
 		}
 		each(ie.then); each(ie.othw);
 	}
-	void hoistClassical(Expression e){
+	void hoistClassical(Expression e,bool[void*] avoid=null){
 		if(!e||cast(void*)e in lifted) return;
 		if(cast(IteExp)e||cast(LetExp)e||cast(LambdaExp)e||cast(CompoundExp)e) return;
+		// (What reads one of `avoid` is not computed before: its parts that do not may be.)
+		if(avoid.length&&any(e,x=>cast(Identifier)x&&(cast(Identifier)x).meaning&&cast(void*)(cast(Identifier)x).meaning in avoid)){
+			if(auto ce=cast(CallExp)e){ hoistClassical(ce.arg,avoid); return; }
+			foreach(x;e.components) hoistClassical(x,avoid);
+			return;
+		}
 		bool trivial=cast(LiteralExp)e||cast(Identifier)e||(cast(TypeAnnotationExp)e&&cast(LiteralExp)bare(e));
 		if(ty(e)&&ty(e).isClassical()&&!mentionsQuantum(e)&&!isUnit(ty(e))){
 			if(trivial||cast(Type)e||isType(e)) return;
@@ -6285,9 +6299,9 @@ final class Emitter{
 			lifted[cast(void*)e]=Lifted(tmp,false,t);
 			return;
 		}
-		if(auto ce=cast(CallExp)e){ hoistClassical(ce.arg); return; }
+		if(auto ce=cast(CallExp)e){ hoistClassical(ce.arg,avoid); return; }
 		if(auto ta=cast(TypeAnnotationExp)e){
-			if(hasTypeAlready(ta)){ hoistClassical(ta.e); return; }
+			if(hasTypeAlready(ta)){ hoistClassical(ta.e,avoid); return; }
 			// (A classical value as a residue or an integer of a width that is only known when the program runs, the
 			// same in every row: `y := 1:ℤstar[n]`, which would be checked to be a unit for every row otherwise.)
 			if(ta.e&&ty(ta.e)&&ty(ta.e).isClassical()&&!mentionsQuantum(ta.e)&&!hasEffect(ta.e)&&ty(ta)&&!isUnit(ty(ta))){
@@ -6302,7 +6316,7 @@ final class Emitter{
 				}
 			}
 		}
-		foreach(x;e.components) hoistClassical(x);
+		foreach(x;e.components) hoistClassical(x,avoid);
 	}
 	// Emits `emitBody` as the body of a loop over a range of rows, in a nested
 	// function that the runtime calls for pieces of the state; rows outside the

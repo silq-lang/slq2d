@@ -456,7 +456,7 @@ class ProbeTests(unittest.TestCase):
 
     def test_what_is_classical_under_a_quantum_condition(self):
         # It is computed once, whether or not a basis state takes the block: it fails there, and prints once.
-        calls = [f"q{k}()" for k in (3, 4, 6, 7, 8, 9, 10, 11)]
+        calls = [f"q{k}()" for k in (3, 4, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16)]
         self.superposed("underquantum.slq", calls, "underquantum")
         differential.compare_failures(self, self.tools, PROBES, "underquantum.slq", [("q1()", "division by zero"), ("q2()", "division by zero"), ("q5()", "division by zero"),
                                       ("q12()", "index out of bounds")])
