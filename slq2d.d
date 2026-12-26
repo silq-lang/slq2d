@@ -3918,9 +3918,10 @@ final class Emitter{
 	bool hasClassicalPart(Expression t){
 		t=rt(t);
 		if(!t||cast(ClassicalTy)t||t.isClassical()||isFunTy(t)||typeLike(t)||cast(UnionTy)t) return true;
-		if(auto tt=t.isTupleTy()){ foreach(i;0..tt.length) if(hasClassicalPart(tt[i])) return true; return false; }
+		// (A vector before a tuple: one of a known length is a tuple as well, of as many components.)
 		if(auto at=cast(ArrayTy)t) return hasClassicalPart(at.next);
 		if(auto vt=cast(VectorTy)t) return hasClassicalPart(vt.next);
+		if(auto tt=t.isTupleTy()){ foreach(i;0..tt.length) if(hasClassicalPart(tt[i])) return true; return false; }
 		return false;
 	}
 	// Whether an index is known to be in range: a number that is known, of a
