@@ -4418,6 +4418,10 @@ final class Emitter{
 	bool branch;             // emitting a branch-mode function
 	bool hasGates;           // some function reachable from an entry applies a gate
 	bool projectForget;      // `--project-forget`: `forget` with a value is a projection
+	// `--skip-dead-branches` (and SLQ2D_GHOSTS=0): the program is translated without ghosts, as if a block that no
+	// basis state takes, and what follows a `return` that all have taken, were dead (see `ghostBlock`, `keeping`).
+	// They are not in Silq, nor on a quantum computer: what is classical there and fails goes unnoticed.
+	bool skipDead;
 	string kernel;           // row index while emitting a per-row statement, else null
 	string mask="null";      // column of the enclosing quantum conditions whose blocks run in place
 	int apart;               // how many quantum conditions around have a state of their own for their block
@@ -5032,7 +5036,7 @@ final class Emitter{
 	// `slqGhost` in the runtime and `ghostBlock`).
 	string refOf(Expression x){ return quantumWrite(x)?"slqRefQ":"slqRef"; }
 	string setOf(Expression x){ return quantumWrite(x)?"slqSetQ":"slqSet"; }
-	bool quantumWrite(Expression x){ return !branch&&x&&x.type&&isQuantum(ty(x)); }
+	bool quantumWrite(Expression x){ return !branch&&!skipDead&&x&&x.type&&isQuantum(ty(x)); }
 	// Where a component of a variable lies in the value that a statement has
 	// of it, as something that can be written: `x`, `x[i]`, `x[i][j]`,
 	// `x[i].f2`. Null if it is not such a place (a bit of a word, a component
@@ -14509,7 +14513,7 @@ final class Emitter{
 	// whose value is computed too.
 	void ghostBlock(CompoundExp c,CTy* value=null,string[string] from=null,string fell=null,Way way=Way.init){
 		// (A function that works on a superposition runs such a block apart, on a row that is there for nothing else, see `qPhantom`.)
-		if(!c||branch&&kernel is null||ghosting||!c.s.length&&!(c.blscope_&&needsClose(c.blscope_))){
+		if(!c||skipDead||branch&&kernel is null||ghosting||!c.s.length&&!(c.blscope_&&needsClose(c.blscope_))){
 			if(fell.length) line(fell~" = true;"); // (it gets to its end)
 			return;
 		}
@@ -15479,7 +15483,7 @@ final class Emitter{
 			auto number=size_t.max;
 			if(took.length) before=copiesOf(ofThen.start,ofThen.others);
 			// (Kept only where the ghost is compiled.)
-			else if(ghosts&&kernel is null&&!known&&runs(ie.othw)){
+			else if(ghosts&&!skipDead&&kernel is null&&!known&&runs(ie.othw)){
 				number=ghostCounter++;
 				auto names=changedForOther(ie.then,ie.othw);
 				before=copiesOf(keep(names,format("static if (slqG%s) ",number)),names);
@@ -15936,7 +15940,7 @@ final class Emitter{
 		auto savedGhostNumbers=ghostNumbers;
 		scope(exit) ghostNumbers=savedGhostNumbers;
 		ghosting=0; ghostEnds=null; ghostNames=null; keeping=null; qBlockEnds=null; ghostNumbers=null;
-		if(!branch&&returnsSome(bodyFd.body_,false)){
+		if(!branch&&!skipDead&&returnsSome(bodyFd.body_,false)){
 			keeping="slqC_"~(second?second.name:inst.name);
 			locals["slqRetd"]="bool slqRetd;";
 			locals["slqRetv"]=ret.cname()~" slqRetv;";
@@ -17282,7 +17286,8 @@ void slqAssert(long c,uint at){ if(!c&&!slqDrops(at)) throw new SlqError("assert
 // variables of the function, but they share their arrays. (A thread that
 // takes rows has its own.)
 int slqGhost;
-pragma(inline,true) bool slqDrops(uint at){ return slqGhost!=0&&!(at>>31); }
+// (`slqGhosts`: whether there are any, see `--skip-dead-branches`.)
+pragma(inline,true) bool slqDrops(uint at){ static if(slqGhosts) return slqGhost!=0&&!(at>>31); else return false; }
 // In a function that works on a superposition, a statement per row runs on
 // the rows (`slqRows` is above 0 meanwhile, and what it calls runs no ghost
 // of its own), and then, if it may have such blocks, once more on a copy of
@@ -26337,6 +26342,12 @@ of FILE is run.
                       -mcpu=native. A program that would have failed one of
                       them does something undefined instead.
 --no-cache            build the program even if the same one was built before
+--skip-dead-branches  skip the block of a quantum condition that no basis state
+                      takes, and what follows a return that all have taken:
+                      faster for functions that branch on quantum values
+                      without a superposition, but not faithful. What is
+                      classical there cannot fail then, which it does in
+                      silq --run and would on a quantum computer
 --clear-cache         remove every build from the cache first (see below)
 --threads=n           threads for large superpositions (default: one per CPU)
 --parallel-rows=n     state size from which threads are used (default: 4096)
@@ -26451,6 +26462,8 @@ struct Cli{
 	string exePath, dc, dflags="-O3 -mcpu=native", library, jsonOut;
 	bool noCache, clearCache;
 	bool projectForget; // --project-forget: `forget(x=v)` keeps the basis states where that is so
+	bool skipDead; // --skip-dead-branches: no ghosts, see `Emitter.skipDead`
+	bool noGhosts(){ import std.process: environment; return skipDead||environment.get("SLQ2D_GHOSTS","")=="0"; }
 	bool trace; // --trace: every statement prints the state and itself before it runs
 	bool json; // --print-format=json-stream: what is printed is an event a line
 	bool useStdin; string stdinName="stdin"; // --stdin, --stdin-as=name: the file comes from the standard input
@@ -26610,6 +26623,7 @@ string compilerIdentity(string dc){
 // Builds `source` with the D compiler unless the same program was built
 // before, and returns the path of the executable (null after an error).
 // How programs are built: the compiler and its flags, and where.
+string ghostSetting(bool none){ return "enum slqGhosts = "~(none?"false":"true")~";\n"; }
 struct Toolchain{
 	import std.path: baseName, buildPath;
 	string dc, cache;
@@ -26634,9 +26648,12 @@ struct Toolchain{
 		flags=(ldc&&x86?["-disable-slp-vectorization"]:[])~cli.dflags.split~(ldc?["-gline-tables-only"]:[])~(cli.exePath.length?[]:["--link-defaultlib-shared"]);
 		built=flags.join(" ")~"\0"~compilerIdentity(dc);
 		if(flags.canFind!(f=>f.endsWith("=native"))) built~="\0"~hostProcessor(dc);
+		noGhosts=cli.noGhosts;
+		if(noGhosts) built~="\0no ghosts";
 		cache=cacheDirectory();
 	}
-	string runtimeSource(){ return "// Generated by slq2d; do not edit.\nmodule slqrt;\n"~runtime; }
+	bool noGhosts;
+	string runtimeSource(){ return "// Generated by slq2d; do not edit.\nmodule slqrt;\n"~ghostSetting(noGhosts)~runtime; }
 }
 void discard(string f){ import std.file; try{ if(exists(f)) remove(f); }catch(Exception){} }
 // For the cache: something that is in it has been used now.
@@ -26832,7 +26849,7 @@ int runHqir(string[] files,ref Cli cli){
 			static import std.file;
 			auto wordsFile=cli.emitPath.setExtension(".hqw");
 			std.file.write(wordsFile,words);
-			File(cli.emitPath,"w").write("// Generated by slq2d; do not edit.\nmodule slqmain;\n",runtime,code(baseName(wordsFile)));
+			File(cli.emitPath,"w").write("// Generated by slq2d; do not edit.\nmodule slqmain;\n",ghostSetting(cli.noGhosts),runtime,code(baseName(wordsFile)));
 		}else{
 			stderr.writeln("slq2d: of a program of HQIR, --emit-d needs a file, beside which its words are written");
 			return 1;
@@ -27091,6 +27108,7 @@ int main(string[] args){
 		.add!("dflags")((string arg){ cli.dflags=arg; return 0; })
 		.add!("yolo")((){ cli.dflags="-O3 -release -boundscheck=off -mcpu=native"; return 0; })
 		.add!("no-cache")((){ cli.noCache=true; return 0; })
+		.add!("skip-dead-branches")((){ cli.skipDead=true; return 0; })
 		.add!("clear-cache")((){ cli.clearCache=true; return 0; })
 		.add!("library")((string arg){ cli.library=arg; return 0; })
 		.add!("inference-limit")((string v){ astopt.inferenceLimit=to!int(v); return 0; })
@@ -27305,6 +27323,7 @@ int main(string[] args){
 	em.knownWidths=environment.get("SLQ2D_WIDTHS","1")!="0";
 	em.roundsKnown=em.knownWidths;
 	em.projectForget=cli.projectForget;
+	em.skipDead=cli.noGhosts;
 	em.trace=cli.trace;
 	em.onStates=environment.get("SLQ2D_STATES","0")!="0";
 	em.json=cli.json;
@@ -27416,7 +27435,7 @@ int main(string[] args){
 	}
 	if(cli.emit){
 		auto to=cli.emitPath.length&&cli.emitPath!="-"?File(cli.emitPath,"w"):stdout;
-		to.write("// Generated by slq2d; do not edit.\nmodule slqmain;\n",runtime,Emitter.laidOut(program,false,0));
+		to.write("// Generated by slq2d; do not edit.\nmodule slqmain;\n",ghostSetting(cli.noGhosts),runtime,Emitter.laidOut(program,false,0));
 		foreach(table;em.globalDecls) to.write(table,"\n");
 		return 0;
 	}

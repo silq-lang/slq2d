@@ -101,6 +101,21 @@ class ProbeTests(unittest.TestCase):
         # follows a block that returned starts from the other.
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["ghosts.slq"], [f"dv{k}()" for k in range(1, 17)], "ghosts-defined")
 
+    def test_dead_branches_can_be_skipped(self):
+        # `--skip-dead-branches`: no ghosts. What fails in the simulator only in a block that no basis state takes, or
+        # after a `return` that all have taken, goes on; what does not fail there gives the same.
+        import subprocess
+        def run(*arguments):
+            return subprocess.run([self.tools.slq2d, "--dflags=-O0", *arguments, "ghosts.slq"], cwd=PROBES, text=True, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, timeout=600, check=False)
+        fails, goes = run("--run=fe6()"), run("--skip-dead-branches", "--run=fe6()", "--and-run=fe7()")
+        self.assertIn("result of sub is negative", fails.stderr)
+        self.assertEqual((goes.returncode, goes.stdout, goes.stderr), (0, "6\n[7,7]\n", ""))
+        calls = ["--run=dv1()"] + [f"--and-run=dv{k}()" for k in range(2, 17)]
+        with_ghosts, without = run(*calls), run("--skip-dead-branches", *calls)
+        self.assertEqual((without.returncode, without.stdout, without.stderr), (0, with_ghosts.stdout, ""))
+        self.assertNotIn("static if (slqG", run("--skip-dead-branches", "--emit-d", *calls).stdout)
+
     def test_random_blocks_that_no_basis_state_takes(self):
         # Programs without gates that tests/random_ghosts.py makes up: both blocks of a quantum condition define and
         # change the same variables, and can fail on what is classical.
