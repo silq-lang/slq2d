@@ -1,0 +1,663 @@
+// What tests/random_changes.py found: Silq's own tests with changes (see `test_what_random_changes_found`).
+// An index out of bounds inside an index: all of the component is the place.
+def w1(){
+	xs:=vector(2,vector(2,0:𝔹));
+	ys:=vector(2,vector(2,0:!ℕ));
+	zs:=vector(2,vector(2,vector(2,0:!ℕ)));
+	xs[2][0]:=X(xs[2][0]);
+	return (xs,ys,zs);
+}
+def w2(){
+	xs:=vector(2,vector(2,0:𝔹));
+	ys:=vector(2,vector(2,0:!ℕ));
+	zs:=vector(2,vector(2,vector(2,0:!ℕ)));
+	xs[0][2]:=X(xs[0][2]);
+	return (xs,ys,zs);
+}
+def w3(){
+	xs:=vector(2,vector(2,0:𝔹));
+	ys:=vector(2,vector(2,0:!ℕ));
+	zs:=vector(2,vector(2,vector(2,0:!ℕ)));
+	ys[2][0]=1;
+	return (xs,ys,zs);
+}
+def w4(){
+	xs:=vector(2,vector(2,0:𝔹));
+	ys:=vector(2,vector(2,0:!ℕ));
+	zs:=vector(2,vector(2,vector(2,0:!ℕ)));
+	ys[0][2]=1;
+	return (xs,ys,zs);
+}
+def w5(){
+	xs:=vector(2,vector(2,0:𝔹));
+	ys:=vector(2,vector(2,0:!ℕ));
+	zs:=vector(2,vector(2,vector(2,0:!ℕ)));
+	ys[2][0]+=1;
+	return (xs,ys,zs);
+}
+def w6(){
+	xs:=vector(2,vector(2,0:𝔹));
+	ys:=vector(2,vector(2,0:!ℕ));
+	zs:=vector(2,vector(2,vector(2,0:!ℕ)));
+	zs[2][0][1]=1;
+	return (xs,ys,zs);
+}
+def w7(){
+	xs:=vector(2,vector(2,0:𝔹));
+	ys:=vector(2,vector(2,0:!ℕ));
+	zs:=vector(2,vector(2,vector(2,0:!ℕ)));
+	zs[1][2][1]=1;
+	return (xs,ys,zs);
+}
+def w8(){
+	xs:=vector(2,vector(2,0:𝔹));
+	ys:=vector(2,vector(2,0:!ℕ));
+	zs:=vector(2,vector(2,vector(2,0:!ℕ)));
+	zs[1][1][2]=1;
+	return (xs,ys,zs);
+}
+def w9(){
+	ys:=vector(2,vector(2,0:!ℕ));
+	return ys[2][0];
+}
+def w10(){
+	ys:=[[1,2],[3,4],[5]];
+	x:=ys[2][0..2];
+	return x;
+}
+def w11(){
+	ys:=[[1,2],[3,4],[5]];
+	x:=ys[4][0..2];
+	return x;
+}
+def w12(){
+	ys:=([1,2],[3,4],[5]);
+	x:=(ys[2])[1];
+	return x;
+}
+def w13(){
+	ys:=[[1,2],[3,4],[5]];
+	x:=ys[4].length+1;
+	return x;
+}
+// A pattern of another length than the value.
+def p1(){
+	n:=3; [x,y]:=vector(n,0:!ℕ);
+	return (x,y);
+}
+def p2(){
+	n:=3; [x,y]:=vector(n,0:𝔹);
+	return (x,y);
+}
+def p3(){
+	xs:=[0:𝔹,1:𝔹,0:𝔹]:𝔹[]; [x,y]:=xs;
+	return (x,y);
+}
+def p4(){
+	xs:=[0:𝔹,1:𝔹,0:𝔹]:𝔹[]; (x,y):=xs;
+	return (x,y);
+}
+def p5(){
+	xs:=[0,1,2]:!ℕ[]; [x,y]:=xs;
+	return (x,y);
+}
+def p6(){
+	xs:=[0:𝔹,1:𝔹,0:𝔹]:𝔹[]; xs[0]:=H(xs[0]); [x,y]:=xs;
+	return (x,y);
+}
+def p7(){
+	xs:=[]:𝔹[]; [x,y]:=xs;
+	return (x,y);
+}
+def p8(){
+	[(x,y)]:=[[1,2,3]:!ℕ[]];
+	return (x,y);
+}
+def p9(){
+	x:=1; y:=2; (x,y)=[1,2,3]:!ℕ[];
+	return (x,y);
+}
+def swapped(x:𝔹,y:𝔹)⇒(y,x);
+def swappedNumbers(x:!ℕ,y:!ℕ)⇒(y,x);
+def firstH(x:𝔹,y:𝔹){ x:=H(x); return (x,y); }
+def p10(){
+	n:=3; xs:=vector(n,0:𝔹); xs[0]:=H(xs[0]); [a,b]:=xs; r:=(a,b);
+	return r;
+}
+def p11(){
+	n:=3; xs:=vector(n,(0:𝔹,1:uint[2])); xs[0][0]:=H(xs[0][0]); [a,b]:=xs; r:=(a,b);
+	return r;
+}
+def p12(){
+	n:=3; xs:=vector(n,(0:𝔹,1:uint[2])); xs[0][0]:=H(xs[0][0]); [a,b,c,d]:=xs; r:=(a,b,c,d);
+	return r;
+}
+def p13(){
+	n:=0; xs:=vector(n,0:𝔹); [a]:=xs; r:=a;
+	return r;
+}
+def p14(){
+	n:=70; xs:=vector(n,0:𝔹); [a]:=xs; r:=a;
+	return r;
+}
+def p15(){
+	n:=2; xs:=vector(n,0:!ℕ); [a]:=xs; r:=a;
+	return r;
+}
+def p16(){
+	xs:=array(2,0:!ℕ); [a]:=xs; r:=a;
+	return r;
+}
+// A call on the left of an assignment whose value has another length.
+def longer(xs:𝔹^1)⇒xs~[0,1];
+def r1(){
+	w:=[1:𝔹,0:𝔹,0:𝔹,1:𝔹]:𝔹[];
+	longer(v):=w;
+	return v;
+}
+def r2(){
+	w:=[1:𝔹,0:𝔹,0:𝔹,1:𝔹]:𝔹[];
+	(longer(v),x):=(w,1);
+	return (v,x);
+}
+def r3(){
+	w:=[1:𝔹,0:𝔹,1:𝔹]:𝔹[];
+	longer(v):=w;
+	return v;
+}
+def r4(){
+	w:=[1:𝔹,1:𝔹,1:𝔹]:𝔹[];
+	longer(v):=w;
+	return v;
+}
+def r5(){
+	w:=[1:𝔹,0:𝔹,0:𝔹,1:𝔹]:𝔹[];
+	w[0]:=H(w[0]);
+	longer(v):=w;
+	return v;
+}
+def r6(){
+	w:=[1:𝔹,0:𝔹,1:𝔹]:𝔹[];
+	w[0]:=H(w[0]);
+	longer(v):=w;
+	return v;
+}
+// A function that `pun` calls `qfree` and that is not.
+def turned(x:int[2])mfree{ x[0]:=H(x[0]); return x; }
+def draper(x:int[2],const y:int[2])⇒((){
+	with x:=turned(x){
+		if x[0]&&y[0]{ phase(1); }
+	}
+	return x;
+} pun 𝟙 once→qfree int[2])();
+def q1(){
+	x:=draper(0:!int[2],1:!int[2]);
+	print(1);
+	print(x);
+	return x;
+}
+// Division modulo 1, where 0 is a unit and cannot be divided by.
+def m1(){
+	x:=H(0); t:=0 coerce ℤstar[1]; r:=x/t;
+	return (x,t,r);
+}
+def m2(){
+	x:=0:ℤmod[1]; t:=0 coerce ℤstar[1]; r:=x/t;
+	return (x,t,r);
+}
+def m3(){
+	x:=1; t:=0 coerce !ℤstar[1]; r:=x/t;
+	return (x,t,r);
+}
+def m4(){
+	x:=0:!ℤmod[1]; t:=0 coerce !ℤstar[1]; r:=x/t;
+	return (x,t,r);
+}
+def m5(){
+	x:=0; t:=0 coerce !ℤstar[1]; r:=1/t;
+	return (x,t,r);
+}
+def m6(){
+	x:=0; t:=0 coerce ℤstar[1]; r:=1/t;
+	return (x,t,r);
+}
+def m7(){
+	x:=0:ℤmod[1]; t:=0 coerce !ℤstar[1]; r:=x/t;
+	return (x,t,r);
+}
+def m8(){
+	x:=0:ℤmod[1]; t:=0 coerce ℤstar[1]; r:=dup(x); r·=t;
+	return (x,t,r);
+}
+def m9(){
+	x:=0:ℤmod[1]; t:=0 coerce !ℤstar[1]; r:=dup(x); r/=t;
+	return (x,t,r);
+}
+def m10(){
+	x:=0; t:=0 coerce !ℤstar[1]; r:=t^(-1);
+	return (x,t,r);
+}
+def m11(){
+	x:=2:!ℕ; t:=3 coerce !ℤstar[4]; r:=x/t;
+	return (x,t,r);
+}
+def m12(){
+	x:=0; t:=0 coerce !ℤstar[1]; r:=t/t;
+	return (x,t,r);
+}
+def m13(){
+	x:=0; t:=0 coerce ℤstar[1]; r:=t/t;
+	return (x,t,r);
+}
+// What makes types, as a value.
+def t1(){
+	return ℤ;
+}
+def t2(){
+	return ℤmod;
+}
+def t3(){
+	return ℤstar;
+}
+def t4(){
+	return (1,ℤmod);
+}
+def t5(){
+	return uint;
+}
+def t6(){
+	return uint[3];
+}
+def t7(){
+	return 𝔹^2;
+}
+def t8(){
+	x:=ℤmod; return x[5];
+}
+def t9(){
+	return 𝟙;
+}
+def t10(){
+	return (swapped,1);
+}
+def t11(){
+	return *;
+}
+def t12(){
+	x:=[ℤmod,ℤstar]; return x[1][5];
+}
+def t13(){
+	x:=ℤ; return (x,x);
+}
+def t14(){
+	x:=[ℤ,ℕ,ℚ]; return x[1];
+}
+def t15(){
+	g:=[n:!ℕ]⇒ℤmod; return g[3][4];
+}
+def t16(){
+	x:=[n:!ℕ]⇒uint[n]; return x[3];
+}
+def t17(){
+	x:=if true then ℤmod else ℤstar; return x[7];
+}
+def t18(){
+	return (0:uint[3],int);
+}
+// A declared type that is laid out otherwise than what is returned.
+def k1():𝔹[] { return vector(2,0:𝔹) ~ [1:𝔹]; }
+def k2():𝔹[] { return (0:𝔹,1:𝔹); }
+def k3():(𝔹×𝔹)[] { return ((0:𝔹,H(1:𝔹)),(1:𝔹,0:𝔹)); }
+def k4():uint[3][] { return vector(2,3:uint[3]); }
+def k5():(𝔹^2)[] { x:=vector(3,vector(2,0:𝔹)); x[1][0]:=H(x[1][0]); return x; }
+def main(){ return k1(); }
+// A bit of a number that is out of range is told where it is needed.
+def copyOf(const b:𝔹)⇒dup(b);
+def bitOf(const a:uint[2],k:!ℕ)⇒dup(a[k]);
+def i1(){
+	a:=vector(2,0:𝔹); y:=0; forget(dup(a[2])=1);
+	return (a,y);
+}
+def i2(){
+	n:=2; a:=0:uint[n]; y:=0; forget(dup(a[2])=1);
+	return (a,y);
+}
+def i3(){
+	n:=2; a:=0:uint[n]; y:=dup(a[2]);
+	return (a,y);
+}
+def i4(){
+	n:=2; a:=0:uint[n]; y:=dup(a[2])=1;
+	return (a,y);
+}
+def i5(){
+	n:=2; a:=0:uint[n]; y:=0; forget((dup(a[2]),1)=(1,1));
+	return (a,y);
+}
+def i6(){
+	n:=2; a:=0:uint[n]; y:=1:𝔹; if dup(a[2]){ y:=X(y); }
+	return (a,y);
+}
+def i7(){
+	n:=2; a:=0:uint[n]; y:=1:𝔹; if a[2]{ y:=X(y); }
+	return (a,y);
+}
+def i8(){
+	n:=2; a:=0:!uint[n]; y:=0; forget(dup(a[2])=1);
+	return (a,y);
+}
+def i9(){
+	n:=2; a:=0:uint[n]; y:=X(dup(a[2]));
+	return (a,y);
+}
+def i10(){
+	n:=2; a:=0:uint[n]; y:=0; assert(measure(dup(a[2])));
+	return (a,y);
+}
+def i11(){
+	n:=2; a:=0:uint[n]; y:=0; b:=dup(a); forget(b[2]=1);
+	return (a,y);
+}
+def i12(){
+	k:=2; a:=0:uint[2]; y:=dup(a[k]);
+	return (a,y);
+}
+def i13(){
+	k:=2; a:=0:uint[2]; y:=dup(a[k])=1;
+	return (a,y);
+}
+def i14(){
+	k:=2; a:=0:uint[2]; y:=1:𝔹; if a[k]{ y:=X(y); }
+	return (a,y);
+}
+def i15(){
+	k:=2; a:=0:uint[2]; y:=1:𝔹; if a[k]&&y{ phase(1); }
+	return (a,y);
+}
+def i16(){
+	k:=2; a:=0:uint[2]; y:=1:𝔹; if y&&a[k]{ phase(1); }
+	return (a,y);
+}
+def i17(){
+	k:=2; a:=0:uint[2]; y:=a[k]=1;
+	return (a,y);
+}
+def i18(){
+	k:=2; a:=0:uint[2]; y:=[a[0],a[k]];
+	return (a,y);
+}
+def i19(){
+	k:=2; a:=0:uint[2]; y:=copyOf(a[k]);
+	return (a,y);
+}
+def i20(){
+	k:=2; a:=0:uint[2]; y:=vector(3,0:uint[2]); b:=y[1][k]; y=b;
+	return (a,y);
+}
+def i21(){
+	k:=H(0) as uint[2]; k[1]:=H(k[1]); a:=0:uint[2]; y:=dup(a[k]); a=k;
+	return (a,y);
+}
+def i22(){
+	k:=H(0) as uint[2]; k[1]:=H(k[1]); a:=0:uint[2]; y:=1:𝔹; if a[k]{ y:=X(y); }  a=k;
+	return (a,y);
+}
+def i23(){
+	k:=2; a:=0:uint[2]; y:=¬a[k];
+	return (a,y);
+}
+def i24(){
+	k:=2; a:=0:uint[2]; a[k]:=X(a[k]); y:=0;
+	return (a,y);
+}
+def i25(){
+	k:=2; a:=0:uint[2]; y:=1:𝔹; a[k]⊕=y;
+	return (a,y);
+}
+def i26(){
+	k:=2; a:=0:uint[2]; y:=1:𝔹; y⊕=a[k];
+	return (a,y);
+}
+def i27(){
+	k:=2; a:=0:uint[2]; y:=bitOf(a,k);
+	return (a,y);
+}
+def i28(){
+	k:=2; a:=0:uint[2]; y:=bitOf(0:!uint[2],k);
+	return (a,y);
+}
+// A vector of qubits, a tuple, of which a component becomes something else, classical, or changes places with one that is laid out the same.
+def l1(){
+	x:=H(0:!𝔹);
+	a:=vector(3,x);
+	a[0]:=[a[0],0:𝔹];
+	return (x,a);
+}
+def l2(){
+	x:=H(0:!𝔹);
+	a:=vector(3,x);
+	(a[0],f):=(3,() ⇒ a[0]);
+	return (x,a);
+}
+def l3(){
+	x:=H(0:!𝔹);
+	a:=vector(3,x);
+	(a[0],f):=([1,2],() ⇒ a[0]);
+	return (x,a);
+}
+def l4(){
+	x:=H(0:!𝔹);
+	a:=vector(3,x);
+	(a[0],a[1]):=(a[1],(a[0],1));
+	return (x,a);
+}
+def l5(){
+	x:=H(0:!𝔹);
+	a:=vector(3,x);
+	(a[0],a[1],f):=(3,0,() ⇒ (a[0],a[1])); a[2]:=H(a[2]);
+	return (x,a);
+}
+def l6(){
+	x:=H(0:!𝔹);
+	a:=vector(3,x);
+	(a[0],a[1],a[2],f):=(3,0,5,() ⇒ (a[0],a[1],a[2]));
+	return (x,a);
+}
+def l7(){
+	x:=H(0:!𝔹);
+	a:=vector(3,x);
+	(a[0],a[1],a[2],f):=(3,0,X(false),() ⇒ (a[0],a[1],a[2]));
+	return (x,a);
+}
+def l8(){
+	x:=H(0:!𝔹);
+	a:=(1,0:𝔹,dup(x));
+	(a[0],f):=(X(false),() ⇒ a[0]);
+	return (x,a);
+}
+def l9(){
+	x:=H(0:!𝔹);
+	a:=(1,0:𝔹,dup(x));
+	(a[0],f):=(X(false),() ⇒ a[0]); a[1]:=H(a[1]);
+	return (x,a);
+}
+def l10(){
+	x:=H(0:!𝔹);
+	a:=([dup(x),0:𝔹],0:𝔹,dup(x));
+	(a[0],f):=(X(false),() ⇒ a[0]); a[1]:=H(a[1]);
+	return (x,a);
+}
+def l11(){
+	x:=H(0:!𝔹);
+	a:=(1:!ℕ,x,0:!𝔹); a[1]:=H(a[1]); a[1]:=measure(a[1]); a[1]=0;
+	return a;
+}
+def l12(){
+	x:=H(0:!𝔹);
+	a:=(1:!ℕ,x,0:!𝔹); a[1]:=measure(a[1]); a[1]=0;
+	return a;
+}
+def l13(){
+	x:=H(0:!𝔹);
+	a:=(1:!ℕ,H(0:𝔹)); a[1]:=measure(a[1]); a[1]=1; b:=a; a[0]+=2; a:=(a,b);
+	return (x,a);
+}
+def l14(){
+	x:=H(0:!𝔹);
+	a:=(1:!ℕ,(H(0:𝔹),2)); a[1]:=measure(a[1]); a[1][0]=1; a[1][1]=4;
+	return (x,a);
+}
+def l15(){
+	q:=H(0:!𝔹);
+	a:=([4:!ℕ],1:!ℕ);
+	(a[0],f2):=(dup(q),()⇒a[0]);
+	(a[1],f3):=(H(1:𝔹),()⇒a[1]);
+	return (a,f2(),f3(),q);
+}
+def l16(){
+	q:=H(0:!𝔹);
+	a:=(5:!ℕ,1:!ℕ);
+	(a[0],f2):=(dup(q),()⇒a[0]);
+	(a[1],f3):=(H(1:𝔹),()⇒a[1]);
+	return (a,f2(),f3(),q);
+}
+def l17(){
+	q:=H(0:!𝔹);
+	a:=(5:!ℕ,1:!ℕ);
+	(a[0],f2):=(dup(q),()⇒a[0]);
+	(a[1],f3):=(1:𝔹,()⇒a[1]);
+	return (a,f2(),f3(),q);
+}
+def l18(){
+	a:=((1:!ℕ,1:𝔹),(1:!ℕ,1:!𝔹)); (a[0],a[1]):=(a[1],a[0]);
+	return a;
+}
+def l19(){
+	a:=((1:!ℕ,1:!𝔹),(1:!ℕ,1:𝔹)); (a[0],a[1]):=(a[1],a[0]);
+	return a;
+}
+def l20(){
+	a:=((1:!ℕ,1:𝔹),(1:!ℕ,1:!𝔹)); (x,y):=a; a:=(y,x);
+	return a;
+}
+def l21(){
+	a:=((1:!ℕ,1:𝔹),(1:!ℕ,1:!𝔹)); (a[0],b):=((1,1),a[0]); a:=(a,b);
+	return a;
+}
+def l22(){
+	a:=((1:!ℕ,1:!𝔹),(1:!ℕ,H(1:𝔹))); (a[0],a[1]):=(a[1],a[0]); (a[0],a[1]):=(a[1],a[0]);
+	return a;
+}
+def l23(){
+	a:=((1:!uint[2],1:!𝔹),(1:uint[2],H(1:𝔹))); (a[0],a[1]):=(a[1],a[0]);
+	return a;
+}
+def l24(){
+	a:=([1:!𝔹]:!𝔹[],[H(1:𝔹)]:𝔹[]); (a[0],a[1]):=(a[1],a[0]);
+	return a;
+}
+def l25(){
+	a:=([1:!uint[2]]:!uint[2][],[2:uint[2]]:uint[2][]); (a[0],a[1]):=(a[1],a[0]);
+	return a;
+}
+def l26(){
+	a:=(H(1:𝔹),[0:𝔹]);
+	(a[0],a[1]):=(a[1],a[0]);
+	a[1]:=H(a[1]);
+	return a;
+}
+def l27(){
+	x:=H(0:!𝔹); y:=1:uint[3]; z:=2:uint[3];
+	a:=vector(3,x); b:=vector(2,x);
+	a[0]:=[a[0],0:𝔹];
+	b[1]:=[b[1],1:𝔹];
+	y+=1;
+	z+=y;
+	a[1]:=(a[1],y+1);
+	b[0]:=X(b[0]);
+	return (x,a,b,y,z);
+}
+// Conversions to the type with one value.
+def c1(){
+	n:=3; xs:=vector(n,1:!ℕ); r:=xs coerce 𝟙;
+	return r;
+}
+def c2(){
+	xs:=[1:!ℕ,2]:!ℕ[]; r:=xs coerce 𝟙;
+	return r;
+}
+def c3(){
+	n:=3; xs:=vector(n,1:𝔹); r:=xs coerce 𝟙;
+	return r;
+}
+def c4(){
+	n:=3; xs:=vector(n,1:𝔹); xs[0]:=H(xs[0]); r:=xs coerce 𝟙;
+	return r;
+}
+def c5(){
+	n:=3; xs:=vector(n,1:𝔹); () := xs coerce 𝟙; r:=1;
+	return r;
+}
+// Types as values, with lengths that are components.
+def t19(){
+	t:=[1,2]; return 𝔹^t[0];
+}
+def t20(){
+	t:=(1,2); return 𝔹^t[1];
+}
+def t21(){
+	t:=(3,2); return (𝔹^t[0])^t[1];
+}
+def t22(){
+	t:=(3,2); return uint[t[0]+t[1]];
+}
+def t23(){
+	t:=(3,(5,2)); return uint[t[1][1]];
+}
+def t24(){
+	t:=[3,4]; k:=1; return uint[t[k]];
+}
+def t25(){
+	t:=[1,2]; print(𝔹^t[0]); return 1;
+}
+// The type that cannot be converted, with its numbers.
+def v1(){
+	t:=[1,2]; q:=(vector(t[0],0:𝔹) coerce ⊥);
+	return q;
+}
+def v2(){
+	t:=(1,2); q:=(vector(t[0],0:𝔹) coerce ⊥);
+	return q;
+}
+def v3(){
+	t:=[1,2]; t[0]+=1; q:=(vector(t[0]+t[1],0:𝔹) coerce ⊥);
+	return q;
+}
+def v4(){
+	t:=[1,2]; q:=(0:uint[t[1]]) coerce ⊥;
+	return q;
+}
+def v5(){
+	t:=[1,2]:!ℕ[]; q:=(0:uint[t[1]]) coerce ⊥;
+	return q;
+}
+def v6(){
+	t:=((1,2),3); q:=(vector(t[0][1],0:𝔹) coerce ⊥);
+	return q;
+}
+// Components that change places twice.
+def same[τ:*](x:τ)⇒x;
+def l28(){
+	a:=(H(1:𝔹),[0:𝔹]);
+	(a[0],a[1]):=(a[1],a[0]);
+	a[1]:=H(a[1]);
+	a[0]:=same(a[0]);
+	for i in 0..2{ k:=0; a[0][k]:=X(a[0][k]); }
+	for i in 0..2{ a[1]:=X(a[1]); }
+	return a;
+}
+// The same call in both blocks of a condition, and one that always fails.
+def less(){ x:=2:!ℕ; y:=1:uint[10]; z:=y sub x; return z; }
+def b1(){ c:=1:𝔹; r:=if c then less() else less(); return (c,r); }
+def appended[b](h:b)mfree{ x:=(h,) coerce b[]; y:=dup(x); forget(x=y[1..1]); return (y); }
+def b2(){ f:=appended; (H(r),):=f(H(0:𝔹)); return r; }

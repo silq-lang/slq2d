@@ -1,0 +1,185 @@
+// Sizes of types that fail where they are computed: at a function's start, where it returns, where a conditional gives a
+// value, for a generic call. And lengths that a value handed over as a whole has to have (see `test_sizes_of_types`).
+def af(n:!ℕ)⇒[i for i in 4..n];
+def ag(n:!ℕ)⇒[H(0) for i in 4..n];
+def ah(n:!ℕ)⇒[0:𝔹 for i in 4..n];
+def ak(n:!ℕ){ x:=[i for i in 4..n]; return x; }
+def am(n:!ℕ){ x:=[i for i in 4..n]:!ℕ[]; return x; }
+def ap(n:!ℕ)⇒[i for i in 4..n].length;
+def aq(n:!ℕ,m:!ℕ)⇒[i for i in m..n];
+def ar(const x:uint[2],n:!ℕ)⇒[x[0] for i in 4..n];
+def at(n:!ℕ)⇒[i for i in 4..n+1];
+def au(n:!ℕ)⇒[i for i in n+5..n];
+def av(n:!ℕ)⇒[i for i in 4..(n:!ℤ)];
+def s1(){ return af(3); }
+def s2(){ return ag(3); }
+def s3(){ return ah(3); }
+def s4(){ return ak(3); }
+def s5(){ return am(3); }
+def s6(){ return ap(3); }
+def s7(){ return aq(3,4); }
+def s8(){ x:=0:uint[2]; return ar(x,3); }
+def s9(){ return at(1); }
+def s10(){ return at(3); }
+def s11(){ n:=3; return [i for i in 4..n]; }
+def s12(){ n:=3; for i in 4..n{ print(i); } return 0; }
+def s13(){ return au(3); }
+def s14(){ return av(3); }
+def ba[n:!ℕ](x:!ℕ[]){ y:=x coerce !ℕ^(n sub 4); return y; }
+def bb(n:!ℕ):!ℕ^(n sub 4){ return vector(n sub 4,1); }
+def bc[n:!ℕ](x:!ℕ^(n sub 3)):!ℕ^(n sub 3){ return x; }
+def bd(n:!ℕ){ x:=vector(n sub 4,1); return x; }
+def be(n:!ℕ):!ℕ^(n sub 4){ print(1); return [] coerce !ℕ^(n sub 4); }
+def bg(const x:uint[2],n:!ℕ){ y:=[dup(x[0]) for i in 4..n]; y:=y; return y; }
+def bh(n:!ℕ)⇒(x:!ℕ)⇒[x for i in 4..n];
+def bj(n:!ℕ)⇒([i for i in 4..n],n);
+def bk(n:!ℕ){ x:=[i for i in 4..n]; print(x); return x; }
+def bl(n:!ℕ){ x:=[[i,1] for i in 4..n]; if n=3 { return x; } return x; }
+def bo(n:!ℕ)⇒[[i for i in 4..n] for j in 0..n];
+def s15(){ return ba[3]([]); }
+def s16(){ return bb(3); }
+def s17(){ return bc[3](vector(0,1)); }
+def s18(){ return bd(3); }
+def s19(){ return be(3); }
+def s20(){ x:=0:uint[2]; return bg(x,3); }
+def s21(){ return bh(3)(1); }
+def s22(){ return bj(3); }
+def s23(){ return bk(3); }
+def s24(){ return bl(3); }
+def s25(){ return bo(3); }
+def s26(){ return ba[5]([1]); }
+def s27(){ return bb(5); }
+def s28(){ return bd(5); }
+def cq[τ:*](x:!τ)⇒1;
+def cr(x:!ℕ[])⇒1;
+def cs[n:!ℕ](x:!ℕ^n)⇒1;
+def ct[τ:*](x:!ℕ)⇒1;
+def c1(n:!ℕ){ x:=[i for i in 4..n]; y:=dup(x); return 0; }
+def s29(){ return c1(3); }
+def c2(n:!ℕ){ x:=[i for i in 4..n]; y:=measure(x); return 0; }
+def s30(){ return c2(3); }
+def c3(n:!ℕ){ x:=[i for i in 4..n]; y:=x==x; return 0; }
+def s31(){ return c3(3); }
+def c4(n:!ℕ){ x:=[i for i in 4..n]; y:=x~x; return 0; }
+def s32(){ return c4(3); }
+def c5(n:!ℕ){ x:=[i for i in 4..n]; y:=x~[1]; return 0; }
+def s33(){ return c5(3); }
+def c6(n:!ℕ){ x:=[i for i in 4..n]; y:=cq(x); return 0; }
+def s34(){ return c6(3); }
+def c7(n:!ℕ){ x:=[i for i in 4..n]; y:=(x,1); return 0; }
+def s35(){ return c7(3); }
+def c8(n:!ℕ){ x:=[i for i in 4..n]; y:=x; return 0; }
+def s36(){ return c8(3); }
+def c9(n:!ℕ){ x:=[i for i in 4..n]; y:=cr(x); return 0; }
+def s37(){ return c9(3); }
+def c10(n:!ℕ){ x:=[i for i in 4..n]; y:=cs(x); return 0; }
+def s38(){ return c10(3); }
+def c11(n:!ℕ){ x:=[i for i in 4..n]; y:=x:!ℕ[]; return 0; }
+def s39(){ return c11(3); }
+def c12(n:!ℕ){ x:=[i for i in 4..n]; for a in x { print(a); } return 0; }
+def s40(){ return c12(3); }
+def c13(n:!ℕ){ x:=[i for i in 4..n]; y:=(()⇒x)(); return 0; }
+def s41(){ return c13(3); }
+def c14(n:!ℕ){ x:=[i for i in 4..n]; y:=if n=3 then x else x; return 0; }
+def s42(){ return c14(3); }
+def c15(n:!ℕ){ x:=[i for i in 4..n]; if n=3 { y:=x; }else{ y:=x; } return 0; }
+def s43(){ return c15(3); }
+def c16(n:!ℕ){ x:=[i for i in 4..n]; y:=[x,x]; return 0; }
+def s44(){ return c16(3); }
+def c17(n:!ℕ){ x:=[i for i in 4..n]; def z()⇒x; y:=z(); return 0; }
+def s45(){ return c17(3); }
+def c18(n:!ℕ){ x:=[i for i in 4..n]; print(1); assert(x==[]); return 0; }
+def s46(){ return c18(3); }
+def c19(n:!ℕ){ x:=[i for i in 4..n]; y:=ct[!ℕ^(n sub 4)](5); return 0; }
+def s47(){ return c19(3); }
+def c20(n:!ℕ){ x:=[i for i in 4..n]; y:=x coerce !ℕ^0; return 0; }
+def s48(){ return c20(3); }
+def c21(n:!ℕ){ x:=[i for i in 4..n]; y:=[2]:!ℕ^1; x=y; return 0; }
+def s49(){ return c21(3); }
+def c22(n:!ℕ){ x:=[i for i in 4..n]; for i in 0..2{ x~=[i]; } return 0; }
+def s50(){ return c22(3); }
+def c23(n:!ℕ){ x:=[i for i in 4..n]; y:=[0:𝔹 for i in 4..n]; return measure(y); }
+def s51(){ return c23(3); }
+def c24(n:!ℕ){ x:=[i for i in 4..n]; y:=[H(0) for i in 4..n] as uint[_]; return measure(y); }
+def s52(){ return c24(3); }
+def c25(n:!ℕ){ x:=[i for i in 4..n]; z:=x[0..0]; return z; }
+def s53(){ return c25(3); }
+def c26(n:!ℕ){ x:=[i for i in 4..n]; x:=x; print(x.length); return x.length; }
+def s54(){ return c26(3); }
+def c27(n:!ℕ){ x:=[i for i in 4..n]; y:=((x,1),2); return y[1]; }
+def s55(){ return c27(3); }
+def c28(n:!ℕ){ x:=[i for i in 4..n]; f:=λ(y:!ℕ)⇒x; return f(1).length; }
+def s56(){ return c28(3); }
+def c29(n:!ℕ){ x:=[i for i in 4..n]; y:=vector(2,x); return 0; }
+def s57(){ return c29(3); }
+// Lengths and widths of values that are handed over as a whole.
+def num(k:!ℕ){ for i in 0..1{ k+=1; } return k; }
+def dg[n:!ℕ](x:𝔹^n)mfree{ x[0]:=H(x[0]); return x; }
+def dk[n:!ℕ](const x:𝔹^n)mfree{ y:=dup(x[0]); y:=H(y); return y; }
+def l1(){ x:=5:uint[num(2)]; x[0]:=H(x[0]); y:=x coerce uint[num(2)]; return y; }
+def l2(){ x:=5:uint[num(2)]; x[0]:=H(x[0]); y:=x as 𝔹^num(2); return y; }
+def l3(){ x:=vector(num(2),1:𝔹); x[0]:=H(x[0]); y:=x as uint[num(2)]; return y; }
+def l4(){ x:=vector(num(2),1:𝔹); x[0]:=H(x[0]); y:=x coerce 𝔹^3; return y; }
+def l5(){ x:=vector(num(2),1:𝔹); x[0]:=H(x[0]); y:=x coerce 𝔹^2; return y; }
+def l6(){ x:=vector(num(2),1:𝔹); x[0]:=H(x[0]); y:=x coerce (𝔹×𝔹×𝔹); return y; }
+def l7(){ x:=vector(num(2),1:𝔹); x[0]:=H(x[0]); y:=x coerce (𝔹×𝔹); return y; }
+def l8(){ x:=vector(3,vector(num(1),1:𝔹)); x[0][0]:=H(x[0][0]); y:=x coerce (𝔹^num(1))^num(2); return y; }
+def l9(){ x:=vector(3,vector(num(1),1:𝔹)); x[0][0]:=H(x[0][0]); y:=x coerce (𝔹^num(1))^num(3); return y; }
+def l10(){ x:=vector(3,vector(num(1),1:𝔹)); x[0][0]:=H(x[0][0]); y:=x coerce (𝔹^num(2))^num(2); return y; }
+def l11(){ x:=vector(3,vector(num(1),1:𝔹)); x[0][0]:=H(x[0][0]); y:=x coerce (𝔹[])^num(2); return y; }
+def l12(){ x:=vector(3,vector(num(1),1:𝔹)):(𝔹[])[]; x[0][0]:=H(x[0][0]); y:=x coerce (𝔹^num(1))^num(2); return y; }
+def l13(){ x:=vector(3,vector(num(1),1:𝔹)):(𝔹[])[]; x[0][0]:=H(x[0][0]); y:=x coerce (𝔹^num(2))^num(2); return y; }
+def l14(){ x:=(vector(num(1),1:𝔹),1); x[0][0]:=H(x[0][0]); y:=x coerce (𝔹^num(1)×!ℕ); return y; }
+def l15(){ x:=(vector(num(1),1:𝔹),1); x[0][0]:=H(x[0][0]); y:=x coerce (𝔹^num(2)×!ℕ); return y; }
+def l16(){ x:=(vector(num(1),1:𝔹),1); x[0][0]:=H(x[0][0]); (y,z):=x coerce (𝔹^num(2)×!ℕ); y:=(y,z); return y; }
+def l17(){ x:=vector(num(2),1:𝔹):𝔹[]; x[0]:=H(x[0]); y:=(x coerce 𝔹^num(1),3); return y; }
+def l18(){ x:=vector(num(2),1:𝔹):𝔹[]; x[0]:=H(x[0]); y:=(x coerce 𝔹^num(2),3); return y; }
+def l19(){ x:=vector(num(2),1:𝔹):𝔹[]; x[0]:=H(x[0]); y:=[x coerce 𝔹^num(2),vector(num(2),0:𝔹)]; return y; }
+def l20(){ x:=vector(num(2),1:𝔹):𝔹[]; x[0]:=H(x[0]); y:=[x coerce 𝔹^num(3),vector(num(3),0:𝔹)]; return y; }
+def l21(){ x:=vector(num(2),1:𝔹):𝔹[]; x[0]:=H(x[0]); y:=(x coerce 𝔹^num(3)):𝔹[]; return y; }
+def l22(){ x:=vector(num(2),1:𝔹):𝔹[]; x[0]:=H(x[0]); y:=dg(x coerce 𝔹^num(3)); return y; }
+def l23(){ x:=vector(num(2),1:𝔹):𝔹[]; x[0]:=H(x[0]); y:=dg(x coerce 𝔹^num(2)); return y; }
+def l24(){ x:=vector(num(2),1:𝔹):𝔹[]; x[0]:=H(x[0]); y:=(dk(x coerce 𝔹^num(2)),x); return y; }
+def l25(){ y:=vector(num(2),vector(num(1),0:𝔹)); y[0][0]:=H(y[0][0]); return y; }
+def l26(){ n:=num(2); m:=num(1); y:=vector(n,vector(m,0:𝔹)); y[0][0]:=H(y[0][0]); return y; }
+def l27(){ n:=num(2); m:=num(1); x:=vector(3,vector(num(1),1:𝔹)); x[0][0]:=H(x[0][0]); y:=x coerce (𝔹^m)^n; return y; }
+def l28(){ x:=vector(3,vector(num(1),1:𝔹)); x[0][0]:=H(x[0][0]); y:=x; return y; }
+def l29(){ x:=vector(3,vector(num(1),1:!ℕ)); y:=x coerce (!ℕ^num(1))^num(2); return y; }
+def l30(){ x:=vector(3,vector(num(1),1:!ℕ)); y:=x coerce !ℕ[]^num(2); return y; }
+def l31(){ x:=vector(num(2),1:!ℕ); y:=x coerce !ℕ^num(2); return y; }
+def l32(){ x:=(1:uint[num(2)],2); y:=x coerce (uint[num(2)]×!ℕ); return y; }
+def l33(){ x:=vector(num(2),1:uint[num(3)]); y:=x coerce uint[num(3)]^num(2); return y; }
+def l34(){ x:=vector(num(2),1:uint[num(3)]); x[0][0]:=H(x[0][0]); y:=x coerce uint[num(3)]^num(2); return y; }
+def l35(){ x:=vector(2,1:𝔹):𝔹[]; k:=0; do{ n:=4; def h(y:𝔹^n)mfree{ y[0]:=H(y[0]); return y; } x:=h(x coerce 𝔹^n); k+=2; }while k<2; return measure(x); }
+def l36(){ x:=vector(2,1:𝔹); k:=0; do{ n:=4; def h(y:𝔹^n)mfree{ y[0]:=H(y[0]); return y; } x:=h(x coerce 𝔹^n); k+=2; }while k<2; return measure(x); }
+def l37(){ x:=vector(2,1:𝔹); for k in 0..1{ n:=4; def h(y:𝔹^n)mfree{ y[0]:=H(y[0]); return y; } x:=h(x coerce 𝔹^n); } return measure(x); }
+def dh[n:!ℕ](y:𝔹^n)mfree{ y[0]:=H(y[0]); return y; }
+def l38(){ x:=vector(2,1:𝔹); for k in 0..1{ n:=4; x:=dh(x coerce 𝔹^n); } return measure(x); }
+def l39(){ x:=vector(2,1:𝔹); x[0]:=H(x[0]); for k in 0..1{ n:=4; x:=x coerce 𝔹^n; } return measure(x); }
+def l40(){ x:=vector(2,1:𝔹); x[0]:=H(x[0]); for k in 0..2{ n:=2+k; x:=x coerce 𝔹^n; } return measure(x); }
+// A union of registers in a function with gates, and values without a qubit that a condition chooses.
+def u1(){ x:=(1:uint[2],2:uint[3]):(⋃[n:!ℕ]. uint[n])^2; h:=H(0:𝔹); x[0]+=1; x[1]-=1; x[1]⊕=5; return (measure(x),h); }
+def e8(){ q:=H(0:𝔹); q:=H(q); forget(q=0); return vector(0,0:𝔹); }
+def u2(){ c:=H(0:𝔹); r:=if c then e8() else e8(); return (c,r); }
+def e9(){ q:=H(0:𝔹); q:=H(q); forget(q=0); return 0:uint[0]; }
+def u3(){ c:=H(0:𝔹); r:=if c then e9() else e9(); return (c,r); }
+def e10(){ q:=H(0:𝔹); q:=H(q); forget(q=0); return (); }
+def u4(){ c:=H(0:𝔹); r:=if c then e10() else e10(); return (c,r); }
+def e11(){ q:=H(0:𝔹); q:=H(q); forget(q=0); return (vector(0,0:𝔹),0:𝔹); }
+def u5(){ c:=H(0:𝔹); r:=if c then e11() else e11(); return (c,r); }
+def e12(){ q:=H(0:𝔹); q:=H(q); forget(q=0); return (vector(0,0:𝔹),()); }
+def u6(){ c:=H(0:𝔹); if c{ r:=e12(); }else{ r:=e12(); } return (c,r); }
+// A component of an array that has none, called; such arrays compared with others.
+def n1(){ x:=[]; i:=0; return x[i](); }
+def n2(){ x:=[]; i:=0; y:=x[i](1,2); return y; }
+def n3(){ x:=[]; for i in 0..2{ x[i](i); } return 1; }
+def none(){ x:=[]:!⊥[]; return x[0]; }
+def n4(){ return none()(1); }
+def n5(){ ys:=[]:!⊥[]; return (ys==ys, ys≠(ys,ys), (ys,ys)==ys, ys==(ys,ys)); }
+// A literal does not compute the sizes in the types of its components again.
+def size(){ print(2); return 3; }
+def sized(){ b:=vector(size(),0:!𝔹):!𝔹^size(); return b; }
+def n6(){ x:=[vector(size(),0:!𝔹)]; return x; }
+def n7(){ x:=[sized(),sized()]; return x; }
+def n8(){ x:=([sized()],1); print(5); return x[0][0]; }
+def main(){ return s1(); }

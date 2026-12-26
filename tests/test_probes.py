@@ -1248,6 +1248,48 @@ class ProbeTests(unittest.TestCase):
             with self.subTest(settings=settings):
                 differential.compare_expressions(self, self.tools, self.work, PROBES, ["becomes.slq"], calls, "becomes", settings)
 
+    def test_what_random_changes_found(self):
+        pattern, reversed_, zero, index = ("length mismatch for pattern matching against array", "length mismatch in reversed function call", "division by zero",
+                                           "index out of bounds")
+        self.superposed("changes.slq", ["r3()", "r6()", "m8()", "m10()", "m11()", *(f"t{k}()" for k in range(1, 26)), *(f"k{k}()" for k in range(1, 6)),
+                                        *(f"l{k}()" for k in range(1, 29))], "changes")
+        differential.compare_failures(self, self.tools, PROBES, "changes.slq", [
+            *((f"w{k}()", "slice upper bound exceeds array length" if k == 10 else index) for k in range(1, 14)),
+            *((f"p{k}()", pattern) for k in range(1, 17)),
+            *((f"r{k}()", reversed_) for k in (1, 2, 5)), ("r4()", "bad forget"), ("q1()", "bad forget"),
+            *((f"m{k}()", zero) for k in (1, 2, 3, 4, 5, 6, 7, 9, 12, 13)),
+            *((f"i{k}()", index) for k in range(1, 29)),
+            *((f"c{k}()", "length mismatch for conversion to tuple") for k in range(1, 6)),
+            *((f"v{k}()", f"cannot convert `{was}` to `⊥`") for k, was in enumerate(("𝔹^1", "𝔹^1", "𝔹^4", "uint[2]", "uint[2]", "𝔹^2"), 1)),
+            ("b1()", "result of sub is negative"), ("b2()", "length mismatch for conversion to vector")])
+
+    def test_sizes_of_types(self):
+        # Sizes are computed where the interpreter computes them: `[i for i in 4..n]` with n=3 fails where it is returned, given to a
+        # generic function or the value of a conditional, and not where it is only assigned. And a value that is handed over as a
+        # whole has the length that `coerce` says.
+        negative = [*range(1, 5), 7, 8, 9, *range(13, 17), *range(18, 26), 29, 30, 34, 38, 40, 41, 42, 45, 47, 51, 52, 54, 56, 57]
+        other = [5, 7, 9, 10, 13, 15, 16, 17, 20, 21, 22, *range(35, 41)]
+        self.superposed("typesizes.slq", [*(f"s{k}()" for k in range(1, 58) if k not in negative), *(f"l{k}()" for k in range(1, 41) if k not in other),
+                                      *(f"u{k}()" for k in range(1, 7)), *(f"n{k}()" for k in range(5, 9))], "typesizes")
+        differential.compare_failures(self, self.tools, PROBES, "typesizes.slq", [
+            *((f"s{k}()", "result of sub is negative") for k in negative), *((f"l{k}()", "length mismatch for conversion to vector") for k in other),
+            *((f"n{k}()", "index out of bounds") for k in range(1, 5))])
+
+    def test_random_components_match_the_interpreter(self):
+        import random_components
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number in (1, 2, 3):
+            with self.subTest(batch=number):
+                self.assertEqual(random_components.compare(silq, slq2d, number)[0], [])
+
+    def test_random_changes_match_the_interpreter(self):
+        import random_changes
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        suite = Path(silq).parent / "test"
+        if not suite.is_dir():
+            self.skipTest(f"no test suite beside the Silq interpreter ({suite})")
+        self.assertEqual(random_changes.campaign(silq, slq2d, suite, range(1, 21))[1], [])
+
     def test_random_conditions_match_the_interpreter(self):
         # Programs that tests/random_conditions.py makes up: conditions on
         # qubits, on components and on an integer around gates, calls and
