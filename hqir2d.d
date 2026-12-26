@@ -2885,6 +2885,9 @@ HV hbMeasureBits(HB q){
 // as many such components, arrays of components of the same kind, at any
 // length, and of a union, members that are alike.)
 bool hvAlike(HV a,HV b){
+	// (A value of a union: its member, as the simulator takes its type in a member of a union, see `memberType` in qsim.d.)
+	static HV member(HV v){ while(v.k==HK.box&&v.tag==hqUnion&&v.items.length==2) v=v.items[1]; return v; }
+	a=member(a); b=member(b);
 	if(a.k!=b.k) return false;
 	if(a.k!=HK.box) return true;
 	if(a.tag==hqUnion&&b.tag==hqUnion) return a.items.length!=2||b.items.length!=2||hvAlike(a.items[1],b.items[1]);
@@ -2960,7 +2963,7 @@ void hvPutView(HV v,string view){
 }
 private void hqSkipView(string view,ref size_t at){
 	immutable c=view[at++];
-	if(c=='V'||c=='A'){ hqSkipView(view,at); return; }
+	if(c=='V'||c=='A'||c=='F'){ hqSkipView(view,at); return; }
 	if(c=='W'){ while(view[at]!=':') at++; at++; hqSkipView(view,at); return; }
 	if(c=='v'){ while(view[at]!=':') at++; at++; hqSkipView(view,at); return; }
 	if(c=='T'){
@@ -2971,17 +2974,92 @@ private void hqSkipView(string view,ref size_t at){
 		foreach(_;0..n) hqSkipView(view,at);
 	}
 }
-// (`wit`: the witnesses of the unions around, outermost first, as the view counts them: see `printView` in slq2d.)
-private void hvPutView(HV v,string view,ref size_t at,HV[] wit){
+// The components of a value that a view of a vector, an array or a tuple of `n` takes it as, if it has that shape.
+private bool hvShaped(HV v,char c,size_t n,out HV[] items){
+	// (A value that holds nothing is null in HQIR, a tuple of empty arrays as well: its components are.)
+	if(v.k==HK.null_){ items=new HV[n]; return true; }
+	if(c=='T'){
+		if(!(v.k==HK.box&&(v.tag==hqTuple||v.tag==hqBitvec)&&v.items.length==n)) return false;
+		items=v.items;
+		return true;
+	}
+	if(v.k==HK.box&&v.tag==hqArray){ items=v.items.length==2&&v.items[1].k==HK.box?v.items[1].items:null; return true; }
+	if(v.k==HK.box&&(v.tag==hqTuple||v.tag==hqBitvec)){ items=v.items; return true; }
+	return false;
+}
+private bool hvIsUnion(HV x){ return x.k==HK.box&&x.tag==hqUnion&&x.items.length==2; }
+private size_t hvUnknown; // (for types that cannot be told apart: each is another)
+// The type of a value as the simulator has it in a member of a union where the type mentions what the union binds
+// (`memberType` in qsim.d), as far as the view and the value say it: widths of integers that the view has (`W`),
+// lengths of vectors, the components of a vector as its first (where it mentions what is bound, `F`), and a tuple
+// whose components come out the same as a vector of them, as the frontend makes it (`tupleTy` in ast/type.d).
+private string hvSig(HV v,string view,ref size_t at,HV[] wit){
+	import std.conv : text, to;
+	import std.string : indexOf;
+	import std.algorithm : all;
+	import std.array : join;
+	while(hvIsUnion(v)){ wit~=v.items[0]; v=v.items[1]; }
+	string width;
+	if(view[at]=='W'){
+		immutable colon=at+view[at..$].indexOf(':');
+		auto spec=view[at+1..colon];
+		auto comma=spec.indexOf(',');
+		immutable w=spec[0..comma].to!long, plus=spec[comma+1..$].to!long;
+		if(w<0) width=text(plus);
+		else if(w<wit.length&&wit[w].k==HK.int_&&wit[w].i.small()) width=text(wit[w].i.toLong()+plus);
+		else width=text("?",hvUnknown++);
+		at=colon+1;
+	}
+	if(view[at]=='F') at++;
+	immutable c=view[at];
+	if(c=='.'){ at++; return "."~width; }
+	if(c=='V'||c=='A'||c=='v'){
+		immutable start=at;
+		size_t len=0;
+		if(c=='v'){
+			size_t k=at+1;
+			while(view[k]!=':') len=10*len+(view[k++]-'0');
+			at=k;
+		}
+		HV[] items;
+		if(!hvShaped(v,c,len,items)){ at=start; hqSkipView(view,at); return text("?",hvUnknown++); }
+		at++;
+		immutable inner=at;
+		auto e=items.length?hvSig(items[0],view,at,wit):"-";
+		at=inner;
+		hqSkipView(view,at);
+		return c=='A'?"A("~e~")":text("V(",e,")",items.length);
+	}
+	size_t k=at+2, n=0;
+	while(view[k]!=':') n=10*n+(view[k++]-'0');
+	HV[] items;
+	if(!hvShaped(v,'T',n,items)){ hqSkipView(view,at); return text("?",hvUnknown++); }
+	at=k+1;
+	string[] cs;
+	foreach(j;0..n) cs~=hvSig(items[j],view,at,wit);
+	if(n&&cs.all!(x=>x==cs[0])) return text("V(",cs[0],")",n);
+	return "T("~cs.join(",")~")";
+}
+// (`wit`: the witnesses of the unions around, outermost first, as the view counts them: see `printView` in slq2d.
+// `vv`: the value whose type the simulator writes this one by, where that is another, as for the components of a
+// vector whose type mentions what a union around binds, which it writes by the type of the first, see
+// `memberType` in qsim.d.)
+private void hvPutView(HV v,string view,ref size_t at,HV[] wit,bool hasVV=false,HV vv=HV.init){
+	import std.algorithm : all;
 	// (A value of a union is the pair of the witness and the member: the view is that of the member.)
-	while(v.k==HK.box&&v.tag==hqUnion&&v.items.length==2){ wit~=v.items[0]; v=v.items[1]; }
+	if(hasVV){
+		while(hvIsUnion(v)) v=v.items[1];
+		while(hvIsUnion(vv)){ wit~=vv.items[0]; vv=vv.items[1]; }
+	}else while(hvIsUnion(v)){ wit~=v.items[0]; v=v.items[1]; }
+	auto src=hasVV?vv:v;
 	// (An integer whose width the view says, for a tuple of such: see below.)
 	if(view[at]=='W'){ while(view[at]!=':') at++; at++; }
+	bool byFirst=false;
+	if(view[at]=='F'){ byFirst=true; at++; }
 	immutable c=view[at];
 	if(c=='.'){ at++; hvPut(v); return; }
 	if(c=='V'||c=='A'||c=='v'){
-		HV[] items;
-		bool shaped=false;
+		HV[] items, from;
 		size_t len=0;
 		immutable start=at;
 		if(c=='v'){
@@ -2989,56 +3067,46 @@ private void hvPutView(HV v,string view,ref size_t at,HV[] wit){
 			while(view[k]!=':') len=10*len+(view[k++]-'0');
 			at=k; // (at the colon, as at the letter of the other two)
 		}
-		if(v.k==HK.null_){ shaped=true; items=new HV[len]; }
-		else if(v.k==HK.box&&v.tag==hqArray){ shaped=true; items=v.items.length==2&&v.items[1].k==HK.box?v.items[1].items:null; }
-		else if(v.k==HK.box&&(v.tag==hqTuple||v.tag==hqBitvec)){ shaped=true; items=v.items; }
-		if(!shaped){ at=start; hqSkipView(view,at); hvPut(v); return; }
+		if(!hvShaped(v,c,len,items)){ at=start; if(byFirst) at--; hqSkipView(view,at); hvPut(v); return; }
+		immutable known=hasVV&&hvShaped(src,c,len,from);
 		at++;
 		immutable inner=at;
 		slqPut("[");
-		foreach(j,x;items){ if(j) slqPut(","); at=inner; hvPutView(x,view,at,wit); }
+		foreach(j,x;items){
+			if(j) slqPut(",");
+			at=inner;
+			if(byFirst&&(known?from.length:items.length)) hvPutView(x,view,at,wit,true,known?from[0]:items[0]);
+			else if(known&&j<from.length) hvPutView(x,view,at,wit,true,from[j]);
+			else hvPutView(x,view,at,wit);
+		}
 		at=inner;
 		hqSkipView(view,at);
 		slqPut("]");
 		return;
 	}
 	// A tuple. (`Tr`: in a member of a union, whose type has the witness for the variable of the union,
-	// components whose types differ only where they mention it have the same type if their values look alike.)
+	// components whose types differ only where they mention it have the same type if the types of their values
+	// come out the same, see `hvSig`.)
 	size_t k=at+2, n=0;
 	while(view[k]!=':') n=10*n+(view[k++]-'0');
-	HV[] items;
-	bool shaped=false;
-	// (A value that holds nothing is null in HQIR, a tuple of empty arrays as well: its components are.)
-	if(v.k==HK.null_){ shaped=true; items=new HV[n]; }
-	else if(v.k==HK.box&&(v.tag==hqTuple||v.tag==hqBitvec)&&v.items.length==n){ shaped=true; items=v.items; }
-	if(!shaped){ hqSkipView(view,at); hvPut(v); return; }
+	HV[] items, from;
+	if(!hvShaped(v,'T',n,items)){ hqSkipView(view,at); hvPut(v); return; }
+	immutable known=hasVV&&hvShaped(src,'T',n,from);
+	if(!known) from=items;
 	bool uniform=view[at+1]=='u';
-	if(view[at+1]=='r'&&items.length){
-		uniform=true;
-		foreach(x;items[1..$]) if(!hvAlike(x,items[0])){ uniform=false; break; }
-		// (Integers whose widths the view says: the widths are compared, as the simulator compares the types, for
-		// what HQIR does not say. A width that is a variable of a union is its witness, and a number beside it.)
-		if(uniform){
-			long[] widths;
-			size_t p=k+1;
-			foreach(j;0..n){
-				if(view[p]=='W'){
-					import std.conv : to;
-					import std.string : indexOf;
-					auto spec=view[p+1..p+view[p..$].indexOf(':')];
-					auto comma=spec.indexOf(',');
-					immutable w=spec[0..comma].to!long, plus=spec[comma+1..$].to!long;
-					if(w<0) widths~=plus;
-					else if(w<wit.length&&wit[w].k==HK.int_&&wit[w].i.small()&&wit[w].i.toLong()>=0&&wit[w].i.toLong()<=1_000_000_000) widths~=wit[w].i.toLong()+plus;
-				}
-				hqSkipView(view,p);
-			}
-			if(widths.length==n) foreach(w;widths[1..$]) if(w!=widths[0]){ uniform=false; break; }
-		}
+	if(view[at+1]=='r'&&n){
+		size_t p=k+1;
+		string[] sigs;
+		foreach(j;0..n) sigs~=hvSig(from[j],view,p,wit);
+		uniform=sigs.all!(x=>x==sigs[0]);
 	}
 	at=k+1;
 	slqPut(uniform?"[":"(");
-	foreach(j,x;items){ if(j) slqPut(","); hvPutView(x,view,at,wit); }
+	foreach(j,x;items){
+		if(j) slqPut(",");
+		if(known) hvPutView(x,view,at,wit,true,from[j]);
+		else hvPutView(x,view,at,wit);
+	}
 	slqPut(uniform?"]":n==1?",)":")");
 }
 // The order of `silq --run`: numbers by their values, tuples and arrays by their first components that differ, a shorter one first.

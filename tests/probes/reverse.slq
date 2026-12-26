@@ -33,10 +33,14 @@ def u5(){ xs:=vector(2,0:𝔹); y:=H(0:𝔹); with { for i in 0..2 { xs[i]:=CNOT
 def e1(){ x:=H(0:𝔹); with { w:=dup(x); } do { x:=H(x); } return x; }
 def e2(){ x:=H(0:𝔹); y:=reverse(dup[𝔹])(0:𝔹,x); return y; }
 def e3(){ w:=bits(2); reverse(bits)(3,w); return w; }
-// A function that cannot be reversed: the frontend says why when the program gets there.
+// A function with early returns, which the frontend did not reverse before Silq's master e049194d.
 def early(x:𝔹)mfree{ if true { return H(x); } return x; }
 def e4(){ print(1); y:=reverse(early)(0:𝔹); return measure(y); }
 def e5(c:!𝔹){ print(2); x:=0:𝔹; if c { early(y):=x; x:=y; } return measure(x); }
+// (The same without chance.)
+def early2(x:𝔹)mfree{ if true { return X(x); } return x; }
+def e6(){ print(1); y:=reverse(early2)(0:𝔹); return measure(y); }
+def e7(c:!𝔹){ print(2); x:=0:𝔹; if c { early2(y):=x; x:=y; } return measure(x); }
 
 // A type that is given to a function can mention values of the caller.
 def same[τ](x:τ){ n:=5; y:=x coerce τ; return (y,n); }

@@ -103,6 +103,22 @@ class HqirTests(unittest.TestCase):
                                                        "+√0.0625000 · |-1⟩\n-√0.0625000 · |0⟩ \n-√0.0625000 · |1⟩ \n"
                                                        "-√0.0625000 · |2⟩ \n-√0.0625000 · |3⟩ \n"))
 
+    def test_unions_printed_by_their_members(self):
+        # Since Silq's master e049194d the simulator writes the member of a union by its static type, with the lengths
+        # and widths of the value where the type mentions what the union binds, and the components of a vector of
+        # such by the type of the first (see the probes of views): the HQIR, which has no types, is printed so by
+        # the type that the Silq file gives the result.
+        folder = self.work / "views"
+        folder.mkdir(exist_ok=True)
+        text = (Path(__file__).resolve().parent / "probes" / "views.slq").read_text(encoding="utf-8")
+        names = ["vw2", "vw3", "vw7", "vw14", "vw15", "vw17", "vw18", "vw21", "vw23", "vw24"]
+        for name in names:
+            (folder / f"main_{name}.slq").write_text(text + f"def main(){{ return {name}(); }}\n", encoding="utf-8")
+        for form in ["c"] + (["o"] if self.hqir else []):
+            for name in names:
+                with self.subTest(name=name, form=form):
+                    self.compare(folder / f"main_{name}.slq", form)
+
     def test_options(self):
         # Of a program of HQIR, only a function without arguments runs; a Silq file and one of HQIR do not go together.
         source = self.suite / "boolNSub.slq"

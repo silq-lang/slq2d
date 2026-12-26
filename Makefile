@@ -7,6 +7,10 @@ SILQ_SRC ?= silq
 LDMD ?= $(firstword $(wildcard $(SILQ_SRC)/ldc2-$(shell cat $(SILQ_SRC)/version-ldc.txt 2>/dev/null)*/bin/ldmd2) ldmd2)
 # Extra D compiler flags, e.g. DFLAGS=-O (slower build, faster emitter).
 DFLAGS ?=
+# The D compiler keeps all that it makes, some 7 GB here. Where less than 10 GB
+# are free it is told to collect what it does not need any more: it takes less
+# than 5 GB then, and half as long again.
+LOWMEM ?= $(shell awk '/^MemAvailable:/ && $$2 < 10000000 { print "-lowmem" }' /proc/meminfo 2>/dev/null)
 # The reference interpreter for the tests: built from the same checkout.
 SILQ ?= $(SILQ_SRC)/silq
 PYTHON ?= python3
@@ -51,7 +55,7 @@ build-slq2d:
 	@test -f "$(SILQ_SRC)/ast/semantic_.d" || { printf 'No Silq frontend at $(SILQ_SRC): run `git submodule update --init --recursive`, or set SILQ_SRC=/path/to/silq.\n'; exit 2; }
 	@mkdir -p "$(abspath $(dir $(OUT)))/obj" "$(abspath $(dir $(OUT)))/config"
 	@printf '%s\n%s\n' "$(abspath $(SILQ_SRC))/library" "$(ldmd_cmd)" > "$(abspath $(dir $(OUT)))/config/slq2d_config.txt"
-	cd "$(SILQ_SRC)" && $(ldmd_cmd) $(DFLAGS) -J. -Jlibrary -J"$(abspath $(dir $(OUT)))/config" astopt.d help.d hqir.d lsp.d options.d qsim.d "$(abspath slq2d.d)" "$(abspath hqir2d.d)" ast/*.d util/*.d -od="$(abspath $(dir $(OUT)))/obj" -of="$(abspath $(OUT))"
+	cd "$(SILQ_SRC)" && $(ldmd_cmd) $(LOWMEM) $(DFLAGS) -J. -Jlibrary -J"$(abspath $(dir $(OUT)))/config" astopt.d help.d hqir.d lsp.d options.d qsim.d "$(abspath slq2d.d)" "$(abspath hqir2d.d)" ast/*.d util/*.d -od="$(abspath $(dir $(OUT)))/obj" -of="$(abspath $(OUT))"
 
 # Differential tests against the Silq interpreter; they skip if a tool is missing.
 test: $(OUT) interpreter

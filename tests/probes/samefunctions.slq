@@ -1,0 +1,49 @@
+// Functions compared by forgetting one as the other (see `test_functions_are_compared_as_values`).
+def a(x:!ℕ)lifted:!ℕ{ return x; }
+def b(x:!ℕ)lifted:!ℕ{ return x+1; }
+def t1(){ g:=a; h:=dup(g); forget(h=b); return g(1); }
+def t2(){ g:=a; h:=dup(g); forget(h=a); return g(1); }
+def t3(){ k:=2; g:=λ(x:!ℕ)lifted:!ℕ{ return x+k; }; h:=dup(g); forget(h=a); return g(1); }
+def t4(){ k:=2; g:=a; h:=dup(g); f:=λ(x:!ℕ)lifted:!ℕ{ return x+k; }; forget(h=f); return g(1); }
+def t5(){ k:=2; m:=3; g:=λ(x:!ℕ)lifted:!ℕ{ return x+k; }; f:=λ(x:!ℕ)lifted:!ℕ{ return x+k+m; }; h:=dup(g); forget(h=f); return g(1); }
+def t6(){ g:=λ(x:!ℕ)lifted:!ℕ{ return x+5; }; h:=dup(g); forget(h=a); return g(1); }
+def t7(){ g:=λ(x:!ℕ)lifted:!ℕ{ return x+5; }; f:=λ(x:!ℕ)lifted:!ℕ{ return x+6; }; h:=dup(g); forget(h=f); return g(1); }
+def t8(){ k:=2; m:=2; g:=λ(x:!ℕ)lifted:!ℕ{ return x+k; }; f:=λ(x:!ℕ)lifted:!ℕ{ return x·m; }; h:=dup(g); forget(h=f); return g(1); }
+def t9(){ k:=2; m:=3; g:=λ(x:!ℕ)lifted:!ℕ{ return x+k; }; f:=λ(x:!ℕ)lifted:!ℕ{ return x+m; }; h:=dup(g); forget(h=f); return g(1); }
+def id[n:!ℕ](x:!ℕ)lifted:!ℕ{ return x+n; }
+def t10(){ g:=id[2]; h:=dup(g); forget(h=id[3]); return g(1); }
+def t11(){ g:=id[2]; h:=dup(g); forget(h=id[2]); return g(1); }
+def t12(){ g:=[a,b]; h:=dup(g); forget(h=[a,b]); return g[1](1); }
+def t13(){ g:=[a,b]; h:=dup(g); forget(h=[b,a]); return g[1](1); }
+def t14(){ g:=[a,b]; h:=dup(g); forget(h=[a,a]); return g[1](1); }
+def t15(){ def c(x:!ℕ)lifted:!ℕ{ return x+4; } g:=c; h:=dup(g); forget(h=a); return g(1); }
+def t16(q:!𝔹){ g:=if q then a else b; h:=dup(g); forget(h=if q then a else b); return g(1); }
+def t17(q:!𝔹){ g:=if q then a else b; h:=dup(g); forget(h=a); return g(1); }
+// With quantum variables: what the two hold is compared in the order in which they first mention it.
+def f1(){ (q,r):=(H(0:𝔹),H(0:𝔹)); f:=λ(x:𝔹)lifted⇒x&q&r; g:=λ(x:𝔹)lifted⇒x&q&r; forget(f=g); return (q,r); }
+def f2(){ (q,r):=(H(0:𝔹),H(0:𝔹)); f:=λ(x:𝔹)lifted⇒x&q&r; g:=λ(x:𝔹)lifted⇒x&r&q; forget(f=g); return (q,r); }
+def f3(){ (q,r):=(H(0:𝔹),0:𝔹); if q{ r:=X(r); } f:=λ(x:𝔹)lifted⇒x&q&r; g:=λ(x:𝔹)lifted⇒x&r&q; forget(f=g); return (q,r); }
+def f4(){ (q,n):=(H(0:𝔹),1); f:=λ(x:𝔹)lifted⇒x&q&(n==1); g:=λ(x:𝔹)lifted⇒x&q; forget(f=g); return q; }
+def f5(){ (q,n,m):=(H(0:𝔹),5,3); f:=λ(x:𝔹)lifted⇒x&q&(n==1); g:=λ(x:𝔹)lifted⇒x&q&(m==1); forget(f=g); return q; }
+def f6(){ (q,n,m):=(H(0:𝔹),1,3); f:=λ(x:𝔹)lifted⇒x&q&(n==1); g:=λ(x:𝔹)lifted⇒x&q&(m==1); forget(f=g); return q; } // (`n` is a truth value, and 3 as one is 1)
+def f7(){ (n,m):=(1,3); f:=λ(x:𝔹)lifted⇒x&(n==1); g:=λ(x:𝔹)lifted⇒x&(m==1); forget(f=g); return (n,m); }
+def f8(){ (q,xs,ys):=(H(0:𝔹),[1,2],[1,2,3]); f:=λ(x:𝔹)lifted⇒x&q&(xs[0]==1); g:=λ(x:𝔹)lifted⇒x&q&(ys[0]==1); forget(f=g); return q; }
+def f9(){ (q,xs,ys):=(H(0:𝔹),[1,2],[1,2]:!ℕ[]); f:=λ(x:𝔹)lifted⇒x&q&(xs[0]==1); g:=λ(x:𝔹)lifted⇒x&q&(ys[0]==1); forget(f=g); return q; }
+def f10(){ (q,xs,ys):=(H(0:𝔹),[1,2],[1,2,3]:!ℕ[]); f:=λ(x:𝔹)lifted⇒x&q&(xs[0]==1); g:=λ(x:𝔹)lifted⇒x&q&(ys[0]==1); forget(g=f); return q; }
+def f11(){ q:=H(0:𝔹); h:=X:𝔹!→mfree 𝔹; k:=Y:𝔹!→mfree 𝔹; f:=λ(x:𝔹)mfree{ return (h(x),dup(q)); }; g:=λ(x:𝔹)mfree{ return (k(x),dup(q)); }; forget(f=g); return q; }
+def f12(){ q:=H(0:𝔹); h:=X:𝔹!→mfree 𝔹; k:=X:𝔹!→mfree 𝔹; f:=λ(x:𝔹)mfree{ return (h(x),dup(q)); }; g:=λ(x:𝔹)mfree{ return (k(x),dup(q)); }; forget(f=g); return q; }
+def f13(){ f:=[X:𝔹!→mfree 𝔹,Y]; forget(f=[X:𝔹!→mfree 𝔹,Y]); return 1; }
+def f14(){ f:=[X:𝔹!→mfree 𝔹,Y]; forget(f=[X:𝔹!→mfree 𝔹,Z]); return 1; }
+def f15(){ (q,r):=(H(0:𝔹),0:𝔹); fs:=[λ(x:𝔹)lifted⇒x&q,λ(x:𝔹)lifted⇒x&r]; forget(fs=[λ(x:𝔹)lifted⇒x&q,λ(x:𝔹)lifted⇒x&r]); return (q,r); }
+def f16(){ (q,r):=(H(0:𝔹),0:𝔹); fs:=[λ(x:𝔹)lifted⇒x&q,λ(x:𝔹)lifted⇒x&r]; forget(fs=[λ(x:𝔹)lifted⇒x&r,λ(x:𝔹)lifted⇒x&r]); return (q,r); }
+def f17(){ (q,r):=(H(0:𝔹),0:𝔹); def g(const x:𝔹)lifted⇒x&q; def k(const x:𝔹)lifted⇒x&r; f:=λ(x:𝔹)lifted⇒g(x); forget(f=λ(x:𝔹)lifted⇒k(x)); return (q,r); }
+def f18(){ (q,c,r):=(H(0:𝔹),1:!𝔹,0:𝔹); f:=if c then (λ(x:𝔹)lifted⇒x&q) else (λ(x:𝔹)lifted⇒!x&r); forget(f=λ(x:𝔹)lifted⇒x&r); return (q,r); }
+def f19(){ (q,c,r):=(H(0:𝔹),0:!𝔹,0:𝔹); f:=if c then (λ(x:𝔹)lifted⇒x&q) else (λ(x:𝔹)lifted⇒!x&r); forget(f=λ(x:𝔹)lifted⇒x&r); return (q,r); }
+def f20(){ f:=λ(x:𝔹)⇒H(x); forget(f=H:𝔹!→mfree 𝔹); return 1; }
+def f21(){ f:=λ(x:𝔹)⇒H(x); forget(f=X:𝔹!→mfree 𝔹); return 1; }
+def f22(){ def h(x:𝔹)mfree{ return X(x); } f:=λ(x:𝔹)mfree⇒h(x); forget(f=Y:𝔹!→mfree 𝔹); return 1; }
+def f23(){ q:=H(0:𝔹); def g(const x:𝔹)lifted⇒x&q; f:=λ(x:𝔹)lifted⇒g(x); forget(f=λ(x:𝔹)lifted⇒x&q); return q; }
+// Terms with functions are printed in the order of what the functions hold.
+def h1(){ (b,a):=(H(0:𝔹),H(0:𝔹)); return λ()⇒(b,a); }
+def h2(){ (a,b,c,d):=(H(0:𝔹),H(0:𝔹),3,H(0:𝔹)); return (λ()⇒(b,a,c),λ()⇒(d,c)); }
+def h3(){ (z,y,x):=(H(0:𝔹),H(0:𝔹),H(0:𝔹)); g:=λ()⇒(z,x); return λ()⇒(y,g()); }

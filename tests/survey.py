@@ -126,12 +126,12 @@ def survey(path):
         # that slq2d gets wrong).
         reference = {printed((code, out, ""))} | {printed(run([silq, *args, path.name], 30)) for _ in range(6)}
         ours = {printed((got_code, got, ""))} | {printed(run([slq2d, *args, path.name], 300)) for _ in range(6)}
+        if not reference & ours:
+            reference |= {printed(run([silq, *args, path.name], 30)) for _ in range(24)}
+            ours |= {printed(run([slq2d, *args, path.name], 300)) for _ in range(24)}
+        if reference & ours:
+            return {"file": path.name, "kind": "random"}
         if len(reference) > 1 or len(ours) > 1:
-            if not reference & ours:
-                reference |= {printed(run([silq, *args, path.name], 30)) for _ in range(24)}
-                ours |= {printed(run([slq2d, *args, path.name], 300)) for _ in range(24)}
-            if reference & ours:
-                return {"file": path.name, "kind": "random"}
             record.update(kind="random, no common output", message=got_err[:300],
                           outcomes=[len(reference), len(ours)])
             return record

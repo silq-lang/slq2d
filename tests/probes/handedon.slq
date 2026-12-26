@@ -1,0 +1,243 @@
+// Functions that change a variable that they captured before they call themselves: the call hands the changed one on
+// (see `test_functions_that_change_what_they_captured`).
+def lists(n:!ℕ){
+	xs:=[]; ys:=[1,2];
+	def go(i:!ℕ){
+		if i==n{ return (xs,ys); }
+		xs~=[i]; ys~=[i+7]; ys[0]+=1;
+		return go(i+1);
+	}
+	return go(0);
+}
+def r1(){ return (lists(0),lists(1),lists(4)); }
+def bits(n:!ℕ){
+	(q,qs,k):=(H(0),[]:𝔹^0,n);
+	def go(){
+		if k==0{ return (q,qs,k); }
+		qs~=[dup(q)⊕(k%2==1)];
+		k=k div 2;
+		(q,qs,k):=go();
+		q:=X(q);
+		return (q,qs,k);
+	}
+	(q,qs,k):=go();
+	return (q,qs);
+}
+def r2(){ return (bits(0),bits(5)); }
+def numbers(n:!ℕ,m:!ℕ){
+	(x,r,s,c):=(n,1/2,1:!ℝ,n);
+	def go(i:!ℕ){
+		if i==0{ return (x,r,s,c); }
+		x=(x-1)/2; r=r+1; s=s/7; c=c+1i;
+		return go(i sub 1);
+	}
+	return go(m);
+}
+def r3(){ return (numbers(4,0),numbers(4,1),numbers(4,3)); }
+def coins(n:!ℕ){ // (a classical variable that becomes quantum)
+	b:=0;
+	def go(i:!ℕ):𝔹{
+		if i==0{ return b; }
+		b:=H(b);
+		g:=λ()⇒go(i sub 1);
+		return g();
+	}
+	return go(n);
+}
+def r4(){ return (coins(0),coins(1),coins(2),coins(3)); }
+def grid(n:!ℕ){ // (two functions that call each other)
+	(x,ks):=(0:𝔹,[7]);
+	def outer(i:!ℕ){
+		if i==n{ return (x,ks); }
+		def inner(j:!ℕ){
+			if j==i{ return outer(i+1); }
+			if (i+j)%2==1{ x:=X(x); }
+			ks~=[10*i+j];
+			return inner(j+1);
+		}
+		return inner(0);
+	}
+	return outer(0);
+}
+def r5(){ return (grid(0),grid(1),grid(4)); }
+def composed(n:!ℕ){ // (a variable that holds a function)
+	f:=λ(x:!ℕ)⇒x+1;
+	def go(i:!ℕ):!ℕ{
+		if i==0{ return f(10); }
+		g:=f;
+		f:=λ(x:!ℕ)⇒g(x)*2;
+		return go(i sub 1);
+	}
+	return go(n);
+}
+def r6(){ return (composed(0),composed(1),composed(3)); }
+def r7(){ // (under a quantum condition)
+	q:=H(0:𝔹); x:=0:uint[4];
+	if q{
+		def go(i:!ℕ):uint[4]{
+			if i==0{ return x; }
+			x+=i; x⊕=1:uint[4];
+			return go(i sub 1);
+		}
+		x:=go(3);
+	}
+	return (q,x);
+}
+def r8(){
+	(q,p):=(H(0:𝔹),H(0:𝔹)); x:=2:uint[4]; ks:=[1];
+	def go(i:!ℕ){
+		if i==0{ return (q,p,x,ks); }
+		if q{ x+=i; }else{ x+=p; }
+		(q,p):=(p,q);
+		ks~=[i];
+		return go(i sub 1);
+	}
+	return go(3);
+}
+def kept(ks:!ℕ[],n:!ℕ){ // (what the call was given is used after it)
+	def go(i:!ℕ){
+		if i==0{ return ks; }
+		ks~=[7+i];
+		l:=go(i sub 1);
+		ks[0]+=100;
+		return l~ks;
+	}
+	return go(n);
+}
+def twice(ks:!ℕ[],n:!ℕ){
+	def go(i:!ℕ){
+		if i==0{ ks[0]=50; ks~=[3]; return ks; }
+		ks[0]+=10;
+		l:=go(i sub 1);
+		m:=go(i sub 1);
+		return l~m~ks;
+	}
+	return go(n);
+}
+def r9(){ return (kept([5],0),kept([5],1),kept([5],2),twice([1,2],2)); }
+def around(q:𝔹,k:!ℕ,n:!ℕ){ // (calls in a loop)
+	def go(i:!ℕ):𝔹×!ℕ{
+		if i==0{ return (q,k); }
+		k+=1;
+		for j in 0..2{
+			(q,k):=go(i sub 1);
+			q:=X(q);
+		}
+		return (q,k);
+	}
+	return go(n);
+}
+def r10(){ return (around(H(0),5,2),around(0,5,3)); }
+def r11(){ // (a function in between that changes it as well)
+	x:=0:!ℕ;
+	def go(i:!ℕ){
+		if i==0{ return x; }
+		x+=1;
+		f:=λ(k:!ℕ){ x+=k; return go(k); };
+		return f(i sub 1);
+	}
+	return go(4);
+}
+def pairs(n:!ℕ){
+	(xs,s):=([]:(𝔹×!ℕ)[],0:uint[3]);
+	def go(i:!ℕ){
+		if i==n{ return (xs,s); }
+		h:=H(0:𝔹);
+		s+=h;
+		xs~=[(h,i)];
+		return go(i+1);
+	}
+	return go(0);
+}
+def r12(){ return (pairs(0),pairs(3)); }
+def r13(){ // (in a block that only some of the basis states take)
+	(q,p):=(H(0:𝔹),H(0:𝔹)); x:=0:uint[3];
+	if q{
+		def go(i:!ℕ)mfree{
+			if i==0{ return (p,x); }
+			if p{ x+=i; }
+			x+=1; p:=X(p);
+			return go(i sub 1);
+		}
+		(p,x):=go(3);
+	}else{ x+=2; }
+	return (q,p,x);
+}
+def added(x:uint[4],const n:!ℕ)mfree{
+	k:=n;
+	def go(i:!ℕ)mfree:uint[4]{
+		if i==0{ return x; }
+		x+=k; k=k+1;
+		return go(i sub 1);
+	}
+	return go(n);
+}
+def r14(){ // (undone)
+	x:=0:uint[4]; q:=H(0:𝔹);
+	if q{ x+=5; }
+	x:=added(x,3);
+	added(y,2):=x;
+	return (q,y);
+}
+def r15(){ // (a vector that becomes longer)
+	n:=3; v:=vector(n,0:𝔹); q:=H(0:𝔹);
+	def go(i:!ℕ){
+		if i==0{ return (q,v); }
+		if q{ v[i sub 1]:=X(v[i sub 1]); }
+		v~=[dup(q)];
+		return go(i sub 1);
+	}
+	return go(2);
+}
+def r16(){ // (functions in an array)
+	fs:=[λ(x:!ℕ)⇒x+1];
+	def go(i:!ℕ):!ℕ[]{
+		if i==0{ return [f(10) for f in fs]; }
+		fs~=[λ(x:!ℕ)⇒x*i];
+		return go(i sub 1);
+	}
+	return go(3);
+}
+def one(x:!ℕ)lifted⇒x+1;
+def two(x:!ℕ)lifted⇒2*x;
+def chosen(n:!ℕ){
+	f:=one;
+	def go(i:!ℕ):!ℕ{
+		if i==0{ return f(10); }
+		if i%2==0{ f=one; }else{ f=two; }
+		return f(100)+go(i sub 1);
+	}
+	return go(n);
+}
+def r17(){ return [chosen(i) for i in 0..5]; }
+def flips(q:𝔹,n:!ℕ){
+	f:=λ(x:𝔹)mfree⇒x;
+	def go(i:!ℕ):𝔹{
+		if i==0{ return f(q); }
+		g:=f;
+		f:=λ(x:𝔹)mfree⇒X(g(x));
+		return go(i sub 1);
+	}
+	return go(n);
+}
+def r18(){ q:=H(0:𝔹); return [flips(0:𝔹,3),flips(dup(q),2),flips(q,1)]; }
+def inside(n:!ℕ){
+	t:=(1,λ(x:!ℕ)⇒x);
+	def go(i:!ℕ):!ℕ{
+		if i==0{ return t[1](t[0]); }
+		(k,g):=t;
+		t:=(k+i,λ(x:!ℕ)⇒g(x)+k);
+		return go(i sub 1);
+	}
+	return go(n);
+}
+def r19(){ return [inside(i) for i in 0..4]; }
+def r20(){ // (`dump` prints what the function holds)
+	(q,ks):=(H(0:𝔹),[1,2]);
+	def go(i:!ℕ){
+		if i==0{ dump(); return (q,ks); }
+		ks~=[i]; q:=X(q);
+		return go(i sub 1);
+	}
+	return go(2);
+}

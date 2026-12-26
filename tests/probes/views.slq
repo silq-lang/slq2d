@@ -1,0 +1,34 @@
+// Since Silq's master e049194d the simulator writes a value by its static type inside a union too: where the
+// member mentions what the union binds, by the lengths that the value has (`memberType` in qsim.d).
+def vw_wide(k:!ℕ)lifted:⋃[n:!ℕ]. !int[n+2]⇒1:!int[k+2];
+def vw1(){ return (vw_wide(1),1:!int[3]); }
+def vw2(){ a:=vw_wide(1); return (a,1:!int[3]); }
+def vw3(){ a:=vw_wide(2); return (a,1:!int[3]); }
+def vw4(){ a:=vw_wide(1); b:=vw_wide(1); return (a,b); }
+def vw5(){ a:=vw_wide(1); b:=vw_wide(2); return (a,b); }
+def vw6(){ a:=vw_wide(1); return (a,(vw_wide(1),1:!int[3])); }
+def vw7(){ a:=vw_wide(1); return (a,(a,vw_wide(1))); }
+def vw8(){ a:=vw_wide(1); v:=vector(2,a); return (v,1:!int[3]); }
+def vw9(){ a:=vw_wide(1); q:=H(0:𝔹); return (a,1:!int[3],q); }
+def vw10(){ a:=vw_wide(1); q:=H(0:𝔹); return ((a,1:!int[3]),q); }
+def vw11(){ a:=vw_wide(1); print((a,1:!int[3])); print((vw_wide(1),1:!int[3])); b:=vw_wide(2); print((a,b)); return (); }
+def vw12(){ x:=[vw_wide(1),vw_wide(2)]; return x; }
+def vw13(){ x:=[(vw_wide(1),1:!int[3]),(vw_wide(2),1:!int[3])]; return x; }
+def vw14(){ a:=vw_wide(1); x:=[(a,1:!int[3]),(a,2:!int[3])]; return x; }
+def vw15(){ a:=vw_wide(2); x:=[(a,1:!int[3]),(a,2:!int[3])]; return x; }
+def vw16(){ a:=vw_wide(1); x:=[(a,1:!int[3])]; y:=[]:(!int[3]×!int[3])[]; return (x,y); }
+def vw17(){ a:=vw_wide(1); q:=H(0:𝔹); x:=[(a,1:!int[3])]; return (x,q); }
+def vw18(){ a:=vw_wide(1); b:=vw_wide(1); x:=[a,a]; return (x,(a,b)); }
+def vw19(k:!ℕ){ a:=vw_wide(k); v:=vector(k,a); return (v,(a,1:!int[3])); }
+def vw20(){ a:=vw_wide(1); v:=[]:(!int[3])[]; return ((a,1:!int[3]),v); }
+def vw21(){ a:=vw_wide(1); q:=H(0:𝔹); return ((a,vw_wide(1)),q); }
+def vw22(){ a:=vw_wide(2); return (a,(a,vw_wide(1))); }
+def vw23(){ a:=vw_wide(1); v:=[(1:!𝔹,1:𝔹)]:(!𝔹×𝔹)[]; return (v,(a,vw_wide(1))); }
+def vw24(){ a:=vw_wide(1); x:=[(a,vw_wide(1)),(a,vw_wide(2))]; return x; }
+def vw25(){ a:=vw_wide(1); print((a,(a,vw_wide(1)))); return (); }
+def vw26(){ a:=vw_wide(1); x:=(a,vw_wide(1)); dump(); return x; }
+// A union whose binder is a vector: a length or a width that is computed from it (`t[0]` of the `t` before).
+def vw27(){ t:=[2,3]; z:=vector(t[0],0:!𝔹); t=[3,1]; return (z,(1:!𝔹,1:!𝔹)); }
+def vw28(){ t:=[2,3]; x:=0:!int[t[0]+1]; t=[3,1]; return (x,1:!int[3]); }
+def vw29(){ t:=[3,3]; x:=0:!int[t[0]+1]; t=[3,1]; return (x,1:!int[3]); }
+def vw30(){ t:=[2,3]; x:=0:!int[t[0]+1]; q:=H(0:𝔹); t=[3,1]; return ((x,1:!int[3]),q); }

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -290,16 +291,16 @@ class ProbeTests(unittest.TestCase):
             " √0.5000000 · |[0,0]⟩\n+√0.5000000 · |[1,1]⟩\n")))
 
     def test_what_cannot_be_undone_fails_like_the_interpreter(self):
-        # A value that is not what it is forgotten as, and a function that the
-        # frontend cannot reverse: the same output before the error and the same
-        # first line of the error, which for the latter is what the frontend
-        # says, when the program gets there and not before. (The exit status is
-        # 0 on both sides: the simulator does not report what became of an
-        # expression that it was given to run.)
+        # A value that is not what it is forgotten as: the same output before
+        # the error and the same first line of the error, when the program gets
+        # there and not before. (The exit status is 0 on both sides: the
+        # simulator does not report what became of an expression that it was
+        # given to run.) A function with early returns, which the frontend
+        # reverses since Silq's master e049194d, runs backwards.
         import subprocess
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["reverse.slq"], ["e6()", "e7(1:!𝔹)", "e7(0:!𝔹)"], "early")
         expected_errors = {
             "e1()": "bad forget", "e2()": "bad forget", "e3()": "inconsistent array lengths for forget",
-            "e4()": "reversing early returns not supported yet", "e5(1:!𝔹)": "reversing early returns not supported yet",
         }
         for call, message in expected_errors.items():
             with self.subTest(call=call):
@@ -502,10 +503,46 @@ class ProbeTests(unittest.TestCase):
 
     def test_what_is_classical_under_a_quantum_condition(self):
         # It is computed once, whether or not a basis state takes the block: it fails there, and prints once.
-        calls = [f"q{k}()" for k in (3, 4, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16)]
+        calls = [f"q{k}()" for k in (3, 4, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 19)]
         self.superposed("underquantum.slq", calls, "underquantum")
         differential.compare_failures(self, self.tools, PROBES, "underquantum.slq", [("q1()", "division by zero"), ("q2()", "division by zero"), ("q5()", "division by zero"),
                                       ("q12()", "index out of bounds")])
+
+    def test_functions_are_compared_as_values(self):
+        # What forgets a function compares it by what it holds, value after value, and says what each of the two holds where that
+        # shows; functions that hold nothing are the same unless they are different gates. Also in arrays, and where either is
+        # one of several.
+        good = [f"t{k}()" for k in (1, 2, 6, 7, 8, 11, 12, 13, 14, 15)] + ["t16(0)", "t16(1)", "t17(0)", "t17(1)"]
+        good += [f"f{k}()" for k in (1, 3, 6, 9, 12, 13, 15, 19, 20)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["samefunctions.slq"], good, "samefunctions")
+        holds = "bad forget: the function captures {}, but the value captures {}".format
+        differential.compare_failures(self, self.tools, PROBES, "samefunctions.slq", [
+            (f"t{k}()", "bad forget") for k in (3, 4, 5, 9, 10)] + [
+            ("f2()", holds("`q,r`", "`r,q`")), ("f4()", holds("`q,n`", "`q`")), ("f5()", holds("`q,n`", "`q,m`")), ("f7()", "bad forget"),
+            ("f8()", "inconsistent array lengths for forget"), ("f10()", "inconsistent array lengths for forget"),
+            ("f11()", holds("`h,q`", "`k,q`")), ("f14()", "bad forget"), ("f16()", holds("`q`", "`r`")), ("f17()", holds("`q`", "`r`")),
+            ("f18()", holds("`q`", "`r`")), ("f21()", "bad forget"), ("f22()", "bad forget"), ("f23()", holds("`g`", "`q`"))])
+
+    def test_functions_are_ordered_by_what_they_hold(self):
+        for k in range(1, 4):
+            with self.subTest(k=k):
+                self.assertEqual(*[subprocess.run([tool, f"--run=h{k}()", "samefunctions.slq"], cwd=PROBES, text=True, capture_output=True,
+                                                  timeout=300, check=True).stdout for tool in (self.tools.slq2d, self.tools.silq)])
+
+    def test_random_functions_that_change_what_they_captured(self):
+        import random_captures
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number in (1, 2):
+            with self.subTest(batch=number):
+                self.assertEqual(random_captures.compare(silq, slq2d, number)[0], [])
+
+    def test_functions_that_change_what_they_captured(self):
+        # A function that calls itself after it has changed a variable that it captured hands the changed one on: a number, an
+        # array, a register, a function; the variable starts with a type that has all of these values.
+        calls = [f"r{k}()" for k in range(1, 20)]
+        self.superposed("handedon.slq", calls, "handedon")
+        self.assertEqual(*[differential.renumbered(subprocess.run([tool, "--run=r20()", "handedon.slq"], cwd=PROBES, text=True, capture_output=True,
+                                                                  timeout=300, check=True).stdout) for tool in (self.tools.slq2d, self.tools.silq)])
 
     def test_a_qubit_whose_two_runs_are_one(self):
         # A fresh qubit after a gate: X on it under conditions, as an oracle has it for an ancilla in |−⟩, and
@@ -930,7 +967,6 @@ class ProbeTests(unittest.TestCase):
                  ("u5(1e308:!ℝ,1e308:!ℝ)", large), ("u6(1.7e308:!ℝ)", large), ("u7()", large), ("u8(1e10:!ℝ)", large), ("u9(0)", "cannot convert to ℤmod[0]"),
                  ("w1(0)", "terminated by exit call"), ("w2(0)", "terminated by exit call"),
                  ("o1()", index), ("o2()", index), ("o3()", index), ("o4()", index), ("o5()", index), ("o9()", index),
-                 ("o7()", "reversing early returns not supported yet"), ("o8()", "reversing early returns not supported yet"),
                  *[(f"{call}()", "`7` is not a canonical representative modulo `7`") for call in ("p1", "p2", "p3")],
                  ("p4()", "incompatible number of bits for `pun`: `3` vs `4`"),
                  *[(f"{call}(3)", "inconsistent moduli in conversion: `!ℤmod[3]` vs `!ℤmod[4]`") for call in ("p5", "p6", "p8")],
@@ -938,7 +974,7 @@ class ProbeTests(unittest.TestCase):
                  ("l1(1,2)", "result of sub is negative"), ("l2(1,2)", "result of sub is negative"), ("l3()", "inconsistent array lengths for forget"),
                  ("q1(3)", "result of sub is negative"), ("q1(0)", "result of sub is negative")]
         differential.compare_failures(self, self.tools, PROBES, "errors.slq", calls)
-        differential.compare_expressions(self, self.tools, self.work, PROBES, ["errors.slq"], ["n1()", "n2()", "n3()", "o6()", "p9(3)"], "noerrors")
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["errors.slq"], ["n1()", "n2()", "n3()", "o6()", "o7()", "o8()", "p9(3)"], "noerrors")
 
     def test_functions_that_call_themselves_go_deep(self):
         # Both were a crash without a word: the program had the stack of a process.
@@ -949,6 +985,14 @@ class ProbeTests(unittest.TestCase):
         calls = ["o1()", "o2()", "o3()", "o4()", "o5()", "o6(2)", "o7()", "o8()", "b1()", "b2()", "b3()", "b4()", "b5()", "b6()",
                  "i1()", "i2()", "i3()", "i4()", "i5()", "i6()"] + [f"f{i}()" for i in range(1, 10)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["orders.slq"], calls, "orders")
+
+    def test_brackets_follow_the_static_type_inside_unions(self):
+        # Since Silq's master e049194d the simulator writes the member of a union by the static type too, with the
+        # lengths that the value has where the type mentions what the union binds: `vw7` is `(1,[1,1])` there and
+        # was `(1,(1,1))`. (A variable in `dump()` is still written by the type that its value has.) `vw27` to `vw30`:
+        # a union whose binder is a vector, from which a length or a width is computed (loopEntryWitness1 was refused).
+        calls = [f"vw{i}()" for i in range(1, 19)] + ["vw19(0)", "vw19(1)", "vw19(2)"] + [f"vw{i}()" for i in range(20, 31)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["views.slq"], calls, "views")
 
     def test_forget_as_a_projection(self):
         import subprocess
