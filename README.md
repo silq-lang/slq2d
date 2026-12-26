@@ -55,9 +55,10 @@ and slq2d adds its own:
 | `--no-cache` | build even if the same program was built before |
 | `--clear-cache` | remove every build from the cache first, see below; alone, that is all it does |
 | `--threads=n`, `--parallel-rows=n` | for large superpositions, see [Large states](#large-states) |
+| `--bits` | of a program of OpenQASM: print its classical variables only (see [Programs of OpenQASM](#programs-of-openqasm)) |
 | `--library=dir` | Silq library directory (default: that of the checkout slq2d was built with) |
 
-Files of HQIR (`.hqir`) are run as well, see [Programs of HQIR](#programs-of-hqir).
+Files of HQIR (`.hqir`) and of OpenQASM (`.qasm`) are run as well, see [Programs of HQIR](#programs-of-hqir) and [Programs of OpenQASM](#programs-of-openqasm).
 
 A program prints each result exactly as the simulator does: a classical value on one line, an unmeasured quantum value as a state with one term per line. Run-time errors go to standard error and give exit status 1, as there. Status 3 means that slq2d refused a construct or an option, 4 that the D compiler rejected what slq2d wrote, which is a bug in slq2d.
 
@@ -230,7 +231,7 @@ Beyond that, some work is not done at all:
 - **What sets the pace.** Whether it pays to move fewer rows at the price of more work per row depends on whether the threads wait for memory, and that depends on the machine and on how many threads there are. So in a loop over a state well beyond the caches, one piece is done before the other threads may start, and timed; then the rest side by side, each piece timed. If a piece done side by side takes more than one and a half times what it takes alone (the median of six loops), memory sets the pace, and from then on rows that a pass writes one after the other go past the cache, collected 4 KiB at a time and written with streaming stores, and the products of a multiplication are made twice, to be counted and to be dealt, instead of being written out in between. `SLQ_STREAM=n` and `SLQ_SORT=fused` ask for the two outright, the former from states of n MiB on; `SLQ_STREAM=0` and `SLQ_SORT=bucket` rule them out, and the former also keeps the sort from dealing past the cache. The profile says what was measured and what was decided.
 - **A qubit is its own mask**: `if bit { … }` needs no column for its rows unless it is nested in another quantum condition.
 
-What qblaze does and slq2d does not do yet: qblaze collects the gates on a qubit in any state, not only in a full one, and moves them past the gates that they commute with, so that a state does not grow before it has to, where here that is so beyond a full state only for a fresh qubit after a gate, until a gate on another qubit pairs rows (an oracle that flips an ancilla in |−⟩ and the gates on the ancilla itself, above); and it applies a run of permutation gates to one cache-sized piece of any state after the other, where here, in a state that is not full, such statements go together only until one of them ends a variable or defines one that is not a word, or a residue.
+What qblaze does and slq2d does for a Silq program only in part: qblaze collects the gates on a qubit in any state, not only in a full one, and moves them past the gates that they commute with, so that a state does not grow before it has to, where here that is so beyond a full state only for a fresh qubit after a gate, until a gate on another qubit pairs rows (an oracle that flips an ancilla in |−⟩ and the gates on the ancilla itself, above); and it applies a run of permutation gates to one cache-sized piece of any state after the other, where here, in a state that is not full, such statements go together only until one of them ends a variable or defines one that is not a word, or a residue. The machine for programs of OpenQASM, where a program is nothing but gates on qubits, does both, and more (see [there](#programs-of-openqasm)).
 
 How much of this shows depends on the program. On one thread of the virtual machine that this is written on (an Intel Xeon with AVX-512), with the same circuits written out for qblaze (compiled for that processor), the fastest of five runs:
 
@@ -341,6 +342,68 @@ The machine runs some 20 million statements a second in classical parts, some te
 
 For tests, the environment can turn parts off: `SLQ2D_HQ_MERGE=0` (no calls made one; `=why` says which stay apart, and why), `SLQ2D_HQ_MEMO=0` (nothing kept), `SLQ2D_HQ_PAIRS=0` (uncomputations made), `SLQ2D_HQ_FORGETS=0` (forgets left as they are), `SLQ2D_HQ_PRINT=0` (no print function made; `=show` writes what Silq's writer made to standard error). `SLQ2D_HQ_DUMP=f` writes the function `f` as slq2d has it, after the forgets, and `SLQ2D_HQ_DUMPV='f|v'` its variant `v` (`f`, `q`, `r`, `c`, `a`, `g`, `b`), to standard error; `SLQ2D_HQ_EFFECTS=1` how many functions can fail or print. With `SLQ_HQ_PROFILE=1` the program counts the statements that each lowered function runs, and writes the forty that ran most to standard error, with the calls from where into classical parts, the functions that are running and the calls made most: at the end, at an abort, and as it runs, at 2^28 statements and at each doubling.
 
+## Programs of OpenQASM
+
+slq2d runs programs of [OpenQASM](https://openqasm.com), of version 2.0 and of version 3 (3.0 and 3.1):
+
+```sh
+build/slq2d circuit.qasm
+build/slq2d --run=a=pi/3,n=4 --repeat=1000 circuit.qasm   # with values for `input` variables
+```
+
+A program is one file (`.qasm`, `.qasm2` or `.qasm3`), with what it includes. `qelib1.inc` and `stdgates.inc` are built in (with the gates that Qiskit's `qelib1.inc` has beside those of the first one); other files are looked for beside the one that includes them. A file that does not name its version is taken as version 3, unless the first thing that it includes is `qelib1.inc`. `--run=…` gives the `input` variables their values, expressions of constants; the options of how a state is printed, `--print-format=json-stream`, `--repeat`, `--seed`, `--threads`, `--exe`, `--emit-d=file.d` and those of the build mean what they mean above, and the options for functions mean nothing here.
+
+**What is supported.** All of version 2. Of version 3: registers of qubits and bits, `int`, `uint`, `angle` and `float` of up to 64 bits, `bool`, `duration`, constants, arrays, aliases (`let`), index sets and ranges, expressions and assignments with all their operators and conversions, gates with `ctrl`, `negctrl`, `inv` and `pow`, `gphase`, `if`, `for`, `while`, `switch`, `break`, `continue`, `end`, subroutines with classical and quantum parameters and arrays that they change, `input` and `output`, hardware qubits (`$0`). `barrier`, `delay`, annotations, pragmas, `cal` and `defcal` do nothing, and a `box` is what is in it. What it refuses, with the place: complex numbers, `extern`, `durationof`, numbers of more than 64 bits, a slice of the bits of a number whose bounds only the running program knows, and an alias of one classical bit in a block. `int` and `uint` without a size have 64 bits, `float` is `float[64]`, `angle` has 64 bits, and a `dt` is a nanosecond.
+
+**Printing.** The final state is printed as that of a Silq program, a term per line: the registers of qubits and the classical variables, in the order of the program, as a tuple, where a register is a vector whose first component is its qubit 0. If the program names an `output`, only these of the classical variables are printed.
+
+```
+ √0.5000000 · |([0,0],0)⟩
++√0.5000000 · |([1,1],0)⟩
+```
+
+With `--bits` the qubits are not printed, and what the bits are is printed as a classical result: `--bits --repeat=1000` gives a line for each of a thousand runs. The state is not needed at the end then, and a qubit is let go after the last gate on it: it is measured without telling the outcome, which changes nothing about the other qubits. That makes the difference between what can be run and what cannot for a circuit that measures only some of its qubits: a swap test on 361 qubits takes less than a tenth of a second with `--bits`, while its final state has more terms than can be written down. And if a program measures only at its end, the state before that is the same in each run of `--repeat`: it is made once then, as long as it has no more than 2^22 terms, and each run draws from it, so that a thousand runs take hardly longer than one.
+
+**Gates are what their definitions say, with the factor on all rows** (the global phase), which shows in the amplitudes that are printed, and as a phase between qubits where such a gate gets a condition. For version 2 that is `qelib1.inc`: `U(θ,φ,λ)` is Rz(φ)·Ry(θ)·Rz(λ) with the factor e^{i(φ+λ)/2}, `rz` is `u1`, and `sx` is `sdg h sdg`. For version 3 it is the specification: `U` there has the factor e^{iθ/2} besides, and `u2` and `u3` of `stdgates.inc` are Rz(φ)·Ry(θ)·Rz(λ) without a factor. Qiskit's importer takes its own gate for `U`, `u2` and `u3` of either version, which has another factor on all rows, and for `pow` with a number that is not whole it takes another root at times: here it is the one whose eigenvalues have angles above −π and up to π. `negctrl(n) @` asks for n qubits that are 0.
+
+**How it runs.** Everything that is known before the program runs is worked out by then: angles, indices, loops with known bounds, calls of gates that the program defines. If only known gates are left, measurements, resets, and conditions on bits, the program is a table of these, and one machine, a part of the runtime, runs all such tables: it is built once (some twenty seconds, with the runtime), and then a small circuit prints its result a hundredth of a second after the command, and one of 660,000 lines is read in a seventh of a second. A program that computes with what it measured, or whose angles or qubits only the running program knows, becomes D code between pieces of a table, and takes the D compiler half a second.
+
+**How gates are done.** The rows of the state have a bit for each qubit, in words of 64. Beside what the runtime does with a state (see [Large states](#large-states)), the machine keeps gates back, in a state of any size:
+
+- *A gate on one qubit* waits, as one matrix with those before it on that qubit, until a gate under conditions asks for the qubit or changes it, or it is measured. `X` turns what a bit of the rows means and touches none.
+- *`X` and factors under conditions* go into a list, past the matrices that wait: `H` on the target of a `cz` makes it a `cx`, and the other way round. In the list, what undoes something before it takes that away, whatever changes places with both. The list is one pass over the rows, which does all its steps to a few hundred rows at a time, with the words and the amplitudes in arrays.
+- *What a qubit holds that something was computed into* is known as long as it is in the list: the conditions of the step that did it. Whatever asks for that qubit later asks for those conditions instead. So where a circuit computes the "and" of many qubits step by step into others, uses it and computes it out of them again, as most oracles do, one step is left, and the others touch no row.
+- *Gates that are one.* Circuits are often written in few kinds of gates, a `ccx` as six `cx`, seven rotations and two `h`, which make the state larger and smaller again. Before the table runs, its gates are looked at in groups that touch three qubits, and what stands together there and only moves basis states, with factors, is written as that.
+- *Gates that nothing needs yet.* A gate that asks for a qubit which is in a superposition by itself makes every row two. It waits until something needs what it does, a measurement of a qubit that it changes or the end of the program, and so does what comes after it and cannot change places with it. What is needed is done in the order of the program, and with it, in its place, what takes no more rows. A qubit that has been measured is known, and what asks for it takes no rows for it any more. Measurements that follow one another are done in the order that brings the fewest qubits into the rows, and each as soon as nothing changes its qubit any more. So a circuit whose outcomes depend on a few qubits each, as one of a few layers on neighbours, never has the state that all its gates would make, nor has a Fourier transform that is measured.
+- *Which bit of a word* is which qubit is chosen by what is done to them: those that gates like `h` act on count most in the order of the rows, and those that something is only computed into least, so that this leaves the rows in order.
+
+Circuits of [QASMBench](https://github.com/pnnl/QASMBench) (the number at the end of a name is that of its qubits), one thread of the virtual machine that this is written on, the fastest of five runs (of three for `ising_n26`, `qft_n29`, `bwt_n37` and `multiplier_n400`; one run of `dnn_n51`, `square_root_n60` and `ising_n420`). `rows` is the largest state that slq2d had. The columns are the time that each program gives for its own work, without reading the file; qblaze runs the same table of gates.
+
+| | rows | slq2d | qblaze |
+|---|---:|---:|---:|
+| `dnn_n16` | 4,096 | 0.003 s | 0.27 s |
+| `factor247_n15` | 6,082 | 0.23 s | 1.31 s |
+| `gcm_h6` (13 qubits) | 8,192 | 0.006 s | 0.005 s |
+| `qft_n18` | 1 | 0.001 s | 0.007 s |
+| `square_root_n18` | 19 | 0.001 s | under 0.001 s |
+| `bwt_n21` | 1,024 | 0.024 s | 0.15 s |
+| `swap_test_n25` | 33,554,432 | 1.16 s | 3.61 s |
+| `knn_n25` | 33,550,336 | 0.92 s | 3.57 s |
+| `ising_n26` | 1 | 0.002 s | 4.69 s |
+| `square_root_n45` | 32,768 | 0.028 s | 0.64 s |
+| `bwt_n37` | 262,144 | 2.55 s | 109 s |
+| `qft_n29` | 1 | 0.002 s | more than 130 s |
+| `dnn_n51` | 32 | 0.001 s | more than 60 s |
+| `square_root_n60` | 1,048,576 | 4.94 s | more than 60 s |
+| `multiplier_n400` | 1 | 0.010 s | 0.021 s |
+| `ising_n420` | 8 | 0.012 s | more than 60 s |
+
+Where the last column says "more than", qblaze was stopped then. `ising`, `dnn` and `qft` measure all their qubits, which is what the few rows come from: without the measurements, or where nothing separates the qubits (`vqe_n24` takes over 400 s in both), a state has the rows that it has. `bench/qasm.py FILE.qasm …` measures this, on one thread and on each power of two up to the number of processors, and `--bits` with only the outcomes; qblaze's side is the program `words` in `bench/circuits/qblaze`, see [there](#large-states).
+
+What `hqir -O3 --qasm` writes for the tests of Silq's own suite runs here with the amplitudes that the HQIR gives (2,511 files, and 11 that measure something random); hqir does not write OpenQASM for 118 of them, and 154 fail in the simulator or stop hqir's own run.
+
+For tests, the environment can turn parts off: `SLQ2D_QASM_TABLE=0` (everything is D code), `SLQ_QASM_WAIT=0` (no gate waits), `SLQ_QASM_FUSE=0` (none are put together), `SLQ_QASM_LATE=0` (each is done as soon as it can be; `1`: they are late also in programs of ten qubits and fewer, which are not worth it otherwise). `SLQ_QASM_SHOW=1` writes the table that runs to standard error.
+
 ## Tests
 
 ```sh
@@ -361,6 +424,8 @@ The tests compare slq2d with the simulator; they skip if one of the two is missi
 - `tests/random_captures.py SILQ SLQ2D FIRST COUNT` makes up functions that change variables that they captured and then call themselves, at the end, in the middle, in a loop, in a function inside or in one that calls them in turn: such a call captures the variables as they are there, numbers that become fractions, bits that become qubits, arrays that grow, functions. The suite runs the first two batches.
 - `tests/random_returns.py SILQ SLQ2D FIRST COUNT` makes up functions on a superposition that return under quantum conditions, inside one another, one after the other and in loops, and change and print classical numbers, qubits, a register and an array before, in and after them. What they print, and where they fail, has to be the same. The suite runs the first three batches.
 - `tests/random_measurements.py SILQ SLQ2D FIRST COUNT [RUNS]` makes up programs that measure in the middle of what they do, and runs each of them many times: whatever both have found, the states that are left have to be the same. The suite runs the first twelve.
+
+- `tests/test_qasm.py` runs the programs of `tests/qasm`, which check themselves, some that are wrong, for the messages, and random ones. `tests/random_qasm.py SLQ2D FIRST COUNT [RUNS]` makes these up, of both versions, with all gates of the libraries, gates that they define, modifiers, measurements, resets and conditions, and compares the state with that of a small simulator of its own, which knows only `U`, `CX` and `gphase` and takes every other gate from its definition; with RUNS it runs each program so many times and compares how often the outcomes come.
 
 `tests/differential.py` is the harness and can be loaded by other projects. With `SLQ2D_STATES=1` in its environment, slq2d translates every function as one that works on the whole state, as if it had a gate in it, which makes any program a test of that translation as well.
 

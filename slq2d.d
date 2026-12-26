@@ -21,6 +21,7 @@ import ast.reverse: reverseFunction, reverseCallRewriter, constForReversedCall;
 import astopt, options;
 import util;
 static import hqir2d; // the frontend for HQIR, and the part of the runtime that it uses
+static import qasm2d; // that for OpenQASM
 
 class Unsupported: Exception{
 	this(string msg,Expression e){
@@ -18817,7 +18818,7 @@ string slqQuoted(string s){
 	foreach(c;s){ if(c=='"'||c=='\\') r~='\\'; r~=c; }
 	return r~"\"";
 }
-// The words of a program that is a table and not D code (see hqir2d.d): the same executable runs all of them.
+// The words of a program that is a table and not D code (see hqir2d.d and qasm2d.d): the same executable runs all of them.
 // slq2d hands them over as an open file that has no name any more; its number is in the environment.
 const(ubyte)[] slqWords(){
 	import core.stdc.stdlib : getenv, atoi;
@@ -18835,16 +18836,16 @@ const(ubyte)[] slqWords(){
 	return r;
 }
 // Options of the generated program; slq2d passes its own on.
+__gshared ulong slqRepeats=1; // how often it runs
 int slqProgram(string[] args,void function()[] entries){
 	import std.random : rndGen;
 	import std.conv : to;
 	import std.algorithm : startsWith;
 	import std.array : split;
-	ulong repeat=1;
 	qConfigure();
 	foreach(a;args[1..$]){
 		try{
-			if(a.startsWith("--repeat=")) repeat=to!ulong(a[9..$]);
+			if(a.startsWith("--repeat=")) slqRepeats=to!ulong(a[9..$]);
 			else if(a.startsWith("--seed=")) rndGen.seed(to!uint(a[7..$]));
 			else if(a.startsWith("--threads=")) qWanted=to!size_t(a[10..$]);
 			else if(a=="--style=compact"||a=="--style=pretty") qFmtCompact=a=="--style=compact";
@@ -18856,7 +18857,7 @@ int slqProgram(string[] args,void function()[] entries){
 		}catch(Exception){ fprintf(stderr,"error: bad value in %.*s\n",cast(int)a.length,a.ptr); return 1; }
 	}
 	int errors=0;
-	foreach(_;0..repeat) foreach(entry;entries){
+	foreach(_;0..slqRepeats) foreach(entry;entries){
 		try{ entry(); if(qProjecting&&!slqJsonStream) qPrintError(); }
 		catch(SlqError e){
 			slqGhost=0;
@@ -27833,7 +27834,7 @@ void qPrintState(scope void delegate(size_t) show,scope bool delegate(size_t,siz
 	}
 	if(truncated) put(c1.length?"\n+⋯":"⋯");
 }
-EOD"~hqir2d.hqirRuntime;
+EOD"~hqir2d.hqirRuntime~qasm2d.qasmRuntime;
 // What a program has beside the runtime if it is built for `--print-format=json-stream`: an event a line.
 immutable string jsonRuntime=q"EOD
 void slqJson(double x){
@@ -27884,7 +27885,7 @@ Usage: slq2d [OPTION]... [FILE]...
 Translates Silq to D, builds the result with the D compiler of the Silq
 checkout slq2d was built with, and runs it. The options of the Silq simulator
 mean what they mean there; without any of the --run options the main function
-of FILE is run. Programs of HQIR (.hqir) are run as well.
+of FILE is run. Programs of HQIR (.hqir) and OpenQASM (.qasm) are run as well.
 
 --run                 run the main function (the default)
 --run-on=exp          run the main function on the argument given by exp
@@ -27893,6 +27894,8 @@ of FILE is run. Programs of HQIR (.hqir) are run as well.
 --and-run=exp         run one more expression in the same program; may be repeated
 --main-function=name  the function to call main (default: main)
 --root=name           also compile function name, without running it; may be repeated
+--run=a=1,b=pi/2      of a program of OpenQASM: the values of its inputs
+--bits                of a program of OpenQASM: print its classical variables only
 --repeat=n            repeat the run n times
 --trace               print the state and each statement before it runs
 --seed=n              use a fixed random seed (not the outcomes silq gives for it)
@@ -28042,6 +28045,7 @@ struct Cli{
 	bool noCache, clearCache;
 	bool projectForget; // --project-forget: `forget(x=v)` keeps the basis states where that is so
 	bool skipDead; // --skip-dead-branches: no ghosts, see `Emitter.skipDead`
+	bool onlyBits; // --bits: of a program of OpenQASM, the qubits are not printed
 	bool noGhosts(){ import std.process: environment; return skipDead||environment.get("SLQ2D_GHOSTS","")=="0"; }
 	bool trace; // --trace: every statement prints the state and itself before it runs
 	bool json; // --print-format=json-stream: what is printed is an event a line
@@ -28661,6 +28665,22 @@ int runWords(string delegate(string) code,const(ubyte)[] words,string what,ref C
 	import std.process : spawnProcess, wait;
 	return wait(spawnProcess([translated.exe]~cli.programArgs));
 }
+// A program of OpenQASM (see qasm2d.d): a table of gates and what is done to bits, or that and D code.
+int runQasm(string[] files,ref Cli cli){
+	if(files.length!=1||cli.useStdin){
+		stderr.writeln("slq2d: a program of OpenQASM is one file (which can include others)");
+		return 1;
+	}
+	if(cli.runOn.length||cli.runOnEach.length||cli.andRun.length||cli.roots.length||cli.summary.length||cli.compile){
+		stderr.writeln("slq2d: of a program of OpenQASM, `--run` can say what its inputs are, as `--run=a=1,b=pi/2`, and the options for functions mean nothing");
+		return 1;
+	}
+	qasm2d.Compiled c;
+	try c=qasm2d.compileFile(files[0],cli.runExp,cli.onlyBits);
+	catch(qasm2d.QasmError e){ import util.terminal : isATTy; stderr.write(e.rendered(isATTy(stderr))); return 1; }
+	catch(Exception e){ stderr.writeln(e.msg); return 1; }
+	return runWords((file)=>(cli.json?jsonRuntime:"")~c.program(file,cli.json),c.words,"OpenQASM",cli);
+}
 bool writeProgram(string source,string[] tables,ref Cli cli,out Program r){
 	import std.file, std.path, std.process, std.digest.sha: SHA1, toHexString;
 	auto t=Toolchain(cli);
@@ -28976,6 +28996,7 @@ int main(string[] args){
 		.add!("yolo")((){ cli.dflags="-O3 -release -boundscheck=off -mcpu=native"; return 0; })
 		.add!("no-cache")((){ cli.noCache=true; return 0; })
 		.add!("skip-dead-branches")((){ cli.skipDead=true; return 0; })
+		.add!("bits")((){ cli.onlyBits=true; return 0; })
 		.add!("clear-cache")((){ cli.clearCache=true; return 0; })
 		.add!("library")((string arg){ cli.library=arg; return 0; })
 		.add!("inference-limit")((string v){ astopt.inferenceLimit=to!int(v); return 0; })
@@ -29027,7 +29048,13 @@ int main(string[] args){
 	}
 	// A program of HQIR (see hqir2d.d): its functions, translated, run as a
 	// program of Silq runs, its `main` printed as `silq_main_print` has it.
+	immutable qasm=files.any!(f=>f.extension==".qasm"||f.extension==".qasm2"||f.extension==".qasm3");
+	if(cli.onlyBits&&!qasm){
+		stderr.writeln("slq2d: `--bits` is for programs of OpenQASM");
+		return 1;
+	}
 	if(files.any!(f=>f.extension==".hqir")) return runHqir(files,cli);
+	if(qasm) return runQasm(files,cli);
 	version(linux){
 		int told=-1;
 		if(!cli.emit&&!cli.summary.length&&!cli.compile){

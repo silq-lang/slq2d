@@ -1,0 +1,92 @@
+// Arrays, and subroutines that take them. Every bit of `ok` has to be 1.
+OPENQASM 3.0;
+output bit[32] ok;
+array[int[32], 5] myArray = {0, 1, 2, 3, 4};
+array[float[32], 3, 2] multiDim = {{1.1, 1.2}, {2.1, 2.2}, {3.1, 3.2}};
+ok[0] = myArray[0] == 0 && myArray[4] == 4 && myArray[-1] == 4;
+ok[1] = multiDim[0, 1] == float[32](1.2) && multiDim[2, 1] == float[32](3.2) && multiDim[-1, -1] == multiDim[2][1];
+myArray[4] = 10;
+multiDim[0, 0] = 0.0;
+multiDim[-1, 1] = 0.0;
+ok[2] = myArray[4] == 10 && multiDim[0, 0] == 0 && multiDim[2, 1] == 0;
+array[int[8], 3] aa = {7, 8, 9};
+array[int[8], 4, 3] bb;
+ok[3] = bb[3, 2] == 0;
+bb[0] = aa;
+bb[1, 0] = aa[2];
+ok[4] = bb[0, 0] == 7 && bb[0, 2] == 9 && bb[1, 0] == 9 && bb[1, 1] == 0;
+array[int[8], 2] first = {0, 1};
+array[int[8], 3] second = {2, 3, 4};
+array[int[8], 5] concat = first ++ second;
+array[int[8], 4] selfConcat = first ++ first;
+ok[5] = concat[0] == 0 && concat[2] == 2 && concat[4] == 4 && selfConcat[3] == 1 && selfConcat[2] == 0;
+array[int[8], 2] secondSlice = second[1:2];
+ok[6] = secondSlice[0] == 3 && secondSlice[1] == 4;
+second[1:2] = first[0:1];
+ok[7] = second[0] == 2 && second[1] == 0 && second[2] == 1;
+array[int[8], 4] third = {5, 6, 7, 8};
+selfConcat[0:3] = first[0:1] ++ third[1:2];
+ok[8] = selfConcat[0] == 0 && selfConcat[1] == 1 && selfConcat[2] == 6 && selfConcat[3] == 7;
+array[int[8], 3, 2] twoD = {{1, 2}, {3, 4}, {5, 6}};
+array[int[8], 3, 2] anotherTwoD;
+anotherTwoD[1:2] = twoD[0:1];
+ok[9] = anotherTwoD[0, 0] == 0 && anotherTwoD[1, 0] == 1 && anotherTwoD[2, 1] == 4;
+twoD[1:2, 0] = anotherTwoD[0:1, 1];
+ok[10] = twoD[1, 0] == 0 && twoD[2, 0] == 2 && twoD[2, 1] == 6;
+array[int[32], 5] intArr = {0, 1, 2, 3, 4};
+intArr[0][0] = 1;
+bit[5] b = intArr[4][0:4];
+ok[11] = intArr[0] == 1 && b == "00100";
+intArr[1][4:7] = "1111";
+ok[12] = intArr[1] == 241;
+def total(readonly array[int[32], #dim = 1] a) -> int[32] {
+	int[32] s = 0;
+	for uint i in [0:sizeof(a) - 1] s += a[i];
+	return s;
+}
+ok[13] = total(myArray) == 16 && total(myArray[1:3]) == 6 && total(myArray[0:2:4]) == 12 && total(myArray[4:-1:3]) == 13;
+def fill(mutable array[int[8], #dim = 1] a, int[8] v) { for int i in [0:sizeof(a) - 1] { a[i] = v; } }
+fill(aa[1:2], 3);
+ok[14] = aa[0] == 7 && aa[1] == 3 && aa[2] == 3;
+fill(twoD[1], 9);
+ok[15] = twoD[1, 0] == 9 && twoD[1, 1] == 9 && twoD[0, 0] == 1 && twoD[2, 0] == 2;
+fill(twoD[0:2, 1], 4);
+ok[16] = twoD[0, 1] == 4 && twoD[1, 1] == 4 && twoD[2, 1] == 4 && twoD[1, 0] == 9;
+def sized(readonly array[int[8], 3, 2] a) -> uint { const uint n = sizeof(a, 0); const uint m = sizeof(a, 1); return 10 * n + m; }
+ok[17] = sized(twoD) == 32;
+def dims(readonly array[int[8], #dim = 2] a) -> uint { return sizeof(a) * 100 + sizeof(a, 1) * 10 + sizeof(a[0]); }
+ok[18] = dims(twoD) == 322 && dims(bb[0:1]) == 233;
+const uint[8] DIM_SIZE = 2;
+array[int[8], DIM_SIZE, DIM_SIZE] all = {{2 + 3, 4 - 1}, {3 + 8, 12 - 4}};
+ok[19] = all[0, 0] == 5 && all[1, 1] == 8;
+const uint[32] dimension = sizeof(all);
+ok[20] = dimension == 2 && sizeof(multiDim, 1) == 2 && sizeof(multiDim) == 3;
+array[bool, 3] flags = {true, false, 1 > 0};
+ok[21] = flags[0] && !flags[1] && flags[2];
+array[angle[8], 2] turns = {pi, pi / 2};
+ok[22] = turns[0] + turns[1] == 3 * pi / 2;
+array[uint[8], 2, 2, 2] cube = {{{1, 2}, {3, 4}}, {{5, 6}, {7, 8}}};
+int s = 0;
+for int i in [0:1] for int j in [0:1] for int k in [0:1] { s = s * 10 + cube[i, j, k]; }
+ok[23] = s == 12345678;
+cube[1] = cube[0];
+ok[24] = cube[1, 1, 1] == 4 && cube[1][0][1] == 2;
+cube[0, 0:1, 1] = cube[1, 1:-1:0, 0];
+ok[25] = cube[0, 0, 1] == 3 && cube[0, 1, 1] == 1;
+int at = 1;
+cube[at, at - 1][1] += 250;
+ok[26] = cube[1, 0, 1] == 252;
+int calls = 0;
+array[int[32], 3] counts = {0, 0, 0};
+def next(mutable array[int[32], 3] c) -> int { c[0] += 1; return c[0]; }
+counts[next(counts)] += 5;
+ok[27] = counts[0] == 1 && counts[1] == 5;
+counts = {4, 5, 6};
+ok[28] = counts[0] == 4 && counts[2] == 6;
+array[int[8], 0] none;
+ok[29] = sizeof(none) == 0;
+array[float[64], 2] pair = {0.5, 1};
+pair[1] /= 4;
+ok[30] = pair[0] + pair[1] == 0.75;
+myArray = intArr;
+ok[31] = myArray[1] == 241;
