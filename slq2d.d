@@ -11206,7 +11206,8 @@ final class Emitter{
 				if(!can) callees(text,(string g){ if(fails.get(g,false)) can=true; });
 				// (One with a `return` in it, in a function that goes on after one, where that goes on as a ghost: whether
 				// a way through it gets to its end says whether anything goes on after the condition.)
-				if(!can&&text.canFind("goto ge")&&code.canFind("static if (slqC_")&&fails.get(names[k],false)) can=true;
+				// (So does one that says what the function goes on from: see `Way`.)
+				if(!can&&(text.canFind("goto ge")||text.canFind("slqTook"))&&code.canFind("static if (slqC_")&&fails.get(names[k],false)) can=true;
 				ghost[id]=can;
 				ghostsIn[names[k]]~=id;
 			}
@@ -14445,6 +14446,7 @@ final class Emitter{
 	int ghosting;                     // > 0 while a ghost run is translated
 	string[] ghostEnds;               // where a `return` in it goes: the end of the innermost block of a quantum condition
 	size_t ghostCounter;              // the number of the next ghost run, in the program
+	size_t nextGhost=size_t.max;      // the number that the next one is to have, if it has been given
 	static string[string] ghostNames; // the variables that the ghost run has copies of, and what the names of the copies begin with
 	string[size_t] ghostIn;           // the function that each ghost run is in
 	// A function without a superposition that has a `return` under a quantum
@@ -14456,17 +14458,21 @@ final class Emitter{
 	string keeping;
 	string[] qBlockEnds;
 	string[] goingOn;                 // the functions that may go on so
-	// The variables that a block writes or uses up; `quantum`: those that are quantum somewhere in it.
-	void changedIn(Expression b,ref bool[string] changed,ref bool[string] quantum){
+	// The variables that a block writes or uses up; `quantum`: those that are quantum in it, wherever they are
+	// mentioned, with nothing classical in them.
+	// (`written`: those that it writes.)
+	void changedIn(Expression b,ref bool[string] changed,ref bool[string] quantum,bool[string]* written=null){
+		bool[string] classical;
 		void target(Expression l){
 			l=unwrap(l);
-			if(auto id=cast(Identifier)l){ if(id.meaning&&!cast(FunctionDef)id.meaning) changed[id.meaning.getName]=true; return; }
+			void write(Identifier id){ if(!id.meaning||cast(FunctionDef)id.meaning) return; changed[id.meaning.getName]=true; if(written) (*written)[id.meaning.getName]=true; }
+			if(auto id=cast(Identifier)l){ write(id); return; }
 			if(auto te=cast(TupleExp)l){ foreach(x;te.e) target(x); return; }
 			if(auto ie=cast(IndexExp)l){ target(ie.e); return; }
 			if(auto se=cast(SliceExp)l){ target(se.e); return; }
 			if(auto ce=cast(CatExp)l){ target(ce.e1); target(ce.e2); return; }
 			if(auto ta=cast(TypeAnnotationExp)l){ target(ta.e); return; }
-			walk(l,(y){ if(auto id=cast(Identifier)y) if(id.meaning&&!cast(FunctionDef)id.meaning) changed[id.meaning.getName]=true; });
+			walk(l,(y){ if(auto id=cast(Identifier)y) write(id); });
 		}
 		walk(b,(x){
 			if(auto de=cast(DefineExp)x) target(de.e1);
@@ -14474,37 +14480,58 @@ final class Emitter{
 			else if(auto ie=cast(Identifier)x){
 				if(!ie.meaning||cast(FunctionDef)ie.meaning) return;
 				if(!ie.constLookup&&!ie.implicitDup) changed[ie.meaning.getName]=true;
-				if(ie.type&&isQuantum(ty(ie))) quantum[ie.meaning.getName]=true;
+				if(ie.type&&!isType(ie)) (isQuantum(ty(ie))&&!hasClassicalPart(ty(ie))?quantum:classical)[ie.meaning.getName]=true;
 			}
+		});
+		foreach(name,_;classical) quantum.remove(name);
+	}
+	// The variables that a block defines, with the witnesses of the unions that it opens and the counters of its loops.
+	void definedIn(Expression b,ref bool[string] defined){
+		void target(Expression l){
+			l=unwrap(l);
+			if(auto id=cast(Identifier)l){ if(id.meaning&&!cast(FunctionDef)id.meaning) defined[id.meaning.getName]=true; return; }
+			if(auto te=cast(TupleExp)l){ foreach(x;te.e) target(x); return; }
+			if(auto ce=cast(CatExp)l){ target(ce.e1); target(ce.e2); return; }
+			if(auto ta=cast(TypeAnnotationExp)l){ target(ta.e); return; }
+			// (A call that runs backwards: what it gives back is what it would use up.)
+			if(cast(CallExp)l) walk(l,(y){ if(auto id=cast(Identifier)y) if(id.meaning&&!cast(FunctionDef)id.meaning&&!id.constLookup&&id.type&&isQuantum(ty(id))) defined[id.meaning.getName]=true; });
+		}
+		void witnesses(W)(W ws){ foreach(w;ws) defined[w.getName]=true; }
+		walk(b,(x){
+			if(auto de=cast(DefineExp)x){ target(de.e1); witnesses(de.witnesses); }
+			else if(auto ae=cast(AssignExp)x) witnesses(ae.witnesses);
+			else if(auto oe=cast(OpenExp)x){ if(oe.declares) witnesses(oe.witnesses); }
+			else if(auto fe=cast(ForExp)x){ if(fe.loopVar) defined[fe.loopVar.getName]=true; }
 		});
 	}
 	// The block `c` as a ghost run, where the state does not take it (see
 	// above). `value`: it is the block of a conditional value of that type,
 	// whose value is computed too.
-	void ghostBlock(CompoundExp c,CTy* value=null,string[string] from=null,string fell=null){
+	void ghostBlock(CompoundExp c,CTy* value=null,string[string] from=null,string fell=null,Way way=Way.init){
 		// (A function that works on a superposition runs such a block apart, on a row that is there for nothing else, see `qPhantom`.)
 		if(!c||branch&&kernel is null||ghosting||!c.s.length&&!(c.blscope_&&needsClose(c.blscope_))){
 			if(fell.length) line(fell~" = true;"); // (it gets to its end)
 			return;
 		}
-		immutable id=ghostCounter++;
+		immutable id=nextGhost!=size_t.max?nextGhost:ghostCounter++;
+		nextGhost=size_t.max;
 		auto end=format("ge%s",id);
 		line(format("static if (slqG%s) {{",id)); indent++;
 		// (In a statement per row, in its ghost pass; in a function without a superposition, where it does not run for a
 		// statement per row, see `slqRows`.)
-		line(kernel !is null?"if (qGhostPass) {":"if (!slqRows) {"); indent++;
+		line(kernel !is null?"if (qGhostPass) {":way.again?format("if (!slqRows && !%s) {",way.took):"if (!slqRows) {"); indent++;
 		// What a ghost does depends on what is classical alone (see `slqMemoInner`): a block that has run as one, for
 		// the classical values of the variables that it reads and the lengths of the quantum arrays among them, and has
 		// not failed, does not fail for them again, and is not run again (SLQ2D_MEMO=0: it is).
-		immutable seen=kernel is null;
+		immutable seen=kernel is null&&!way.again;
 		// (`fell`: whether a way through the block gets to its end, which the memo keeps too.)
 		if(seen){
 			line(format("static SlqTable!bool slqSeen%s_;",id));
 			line("slqKeyStart();");
-			foreach(k;ghostKey(c)) line(k);
+			foreach(k;ghostKey(c,from)) line(k);
 			line(format("auto slqGp%s_ = slqGM ? slqSeen%s_.find(slqKey) : null;",id,id));
 			if(fell.length) line(format("if (slqGp%s_ && *slqGp%s_) %s = true;",id,id,fell));
-			line(format("if (!slqGp%s_) {",id)); indent++;
+			line(way.took.length?format("if (!slqGp%s_ || !%s) {",id,way.took):format("if (!slqGp%s_) {",id)); indent++;
 			line(format("auto slqGk%s_ = slqKey.view.idup; immutable slqGh%s_ = slqKey.h;",id,id));
 			line(format("bool slqGf%s_ = false;",id));
 		}
@@ -14515,7 +14542,7 @@ final class Emitter{
 		scope(exit){ ghostNames=savedNames; holds=savedHolds; failed=savedFailed; ghostTypes=savedTypes; }
 		ghostTypes=null;
 		if(kernel !is null) rowCopies(c,changed,id);
-		else plainCopies(changed,quantum,id,from);
+		else plainCopies(c,changed,quantum,id,from);
 		ghosting++; ghostEnds~=end;
 		line("{"); indent++;
 		failed=false;
@@ -14523,6 +14550,7 @@ final class Emitter{
 			auto v=blockValue(c,*value);
 			if(!failed){ line("cast(void)("~v~");"); closeScope(c.blscope_); }
 		}else block(c);
+		if(way.took.length&&!failed) goOn(way,c);
 		indent--; line("}");
 		ghostEnds.length--; ghosting--;
 		if(seen&&!failed) line(format("slqGf%s_ = true;",id));
@@ -14542,7 +14570,8 @@ final class Emitter{
 	}
 	// The key of a block that runs as a ghost in a function without a superposition: the variables of the function
 	// that it reads, classical ones by their values and quantum ones by the lengths of their arrays (see `slqKeyShape`).
-	string[] ghostKey(CompoundExp c){
+	// (`from`: what the ghost starts with where the block that ran before changed it, see `changedForOther`.)
+	string[] ghostKey(CompoundExp c,string[string] from=null){
 		bool[void*] inner;
 		walk(c,(x){ if(auto de=cast(DefineExp)x) walk(de.e1,(y){ if(auto i=cast(Identifier)y) if(i.meaning) inner[cast(void*)i.meaning]=true; }); });
 		bool[string] said;
@@ -14558,13 +14587,15 @@ final class Emitter{
 			auto key=slotKey(name,*t);
 			if(key !in locals&&key !in enclosing) return;
 			auto vt=ty(i);
-			r~=format(vt&&isQuantum(vt)&&!hasClassicalPart(vt)?"slqKeyShape(slqKey, %s);":"slqKeyPut(slqKey, %s);",key);
+			r~=format(vt&&isQuantum(vt)&&!hasClassicalPart(vt)?"slqKeyShape(slqKey, %s);":"slqKeyPut(slqKey, %s);",from.get(name,key));
 		});
 		return r;
 	}
 	// In a function without a superposition: copies of the variables of the
-	// function that the ghost writes or uses up.
-	void plainCopies(bool[string] changed,bool[string] quantum,size_t id,string[string] from=null){
+	// function that the ghost writes or uses up, and names of its own for
+	// those that it defines: the block that the state takes defines the same
+	// ones where they go on after the condition, and it can have run before.
+	void plainCopies(CompoundExp c,bool[string] changed,bool[string] quantum,size_t id,string[string] from=null){
 		string[] copied;
 		string[string] was, wasNumber;
 		// (Also what the other block changed before, which the ghost starts with as it was: `from`, see `changedForOther`.)
@@ -14591,6 +14622,12 @@ final class Emitter{
 			auto n=numberName(name);
 			ghostNumbers[name]~=n;
 			line(format("%s%s%s%s = %s;",valueMark,name,valueMark,n,wasNumber[name]));
+		}
+		bool[string] defined;
+		definedIn(c,defined);
+		foreach(name;defined.keys.sort) if(name !in ghostNames){
+			ghostNames[name]=format("g%s_",id);
+			ghostNumbers[name]~=numberName(name);
 		}
 	}
 	string[][string] ghostNumbers; // of the function: the type numbers of the copies of a variable in ghost runs
@@ -14619,6 +14656,93 @@ final class Emitter{
 			line(format("%s = %s(%s);",ghostCopy(name,r.t,true),columnar(r.t)||r.t.kind==K.fn||r.t.kind==K.big?"":"slqDup",start[name]));
 		}
 	}
+	// Where a block of a quantum condition returns, the function goes on after the condition, as a ghost, from where
+	// the other block gets to: in the simulator the ways that have returned are gone from there. So what the block that
+	// returned did to variables has to be undone, and what the other did, as a ghost on its copies, is taken over;
+	// all of that only for what is classical, and for the lengths of quantum arrays. (After
+	// `k:=n; if q { k=0; return 7; } m:=k sub 1;`, `m` is `n sub 1`, and after `if q { return 7; } else { k=n; }`, `k`
+	// is `n`, whatever `q` is.)
+	// The variables that a block writes or defines, and those with something classical in them that it uses up, which
+	// can be written where they lie by what it hands them to: whether something in them is classical.
+	bool[string] touched(Expression b){
+		if(!b) return null;
+		bool[string] changed, quantum, written, r;
+		changedIn(b,changed,quantum,&written);
+		definedIn(b,written);
+		foreach(name,_;changed) if(name !in quantum) r[name]=true;
+		foreach(name,_;written) r[name]=(name !in quantum)!=0;
+		return r;
+	}
+	static bool[string] either(bool[string] a,bool[string] b){
+		auto r=a.dup;
+		foreach(name,c;b) r[name]=r.get(name,false)||c;
+		return r;
+	}
+	static bool hasLengths(CTy t){ return t.kind==K.array||(t.kind==K.tuple||t.kind==K.sum)&&t.elems.any!(x=>hasLengths(x)); }
+	// What some variables hold now, beside them: `copy` has what `key` has, and `number` the number of its type.
+	static struct Kept{ string name, key, copy, number, copied; bool own; }
+	Kept[] keep(bool[string] names,string when=null){
+		Kept[] r;
+		foreach(name;names.keys.sort){
+			auto t=name in holds;
+			if(!t||!names[name]&&!hasLengths(*t)) continue;
+			auto key=slotKey(name,*t);
+			if(key !in locals&&key !in enclosing) continue;
+			// (Of a quantum array what counts is the length, which this has whatever is written into the array; of an
+			// array of arrays those of the components too, which can become others.)
+			static bool nested(CTy t){ return t.elems.any!(x=>t.kind==K.array?hasLengths(x):nested(x)); }
+			immutable own=ownCopy(*t)&&(names[name]||nested(*t));
+			auto copy=format("sn%s_%s",ghostCounter++,key);
+			auto k=Kept(name,key,copy,numberName(name),copy~"_of",own);
+			locals[copy]=t.cname()~" "~copy~";";
+			ghostNumbers[name]~=k.copied;
+			line(format("%s%s = %s(cast(%s)%s);",when,copy,own?"slqDup":"",t.cname(),key));
+			line(format("%s%s%s%s%s = %s;",valueMark,name,valueMark,when,k.copied,k.number));
+			r~=k;
+		}
+		return r;
+	}
+	void giveBack(Kept k){
+		line(format("%s = %s(%s);",k.key,k.own?"slqDup":"",k.copy));
+		line(format("%s%s%s%s = %s;",valueMark,k.name,valueMark,k.number,k.copied));
+	}
+	static string[string] copiesOf(Kept[] ks,bool[string] names){
+		string[string] r;
+		foreach(k;ks) if(k.name in names) r[k.name]=k.copy;
+		return r;
+	}
+	// How a function goes on after a quantum condition with a `return` in it: `took` says whether the block that the
+	// state takes gets to its end, `start` is what the variables were before the condition, and `others` what that
+	// block did something to. (`again`: the ghost runs only for that, where the one before did not say it.)
+	static struct Way{ string took; Kept[] start; bool[string] others; bool again; }
+	// Where the other block is not there, or has nothing in it.
+	void goBack(Way w){
+		auto ks=w.start.filter!(k=>(k.name in w.others)!is null).array;
+		if(!ks.length) return;
+		line(format("static if (%s) if (!%s) {",keeping,w.took)); indent++;
+		foreach(k;ks) giveBack(k);
+		indent--; line("}");
+	}
+	// At the end of the other block `c`, a ghost run.
+	void goOn(Way w,CompoundExp c){
+		auto mine=touched(c);
+		line(format("if (!%s) {",w.took)); indent++;
+		foreach(k;w.start) if(k.name in w.others&&k.name !in mine) giveBack(k);
+		foreach(name;mine.keys.sort){
+			auto t=name in holds;
+			auto prefix=ghostPrefix(name);
+			if(!t||!prefix.length||!mine[name]&&!hasLengths(*t)) continue;
+			auto from=slotKey(name,*t);
+			if(from !in locals) continue;
+			auto to=from[prefix.length..$];
+			if(to !in locals&&to !in enclosing) locals[to]=t.cname()~" "~to~";";
+			line(format("%s = cast(%s)%s;",to,t.cname(),from));
+			auto n=numberName(name);
+			line(format("%s%s%s%s = %s;",valueMark,name,valueMark,n[prefix.length..$],n));
+		}
+		indent--; line("}");
+	}
+	bool runs(CompoundExp c){ return c&&(c.s.length||c.blscope_&&needsClose(c.blscope_)); }
 	// A ghost run in a statement per row: what it does to a variable is done
 	// to the copy (see `rowCopies`), whose layout is that of what it was
 	// given last (`ghostTypes`).
@@ -14637,19 +14761,28 @@ final class Emitter{
 		immutable before=failed;
 		auto held=turns();
 		bool both=true;
-		auto was=snapshots(changedForOther(ie.then,ie.othw));
 		// (Whether a way through it gets to its end: where none does, the ghost around it ends, as nothing goes on
-		// in the simulator.)
+		// in the simulator. Where one block does, what follows goes on from there: see `Way`.)
 		string fell=null;
+		string[2] got;
+		Kept[] start, first;
+		bool[string] then;
 		if(!value&&ghostEnds.length&&returnsInside(ie)){
 			fell=format("slqFell%s",ghostCounter++);
+			foreach(k,ref g;got){ g=format("%s_%s",fell,k); locals[g]="bool "~g~";"; }
 			locals[fell]="bool "~fell~";";
-			line(fell~" = false;");
+			line(got[0]~" = "~got[1]~" = "~fell~" = false;");
+			then=touched(ie.then);
+			start=keep(then);
 		}
+		if(!fell.length) start=keep(changedForOther(ie.then,ie.othw));
 		immutable missing=!ie.then||!ie.othw;
 		foreach(k,c;[ie.then,ie.othw]){
 			if(!c) continue;
-			if(k){ nextTurn(held); restore(was); }
+			if(k){
+				nextTurn(held);
+				foreach(s;start) giveBack(s);
+			}
 			failed=false;
 			auto end=format("ge%s_%s",ghostCounter++,k);
 			ghostEnds~=end;
@@ -14658,15 +14791,23 @@ final class Emitter{
 				auto v=blockValue(c,*value);
 				if(!failed){ line(into~" = "~v~";"); closeScope(c.blscope_); }
 			}else block(c);
-			if(fell.length&&!failed) line(fell~" = true;");
+			if(fell.length&&!failed) line(got[k]~" = "~fell~" = true;");
 			indent--; line("}");
 			ghostEnds.length--;
 			line(end~":;");
+			if(!k&&fell.length&&!failed&&ie.othw&&returnsInside(ie.othw)) first=keep(either(then,touched(ie.othw)));
 			both=both&&failed;
 		}
 		endTurns(held);
 		if(fell.length){
-			if(missing) line(fell~" = true;"); // (a block that is not there gets to its end)
+			void goes(string when,Kept[] ks){
+				if(!ks.length) return;
+				line("if ("~when~") {"); indent++;
+				foreach(s;ks) giveBack(s);
+				indent--; line("}");
+			}
+			if(missing){ line(fell~" = true;"); if(ie.then) goes("!"~got[0],start); } // (a block that is not there gets to its end)
+			else goes(got[0]~" && !"~got[1],first);
 			if(!(before||both)) line(format("if (!%s) goto %s;",fell,ghostEnds[$-1]));
 		}
 		failed=before||both;
@@ -14674,51 +14815,29 @@ final class Emitter{
 	// The block `c` as a ghost run after the other block of its condition,
 	// which may have changed what holds variables: on the variables as they
 	// were before that (`held`).
-	void ghostAfter(ref Turns held,CompoundExp c,string[string] from=null,string fell=null){
+	void ghostAfter(ref Turns held,CompoundExp c,string[string] from=null,string fell=null,Way way=Way.init){
 		auto now=holds;
 		holds=held.before.dup;
-		ghostBlock(c,null,from,fell);
+		ghostBlock(c,null,from,fell,way);
 		holds=now;
 	}
-	// The classical variables of the function that `first` changes and `second` reads. Where they are the blocks of
-	// one quantum condition and `second` runs after `first`, as a ghost or both as ghosts, it starts with what they were
-	// before `first`, as both blocks do in the simulator (`if q { k[0]=1; return f(k); } else { return f(k); }`).
-	string[] changedForOther(CompoundExp first,CompoundExp second){
+	// What `first` does something to and `second` reads: where they are the blocks of one quantum condition and
+	// `second` runs after `first`, as a ghost or both as ghosts, it starts with what was there before `first`, as both
+	// blocks do in the simulator (`if q { k[0]=1; return f(k); } else { return f(k); }`). Only what is classical counts,
+	// and the lengths of quantum arrays (`if q { x~=[y]; } else { x[2]=y; … }` for an `x` of two components).
+	bool[string] changedForOther(CompoundExp first,CompoundExp second){
 		if(!first||!second) return null;
-		bool[string] changed, quantum, reads;
-		changedIn(first,changed,quantum);
-		walk(second,(x){ if(auto i=cast(Identifier)x) if(i.meaning&&!cast(FunctionDef)i.meaning) reads[i.meaning.getName]=true; });
-		string[] r;
-		foreach(name;changed.keys.sort){
-			if(name in quantum||name !in reads) continue;
-			auto t=name in holds;
-			if(!t) continue;
-			auto key=slotKey(name,*t);
-			if(key !in locals&&key !in enclosing) continue;
-			r~=name;
-		}
+		auto by=touched(first);
+		bool[string] r;
+		walk(second,(x){
+			auto i=cast(Identifier)x;
+			if(!i||!i.meaning||cast(FunctionDef)i.meaning) return;
+			auto name=i.meaning.getName;
+			if(auto c=name in by) r[name]=r.get(name,false)||*c||i.type&&!isType(i)&&(!isQuantum(ty(i))||hasClassicalPart(ty(i)));
+		});
 		return r;
 	}
-	// Copies of these variables as they are now, by their names; and the variables made what the copies are.
 	static bool ownCopy(CTy t){ return !(t.kind==K.fn||t.word()||t.kind==K.mod||t.kind==K.wide||t.kind==K.big); }
-	string[string] snapshots(string[] names){
-		string[string] r;
-		foreach(name;names){
-			auto t=holds[name];
-			auto key=slotKey(name,t);
-			auto s=format("sn%s_%s",ghostCounter++,key);
-			locals[s]=t.cname()~" "~s~";";
-			line(format("%s = %s(cast(%s)%s);",s,ownCopy(t)?"slqDup":"",t.cname(),key));
-			r[name]=s;
-		}
-		return r;
-	}
-	void restore(string[string] was){
-		foreach(name;was.keys.sort){
-			auto t=holds[name];
-			line(format("%s = %s(cast(%s)%s);",slotKey(name,t),ownCopy(t)?"slqDup":"",t.cname(),was[name]));
-		}
-	}
 	// A `return` of what `code` computes.
 	void returnLine(string code){
 		if(ghosting){
@@ -15341,22 +15460,35 @@ final class Emitter{
 			// (Whether a way through the condition gets to its end, the block that the state takes or the ghost of the
 			// other: where none does, nothing goes on after a `return` that the state has taken, as in the simulator,
 			// also as a ghost. See `keeping`.)
-			string fell=null;
+			string fell=null, took=null, end=null;
+			Way ofThen, ofElse; // (how the function goes on where the state's block is this one and returns)
 			if(ghosts&&keeping.length&&kernel is null&&!branch&&!known&&returnsInside(ie)){
-				fell=format("slqFell%s",ghostCounter++);
-				locals[fell]="bool "~fell~";";
-				line(fell~" = false;");
+				immutable n=ghostCounter++;
+				fell=format("slqFell%s",n); took=format("slqTook%s",n);
+				locals[fell]="bool "~fell~";"; locals[took]="bool "~took~";";
+				line(took~" = "~fell~" = false;");
+				end=took~" = "~fell;
+				auto then=touched(ie.then), othw=touched(ie.othw);
+				auto start=keep(either(then,othw),format("static if (%s) ",keeping));
+				ofThen=Way(took,start,then); ofElse=Way(took,start,othw,true);
 			}
 			line("if ("~truth(texpr(ie.cond),ie.cond)~") {"); indent++;
 			scratch(ie.then);
 			auto held=turns();
 			string[string] before;
-			if(ghosts&&!(known&&holds)&&!(known&&!holds)) before=snapshots(changedForOther(ie.then,ie.othw));
-			if(known&&!holds) never(); else if(ghosts) quantumBlock(ie.then,fell); else block(ie.then);
+			auto number=size_t.max;
+			if(took.length) before=copiesOf(ofThen.start,ofThen.others);
+			// (Kept only where the ghost is compiled.)
+			else if(ghosts&&kernel is null&&!known&&runs(ie.othw)){
+				number=ghostCounter++;
+				auto names=changedForOther(ie.then,ie.othw);
+				before=copiesOf(keep(names,format("static if (slqG%s) ",number)),names);
+			}
+			if(known&&!holds) never(); else if(ghosts) quantumBlock(ie.then,end); else block(ie.then);
 			auto both=failed;
 			if(ghosts&&!(known&&holds)){
-				if(ie.othw) ghostAfter(held,ie.othw,before,fell);
-				else if(fell.length) line(fell~" = true;"); // (a block that is not there gets to its end)
+				if(runs(ie.othw)){ nextGhost=number; ghostAfter(held,ie.othw,before,fell,ofThen); }
+				else if(fell.length){ line(fell~" = true;"); goBack(ofThen); } // (a block that is not there gets to its end)
 			}
 			indent--;
 			nextTurn(held);
@@ -15365,8 +15497,12 @@ final class Emitter{
 			if(other||ghosts){
 				line("} else {"); indent++;
 				if(ghosts&&!(known&&!holds)) ghostBlock(ie.then,null,null,fell);
-				if(other){ scratch(ie.othw); if(known&&holds) never(); else if(ghosts) quantumBlock(ie.othw,fell); else block(ie.othw); }
-				else if(fell.length) line(fell~" = true;");
+				if(other){ scratch(ie.othw); if(known&&holds) never(); else if(ghosts) quantumBlock(ie.othw,end); else block(ie.othw); }
+				else if(fell.length) line(end~" = true;");
+				if(took.length&&other&&returnsInside(ie.othw)){
+					if(runs(ie.then)) ghostAfter(held,ie.then,copiesOf(ofElse.start,ofElse.others),null,ofElse);
+					else goBack(ofElse);
+				}
 				indent--;
 			}
 			if(!other) both=false;

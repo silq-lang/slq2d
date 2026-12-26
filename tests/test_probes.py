@@ -91,11 +91,24 @@ class ProbeTests(unittest.TestCase):
         failing += [(f"fa{k}()", "index out of bounds") for k in (17, 18, 19, 20, 21, 22)]
         failing += [("fb1()", message), ("fb2()", message), ("fc1()", message), ("fc2()", message), ("fc3()", "index out of bounds"), ("fc4()", message)]
         failing += [("fd1()", "`7` is not a canonical representative modulo `7`"), ("fd2()", "bad forget"), ("fe1()", "assertion failure")]
-        failing += [("fe2()", "assertion failure"), ("fe3()", "assertion failure")]
+        failing += [("fe2()", "assertion failure"), ("fe3()", "assertion failure"), ("fe4()", message), ("fe5()", "index out of bounds")]
+        failing += [("fe6()", message), ("fe7()", "division by zero"), ("fe8()", "division by zero"), ("fe9()", "index out of bounds")]
         differential.compare_failures(self, self.tools, PROBES, "ghosts.slq", failing)
         calls = ["ok1()", "ok2()", "ok3(4)", "ok4()", "ok6()", "ok8()", "ok9()", "ok10()", "ok11()", "ok12()", "ok13()", "ok14()", "ok15()", "ok16()", "ok17()", "ok18()", "ok19()", "ok20()", "ok21()", "ok22()", "ok23()",
                  "ok24()", "ok25()", "ok26()", "ok27()", "ok28()", "ok29()", "ok30()"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["ghosts.slq"], calls, "ghosts")
+        # What the block that the state takes defines and changes is not touched by the ghost of the other, and what
+        # follows a block that returned starts from the other.
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["ghosts.slq"], [f"dv{k}()" for k in range(1, 17)], "ghosts-defined")
+
+    def test_random_blocks_that_no_basis_state_takes(self):
+        # Programs without gates that tests/random_ghosts.py makes up: both blocks of a quantum condition define and
+        # change the same variables, and can fail on what is classical.
+        import random_ghosts
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number in range(1, 5):
+            with self.subTest(batch=number):
+                self.assertEqual(random_ghosts.compare(silq, slq2d, number)[0], [])
 
     def test_fields_of_words(self):
         # LLVM made wrong code of these on processors with AVX-512: some of the

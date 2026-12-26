@@ -127,3 +127,57 @@ def fe2(){ x:=1:𝔹; z:=1:𝔹; r:=rq(x,z,true); return measure(x,z,r); }
 def fe3(){ x:=1:𝔹; z:=1:𝔹; r:=rp(x,z,true); return measure(x,z,r); }
 def ok29(){ x:=1:𝔹; z:=1:𝔹; r:=rs(x,z,true,true); return measure(x,z,r); }
 def ok30(){ x:=1:𝔹; z:=0:𝔹; w:=1:𝔹; r:=ru(x,z,w,true); return measure(x,z,w,r); }
+// A ghost that runs after the block that the state takes does nothing to what
+// that block defined: both define `y` here, and the call of the other block
+// could fail. (It printed 4, what the block that is not taken computes; a
+// report from the port of Doom.)
+def first(n:!ℕ,x:int[32])lifted:int[32]{ k:=n sub 1; return x+(k as int[32]); }
+def chosen(const x:int[32],n:!ℕ)lifted:int[32]{ if x==3{ y:=1:int[32]; } else{ y:=first(n,dup(x)); } return y; }
+def dv1(){ return chosen(3:int[32],2); }
+def dv2(){ return chosen(4:int[32],2); }
+def nestedChoice(const x:int[32],n:!ℕ)lifted:int[32]{ if x==3{ if x==3{ y:=1:int[32]; } else{ y:=first(n,dup(x)); } } else{ y:=first(n+1,dup(x)); } return y; }
+def dv3(){ return nestedChoice(3:int[32],2); }
+def pairs(const x:int[32],n:!ℕ)lifted:int[32]×int[32]{ if x==3{ (y,z):=(1:int[32],2:int[32]); } else{ y:=first(n,dup(x)); z:=first(n,dup(y)); } return (y,z); }
+def dv4(){ return pairs(3:int[32],2); }
+def rounds(const x:int[32],n:!ℕ)lifted:int[32]{ s:=0:int[32]; for i in 0..3{ if x==3{ y:=1:int[32]; } else{ y:=first(n+i,dup(x)); } s+=y; } return s; }
+def dv5(){ return rounds(3:int[32],2); }
+def vectors(const x:int[32],n:!ℕ)lifted:int[32][]{ if x==3{ v:=[1:int[32]]; } else{ v:=[first(n,dup(x))]; } return v; }
+def dv6(){ return vectors(3:int[32],2); }
+def chain(const x:int[32],n:!ℕ)lifted:int[32]{ if x==3{ y:=1:int[32]; } else if x==5{ y:=first(n,dup(x)); } else{ y:=first(n+2,dup(x)); } return y; }
+def dv7(){ return (chain(3:int[32],2),chain(5:int[32],2),chain(6:int[32],2)); }
+// It starts with the classical values from before the condition, by which it is
+// also remembered (the second call went on: a `k` of 5 was there before), and
+// with the lengths of quantum arrays from before (the index 2 is beyond the
+// end there).
+def left(const q:𝔹,n:!ℕ)lifted:int[32]{ k:=n; if q{ k=5; return k as int[32]; } else{ m:=k sub 3; return m as int[32]; } }
+def dv8(){ return (left(1:𝔹,4),left(1:𝔹,3)); }
+def fe4(){ return (left(1:𝔹,4),left(1:𝔹,2)); }
+def grown(const q:𝔹,const y:int[8][],i:!ℕ)lifted:int[8][]{ x:=dup(y); if q{ x~=[1:int[8]]; } else{ x[i]=3:int[8]; x~=[2:int[8]]; } return x; }
+def dv9(){ return grown(1:𝔹,[5:int[8],6:int[8]],1); }
+def fe5(){ return grown(1:𝔹,[5:int[8],6:int[8]],2); }
+// An array that is classical where the ghost writes it, and quantum later in it.
+def turned(const q:𝔹,const x:int[8],n:!ℕ)lifted:int[8][]{ a:=[1,2]:!int[8][]; if q{ a[1]=7:!int[8]; } else{ a[0]=(n sub 1) as !int[8]; a[1]=dup(x); } return a; }
+def dv10(){ return turned(1:𝔹,5:int[8],9); }
+// After a condition whose block returned, the function goes on from where the
+// other block gets to: without what the one that returned did to a classical
+// variable (it failed in `gone1` for a `k` of 0, and not in `fe6` for a `k` of
+// 6), and with what the other did (`gone2` divided by 0).
+def gone1(const q:𝔹,n:!ℕ)lifted:int[32]{ k:=n; if q{ k=n sub n; return 7:int[32]; } m:=k sub 1; return m as int[32]; }
+def dv11(){ return gone1(1:𝔹,2); }
+def gone3(const q:𝔹,n:!ℕ)lifted:int[32]{ k:=n; if q{ k+=5; return k as int[32]; } m:=k sub 3; return m as int[32]; }
+def fe6(){ return gone3(1:𝔹,1); }
+def gone2(const q:𝔹,n:!ℕ)lifted:int[32]{ k:=0; if q{ return 7:int[32]; } else{ k=n; } m:=12 div k; return m as int[32]; }
+def dv12(){ return (gone2(1:𝔹,3),gone2(1:𝔹,3),gone2(0:𝔹,3)); }
+def gone4(const q:𝔹,n:!ℕ)lifted:int[32]{ k:=0; if q{ k=n; } else{ return 7:int[32]; } m:=12 div k; return m as int[32]; }
+def dv13(){ return (gone4(0:𝔹,3),gone4(0:𝔹,3),gone4(1:𝔹,3)); }
+def fe7(){ return (gone4(0:𝔹,3),gone4(0:𝔹,0)); }
+// The same inside a ghost.
+def gone5(const p:𝔹,const q:𝔹,n:!ℕ)lifted:int[32]{ if p{ return 5:int[32]; } k:=n; if q{ k=0; return 7:int[32]; } m:=k sub 1; return m as int[32]; }
+def dv14(){ return gone5(1:𝔹,1:𝔹,2); }
+def gone6(const p:𝔹,const q:𝔹,n:!ℕ)lifted:int[32]{ if p{ k:=0; if q{ k=n; } else{ return 7:int[32]; } m:=12 div k; return m as int[32]; } return 4:int[32]; }
+def dv15(){ return (gone6(0:𝔹,1:𝔹,3),gone6(0:𝔹,0:𝔹,3)); }
+def fe8(){ return gone6(0:𝔹,1:𝔹,0); }
+// … and with the length of an array that the other block makes longer.
+def gone7(const q:𝔹,const y:int[8][],i:!ℕ)lifted:int[8]{ x:=dup(y); if q{ return 1:int[8]; } else{ x~=[2:int[8]]; } return dup(x[i]); }
+def dv16(){ return gone7(1:𝔹,[5:int[8],6:int[8]],2); }
+def fe9(){ return gone7(1:𝔹,[5:int[8],6:int[8]],3); }
