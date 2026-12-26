@@ -1,0 +1,133 @@
+// Functions with a `return` under a quantum condition that print, or can fail (see `test_what_follows_a_return_in_order`):
+// what follows the condition comes after both of its blocks, whichever of them returns.
+def f1(const q:𝔹,p:𝔹){
+	if q{ print(1); p:=H(p); }else{ print(2); return (p,1:int[8]); }
+	print(3);
+	p:=H(p);
+	print(4);
+	return (p,2:int[8]);
+}
+def f2(const q:𝔹,const p:𝔹,r:𝔹){ // (a `return` in both blocks)
+	if q{ print(1); if p{ print(2); r:=H(r); }else{ print(3); return (r,0:int[8]); } print(4); }else{ print(5); return (r,1:int[8]); }
+	print(6);
+	r:=H(r);
+	return (r,2:int[8]);
+}
+def f3(const q:𝔹,const p:𝔹,r:𝔹){ // (in the second block of the second block)
+	if q{ print(1); r:=H(r); }
+	else{ print(2); if p{ print(3); r:=H(r); }else{ print(4); return (r,0:int[8]); } print(5); return (r,1:int[8]); }
+	print(6);
+	return (r,2:int[8]);
+}
+def f4(const q:𝔹,p:𝔹,n:!ℕ){ // (classical variables: each block starts with what they were, and the first says what they are)
+	k:=n; m:=n;
+	if q{ k+=1; print(k); p:=H(p); }else{ print(k); k+=10; m+=20; print((k,m)); return (p,k as int[8]); }
+	print((k,m));
+	p:=H(p);
+	return (p,(k+m) as int[8]);
+}
+def f5(const q:𝔹,p:𝔹){ // (quantum ones: made in the first block, changed, used up)
+	x:=1:int[8]; xs:=[H(0:𝔹),0:𝔹];
+	if q{ y:=dup(x); y+=1; xs[1]:=H(xs[1]); x+=2; print(1); }else{ print(2); x+=5; y:=dup(x); return (p,xs,x,y); }
+	print(3);
+	p:=H(p);
+	x+=y;
+	xs[0]:=H(xs[0]);
+	return (p,xs,x,y);
+}
+def f6(const q:𝔹,const p:𝔹,r:𝔹){ // (one after the other)
+	if q{ print(1); r:=H(r); }else{ print(2); return (r,0:int[8]); }
+	print(3);
+	if p{ print(4); r:=H(r); }else{ print(5); return (r,1:int[8]); }
+	print(6);
+	return (r,2:int[8]);
+}
+def f7(const q:𝔹,p:𝔹,n:!ℕ){ // (what fails first)
+	if q{ p:=H(p); }else{ x:=(n sub 1) as int[8]; return (p,x); }
+	y:=(n sub 2) as int[8];
+	return (p,y);
+}
+def f8(const q:𝔹,const r:𝔹,p:𝔹,n:!ℕ){
+	if q{ p:=H(p); }else{ if r{ x:=1:int[8]; }else{ x:=(n sub 1) as int[8]; return (p,x); } x+=(n sub 3) as int[8]; return (p,x); }
+	y:=(n sub 2) as int[8];
+	return (p,y);
+}
+def f9(const q:𝔹,xs:𝔹^3){ // (components that change places)
+	if q{ (xs[0],xs[2]):=(xs[2],xs[0]); print(1); }else{ xs[1]:=H(xs[1]); print(2); return xs; }
+	xs[0]:=H(xs[0]);
+	print(3);
+	(xs[0],xs[1]):=(xs[1],xs[0]);
+	return xs;
+}
+def twice(const q:𝔹,p:𝔹){ (p,x):=f1(q,p); print(7); (p,y):=f1(q,p); return (p,x,y); }
+def m1(){ q:=H(0:𝔹); r:=f1(q,0:𝔹); return (q,r); }
+def m2(){ q:=H(0:𝔹); p:=H(0:𝔹); r:=f2(q,p,0:𝔹); return (q,p,r); }
+def m3(){ q:=H(0:𝔹); p:=H(0:𝔹); r:=f3(q,p,0:𝔹); return (q,p,r); }
+def m4(){ q:=H(0:𝔹); r:=f4(q,0:𝔹,3); return (q,r); }
+def m5(){ q:=H(0:𝔹); r:=f5(q,0:𝔹); return (q,r); }
+def m6(){ q:=H(0:𝔹); p:=H(0:𝔹); r:=f6(q,p,0:𝔹); return (q,p,r); }
+def m7(){ q:=0:𝔹; r:=f1(q,0:𝔹); return (q,r); } // (no basis state gets to the one block, or to the other)
+def m8(){ q:=1:𝔹; r:=f1(q,0:𝔹); return (q,r); }
+def m9(){ q:=1:𝔹; p:=0:𝔹; r:=f2(q,p,0:𝔹); return (q,p,r); }
+def m10(){ q:=0:𝔹; p:=H(0:𝔹); r:=f6(q,p,0:𝔹); return (q,p,r); }
+def m11(){ q:=H(0:𝔹); r:=f9(q,vector(3,1:𝔹)); return (q,r); }
+def m12(){ q:=H(0:𝔹); r:=twice(q,0:𝔹); return (q,r); }
+def m13(){ q:=0:𝔹; r:=f5(q,1:𝔹); return (q,r); }
+def m14(){ q:=1:𝔹; r:=f5(q,1:𝔹); return (q,r); }
+def n1(){ q:=H(0:𝔹); r:=f7(q,0:𝔹,0); return (q,r); }
+def n2(){ q:=H(0:𝔹); r:=f7(q,0:𝔹,1); return (q,r); }
+def n3(){ q:=H(0:𝔹); r:=H(0:𝔹); s:=f8(q,r,0:𝔹,0); return (q,r,s); }
+def n4(){ q:=H(0:𝔹); r:=H(0:𝔹); s:=f8(q,r,0:𝔹,2); return (q,r,s); }
+def n5(){ q:=H(0:𝔹); r:=H(0:𝔹); s:=f8(q,r,0:𝔹,1); return (q,r,s); }
+def n6(){ q:=0:𝔹; r:=f7(q,0:𝔹,1); return (q,r); }
+// (What is classical: the block that returns starts with what was there before the condition, whatever the other block and what
+// follows do to it.)
+def g1(const a:𝔹,p:𝔹,n:!ℕ){ k:=n; if a{ }else{ return (p,k as int[8]); } k+=1; p:=H(p); return (p,k as int[8]); }
+def g2(const a:𝔹,const b:𝔹,p:𝔹,n:!ℕ){
+	k:=n;
+	if a{ if b{ return (p,0:int[8]); } p:=H(p); }else{ return (p,k as int[8]); }
+	k+=1;
+	p:=H(p);
+	return (p,k as int[8]);
+}
+def g3(const a:𝔹,p:𝔹,xs:!ℕ[]){ if a{ p:=X(p); }else{ return (p,xs[0] as int[8]); } xs[0]+=1; p:=H(p); return (p,xs[0] as int[8]); }
+def g4(const a:𝔹,const b:𝔹,p:𝔹,n:!ℕ){
+	xs:=[n,1];
+	if a{ if b{ return (p,0:int[8]); } p:=H(p); }else{ return (p,xs[0] as int[8]); }
+	xs[0]+=1; n+=2;
+	p:=H(p);
+	return (p,xs[0]+n as int[8]);
+}
+def g5(const a:𝔹,const b:𝔹,p:𝔹,n:!ℕ){
+	if a{ if b{ return (p,0:int[8]); } p:=H(p); }else{ return (p,n as int[8]); }
+	for i in 0..2{ n+=1; if a{ p:=X(p); }else{ return (p,n as int[8]); } }
+	return (p,n as int[8]);
+}
+def g6(const b:𝔹,p:𝔹,n:!ℕ){ // (a variable that is laid out in another way after each block)
+	k:=n; m:=1;
+	if b{ m=(m+3)%5; print(1); }else{ (k,m):=(m,k); return (p,k+m as int[8]); }
+	p:=H(p);
+	return (p,k+m as int[8]);
+}
+def g7(const b:𝔹,p:𝔹,n:!ℕ){
+	k:=n; m:=1;
+	if b{ (k,m):=(m,k); }else{ m=(m+3)%5; print((k,m)); return (p,k+m as int[8]); }
+	p:=H(p);
+	print((k,m));
+	return (p,k+m as int[8]);
+}
+def g8(const a:𝔹,const c:𝔹,p:𝔹,n:!ℕ){
+	k:=n; m:=1;
+	if a{ }else{ if a||c{ print([3,k,m]); } return (p,k+m as int[8]); }
+	for i in 0..2{ k+=1; }
+	return (p,k as int[8]);
+}
+def h1(){ q:=H(0:𝔹); r:=g1(q,0:𝔹,3); return (q,r); }
+def h2(){ q:=H(0:𝔹); b:=H(0:𝔹); r:=g2(q,b,0:𝔹,3); return (q,b,r); }
+def h3(){ q:=H(0:𝔹); r:=g3(q,0:𝔹,[3,4]); return (q,r); }
+def h4(){ q:=H(0:𝔹); b:=H(0:𝔹); r:=g4(q,b,0:𝔹,3); return (q,b,r); }
+def h5(){ q:=H(0:𝔹); b:=H(0:𝔹); r:=g5(q,b,0:𝔹,3); return (q,b,r); }
+def h6(){ q:=H(0:𝔹); r:=g6(q,0:𝔹,3); return (q,r); }
+def h7(){ q:=H(0:𝔹); r:=g7(q,0:𝔹,3); return (q,r); }
+def h8(){ a:=1:𝔹; c:=H(0:𝔹); r:=g8(a,c,0:𝔹,0); return (a,c,r); }
+def h9(){ q:=0:𝔹; r:=g1(q,0:𝔹,3); return (q,r); }

@@ -557,6 +557,19 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual(*[subprocess.run([tool, f"--run=h{k}()", "samefunctions.slq"], cwd=PROBES, text=True, capture_output=True,
                                                   timeout=300, check=True).stdout for tool in (self.tools.slq2d, self.tools.silq)])
 
+    def test_what_follows_a_return_in_order(self):
+        # What follows a condition with a `return` in one of its blocks comes after both, in what is printed and in what fails,
+        # and the block that returns has what was there before the condition.
+        self.superposed("returnorder.slq", [f"m{k}()" for k in range(1, 15)] + [f"h{k}()" for k in range(1, 10)], "returnorder")
+        differential.compare_failures(self, self.tools, PROBES, "returnorder.slq", [(f"n{k}()", "result of sub is negative") for k in range(1, 7)])
+
+    def test_random_functions_that_return_under_quantum_conditions(self):
+        import random_returns
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number in (1, 2, 3):
+            with self.subTest(batch=number):
+                self.assertEqual(random_returns.compare(silq, slq2d, number)[0], [])
+
     def test_values_of_lifted_functions_in_superpositions(self):
         good = [1, 2, 3, 5, 7, 9, 10, 12, 14, 17, 19]
         self.superposed("byvalue.slq", [f"g{k}()" for k in good], "byvalue")

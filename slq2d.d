@@ -8351,7 +8351,7 @@ final class Emitter{
 			bstmt(ie.then); if(!failed) closeScope(ie.then.blscope_);
 		},ie.othw?(){
 			bstmt(ie.othw); if(!failed) closeScope(ie.othw.blscope_);
-		}:null,ie.then);
+		}:null,[ie.then]);
 	}
 	// An index or a bound that the types know to be out of range, and a
 	// function that the frontend cannot turn around where it would run
@@ -8433,19 +8433,15 @@ final class Emitter{
 		if(key in trees) treeDefined[key]=true;
 		foreach(ref set;rebinds) set[key]=true;
 	}
-	void apartBlocks(Expression cond,void delegate() then,void delegate() othw,Expression firstBlock=null){
+	// (`firstBlock`: what is translated for the first block, which changes what is classical.)
+	void apartBlocks(Expression cond,void delegate() then,void delegate() othw,Expression[] firstBlock=null){
 		enforce(mask=="null","slq2d: internal error: a state apart inside a block that runs in place");
 		string where;
 		auto c=condColumn(cond,where);
 		immutable id=apartCounter++;
 		// What the first block assigns of the classical variables is not what the second starts with.
 		string save, restore;
-		if(firstBlock) foreach(i,kt;assignedIn(firstBlock)){
-			auto was=format("c%s_%s",id,i);
-			locals[was]=kt[1]~" "~was~";";
-			save~=format("%s = slqDup(%s); ",was,kt[0]);
-			restore~=format(" %s = %s;",kt[0],was);
-		}
+		keepAssigned(firstBlock,format("c%s",id),save,restore);
 		if(save.length) line(save.stripRight);
 		immutable atFork=lines.length;
 		line("qFork("~c~","~where~");");
@@ -8459,7 +8455,7 @@ final class Emitter{
 		scope(exit){ endTurns(held); failed=before_; }
 		immutable atOther=lines.length;
 		bool other=false;
-		if(restore.length) line(restore.stripLeft);
+		if(restore.length) line(restore.stripRight);
 		immutable atElse=lines.length;
 		if(othw){
 			line("qOther();");
@@ -8491,6 +8487,70 @@ final class Emitter{
 		if(other) lines[atElse]~=between;
 		// qUnfork says whether the state of the second block alone is what stays.
 		line(pairs~(other?"if(!qUnfork()){"~first~" }":"if(qUnfork()){"~second~" }"));
+	}
+	// Code that keeps, in variables called `name…`, what the classical variables that some blocks assign hold now, and code
+	// that gives it back to them. (A variable can be in another slot after a block than it was in before: see `slotKey`.)
+	void keepAssigned(Expression[] blocks,string name,ref string keep,ref string back){
+		bool[string] seen;
+		foreach(b;blocks) if(b) foreach(kt;assignedIn(b)){
+			if(kt[0] in seen) continue;
+			seen[kt[0]]=true;
+			auto kept=format("%s_%s",name,seen.length-1);
+			locals[kept]=kt[1]~" "~kept~";";
+			keep~=format("%s = slqDup(%s); ",kept,kt[0]);
+			back~=format("%s = %s; ",kt[0],kept);
+		}
+	}
+	// The same for a condition whose second block ends the function where the first goes on: what follows the condition is
+	// done on the state of the first block, and after the second, as in the simulator. That shows in what is printed, and in
+	// what fails first. (`then` says whether the first block gets to its end.)
+	void apartInTurn(IteExp ie,bool delegate() then,void delegate() othw,void delegate() rest){
+		enforce(mask=="null","slq2d: internal error: a state apart inside a block that runs in place");
+		string where;
+		auto c=condColumn(ie.cond,where);
+		immutable id=apartCounter++;
+		// What is classical starts in the second block as in the first, and goes on as the first left it.
+		string save, restore, after, back;
+		keepAssigned([ie.then],format("c%s",id),save,restore);
+		if(save.length) line(save.stripRight);
+		immutable atFork=lines.length;
+		line("qFork("~c~","~where~");");
+		apart++;
+		rebinds~=(bool[string]).init;
+		auto held=holds.dup;
+		immutable goesOn=then();
+		if(goesOn) keepAssigned([ie.then,ie.othw],format("d%s",id),after,back); // (where the first block has left them)
+		auto left=holds;
+		holds=held;
+		if(after.length) line(after.stripRight);
+		if(restore.length) line(restore.stripRight);
+		immutable atElse=lines.length;
+		line("qOther();");
+		othw();
+		holds=left;
+		immutable atRest=lines.length;
+		line("qOther();");
+		if(goesOn){
+			if(back.length) line(back.stripRight);
+			rest();
+		}
+		apart--;
+		auto names=rebinds[$-1].keys.sort().release;
+		rebinds=rebinds[0..$-1];
+		string before, between, again, pairs, second;
+		foreach(k;names){
+			auto was=format("s%s%s",id,k), one=format("u%s%s",id,k), two=format("w%s%s",id,k);
+			auto type=trees.get(k,"Col");
+			foreach(x;[was,one,two]) locals[x]=type~" "~x~";";
+			before~=format("%s = qSnap(%s); ",was,k);
+			between~=format(" %s = %s; %s = qSnap(%s);",one,k,k,was);
+			again~=format(" %s = %s; %s = %s;",two,k,k,one);
+			pairs~=format("qPairAll(%s,%s); ",k,two);
+			second~=format(" %s = %s;",k,two);
+		}
+		lines[atFork]=lines[atFork][0..$-lines[atFork].stripLeft.length]~before~lines[atFork].stripLeft;
+		lines[atElse]~=between; lines[atRest]~=again;
+		line(names.length?pairs~"if(qUnfork()){"~second~" }":"qUnfork();");
 	}
 	// `x ·= c` on a column of residues with a classical factor: one pass with
 	// a multiplication that needs no division.
@@ -14660,10 +14720,10 @@ final class Emitter{
 			size_t j=i;
 			while(j<ss.length&&togetherPerRow(ss[j])) j++;
 			if(j>=i+2){
-				contRest=new Cont(items[j..$],outer);
+				contRest=new Cont(items[j..$],outer,ss[j..$]);
 				if(overRowsTogether(ss[i..j])){ i=j-1; continue; }
 			}
-			contRest=new Cont(items[i+1..$],outer);
+			contRest=new Cont(items[i+1..$],outer,ss[i+1..$]);
 			one(ss[i]);
 			if(failed) break;
 		}
@@ -14777,7 +14837,8 @@ final class Emitter{
 	static class Cont{
 		void delegate()[] items;
 		Cont next;
-		this(void delegate()[] items,Cont next){ this.items=items; this.next=next; }
+		Expression[] of; // the statements, if they are statements
+		this(void delegate()[] items,Cont next,Expression[] of=null){ this.items=items; this.next=next; this.of=of; }
 	}
 	Cont contRest;         // what follows the statement being translated, up to the end of the function
 	bool contOK=true;      // (that is known)
@@ -14798,7 +14859,7 @@ final class Emitter{
 		auto saved=contRest;
 		scope(exit) contRest=saved;
 		for(auto node=k;node;node=node.next) foreach(i,d;node.items){
-			contRest=new Cont(node.items[i+1..$],node.next);
+			contRest=new Cont(node.items[i+1..$],node.next,node.of.length?node.of[i+1..$]:null);
 			d();
 			if(failed) return;
 		}
@@ -14847,7 +14908,38 @@ final class Emitter{
 			indent--; line("} while(false);");
 			failed=false;
 		}
-		apartBlocks(ie.cond,(){ block(ie.then,format("R%st",id)); },(){ block(ie.othw,format("R%se",id)); },ie.then);
+		if(ie.othw&&alwaysReturns(ie.othw)&&!alwaysReturns(ie.then)&&!returnsInside(ie.then)){
+			typeof(lifted) leftLifted;
+			typeof(performed) leftPerformed;
+			typeof(moved) leftMoved;
+			apartInTurn(ie,(){
+				failed=false;
+				auto saved=contRest;
+				contRest=new Cont([(){ closeScope(ie.then.blscope_); }],rest);
+				bcompound(ie.then);
+				contRest=saved;
+				if(!failed) closeScope(ie.then.blscope_);
+				immutable goesOn=!failed;
+				failed=false;
+				leftLifted=lifted; leftPerformed=performed; leftMoved=moved;
+				return goesOn;
+			},(){ block(ie.othw,format("R%se",id)); },(){
+				lifted=leftLifted; performed=leftPerformed; moved=leftMoved;
+				auto label=format("R%st",id);
+				line(label~": do {"); indent++;
+				retBlocks~=new RetBlock(label,apart);
+				runCont(rest);
+				if(!failed) line("break "~label~";");
+				retBlocks=retBlocks[0..$-1];
+				indent--; line("} while(false);");
+				failed=false;
+			});
+		}else{
+			// (What follows runs in the first block, before the second.)
+			Expression[] first=[ie.then];
+			for(auto c=rest;c;c=c.next) first~=c.of;
+			apartBlocks(ie.cond,(){ block(ie.then,format("R%st",id)); },(){ block(ie.othw,format("R%se",id)); },first);
+		}
 		lifted=wasLifted; performed=wasPerformed;
 		if(!outermost){ leave(retBlocks[$-1]); return; }
 		returnHeld();
@@ -14868,15 +14960,7 @@ final class Emitter{
 		if(mayE){ locals[re]="bool "~re~";"; line(re~" = false;"); }
 		// What is classical starts in the second block as in the first, and goes on as the block that goes on left it.
 		string save, restore, after, back;
-		bool[string] seen;
-		foreach(k,b;[ie.then,ie.othw]) if(b) foreach(i,kt;assignedIn(b)){
-			if(kt[0] in seen) continue;
-			seen[kt[0]]=true;
-			auto was=format("c%s_%s_%s",id,k,i), left=format("d%s_%s_%s",id,k,i);
-			locals[was]=kt[1]~" "~was~";"; locals[left]=kt[1]~" "~left~";";
-			if(k==0){ save~=format("%s = slqDup(%s); ",was,kt[0]); restore~=format("%s = %s; ",kt[0],was); }
-			after~=format("%s = slqDup(%s); ",left,kt[0]); back~=format("%s = %s; ",kt[0],left);
-		}
+		keepAssigned([ie.then],format("c%s",id),save,restore);
 		if(save.length) line(save.stripRight);
 		immutable atFork=lines.length;
 		line("qFork("~c~","~where~");");
@@ -14892,10 +14976,11 @@ final class Emitter{
 		}
 		auto held=turns();
 		block(ie.then,new RetBlock(format("W%st",id),apart,mayT?rt:null));
+		if(mayE) keepAssigned([ie.then,ie.othw],format("d%s",id),after,back); // (where the first block has left them)
 		nextTurn(held);
 		failed=false;
 		scope(exit){ endTurns(held); failed=false; }
-		if(after.length&&mayE) line(after.stripRight);
+		if(after.length) line(after.stripRight);
 		if(restore.length) line(restore.stripRight);
 		immutable atElse=lines.length;
 		string aside=retQuantum?givesColumn(curRet)?format("qSetAside(qWaiting,%s); %s = qNew();",retHolder,retHolder):format("qSetAside(qWaiting,qTake(%s));",retHolder):"qSetAside(qWaiting,0);";
@@ -14925,10 +15010,12 @@ final class Emitter{
 		else line(format("if(!%s){ %s }",rt,join));
 	}
 	// Whether what follows a condition would be translated in both of its
-	// blocks, in a function that can print something, or fail where it gets
-	// to: what it prints is printed once in the simulator, for all rows that
-	// go on, and so is a failure said.
-	bool saidTwice(IteExp ie){ return (effect(cur)&(12|128))!=0&&!alwaysReturns(ie.then)&&!(ie.othw&&alwaysReturns(ie.othw)); }
+	// blocks, or in the first, ahead of the second, in a function that can
+	// print something, or fail where it gets to: what it prints is printed
+	// once in the simulator, for all rows that go on, and after both blocks,
+	// and so is a failure said. (Where the first block has no `return` and
+	// the second ends the function, `returningIte` does that.)
+	bool saidTwice(IteExp ie){ return (effect(cur)&(12|128))!=0&&!alwaysReturns(ie.then)&&!(ie.othw&&alwaysReturns(ie.othw)&&!returnsInside(ie.then)); }
 	// Whether every way through a block returns, or fails.
 	static bool alwaysReturns(Expression e){
 		if(!e) return false;
@@ -22319,7 +22406,7 @@ void qOther(){
 	qProfile("states apart");
 	auto t=qStow();
 	auto e=qForks[$-1].other;
-	qForks[$-1].other=t; qForks[$-1].swapped=true;
+	qForks[$-1].other=t; qForks[$-1].swapped=!qForks[$-1].swapped;
 	qInstall(e);
 	qVerify("the other state",true,true);
 	qProfile(outer);
