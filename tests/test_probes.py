@@ -924,6 +924,16 @@ class ProbeTests(unittest.TestCase):
         # The D compiler refused the programs that slq2d made of these.
         self.superposed("residueindex.slq", [f"r{k}()" for k in range(1, 16)], "residueindex")
 
+    def test_an_index_into_an_array_without_components(self):
+        # It fails also where no basis state gets to it, as how many there are is classical, whatever the index is; so does
+        # what else a length is wrong for, under conditions inside one another and in a function that is called there.
+        none, others = "array index out of bounds", {"b4": "index out of bounds", "b14": "slice upper bound exceeds array length",
+                                                     "b15": "length mismatch for conversion to vector",
+                                                     **{name: "index out of bounds" for name in ("b17", "c1", "c2", "c3")}}
+        failing = [f"a{k}" for k in (1, 2, 4, 10, 13, 14, 15, 17, 18, 20, 21, 22, 23)] + [f"b{k}" for k in (*range(1, 16), 17, 19, 22, 24)] + ["c1", "c2", "c3", "c4"]
+        differential.compare_failures(self, self.tools, PROBES, "emptyarrays.slq", [(f"{name}()", others.get(name, none)) for name in failing])
+        self.superposed("emptyarrays.slq", ["a9()", "a11()", "a16()", "b18()", "b20()", "b23()"], "emptyarrays")
+
     def test_numbers_that_go_on_as_the_vector_of_their_bits(self):
         self.superposed("asbits.slq", [f"a{k}()" for k in range(1, 13)], "asbits")
 

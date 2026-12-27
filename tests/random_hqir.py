@@ -183,7 +183,7 @@ def compare(silq: str, hqir: str, slq2d: str, kind: str, number: int, work: Path
                 different.append(f"{form} refuses it: {said[-200:]}")
             continue
         (work / "p.hqir").write_text(text, encoding="utf-8")
-        got = run([slq2d, "--run", "p.hqir"], work)
+        got = run([slq2d, "--run", "--match-silq", "p.hqir"], work)
         if not same(got[1], expected[1]) or (got[0] == 0) != (expected[0] == 0):
             different.append(f"{form}: {got[0]}, {got[1][-300:]!r}, {got[2][-200:]!r} for {expected[0]}, {expected[1][-300:]!r}, {expected[2][-200:]!r}")
     return different

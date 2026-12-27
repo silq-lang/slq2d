@@ -9,7 +9,7 @@ import std.ascii : isAlpha, isDigit, isAlphaNum, isHexDigit;
 import std.bigint : BigInt;
 import std.conv : to, text;
 import std.format : format;
-import std.string : startsWith, endsWith, stripRight;
+import std.string : startsWith, endsWith, strip, stripRight;
 
 // ---- Tokens ----
 // As hqir has them: a line is a statement, `#` starts a comment, brackets are
@@ -1088,6 +1088,11 @@ final class Lowering{
 		}
 		auto src=sourceLines[file];
 		string t=line<=src.length?src[line-1]:"";
+		// (Without the file, or if it is another one by now, the place is all there is to say.)
+		if(!t.strip.length){
+			places~=format("%s:%s\t%s\t",file,line,uint.max);
+			return siteOf[key]=cast(uint)places.length;
+		}
 		size_t lead=0;
 		while(lead<t.length&&(t[lead]==' '||t[lead]=='\t')) lead++;
 		auto rest=t[lead..$].stripRight;
@@ -1833,7 +1838,7 @@ void slqEntry0(){
 		HB[] args;
 		foreach(q;qr) args~=HB(q.t,null);
 		if(print!=vmNone){ HV[] pc; HB[] pq; hqVmBits(print,cr,[],args,pc,pq); v=pc.length?pc[$-1]:HV.init; }
-		else v=cr.length==1?cr[0]:hvBox(hqTuple,cr);
+		else v=hvJoined(cr,args);
 		static if(hqJson) slqJsonState(1,(size_t i){ hvJson(v); },(size_t a,size_t b)=>false);
 		else hvPutView(v,view);
 		slqPut("\n");
@@ -1854,11 +1859,7 @@ void slqEntry0(){
 				HV[] pc; HB[] pq;
 				hqVmBits(print,cr,[],args,pc,pq);
 				vals[i]=pc.length?pc[$-1]:HV.init;
-			}else{
-				HV[] parts=cr.dup;
-				foreach(a;args){ auto b=new HV[a.v.length]; foreach(k,x;a.v) b[k]=hvBool(x); parts~=hvBox(hqBitvec,b); }
-				vals[i]=parts.length==1?parts[0]:hvBox(hqTuple,parts);
-			}
+			}else vals[i]=hvJoined(cr,args);
 		}
 		static if(hqJson) slqJsonState(qN,(size_t i){ hvJson(vals[i]); },(size_t a,size_t b)=>hvCmp(vals[a],vals[b])<0);
 		else qPrintState((size_t i){ hvPutView(vals[i],view); },(size_t a,size_t b)=>hvCmp(vals[a],vals[b])<0);
@@ -3397,6 +3398,38 @@ void hvPut(HV v){
 			slqPut("???");
 			return;
 	}
+}
+// What a function gives as one value, where the program has no function that makes one of it, as what `hqir --dump` writes has
+// none: HQIR has the classical part of a tuple, `null` for each component that has none, and the qubits, whose type has as many
+// parts. A register is a vector of bits, as HQIR does not say whether it is a number.
+HV hvJoined(HV[] classical,HB[] quantum){
+	size_t at;
+	HV bitsOf(HT t,bool[] v){
+		if(t.k==HT.K.qubit) return hvBool(v[at++]);
+		if(t.k==HT.K.unit) return HV.init;
+		HV[] items;
+		foreach(x;t.itemTypes(t.k==HT.K.vector?t.length:t.items.length)) items~=bitsOf(x,v);
+		return hvBox(hqTuple,items);
+	}
+	HV join(HV c,HT t,bool[] v){
+		if(!t.n) return c;
+		if(c.k==HK.null_) return bitsOf(t,v);
+		if(c.k==HK.box&&c.tag==hqUnion&&c.items.length==2) return join(c.items[1],t,v);
+		immutable array=c.k==HK.box&&c.tag==hqArray&&c.items.length==2;
+		immutable count=t.k==HT.K.vector?t.length:t.k==HT.K.tuple?t.items.length:0;
+		auto parts=!array?c.items:c.items[1].k==HK.box?c.items[1].items:new HV[count]; // (an array of what has no classical part)
+		if(c.k==HK.box&&(c.tag==hqTuple||array)&&parts.length==count){
+			HV[] items;
+			foreach(j,x;t.itemTypes(count)) items~=join(parts[j],x,v);
+			return array?hvBox(hqArray,[c.items[0],hvBox(hqTuple,items)]):hvBox(hqTuple,items);
+		}
+		return hvBox(hqTuple,[c,bitsOf(t,v)]);
+	}
+	HV[] all;
+	if(classical.length==1&&quantum.length==1){ at=0; return join(classical[0],quantum[0].t,quantum[0].v); }
+	all=classical.dup;
+	foreach(q;quantum){ at=0; all~=bitsOf(q.t,q.v); }
+	return all.length==1?all[0]:hvBox(hqTuple,all);
 }
 // As Silq prints a value of a type (`view`, from the translator): for each
 // tuple of the type whether its components have the same type, which puts

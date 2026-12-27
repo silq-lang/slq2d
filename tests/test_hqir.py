@@ -1,5 +1,5 @@
 """Programs of HQIR: what `silq --compile` writes for a Silq program, and what
-`hqir -O3 --dump` makes of that, run by slq2d, print what `silq --run` prints
+`hqir -O3 --dump` makes of that, run by slq2d with `--match-silq`, print what `silq --run` prints
 for the Silq program. (`hqir` is used if it is on PATH or named by HQIR;
 without it, those tests are skipped.)"""
 from __future__ import annotations
@@ -80,7 +80,7 @@ class HqirTests(unittest.TestCase):
             expected = self.run_tool([self.tools.silq, "--run", source.name], source.parent)[:2]
         lowered = str(self.lowered(source, form))
         for setting in settings:
-            got = self.run_tool([self.tools.slq2d, lowered], source.parent, settings=setting)
+            got = self.run_tool([self.tools.slq2d, "--match-silq", lowered], source.parent, settings=setting)
             self.assertEqual((got[0], got[1]), expected, f"{source.name} ({form}, {setting}): {got[2][-500:]}")
 
     def test_compiled(self):
@@ -137,8 +137,8 @@ class HqirTests(unittest.TestCase):
     def test_unions_printed_by_their_members(self):
         # Since Silq's master e049194d the simulator writes the member of a union by its static type, with the lengths
         # and widths of the value where the type mentions what the union binds, and the components of a vector of
-        # such by the type of the first (see the probes of views): the HQIR, which has no types, is printed so by
-        # the type that the Silq file gives the result.
+        # such by the type of the first (see the probes of views): the HQIR, which has no types, is printed so with
+        # `--match-silq`, by the type that the Silq file gives the result.
         folder = self.work / "views"
         folder.mkdir(exist_ok=True)
         text = (Path(__file__).resolve().parent / "probes" / "views.slq").read_text(encoding="utf-8")
@@ -171,11 +171,66 @@ class HqirTests(unittest.TestCase):
             self.assertTrue((folder / f"{name}.words").stat().st_size > 100)
         self.assertEqual(len([x for x in (folder / "cache").iterdir() if len(x.name) == 40]), 1)
 
+    def test_the_result_is_printed_without_the_silq_file(self):
+        # By what the HQIR says: with the function that makes a value of what `main` gives, as in the simulator, but for
+        # brackets; without it, as `hqir --dump` writes no such function, from the classical part and the qubits.
+        folder = self.work / "alone"
+        folder.mkdir()
+        (folder / "source").mkdir()
+        source = folder / "source" / "some.slq"
+        source.write_text("""def main(){
+	x:=0:uint[4]; x[0]:=H(x[0]); y:=-3:int[5]; b:=1:𝔹;
+	n:=measure(H(0:𝔹))·0+2;
+	e:=[n,3]:!ℕ[]; f:=[dup(x[0]),dup(b)]:𝔹[];
+	return (x,y,b,(1,2.5,n),e,f,(0:uint[2],5:!ℕ),());
+}
+""", encoding="utf-8")
+        want = self.run_tool([self.tools.silq, "--run", "source/some.slq"], folder)
+        self.assertEqual(want[:2], (0, " √0.5000000 · |(0,-3,1,(1,5/2,2),[2,3],[0,1],(0,5),())⟩\n+√0.5000000 · |(1,-3,1,(1,5/2,2),[2,3],[1,1],(0,5),())⟩\n"))
+        (folder / "some.hqir").write_text(self.run_tool([self.tools.silq, "--compile", "source/some.slq"], folder)[1], encoding="utf-8")
+        got = self.run_tool([self.tools.slq2d, "some.hqir"], folder)
+        self.assertEqual(got[:2], (0, want[1].replace("(0,5)", "[0,5]")), got[2])
+        if self.hqir:
+            made = self.run_tool([self.hqir, "--silq-compiler", self.tools.silq, "-O3", "--dump", str(source)], folder)
+            (folder / "some.hqir").write_text(made[1], encoding="utf-8")
+            got = self.run_tool([self.tools.slq2d, "some.hqir"], folder)
+            self.assertEqual(got[:2], (0, " √0.5000000 · |([0,0,0,0],[1,0,1,1,1],1,(1,5/2,2),[2,3],[0,1],([0,0],5),())⟩\n"
+                                          "+√0.5000000 · |([1,0,0,0],[1,0,1,1,1],1,(1,5/2,2),[2,3],[1,1],([0,0],5),())⟩\n"), got[2])
+            # With the Silq file, which has to be there then.
+            for argument, status in (("--match-silq=source/some.slq", 0), ("--match-silq", 1), ("--match-silq=none.slq", 1)):
+                with self.subTest(argument):
+                    got = self.run_tool([self.tools.slq2d, argument, "some.hqir"], folder)
+                    self.assertEqual(got[:2], want[:2] if not status else (1, ""), got[2])
+                    self.assertEqual("there is no" in got[2], bool(status))
+
+    def test_a_silq_file_that_is_another_one(self):
+        # Beside the program, but it is not looked at, whatever is in it.
+        folder = self.work / "another"
+        folder.mkdir()
+        (folder / "one.slq").write_text("def main(){ return measure(2:uint[3]); }\n", encoding="utf-8")
+        (folder / "one.hqir").write_text(self.run_tool([self.tools.silq, "--compile", "one.slq"], folder)[1], encoding="utf-8")
+        (folder / "one.slq").write_text("def main(){ return nothing; }\n", encoding="utf-8")
+        self.assertEqual(self.run_tool([self.tools.slq2d, "one.hqir"], folder), (0, "2\n", ""))
+        status, text, error = self.run_tool([self.tools.slq2d, "--match-silq", "one.hqir"], folder)
+        self.assertEqual((status, text), (1, ""))
+        self.assertIn("one.slq", error)
+
+    def test_failures_without_the_silq_file(self):
+        # The place is that of the HQIR, and the line of the file is not there to be shown. (Looking for it failed itself.)
+        folder = self.work / "failures"
+        folder.mkdir()
+        source = folder / "fails.slq"
+        source.write_text("def main(){\n\tx:=measure(0:𝔹);\n\tassert(x>1);\n\treturn x;\n}\n", encoding="utf-8")
+        (folder / "fails.hqir").write_text(self.run_tool([self.tools.silq, "--compile", "fails.slq"], folder)[1], encoding="utf-8")
+        self.assertEqual(self.run_tool([self.tools.slq2d, "fails.hqir"], folder), (1, "", "fails.slq:3:2: error: Aborted\n\tassert(x>1);\n\t^───────────\n"))
+        source.unlink()
+        self.assertEqual(self.run_tool([self.tools.slq2d, "fails.hqir"], folder), (1, "", "fails.slq:3: error: Aborted\n"))
+
     def test_options(self):
         # Of a program of HQIR, only a function without arguments runs; a Silq file and one of HQIR do not go together.
         source = self.suite / "boolNSub.slq"
         lowered = self.lowered(source, "c")
-        for arguments in (["--run=1+2", str(lowered)], [str(lowered), str(source)]):
+        for arguments in (["--run=1+2", str(lowered)], [str(lowered), str(source)], ["--match-silq", str(source)]):
             with self.subTest(arguments):
                 status, _, error = self.run_tool([self.tools.slq2d, *arguments], source.parent)
                 self.assertEqual(status, 1, error)

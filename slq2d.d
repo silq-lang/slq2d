@@ -646,6 +646,7 @@ final class Definitions{
 	}
 	Definition[][string] of;
 	bool[string] unclear;
+	bool[string] remade;   // … as a whole, not only by one component or some
 	// The same for what is stored: a value, and the variable that it is given
 	// to, or the variables that its components are given to.
 	static struct Given{ Expression value; Identifier[] targets; bool whole; }
@@ -713,13 +714,14 @@ private:
 		if(auto ce=cast(CatExp)lhs) return names(ce.e1,targets)&&names(ce.e2,targets); // (`for x in xs` is `[x]~rest:=rest`)
 		return false;
 	}
-	void none(Expression lhs){
+	void other(string name){ unclear[name]=remade[name]=true; }
+	void none(Expression lhs,bool whole=true){
 		if(!lhs) return;
-		if(auto id=cast(Identifier)lhs){ unclear[id.meaning?id.meaning.getName:id.name]=true; return; }
+		if(auto id=cast(Identifier)lhs){ immutable name=id.meaning?id.meaning.getName:id.name; if(whole) other(name); else unclear[name]=true; return; }
 		// (The place in `a[i]` is only read.)
-		if(auto ie=cast(IndexExp)lhs) return none(ie.e);
-		if(auto se=cast(SliceExp)lhs) return none(se.e);
-		if(auto ta=cast(TypeAnnotationExp)lhs) return none(ta.e);
+		if(auto ie=cast(IndexExp)lhs) return none(ie.e,false);
+		if(auto se=cast(SliceExp)lhs) return none(se.e,false);
+		if(auto ta=cast(TypeAnnotationExp)lhs) return none(ta.e,whole);
 		foreach(x;lhs.components) none(x);
 	}
 	void define(Expression lhs,Expression rhs){
@@ -759,20 +761,20 @@ private:
 		inType(e.type);
 		if(auto ta=cast(TypeAnnotationExp)e) inType(ta.t);
 		if(auto de=cast(DefineExp)e){
-			foreach(w;de.witnesses) unclear[w.getName]=true;
+			foreach(w;de.witnesses) other(w.getName);
 			define(de.e1,de.e2);
 			if(de.isSwap) into(de.e1);
 			visit(de.e1); visit(de.e2);
 			return;
 		}
-		if(auto ae=cast(AssignExp)e){ foreach(w;ae.witnesses) unclear[w.getName]=true; define(ae.e1,ae.e2); visit(ae.e1); visit(ae.e2); return; }
+		if(auto ae=cast(AssignExp)e){ foreach(w;ae.witnesses) other(w.getName); define(ae.e1,ae.e2); visit(ae.e1); visit(ae.e2); return; }
 		if(auto ae=cast(AAssignExp)e){ none(ae.e1); into(ae.e1); visit(ae.e2); return; }
 		if(auto fe=cast(ForExp)e){
 			auto name=counterName(fe);
 			auto outside=around;
 			if(fe.pattern){ none(fe.pattern); into(fe.pattern); }
 			if(name.length){
-				if(!fe.aggr.isRange()) unclear[name]=true;
+				if(!fe.aggr.isRange()) other(name);
 				else{
 					of[name]~=Definition(null,fe,-1,around);
 					if(plainCounter(fe)){ around=around.dup; around[name]=fe; } // (what it is there: this and nothing else)
@@ -783,9 +785,9 @@ private:
 			fe.aggr.componentsImpl((Expression x){ visit(x); return 0; });
 			return;
 		}
-		if(auto ve=cast(VectorForExp)e) if(ve.fd){ foreach(p;ve.fd.params) unclear[p.getName]=written[p.getName]=true; visit(ve.fd.body_); }
+		if(auto ve=cast(VectorForExp)e) if(ve.fd){ foreach(p;ve.fd.params){ other(p.getName); written[p.getName]=true; } visit(ve.fd.body_); }
 		if(auto we=cast(WithExp)e) visit(we.itrans);
-		if(auto oe=cast(OpenExp)e) if(oe.declares) foreach(w;oe.witnesses) unclear[w.getName]=true;
+		if(auto oe=cast(OpenExp)e) if(oe.declares) foreach(w;oe.witnesses) other(w.getName);
 		void holds(FunctionDef fd){ foreach(d;fd.capturedDecls) if(d !in fd.captures||fd.isConsumedCapture(d)) captured[d.getName]=true; else held[d.getName]=true; }
 		if(auto fd=cast(FunctionDef)e) holds(fd);
 		if(auto le=cast(LambdaExp)e) holds(le.fd);
@@ -4089,11 +4091,22 @@ final class Emitter{
 		switch(helper){
 			// Lengths, widths and moduli are classical, whatever has them; and nothing can be made a value of ⊥, whatever
 			// it is, which the simulator says where it gets, also where no basis state does.
-			case "slqCheckVector", "slqCheckPattern", "slqSplit", "slqSameModulus", "slqSameLengths", "slqBitWidth", "slqResidue", "slqNoValue": return true;
+			case "slqCheckVector", "slqCheckPattern", "slqSplit", "slqSameModulus", "slqSameLengths", "slqBitWidth", "slqResidue", "slqNoValue", "slqSome", "slqSomeMoved", "slqAtAny", "slqAtMoved": return true;
 			// What is written, by a statement or by what takes a component out.
 			case "slqSet", "slqRef", "slqSetQ", "slqRefQ", "slqSetBit", "slqSetBitZ", "slqSetBits", "slqSetSlice", "slqSetSliceQ":
 				if(cast(DefineExp)e||cast(AssignExp)e||cast(AAssignExp)e) return indices((cast(ABinaryExp)e).e1);
 				break;
+			// (An array as a vector or a number: of a length that is not known, or that is another one.)
+			case "slqArrToBits", "slqBitsOfWidth", "slqBitsToZ":
+				if(auto ta=cast(TypeAnnotationExp)e) if(ta.type&&ta.e&&ta.e.type){
+					auto to=unclassical(ty(ta));
+					Expression width=null;
+					if(auto vt=cast(VectorTy)to) width=vt.num;
+					else if(auto it=isFixedIntTy(to)) width=it.bits;
+					BigInt have, want;
+					return !(width&&sizeValue(width,want)&&lengthOf(ta.e,have)&&have==want);
+				}
+				return true;
 			case "slqCheckLength":
 				// (Of components that are there, as many as the type says.)
 				if(auto se=cast(SliceExp)e) return !inRange(se);
@@ -4305,7 +4318,7 @@ final class Emitter{
 	// The parts of the runtime that take a place.
 	static bool takesPlace(string name){
 		switch(name){
-			case "slqFail", "slqFailQ", "slqAt", "slqAtAny", "slqSet", "slqRef", "slqSetQ", "slqRefQ", "slqSetSliceQ", "slqDummyMod", "slqSwapBits", "slqSwapBitsZ", "slqSetSlice", "slqSlice", "slqBitsOf", "slqSetBits",
+			case "slqFail", "slqFailQ", "slqAt", "slqAtAny", "slqAtMoved", "slqSome", "slqSomeMoved", "slqSet", "slqRef", "slqSetQ", "slqRefQ", "slqSetSliceQ", "slqDummyMod", "slqSwapBits", "slqSwapBitsZ", "slqSetSlice", "slqSlice", "slqBitsOf", "slqSetBits",
 				"slqSplit", "slqCheckLength", "slqBitsOfWidth", "slqCheckVector", "slqCheckPattern", "slqArrToBits", "slqBitsSlice", "slqBitsJoined", "slqNSub", "slqNSubU", "slqFill", "slqBit",
 				"slqSetBit", "slqFdiv", "slqFmod", "slqFdivU", "slqFmodU", "slqPow", "slqPowBy", "slqPowBit", "slqDiv", "slqFloor", "slqCeil", "slqRound", "slqFixed", "slqUnit",
 				"slqSameModulus", "slqWordToMod", "slqModToWord", "slqNat", "slqWrapZ", "slqZToBits", "slqBitsToZ", "slqSetBitZ", "slqBitZ", "slqRealPart",
@@ -5430,6 +5443,34 @@ final class Emitter{
 	// function without a superposition, what a ghost does not write (see
 	// `slqGhost` in the runtime and `ghostBlock`).
 	string refOf(Expression x){ return quantumWrite(x)?"slqRefQ":"slqRef"; }
+	// Where the index of a component is quantum, the simulator looks first whether the array has any components, which is
+	// classical, as a length is: an empty one fails also in a block that no basis state takes.
+	bool canBeEmpty(Expression array,Expression index){ return isQuantum(ty(index))&&!hasComponents(array); }
+	// Whether an array is known to have a component: by its type, as a table of the program, or as a variable, if everything that
+	// it is defined as has one (what is written into its components does not change how many there are).
+	bool hasComponents(Expression a,int depth=0){
+		BigInt n;
+		if(lengthOf(a,n)) return n>0;
+		a=bare(a);
+		if(depth>8) return false;
+		if(auto ta=cast(TypeAnnotationExp)a) return hasComponents(ta.e,depth+1);
+		if(auto ve=cast(VectorExp)a) return ve.e.length!=0;
+		if(auto ce=cast(CatExp)a) return hasComponents(ce.e1,depth+1)||hasComponents(ce.e2,depth+1);
+		if(auto ce=cast(CallExp)a){
+			auto t=target(ce);
+			auto prim=ce.isSquare||t.inst||!t.fd?null:preludeBuiltin(t.fd);
+			auto te=prim=="array"||prim=="vector"?cast(TupleExp)bare(ce.arg):null;
+			return te&&te.e.length==2&&between(te.e[0],BigInt(1),BigInt(long.max));
+		}
+		auto id=cast(Identifier)a;
+		if(!id||!id.meaning||cast(FunctionDef)id.meaning||id.meaning.scope_&&cast(TopScope)id.meaning.scope_) return false;
+		auto defs=definitions();
+		if(!defs) return false;
+		auto name=id.meaning.getName;
+		auto of=name in defs.of;
+		return of&&(*of).length&&name !in defs.remade&&(*of).all!(d=>d.value!is null&&hasComponents(d.value,depth+1));
+	}
+	string someOf(IndexExp ie,string array){ return canBeEmpty(ie.e,ie.a)?(swapping?"slqSomeMoved(":"slqSome(")~array~")":array; }
 	string setOf(Expression x){ return quantumWrite(x)?"slqSetQ":"slqSet"; }
 	bool quantumWrite(Expression x){ return !branch&&!skipDead&&x&&x.type&&isQuantum(ty(x)); }
 	// Where a component of a variable lies in the value that a statement has
@@ -5442,7 +5483,7 @@ final class Emitter{
 			if(tb.kind!=K.array&&tb.kind!=K.tuple) return null;
 			auto b=place(ie.e);
 			if(!b) return null;
-			if(tb.kind==K.array) return format("%s(%s,%s)",refOf(ie.e),b,expr(ie.a));
+			if(tb.kind==K.array) return format("%s(%s,%s)",refOf(ie.e),someOf(ie,b),expr(ie.a));
 			BigInt k;
 			if(constValue(ie.a,k)&&k>=0&&k<tb.elems.length) return format("%s.f%s",b,k);
 			if(tb.elems.length&&tb.elems.all!(x=>x.key()==tb.elems[0].key())) return format("%s((&%s.f0)[0..%s],%s)",refOf(ie.e),b,tb.elems.length,expr(ie.a));
@@ -5460,6 +5501,7 @@ final class Emitter{
 	}
 	// Components that are read are not taken out of what they are components of: see `swapStmt`.
 	int keptReads;
+	bool swapping; // components change places
 	bool makingClosure;
 	// The components that the `with` blocks around have taken out of variables and not put back yet.
 	Expression[] takenOut;
@@ -5617,7 +5659,7 @@ final class Emitter{
 			if(tb.kind!=K.array&&tb.kind!=K.tuple) unsupported(e,"component write target");
 			eachPlace(ie.e,(string b,CTy bt){
 				if(bitOf&&bt.word()){ bitOf(b,bt,ie.a); return; }
-				if(bt.kind==K.array){ dg(format("%s(%s,%s)",refOf(ie.e),b,expr(ie.a)),bt.elems[0]); return; }
+				if(bt.kind==K.array){ dg(format("%s(%s,%s)",refOf(ie.e),someOf(ie,b),expr(ie.a)),bt.elems[0]); return; }
 				if(bt.kind!=K.tuple) unsupported(e,"component write target");
 				BigInt k;
 				if(constValue(ie.a,k)&&k>=0&&k<bt.elems.length){ dg(format("%s.f%s",b,k),bt.elems[cast(size_t)k.toLong()]); return; }
@@ -5652,7 +5694,7 @@ final class Emitter{
 	// a bit of a word.
 	void writeAt(string p,CTy tb,Expression index,string value,CTy vt,Expression lhs,Expression given=null,Expression base=null){
 		BigInt k;
-		if(tb.kind==K.array) line(format("%s(*%s,%s,%s);",setOf(base),p,expr(index),coerceGiven(value,vt,tb.elems[0],lhs,given)));
+		if(tb.kind==K.array) line(format("%s(%s,%s,%s);",setOf(base),base&&canBeEmpty(base,index)?"slqSome(*"~p~")":"*"~p,expr(index),coerceGiven(value,vt,tb.elems[0],lhs,given)));
 		else if(tb.kind==K.tuple&&constValue(index,k)&&k>=0&&k<tb.elems.length) line(format("(*%s).f%s = %s;",p,k,coerceGiven(value,vt,tb.elems[cast(size_t)k.toLong()],lhs,given)));
 		else if(tb.kind==K.tuple&&tb.elems.length&&tb.elems.all!(x=>x.key()==tb.elems[0].key())) line(format("slqSet((&(*%s).f0)[0..%s],%s,%s);",p,tb.elems.length,expr(index),coerceGiven(value,vt,tb.elems[0],lhs,given)));
 		else if(tb.kind==K.tuple&&tb.elems.length){
@@ -12357,6 +12399,11 @@ final class Emitter{
 				j=f;
 			}
 			if(!needs) callees(text,(string g){ if(g in st.ghosty) needs=true; });
+			// (A statement for the rows of a mask, which there can be none of, that can fail on what is classical by itself.)
+			if(!needs&&text.canFind("]) continue;")){
+				needs=classicalPlace(text);
+				if(!needs) callees(text,(string g){ if(fails.get(g,false)) needs=true; });
+			}
 			return needs;
 		}
 		// The functions that can be called as a ghost (`slqGhost` above 0, and not for a row): from a ghost, from the code
@@ -12598,7 +12645,7 @@ final class Emitter{
 	// The parts of the runtime that ask whether a ghost runs, which code that knows better tells, see there.
 	static bool asksForGhosts(string name){
 		switch(name){
-			case "slqAt", "slqAtAny", "slqSet", "slqSetQ", "slqRefQ", "slqSetSliceQ", "slqBit", "slqSetBit", "slqFailQ", "slqAssert", "slqNSub", "slqNSubU", "slqFdiv", "slqFmod", "slqFdivU", "slqFmodU", "slqDupQ": return true;
+			case "slqAt", "slqAtAny", "slqAtMoved", "slqSet", "slqSetQ", "slqRefQ", "slqSetSliceQ", "slqBit", "slqSetBit", "slqFailQ", "slqAssert", "slqNSub", "slqNSubU", "slqFdiv", "slqFmod", "slqFdivU", "slqFmodU", "slqDupQ": return true;
 			default: return false;
 		}
 	}
@@ -13756,7 +13803,7 @@ final class Emitter{
 				});
 				return tmp;
 			}
-			if(tb.kind==K.array){ string a,i; both(a,i,expr(ie.e),indexCode(ie.a)); return format("slqAt%s(%s,%s)",isQuantum(ty(ie.a))?"Any":"",a,i); }
+			if(tb.kind==K.array){ string a,i; both(a,i,expr(ie.e),indexCode(ie.a)); return format("slqAt%s(%s,%s)",canBeEmpty(ie.e,ie.a)?swapping?"Moved":"Any":"",a,i); }
 			if(tb.kind==K.tuple){
 				BigInt k;
 				if(constValue(ie.a,k)&&k>=0&&k<tb.elems.length) return "("~expr(ie.e)~").f"~text(k);
@@ -13771,7 +13818,7 @@ final class Emitter{
 					// has a message of its own for a quantum index that only looks a component up.)
 					immutable looked=isQuantum(ty(ie.a))&&(ie.constLookup||ie.implicitDup);
 					line("cast(void)("~expr(ie.a)~");");
-					line(format("slqFailQ(\"%sindex out of bounds\");",looked?"array ":""));
+					line(format("slqFail\x02(\"%sindex out of bounds\",%s);",looked?"array ":"",siteCode(wholeIndex(e,translating).loc,true)));
 					return freshLocal(cty(ty(e),e));
 				}
 				if(tb.elems.length&&(!branch||kernel !is null||!isQuantum(ty(e)))){
@@ -14850,7 +14897,7 @@ final class Emitter{
 				if(arr in kernelTrees) treeWrite(arr);
 				else if(!ownWrite(bid.meaning.getName,tb,true)) unsupported(lhs,"classical array written by a statement that runs once per branch");
 				auto i=indexCode(ie.a);
-				line(format("%s(%s,%s,%s);",setOf(ie.e),arr,i,coerceGiven(value,vt,tb.elems[0],lhs,given)));
+				line(format("%s(%s,%s,%s);",setOf(ie.e),someOf(ie,arr),i,coerceGiven(value,vt,tb.elems[0],lhs,given)));
 				return;
 			}
 			if(tb.kind==K.tuple&&!(branch&&isQuantum(ty(ie.e)))){
@@ -16711,6 +16758,8 @@ final class Emitter{
 		return x;
 	}
 	void swapStmt(DefineExp de){
+		swapping=true;
+		scope(exit) swapping=false;
 		auto x=swapped(de);
 		translating~=x[0];
 		scope(exit){ translating.length-=1; translating.assumeSafeAppend(); }
@@ -19071,7 +19120,11 @@ string slqSays(string kind,string msg,uint at,bool coloured){
 	static string[] places, lines;
 	if(places is null){ places=slqPlaces.split('\n'); lines=slqLines.split('\n'); }
 	if(!at||at>places.length) return "(location missing): "~kind~msg~"\n";
-	auto p=places[at-1].split('\t'), line=lines[to!size_t(p[1])];
+	auto p=places[at-1].split('\t');
+	immutable number=to!size_t(p[1]);
+	// (A program of HQIR can name a Silq file that is not there.)
+	if(number>=lines.length) return (coloured?"\033[1m":"")~p[0]~": "~kind~msg~(coloured?"\033[0m":"")~"\n";
+	auto line=lines[number];
 	auto marks=places[at-1][p[0].length+p[1].length+2..$];
 	if(!coloured) return p[0]~": "~kind~msg~"\n"~line~"\n"~marks~"\n";
 	// (As the simulator writes to a terminal.)
@@ -19545,12 +19598,19 @@ slqPlain!T slqAt(T,I)(const(T)[] a,I index,uint at=0){
 	}
 	return cast(slqPlain!T)a[cast(size_t)i];
 }
-// (For an index that is quantum, the simulator looks first whether there is
-// anything at all, which is classical, as a length is.)
+// (For an index that is quantum, the simulator looks first whether there is anything at all, which is classical, as a length
+// is; whether the index is one of a component is not. `at` says the former, see `canBeEmpty` in slq2d.d.)
 slqPlain!T slqAtAny(T,I)(const(T)[] a,I index,uint at=0){
-	if(!a.length) slqFail("array index out of bounds",at|0x8000_0000);
-	return slqAt(a,index,at);
+	if(!a.length) slqFail("array index out of bounds",at);
+	return slqAt(a,index,at&0x7fff_ffff);
 }
+// (It has other words for that where components change places: `(x[i],x[j]):=(x[j],x[i])`.)
+slqPlain!T slqAtMoved(T,I)(const(T)[] a,I index,uint at=0){
+	if(!a.length) slqFail("index out of bounds",at);
+	return slqAt(a,index,at&0x7fff_ffff);
+}
+T[] slqSome(T)(T[] a,uint at=0){ if(!a.length) slqFail("array index out of bounds",at); return a; }
+T[] slqSomeMoved(T)(T[] a,uint at=0){ if(!a.length) slqFail("index out of bounds",at); return a; }
 void slqSet(T,I)(T[] a,I index,T v,uint at=0){
 	immutable i=slqIdx(index);
 	if(i<0||i>=a.length){ if(slqDrops(at)) return; slqIndexFail(i,a.length,at); }
@@ -19588,8 +19648,12 @@ slqPlain!T slqAt(bool W,T,I)(const(T)[] a,I index,uint at=0){
 	}
 }
 slqPlain!T slqAtAny(bool W,T,I)(const(T)[] a,I index,uint at=0){
-	if(!a.length) slqFail("array index out of bounds",at|0x8000_0000);
-	return slqAt!W(a,index,at);
+	if(!a.length) slqFail("array index out of bounds",at);
+	return slqAt!W(a,index,at&0x7fff_ffff);
+}
+slqPlain!T slqAtMoved(bool W,T,I)(const(T)[] a,I index,uint at=0){
+	if(!a.length) slqFail("index out of bounds",at);
+	return slqAt!W(a,index,at&0x7fff_ffff);
 }
 void slqSet(bool W,T,I)(T[] a,I index,T v,uint at=0){
 	static if(W) slqSet(a,index,v,at);
@@ -28551,6 +28615,9 @@ of FILE is run. Programs of HQIR (.hqir) and OpenQASM (.qasm) are run as well.
 --root=name           also compile function name, without running it; may be repeated
 --run=a=1,b=pi/2      of a program of OpenQASM: the values of its inputs
 --bits                of a program of OpenQASM: print its classical variables only
+--match-silq[=file]   of a program of HQIR: print the result as silq --run prints it,
+                      by the type that it has in the Silq file, which is read and
+                      analysed for that (default: by what the HQIR says)
 --repeat=n            repeat the run n times
 --trace               print the state and each statement before it runs
 --seed=n              use a fixed random seed (not the outcomes silq gives for it)
@@ -28702,6 +28769,7 @@ struct Cli{
 	bool projectForget; // --project-forget: `forget(x=v)` keeps the basis states where that is so
 	bool skipDead; // --skip-dead-branches: no ghosts, see `Emitter.skipDead`
 	bool onlyBits; // --bits: of a program of OpenQASM, the qubits are not printed
+	bool matchSilq; string silqFile; // --match-silq[=file]: the result of a program of HQIR is printed by its type in the Silq file
 	bool noGhosts(){ import std.process: environment; return skipDead||environment.get("SLQ2D_GHOSTS","")=="0"; }
 	bool trace; // --trace: every statement prints the state and itself before it runs
 	bool json; // --print-format=json-stream: what is printed is an event a line
@@ -29101,24 +29169,20 @@ void inParts(ref string source,ref string[] tables,size_t count){
 	}).array;
 }
 // (`tables`: what stands after the program. It can be long, so it is not joined with it.)
-// How Silq prints the result of the function `name` of the Silq file at `path`,
-// for the printer of programs of HQIR (see `hvPutView` in hqir2d.d): HQIR has
-// tuples and vectors alike, and numbers of all kinds as integers, so where
-// the Silq file that a program was compiled from is there, the type of the
-// result is taken from it, as the Silq driver of slq2d takes it (`printTypes`).
-// Null, where there is no such file, or it has no such function.
-// What the Silq file that a program of HQIR was compiled from says of the function that runs: how its result
-// is printed (see `printView`), and the function, for a print function where the program has none.
+// How Silq prints the result of the function `name` of the Silq file at `path`, for `--match-silq`: HQIR has tuples and
+// vectors alike, and numbers of all kinds as integers, and this is the type that the file gives the result (`view`, see
+// `printView`, and `hvPutView` in hqir2d.d). And the function, for a print function where the program has none. Neither where
+// there is no such function. (`forWriter`: with the loops made functions, as `silq --compile` reads it, which takes
+// large programs much longer. The print function by itself, which is made from the type, does not need that.)
 struct SourceInfo{ string view; FunctionDef fd; }
-SourceInfo sourceInfo(string path,string name){
+SourceInfo sourceInfo(string path,string name,bool forWriter=false){
 	import std.file : exists;
 	import std.path : extension;
 	if(!path.length||path.extension!=".slq"||!exists(path)) return SourceInfo.init;
 	static final class Quiet: ErrorHandler{}
 	auto err=new Quiet;
 	Expression[] exprs; TopScope sc;
-	// (As `silq --compile` reads it, for Silq's writer: with the loops made functions.)
-	astopt.removeLoops=true;
+	if(forWriter) astopt.removeLoops=true;
 	try{
 		if(importModule(path,err,exprs,sc,Location.init)||err.nerrors) return SourceInfo.init;
 	}catch(Exception){ return SourceInfo.init; }
@@ -29241,29 +29305,41 @@ int runHqir(string[] files,ref Cli cli){
 	try{
 		auto prog=hqir2d.readFiles(files);
 		if(hqir2d.entryName(prog,cli.mainFunction) !in prog.fns) return 0; // (as the simulator: nothing to run)
-		// (The Silq file that the program was compiled from: as its locations say, which hqir keeps with
-		// `--no-strip`, as `compiled_IR(file)`; else one of the same name beside the first file of HQIR.)
-		import std.path : setExtension;
-		import std.file : exists;
-		auto source=hqir2d.sourceOf(prog,cli.mainFunction);
-		if(source.startsWith("compiled_IR(")&&source.endsWith(")")) source=source["compiled_IR(".length..$-1];
-		import std.path : extension;
-		if(!source.length||source.extension!=".slq"||!exists(source)){
-			// (`x.hqir`, or `x.o3.hqir` and so on: `x.slq`.)
-			import std.path : stripExtension;
-			for(auto stem=files[0].stripExtension;;stem=stem.stripExtension){
-				source=stem~".slq";
-				if(exists(source)||stem.extension.length==0) break;
+		// `--match-silq`: the type of the result is that of the Silq file that the program was compiled from. That is the one
+		// that is given, or that its locations say, which hqir keeps with `--no-strip`, as `compiled_IR(file)`; else one of
+		// the same name beside the first file of HQIR. (Otherwise the file is not even looked for: to analyse a large program
+		// can take longer than all else.)
+		SourceInfo info;
+		string source;
+		if(cli.matchSilq){
+			import std.file : exists;
+			import std.path : extension, stripExtension;
+			source=cli.silqFile.length?cli.silqFile:hqir2d.sourceOf(prog,cli.mainFunction);
+			if(source.startsWith("compiled_IR(")&&source.endsWith(")")) source=source["compiled_IR(".length..$-1];
+			if(!cli.silqFile.length&&(!source.length||source.extension!=".slq"||!exists(source))){
+				// (`x.hqir`, or `x.o3.hqir` and so on: `x.slq`.)
+				for(auto stem=files[0].stripExtension;;stem=stem.stripExtension){
+					source=stem~".slq";
+					if(exists(source)||stem.extension.length==0) break;
+				}
+			}
+			if(!exists(source)){
+				stderr.writeln("slq2d: `--match-silq` needs the Silq file that ",files[0]," was compiled from: there is no ",source);
+				return 1;
+			}
+			info=sourceInfo(source,cli.mainFunction);
+			if(!info.fd){
+				stderr.writeln("slq2d: `--match-silq`: the frontend does not take ",source,", or it has no function ",cli.mainFunction);
+				return 1;
 			}
 		}
-		auto info=sourceInfo(source,cli.mainFunction);
 		// (The print function that Silq writes for main; for another function, or where the program does not
-		// have it, as `hqir --dump` leaves it out, one that Silq's writer makes for it: else what the function
-		// gives is printed as it is.)
+		// have it, as `hqir --dump` leaves it out, one that Silq's writer makes for it, with `--match-silq`: else what the
+		// function gives is printed as it is, see `hvJoined` in hqir2d.d.)
 		string print=hqir2d.entryName(prog,cli.mainFunction)=="silq_function.main"?"silq_main_print":null;
-		if(print !in prog.fns&&info.fd){
-			print=null;
-			import std.process : environment;
+		if(print !in prog.fns) print=null;
+		if(!print&&info.fd){
+			import std.process : environment, execute;
 			// (`SLQ2D_HQ_PRINT=0`: none; `=show`: what the writer made goes to standard error as well.)
 			immutable how=environment.get("SLQ2D_HQ_PRINT","");
 			if(how!="0"){
@@ -29274,7 +29350,14 @@ int runHqir(string[] files,ref Cli cli){
 				}
 				try{
 					print=hqir2d.addPrint(prog,made(false),"slq2d.print.");
-					if(!print) print=hqir2d.addPrint(prog,made(true),"slq2d.print.all.");
+					// (One that calls something of the program needs all of it, as `silq --compile` writes it: another
+					// slq2d reads the file for that.)
+					if(!print){
+						import std.file : thisExePath;
+						auto all=execute([thisExePath]~(cli.library.length?["--library="~cli.library]:null)~[source],["SLQ2D_HQ_WRITE":cli.mainFunction]);
+						if(how=="show") stderr.write(all.output);
+						if(all.status==0) print=hqir2d.addPrint(prog,all.output,"slq2d.print.all.");
+					}
 				}catch(Throwable e){ print=null; if(how=="show") stderr.writeln("slq2d: no print function: ",e.msg); } // (a program that the writer cannot write)
 			}
 		}
@@ -29783,6 +29866,7 @@ int main(string[] args){
 		.add!("no-cache")((){ cli.noCache=true; return 0; })
 		.add!("skip-dead-branches")((){ cli.skipDead=true; return 0; })
 		.add!("bits")((){ cli.onlyBits=true; return 0; })
+		.addOptional!("match-silq")((string arg){ cli.matchSilq=true; cli.silqFile=arg; return 0; })
 		.add!("clear-cache")((){ cli.clearCache=true; return 0; })
 		.add!("library")((string arg){ cli.library=arg; return 0; })
 		.add!("inference-limit")((string v){ astopt.inferenceLimit=to!int(v); return 0; })
@@ -29840,6 +29924,18 @@ int main(string[] args){
 		return 1;
 	}
 	if(files.any!(f=>f.extension==".hqir")) return runHqir(files,cli);
+	if(cli.matchSilq){
+		stderr.writeln("slq2d: `--match-silq` is for programs of HQIR");
+		return 1;
+	}
+	// (Asked by another slq2d, which prints the result of a program of HQIR: see `runHqir`.)
+	if(environment.get("SLQ2D_HQ_WRITE",null).length&&files.length==1){
+		auto info=sourceInfo(files[0],environment["SLQ2D_HQ_WRITE"],true);
+		if(!info.fd) return 1;
+		try stdout.write(printFunctionText(info.fd,true));
+		catch(Throwable) return 1;
+		return 0;
+	}
 	if(qasm) return runQasm(files,cli);
 	version(linux){
 		int told=-1;
