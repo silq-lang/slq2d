@@ -2047,6 +2047,7 @@ bool hvEq(HV a,HV b){
 
 // ---- Classical builtins ----
 Z hqFloorDiv(Z a,Z b){
+	import std.bigint : BigInt;
 	if(b==Z(0)) slqFail("int division by zero");
 	if(a.small&&b.small){ long x=a.val, y=b.val, q=x/y; if(x%y!=0&&((x<0)!=(y<0))) q--; return Z(q); }
 	BigInt x=a.big, y=b.big, q=x/y, r=x%y;
@@ -2054,6 +2055,7 @@ Z hqFloorDiv(Z a,Z b){
 	return Z(q);
 }
 Z hqFloorMod(Z a,Z b){
+	import std.bigint : BigInt;
 	if(b==Z(0)) slqFail("int division by zero");
 	if(a.small&&b.small){ long x=a.val, y=b.val, r=x%y; if(r!=0&&((r<0)!=(y<0))) r+=y; return Z(r); }
 	BigInt x=a.big, y=b.big, r=x%y;
@@ -2065,6 +2067,7 @@ Z hqPow(Z a,Z n){
 	if(n>Z(uint.max)) slqFail("exponent too large");
 	// (As often as programs of HQIR compute 2^n, for the width n of an integer: by squaring, in words until it does not fit.)
 	if(a.small) return a.pow(n);
+	import std.bigint : BigInt;
 	BigInt r=1, x=a.big;
 	ulong e=cast(ulong)n.toLong();
 	while(e){ if(e&1) r*=x; e>>=1; if(e) x*=x; }
@@ -2076,6 +2079,7 @@ Z hqGcd(Z a,Z b){
 		while(y){ immutable r=x%y; x=y; y=r; }
 		return Z(x);
 	}
+	import std.bigint : BigInt;
 	BigInt x=a.big, y=b.big;
 	if(x<0) x=-x;
 	if(y<0) y=-y;
@@ -2144,6 +2148,7 @@ Z hqFloatToInt(double x){
 	import std.math : frexp, ldexp;
 	int e;
 	immutable m=frexp(x,e); // x = m·2^e, 0.5 ≤ |m| < 1
+	import std.bigint : BigInt;
 	BigInt r=cast(long)ldexp(m,53);
 	e-=53;
 	if(e>0) r<<=e; else r>>=-e;
@@ -2156,6 +2161,7 @@ HV hqFromInt(HV a){
 	auto z=hvZ(a);
 	if(z.small) return hvFloat(cast(double)z.val);
 	// (Rounded to nearest, ties to even, as Python's float() of an int.)
+	import std.bigint : BigInt;
 	auto b=z.big;
 	immutable neg=b<0;
 	if(neg) b=-b;
@@ -3148,7 +3154,7 @@ int hvCmp(HV a,HV b){
 }
 
 // A number too large for a word, from its digits.
-Z hqBigZ(string digits){ return Z(BigInt(digits)); }
+Z hqBigZ(string digits){ return slqBig(digits); }
 HV hqHypot3(HV a,HV b,HV c){ static import std.math; return hvFloat(std.math.hypot(hvF(a),hvF(b),hvF(c))); }
 // ---- Calls ----
 Col hqBit(HQ q){
@@ -3360,6 +3366,7 @@ bool[] hqFixed(string name,HV[] c,const(bool)[] x){
 		if(signedIn&&m&&x[m-1]) w-=1L<<m;
 		v=Z(w);
 	}else{
+		import std.bigint : BigInt;
 		BigInt w=0;
 		foreach_reverse(b;x){ w*=2; if(b) w+=1; }
 		if(signedIn&&x[m-1]){ BigInt t=1; foreach(j;0..m) t*=2; w-=t; }

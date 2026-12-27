@@ -980,6 +980,7 @@ final class Emitter{
 	void newRound(){
 		changed=false;
 		foreseenCalls=null; foreseenReturns=null; scanLoops=null;
+		works=null; scanAround=null;
 		callGraph=null; effectMemo=null; effectsSettled=false; hasGates=false; printsReferences=false;
 		inQuantumBlocks=null; saysInQuantumBlock=false; afterReturns=null; assertsItself=null;
 		targetMemo=null; dispatchMemo=null; reverseMemo=null;
@@ -2678,6 +2679,7 @@ final class Emitter{
 		}
 		auto decl=format("struct C%s {",s.id);
 		foreach(i,f;fields) decl~=format(" %s f%s;",f.t.cname(),i);
+		if(!fields.length) decl~=oneValue(format("C%s",s.id));
 		structDecls~=decl~" }";
 		fieldBusy.remove(s.id);
 		return fieldTable[s.id]=fields;
@@ -3704,6 +3706,9 @@ final class Emitter{
 		if(inst.state==1) return Env.none;
 		return null;
 	}
+	// A struct without fields has one value, but a byte that nothing writes, which an array of them is compared by if nothing
+	// else is said.
+	static string oneValue(string name){ return " bool opEquals(const "~name~" b)const{ return true; } size_t toHash()const nothrow @safe{ return 0; }"; }
 	void declareStruct(CTy t){
 		auto n=t.tupleName();
 		if(t.never||t.typeVal||n in structSeen) return;
@@ -3711,6 +3716,7 @@ final class Emitter{
 		auto s="struct "~n~" {";
 		if(t.kind==K.sum) s~=" enum slqSum=true; int tag;";
 		foreach(i,e;t.elems) s~=" "~e.cname()~" f"~to!string(i)~";";
+		if(t.kind==K.tuple&&!t.elems.length) s~=oneValue(n);
 		// (Two values of a union type are equal if their members are.)
 		if(t.pair) s~=" enum slqPair=true; bool opEquals(const "~n~" b)const{ return f0==b.f0; } size_t toHash()const nothrow @trusted{ return hashOf(f0); }";
 		structDecls~=s~" }";
@@ -4918,9 +4924,9 @@ final class Emitter{
 		immutable savedBlock=inQuantumBlock, savedReturned=returnedSome;
 		inQuantumBlock=0; returnedSome=false;
 		scope(exit){ inQuantumBlock=savedBlock; returnedSome=savedReturned; }
-		auto savedLoops=scanLoops;
-		scanLoops=null;
-		scope(exit) scanLoops=savedLoops;
+		auto savedLoops=scanLoops, savedAround=scanAround;
+		scanLoops=null; scanAround=null;
+		scope(exit){ scanLoops=savedLoops; scanAround=savedAround; }
 		callGraph[inst]=[];
 		effectMemo[inst]=0;
 		effectsSettled=false;
@@ -5226,7 +5232,7 @@ final class Emitter{
 		if(auto de=cast(DefineExp)e){
 			scan(de.e2,inst);
 			// A gate that is undone is a gate.
-			if(cast(CallExp)bare(de.e1)) effectMemo[inst]|=1;
+			if(cast(CallExp)bare(de.e1)){ effectMemo[inst]|=1; works[inst]~=Work(scanAround,0,null,null,true); }
 			auto savedFrom=replacedFrom;
 			replacedFrom=replacedFrom.dup;
 			replaces(de.replacements,replacedFrom);
@@ -5318,6 +5324,14 @@ final class Emitter{
 			if(t.inst){ callGraph[inst]~=t.inst; if(inQuantumBlock) inQuantumBlocks[t.inst]=true; if(returnedSome) afterReturns[t.inst]=true; explore(t.inst); }
 			else if(t.fd&&(inQuantumBlock||returnedSome)&&says(t.fd)) saysInQuantumBlock=true;
 			if(!t.inst&&t.fd&&!preludeTemplate(ce,t)) effectMemo[inst]|=gateName(t.fd)?1:measures(t.fd)?2:dumps(t.fd)?8:says(t.fd)?4:0;
+			if(t.inst) works[inst]~=Work(scanAround,0,t.inst);
+			else if(t.fd){
+				switch(gateName(t.fd)){ case "H","rX","rY": works[inst]~=Work(scanAround,0,null,null,true); break; default: }
+				if(auto prim=ce.isSquare?null:preludeBuiltin(t.fd)) if(prim=="vector"||prim=="array"){
+					auto given=cast(TupleExp)bare(ce.arg);
+					works[inst]~=Work(scanAround,0,null,given&&given.e.length==2?given.e[0]:ce.arg);
+				}
+			}
 			return;
 		}
 		// (What always fails says so also where no basis state gets to it: see `failsHere`.)
@@ -5337,7 +5351,7 @@ final class Emitter{
 		if(auto vfe=cast(VectorForExp)e){
 			foreach(x;e.components) scan(x,inst);
 			// The element of a comprehension is a function of its own.
-			if(vfe.fd){ auto ci=instanceOf(vfe.fd); bindElement(vfe,ci); foreseenCalls[inst]~=ForeseenCall(ci,Target.init,vfe,scanLoops); callGraph[inst]~=ci; if(inQuantumBlock) inQuantumBlocks[ci]=true; if(returnedSome) afterReturns[ci]=true; explore(ci); }
+			if(vfe.fd){ auto ci=instanceOf(vfe.fd); bindElement(vfe,ci); foreseenCalls[inst]~=ForeseenCall(ci,Target.init,vfe,scanLoops); works[inst]~=Work(scanAround~vfe.fe,0,ci); callGraph[inst]~=ci; if(inQuantumBlock) inQuantumBlocks[ci]=true; if(returnedSome) afterReturns[ci]=true; explore(ci); }
 			return;
 		}
 		if(auto we=cast(WithExp)e){
@@ -5378,10 +5392,12 @@ final class Emitter{
 		auto savedBound=boundInLoop;
 		if(dw) boundInLoop=null;
 		if((bdy||dw)&&returnsSome(e,inQuantumBlock!=0)) returnedSome=true;
-		auto loopsBefore=scanLoops;
+		auto loopsBefore=scanLoops, aroundBefore=scanAround;
 		if(auto fe=cast(ForExp)e) scanLoops=loopsBefore~fe;
+		if(bdy||dw) scanAround=aroundBefore~e;
+		if(auto c=cast(CompoundExp)e) works[inst]~=Work(scanAround,c.s.length);
 		foreach(x;e.components) scan(x,inst);
-		scanLoops=loopsBefore;
+		scanLoops=loopsBefore; scanAround=aroundBefore;
 		if(bdy) backEdges(bdy);
 		if(dw){
 			backEdgesDoWhile(dw);
@@ -11011,6 +11027,71 @@ final class Emitter{
 		}
 		settleSpans();
 		occurring=null;
+	}
+	// ---- Programs that do little ----
+	// Most programs that are run once do so little that it takes much longer to optimize them than to run them. How much a
+	// program does at most can often be told: how many statements it runs, by the loops around them and the calls, times the
+	// rows that there can be, two for each gate that makes a superposition.
+	static struct Work{ Expression[] around; size_t statements; Inst calls; Expression length; bool splits; }
+	Work[][Inst] works;      // of each function, by the scan
+	Expression[] scanAround; // the loops around what is scanned
+	string workUnknown; // what of it could not be told (for work on slq2d itself: SLQ2D_SHOW=work)
+	double workOf(Inst[] entries){
+		import std.math: pow, abs;
+		double unknown(string why,Expression at){ workUnknown=why~(at?" `"~at.toString().split("\n")[0]~"`":""); return double.infinity; }
+		double[Inst] times;
+		Inst[] order;
+		int[Inst] state;
+		bool endless=false;
+		void visit(Inst inst){
+			if(auto s=inst in state){ if(*s==1) endless=true; return; } // (one that calls itself)
+			state[inst]=1;
+			foreach(ref w;works.get(inst,null)) if(w.calls) visit(w.calls);
+			state[inst]=2;
+			order~=inst;
+		}
+		foreach(inst;entries){ visit(inst); times[inst]=times.get(inst,0)+1; }
+		if(endless) return unknown("a function that calls itself",null);
+		auto savedCur=cur; auto savedEnv=env; auto savedMemo=spanMemo; auto savedNamed=spanOfName; auto savedLoops=loopsAround;
+		scope(exit){ cur=savedCur; env=savedEnv; spanMemo=savedMemo; spanOfName=savedNamed; loopsAround=savedLoops; }
+		double statements=0, splits=0;
+		foreach_reverse(inst;order){
+			immutable calls=times.get(inst,0);
+			if(calls==0) continue;
+			cur=inst; env=inst.env; spanMemo=null; spanOfName=null;
+			auto defs=definitions();
+			foreach(ref w;works.get(inst,null)){
+				double here=calls;
+				loopsAround=null;
+				foreach(l;w.around){
+					if(auto fe=cast(ForExp)l){
+						auto range=fe.aggr.isRange();
+						if(!range||!range.left||!range.right) return unknown("a loop",fe);
+						auto a=integerSpan(range.left), b=integerSpan(range.right);
+						immutable by=literalStep(range.step);
+						if(!a.known||!b.known||!by) return unknown("the bounds of a loop",fe);
+						auto name=Definitions.counterName(fe);
+						loopsAround=loopsAround.dup;
+						if(defs&&defs.plainCounter(fe)) loopsAround[name]=fe; else loopsAround.remove(name);
+						immutable far=by<0?cast(double)a.hi-b.lo:cast(double)b.hi-a.lo;
+						here*=max(0.0,far+1)/abs(by);
+					}else if(auto re=cast(RepeatExp)l){
+						auto n=integerSpan(re.num);
+						if(!n.known) return unknown("the rounds of a loop",re);
+						here*=max(0L,n.hi);
+					}else return unknown("a loop",l);
+				}
+				if(w.length){
+					auto n=integerSpan(w.length);
+					if(!n.known) return unknown("the length",w.length);
+					statements+=here*max(0L,n.hi);
+				}
+				statements+=here*w.statements;
+				if(w.splits) splits+=here;
+				if(w.calls) times[w.calls]=times.get(w.calls,0)+here;
+			}
+		}
+		return splits>40?double.infinity:statements*pow(2.0,splits);
 	}
 	int refinements;
 	enum mostRefinements=3;
@@ -18479,7 +18560,6 @@ immutable string silqRuntime=q"EOD
 import core.stdc.stdio : cprintf=printf, cputchar=putchar, fprintf, stderr, snprintf, fwrite, stdout;
 import core.stdc.math : cos, sin, sqrt, atan2, floor, log10, pow, fabs;
 import core.checkedint : adds, subs, muls;
-import std.bigint : BigInt;
 
 // All output goes through these two, so that a value can also be formatted
 // into a buffer (the basis states of a printed superposition are aligned).
@@ -18492,6 +18572,7 @@ void printf(A...)(const(char)* f,A a){
 	auto n=snprintf(tmp.ptr,tmp.length,f,a);
 	slqBuf~=tmp[0..n];
 }
+pragma(inline,false) void printf(const(char)* f,long a){ printf!long(f,a); } // (the one that most programs have: not an instance in each)
 
 // A run-time error of the Silq program. `rendered` is the complete text for
 // an error whose place in the source is known.
@@ -18528,7 +18609,8 @@ version(linux) extern(C) nothrow @nogc int backtrace(void**,int);
 // call in both blocks of a condition stays two, each of which has its place.)
 version(LDC){
 	import ldc.attributes : llvmAttr;
-	alias slqOwnFrame=imported!"std.meta".AliasSeq!(llvmAttr("disable-tail-calls","true"),llvmAttr("nomerge"));
+	alias SlqAttributes(A...)=A;
+	alias slqOwnFrame=SlqAttributes!(llvmAttr("disable-tail-calls","true"),llvmAttr("nomerge"));
 }else enum slqOwnFrame=0;
 // The calls of Silq functions in the program, one per line: the line of the D
 // program that has it, its place (see `slqPlaces`), with `!` if what it calls
@@ -18694,7 +18776,8 @@ void slqReport(SlqError e){
 		import core.stdc.stdlib : getenv;
 		import core.stdc.string : strcmp;
 		auto term=getenv("TERM");
-		terminal=!(term&&!strcmp(term,"dumb"))&&isatty(2)==1;
+		auto told=getenv("SLQ_TERMINAL"); // (from slq2d, if it writes for this program)
+		terminal=!(term&&!strcmp(term,"dumb"))&&(told?!strcmp(told,"1"):isatty(2)==1);
 	}
 	auto text=e.rendered(terminal);
 	fwrite(text.ptr,1,text.length,stderr);
@@ -18975,22 +19058,24 @@ size_t slqStackSize(){
 	immutable size=memory/4;
 	return (size<(size_t(16)<<30)?size:size_t(16)<<30)&~size_t(0xffff);
 }
-Thread slqDeepThread(void delegate() dg,size_t size){
+// (It gives a `Thread`. No declaration in the runtime names a thread or a
+// lock of the system, as the D compiler would read the modules that have
+// those for each program.)
+Object slqDeepThread(void delegate() dg,size_t size){
+	import core.thread : Thread;
 	for(;;size/=4){
 		auto thread=new Thread((){ slqGuardStack(); dg(); },size<(size_t(1)<<20)?0:size);
 		try return thread.start();
 		catch(Throwable t){ if(size<(size_t(1)<<20)) throw t; }
 	}
 }
+void slqJoin(Object thread){ import core.thread : Thread; (cast(Thread)thread).join(); }
 // Where a stack does end, the program says so. (The system reports it as
 // memory that is not there; the page below a stack never is.)
-version(linux){
-	import core.sys.posix.pthread : pthread_t, pthread_attr_t;
-	extern(C) nothrow @nogc int pthread_getattr_np(pthread_t,pthread_attr_t*);
-}
 version(linux) void slqGuardStack(){
 	import core.sys.posix.signal;
 	import core.sys.posix.pthread;
+	pragma(mangle,"pthread_getattr_np") extern(C) static nothrow @nogc int pthread_getattr_np(pthread_t,pthread_attr_t*);
 	import core.stdc.stdlib : malloc;
 	static size_t low; // the end of the stack of this thread
 	extern(C) static nothrow void handler(int,siginfo_t* info,void*){
@@ -19021,9 +19106,9 @@ version(linux) void slqGuardStack(){
 	sigemptyset(&action.sa_mask);
 	sigaction(SIGSEGV,&action,null);
 }else void slqGuardStack(){}
-int slqMain(string[] args,void function()[] entries){
+int slqMain(string[] args,const(void function())[] entries){
 	int status=1;
-	slqDeepThread((){
+	slqJoin(slqDeepThread((){
 		try status=slqProgram(args,entries);
 		catch(Throwable t){
 			import core.exception : OutOfMemoryError;
@@ -19032,7 +19117,7 @@ int slqMain(string[] args,void function()[] entries){
 			auto text=cast(OutOfMemoryError)t?"error: out of memory\n":t.toString()~"\n";
 			fwrite(text.ptr,1,text.length,stderr);
 		}
-	},slqStackSize()).join();
+	},slqStackSize()));
 	return status;
 }
 __gshared bool slqJsonStream; // built for `--print-format=json-stream`
@@ -19060,7 +19145,7 @@ const(ubyte)[] slqWords(){
 }
 // Options of the generated program; slq2d passes its own on.
 __gshared ulong slqRepeats=1; // how often it runs
-int slqProgram(string[] args,void function()[] entries){
+int slqProgram(string[] args,const(void function())[] entries){
 	import std.random : rndGen;
 	import std.conv : to;
 	import std.algorithm : startsWith;
@@ -19596,22 +19681,26 @@ pragma(inline,true){
 // Silq's ℕ and ℤ are unbounded. A Z holds a value of up to 63 bits in place
 // and anything larger as a pointer to a big integer, so that the common case
 // costs one test more than machine arithmetic.
+// (The big ones are Phobos's. Only functions that are compiled with the
+// runtime name them: std.bigint takes the D compiler longer to read than
+// all else that a program imports, and what is rare is a call.)
 struct Z{
 	union{ size_t raw; void* ptr; } // an even word is twice the value; an odd one points to a BigInt
 	pragma(inline,true) this(long v){
 		if(v>=-(1L<<62)&&v<(1L<<62)) raw=cast(size_t)(v<<1);
-		else ptr=box(BigInt(v));
+		else ptr=slqBoxed(v);
 	}
-	this(BigInt b){
+	// (Of a BigInt.)
+	this(B)(B b) if(is(typeof(b.ulongLength))){
 		if(b>=-(1L<<62)&&b<(1L<<62)) raw=cast(size_t)(b.toLong()<<1);
 		else ptr=box(b);
 	}
-	static void* box(BigInt b){
-		auto p=new BigInt;
+	static void* box(B)(B b){
+		auto p=new B;
 		*p=b;
 		return cast(void*)(cast(size_t)cast(void*)p|1);
 	}
-	static Z fromU(ulong v){ return v<(1UL<<62)?Z(cast(long)v):Z(BigInt(v)); }
+	static Z fromU(ulong v){ return v<(1UL<<62)?Z(cast(long)v):slqBoxedU(v); }
 	pragma(inline,true) bool small()const{ return (raw&1)==0; }
 	// Of a number that is known to be small, and such a number, without looking.
 	pragma(inline,true) static Z tiny(long v){
@@ -19621,21 +19710,21 @@ struct Z{
 		return z;
 	}
 	// Of a number that a word holds.
-	pragma(inline,true) long exact()const{ return small?val:big.toLong(); }
+	pragma(inline,true) long exact()const{ return small?val:slqBigLong(this); }
 	pragma(inline,true) long tinyVal()const{
 		debug(slqSmall) if(!small) slqFail("slq2d: a number that should be small is not");
 		return cast(long)raw>>1;
 	}
 	pragma(inline,true) long val()const{ return cast(long)raw>>1; }
-	BigInt big()const{ return small?BigInt(val):*cast(BigInt*)(raw&~cast(size_t)1); }
-	pragma(inline,true) bool opEquals(const Z b)const{ return raw==b.raw||(!small&&!b.small&&big==b.big); }
+	auto big()()const{ import std.bigint : BigInt; return small?BigInt(val):*cast(BigInt*)(raw&~cast(size_t)1); }
+	pragma(inline,true) bool opEquals(const Z b)const{ return raw==b.raw||(!small&&!b.small&&slqBigCmp(this,b)==0); }
 	pragma(inline,true) int opCmp(const Z b)const{
 		if(small&&b.small) return (cast(long)raw>cast(long)b.raw)-(cast(long)raw<cast(long)b.raw);
-		return big.opCmp(b.big);
+		return slqBigCmp(this,b);
 	}
 	size_t toHash()const nothrow @trusted{
 		if((raw&1)==0) return raw*0x9E3779B97F4A7C15UL;
-		try{ return (cast(BigInt*)(raw&~cast(size_t)1)).toHash(); }catch(Exception){ return 0; }
+		return slqBigHash(this);
 	}
 	pragma(inline,true) Z opBinary(string op)(const Z b)const if(op=="+"||op=="-"||op=="*"){
 		if(small&&b.small){
@@ -19645,7 +19734,9 @@ struct Z{
 			else immutable r=muls(val,cast(long)b.raw,o);
 			if(!o){ Z z; z.raw=cast(size_t)r; return z; }
 		}
-		return Z(mixin("big"~op~"b.big"));
+		static if(op=="+") return slqBigAdd(this,b);
+		else static if(op=="-") return slqBigSub(this,b);
+		else return slqBigMul(this,b);
 	}
 	pragma(inline,true) Z opUnary(string op:"-")()const{ return Z(0)-this; }
 	// Truncating towards minus infinity, as Silq's `div` and `%`.
@@ -19657,10 +19748,7 @@ struct Z{
 			if(x%y!=0&&((x<0)!=(y<0))) q--;
 			return Z(q);
 		}
-		auto x=big, y=b.big;
-		auto q=x/y;
-		if(x%y!=0&&((x<0)!=(y<0))) q-=1;
-		return Z(q);
+		return slqBigFdiv(this,b);
 	}
 	Z fmod(const Z b,uint at=0)const{
 		if(b.raw==0){ if(slqDrops(at)) return Z(0); slqFail("division by zero",at); }
@@ -19670,10 +19758,7 @@ struct Z{
 			if(r!=0&&((r<0)!=(y<0))) r+=y;
 			return Z(r);
 		}
-		auto y=b.big;
-		auto r=big%y;
-		if(r!=0&&((r<0)!=(y<0))) r+=y;
-		return Z(r);
+		return slqBigFmod(this,b);
 	}
 	Z pow(const Z e,uint at=0)const{
 		if(e<Z(0)){ if(slqDrops(at)) return Z(0); slqFail("negative exponent",at); }
@@ -19692,22 +19777,47 @@ struct Z{
 	}
 	// The low 64 bits, for the conversion to a fixed-width integer.
 	pragma(inline,true) long low()const{
-		if(small) return val;
-		auto b=big;
-		auto m=b%(BigInt(1)<<64);
+		return small?val:slqBigLow(this);
+	}
+	// The nearest double, of two that are as near the even one.
+	double toDouble()const{ return small?cast(double)val:slqNearest(this,Z.tiny(1)); }
+	string toString()const{ return slqDecimal(this); }
+}
+pragma(inline,false){
+	string slqDecimal(const Z a){
+		import std.conv : to;
+		import std.bigint : toDecimalString;
+		return a.small?a.val.to!string:toDecimalString(a.big);
+	}
+	void* slqBoxed(long v){ import std.bigint : BigInt; return Z.box(BigInt(v)); }
+	Z slqBoxedU(ulong v){ import std.bigint : BigInt; return Z(BigInt(v)); }
+	Z slqBigAdd(const Z a,const Z b){ return Z(a.big+b.big); }
+	Z slqBigSub(const Z a,const Z b){ return Z(a.big-b.big); }
+	Z slqBigMul(const Z a,const Z b){ return Z(a.big*b.big); }
+	Z slqBigFdiv(const Z a,const Z b){
+		auto x=a.big, y=b.big;
+		auto q=x/y;
+		if(x%y!=0&&((x<0)!=(y<0))) q-=1;
+		return Z(q);
+	}
+	Z slqBigFmod(const Z a,const Z b){
+		auto y=b.big;
+		auto r=a.big%y;
+		if(r!=0&&((r<0)!=(y<0))) r+=y;
+		return Z(r);
+	}
+	int slqBigCmp(const Z a,const Z b){ return a.big.opCmp(b.big); }
+	size_t slqBigHash(const Z a)nothrow{ try{ return a.big.toHash(); }catch(Exception){ return 0; } }
+	long slqBigLong(const Z a){ return a.big.toLong(); }
+	long slqBigLow(const Z a){
+		import std.bigint : BigInt;
+		auto m=a.big%(BigInt(1)<<64);
 		if(m<0) m+=BigInt(1)<<64;
 		return cast(long)(m>=(BigInt(1)<<63)?cast(ulong)((m-(BigInt(1)<<63)).toLong())|(1UL<<63):cast(ulong)m.toLong());
 	}
-	// The nearest double, of two that are as near the even one.
-	double toDouble()const{ return small?cast(double)val:slqNearest(big,BigInt(1)); }
-	string toString()const{
-		import std.conv : to;
-		return small?val.to!string:slqDecimal(big);
-	}
-}
-string slqDecimal(const BigInt b){
-	import std.format : format;
-	return format("%d",b);
+	Z slqBigAnd(const Z a,const Z b){ return slqBits!"&"(a.big,b.big); }
+	Z slqBigOr(const Z a,const Z b){ return slqBits!"|"(a.big,b.big); }
+	Z slqBigXor(const Z a,const Z b){ return slqBits!"^"(a.big,b.big); }
 }
 Z slqGcd(Z a,Z b){
 	if(a<Z(0)) a=-a;
@@ -19718,8 +19828,8 @@ Z slqGcd(Z a,Z b){
 // The bits of big integers, of which a negative one has infinitely many: by
 // those of numbers that are not negative (`~x` is `-x-1`). Phobos gives 0
 // where the result is -2^32 or another such power.
-Z slqBits(string op)(BigInt a,BigInt b){
-	static BigInt not(BigInt x){ return -x-1; }
+Z slqBits(string op,B)(B a,B b){
+	static B not(B x){ return -x-1; }
 	immutable x=a<0, y=b<0;
 	if(!x&&!y) return Z(mixin("a"~op~"b"));
 	if(x) a=not(a);
@@ -19737,9 +19847,9 @@ pragma(inline,true){
 	Z slqNSub(Z a,Z b,uint at=0){ if(a<b){ if(slqDrops(at)) return Z(0); slqFail("result of sub is negative",at); } return a-b; }
 	Z slqPow(Z a,Z b,uint at=0){ return a.pow(b,at); }
 	Z slqNeg(Z a){ return -a; }
-	Z slqAnd(Z a,Z b){ if(a.small&&b.small){ Z z; z.raw=a.raw&b.raw; return z; } return slqBits!"&"(a.big,b.big); }
-	Z slqOr(Z a,Z b){ if(a.small&&b.small){ Z z; z.raw=a.raw|b.raw; return z; } return slqBits!"|"(a.big,b.big); }
-	Z slqXor(Z a,Z b){ if(a.small&&b.small){ Z z; z.raw=a.raw^b.raw; return z; } return slqBits!"^"(a.big,b.big); }
+	Z slqAnd(Z a,Z b){ if(a.small&&b.small){ Z z; z.raw=a.raw&b.raw; return z; } return slqBigAnd(a,b); }
+	Z slqOr(Z a,Z b){ if(a.small&&b.small){ Z z; z.raw=a.raw|b.raw; return z; } return slqBigOr(a,b); }
+	Z slqXor(Z a,Z b){ if(a.small&&b.small){ Z z; z.raw=a.raw^b.raw; return z; } return slqBigXor(a,b); }
 	long slqLt(Z a,Z b){ return a<b; }
 	long slqLe(Z a,Z b){ return a<=b; }
 	long slqEq(Z a,Z b){ return a==b; }
@@ -19766,7 +19876,7 @@ struct Q{
 	double toDouble()const{
 		enum exact=1L<<53; // (up to here the quotient of the two is the nearest one)
 		if(num.small&&den.small&&num.val>=-exact&&num.val<=exact&&den.val<=exact) return cast(double)num.val/cast(double)den.val;
-		return slqNearest(num.big,den.big);
+		return slqNearest(num,den);
 	}
 	Q pow(Z e,uint at=0)const{
 		if(e<Z(0)){ if(num.raw==0) slqFail("division by zero",at); return Q(den,num).pow(-e,at); }
@@ -20005,9 +20115,11 @@ pragma(inline,true) Mod slqMulBy(Mod a,const ref MulBy m){
 // The double nearest to num/den for a positive den, of two that are as near
 // the even one: by whole numbers, with two bits more than it has and what is
 // left of the division.
-double slqNearest(BigInt num,BigInt den){
+pragma(inline,false) double slqNearest(const Z n,const Z d){
+	import std.bigint : BigInt;
 	import core.bitop : bsr;
 	import std.math : ldexp;
+	BigInt num=n.big, den=d.big;
 	if(num==0) return 0;
 	immutable neg=num<0;
 	if(neg) num=-num;
@@ -20015,8 +20127,8 @@ double slqNearest(BigInt num,BigInt den){
 	enum long p=double.mant_dig, least=double.min_exp-1;
 	immutable s=p+2-(bits(num)-bits(den));
 	BigInt q,r;
-	if(s>=0){ auto n=num<<s; q=n/den; r=n%den; }
-	else{ auto d=den<<-s; q=num/d; r=num%d; }
+	if(s>=0){ auto m=num<<s; q=m/den; r=m%den; }
+	else{ auto m=den<<-s; q=num/m; r=num%m; }
 	immutable b=bits(q), e=b-1-s;
 	long drop=b-p;
 	if(e<least) drop+=least-e;
@@ -20070,7 +20182,7 @@ string slqReal(double x,bool pointed=true){
 	auto n=snprintf(buf.ptr,buf.length,"%a",x);
 	return buf[0..n].idup;
 }
-Z slqBig(string digits){ return Z(BigInt(digits)); }
+pragma(inline,false) Z slqBig(string digits){ import std.bigint : BigInt; return Z(BigInt(digits)); }
 // A number that the program has in it: made once (by each thread). (Not with
 // `pragma(inline,true)`: LDC leaves the variable out then.)
 Z slqLiteral(string digits)(){
@@ -20095,7 +20207,8 @@ pragma(inline,true) Z slqWrapZ(Z a,long n,bool signed,uint at=0){
 	if(n>0&&n<=61&&a.small) return slqWrapWord(a.val,n,signed);
 	return slqWrapZLong(a,n,signed,at);
 }
-Z slqWrapZLong(Z a,long n,bool signed,uint at){
+pragma(inline,false) Z slqWrapZLong(Z a,long n,bool signed,uint at){
+	import std.bigint : BigInt;
 	if(n<0) slqFail("fixed-with integer width is negative",at);
 	if(n==0) return Z(0);
 	if(n<=61&&a.small) return slqWrapWord(a.val,n,signed);
@@ -20105,7 +20218,8 @@ Z slqWrapZLong(Z a,long n,bool signed,uint at){
 	if(signed&&v>=m/2) v-=m;
 	return Z(v);
 }
-long[] slqZToBits(Z v,long n,uint at=0){
+pragma(inline,false) long[] slqZToBits(Z v,long n,uint at=0){
+	import std.bigint : BigInt;
 	if(n<0) slqFail("fixed-with integer width is negative",at);
 	auto r=new long[cast(size_t)n];
 	auto m=BigInt(1)<<cast(size_t)n;
@@ -20114,7 +20228,8 @@ long[] slqZToBits(Z v,long n,uint at=0){
 	foreach(i;0..cast(size_t)n) r[i]=(x>>i)%2;
 	return r;
 }
-Z slqBitsToZ(const(long)[] bits,long n,bool signed,uint at=0){
+pragma(inline,false) Z slqBitsToZ(const(long)[] bits,long n,bool signed,uint at=0){
+	import std.bigint : BigInt;
 	if(bits.length!=n) slqFail("length mismatch for conversion to fixed-size integer",at);
 	auto r=BigInt(0);
 	foreach_reverse(b;bits) r=r*2+(b&1);
@@ -20366,6 +20481,7 @@ void slqRange(ref long i,ref long n,ref long by,ref Z from,ref Z scale,Z to,bool
 	by=step!=0; i=0;
 	if(left<0) n=-1;
 	else{
+		import std.bigint : BigInt;
 		auto more=step!=0?left/(step<0?-step:step):BigInt(0);
 		n=more>=slqMostRounds?slqMostRounds:more.toLong()+off;
 	}
@@ -21213,20 +21329,19 @@ __gshared bool qTimed; // the pieces of the open loop are timed: for the profile
 // When the program ends, the threads have to be gone before the garbage
 // collector is: its last collection frees what belongs to threads that it
 // does not wait for, and such a thread crashes when it is next spoken to.
-import core.sys.posix.pthread : pthread_mutex_t, pthread_cond_t, pthread_mutex_init, pthread_cond_init, pthread_mutex_lock, pthread_mutex_unlock, pthread_cond_wait, pthread_cond_broadcast;
-import core.thread : Thread;
-__gshared pthread_mutex_t qWakeLock;
-__gshared pthread_cond_t qWake;
-__gshared Thread[] qWorkers;
+auto qWakeLock()(){ import core.sys.posix.pthread : pthread_mutex_t; __gshared pthread_mutex_t lock; return &lock; }
+auto qWake()(){ import core.sys.posix.pthread : pthread_cond_t; __gshared pthread_cond_t wake; return &wake; }
+__gshared Object[] qWorkers;
 shared bool qOver;
 shared static ~this(){
 	import core.atomic : atomicStore;
+	import core.sys.posix.pthread : pthread_mutex_lock, pthread_mutex_unlock, pthread_cond_broadcast;
 	if(!qWorkers.length) return;
 	atomicStore(qOver,true);
-	pthread_mutex_lock(&qWakeLock);
-	pthread_cond_broadcast(&qWake);
-	pthread_mutex_unlock(&qWakeLock);
-	foreach(thread;qWorkers) thread.join();
+	pthread_mutex_lock(qWakeLock);
+	pthread_cond_broadcast(qWake);
+	pthread_mutex_unlock(qWakeLock);
+	foreach(thread;qWorkers) slqJoin(thread);
 }
 bool qInLoop; // per thread: at work on a piece, from where no loop is shared again
 // SLQ_PIN=1 ties every thread to a CPU of its own, spread evenly over the
@@ -21320,9 +21435,10 @@ void qPinSelf(size_t me){
 void qStartThreads(){
 	import core.time : MonoTime;
 	import core.thread : Thread;
+	import core.sys.posix.pthread : pthread_mutex_init, pthread_cond_init;
 	qLots=new shared(ulong)[(qThreads+1)*8];
-	pthread_mutex_init(&qWakeLock,null);
-	pthread_cond_init(&qWake,null);
+	pthread_mutex_init(qWakeLock,null);
+	pthread_cond_init(qWake,null);
 	{
 		import core.stdc.stdlib : getenv;
 		auto e=getenv("SLQ_PIN");
@@ -21334,7 +21450,7 @@ void qStartThreads(){
 	}
 	qSpinTicks=qThreads<=qCpus?MonoTime.ticksPerSecond/5000:0;
 	static void start(size_t me){
-		auto thread=slqDeepThread((){ qWorker(me); },slqStackSize()/8);
+		auto thread=cast(Thread)slqDeepThread((){ qWorker(me); },slqStackSize()/8);
 		thread.isDaemon=true;
 		qWorkers~=thread;
 	}
@@ -21342,6 +21458,7 @@ void qStartThreads(){
 }
 void qWorker(size_t me){
 	import core.atomic : atomicLoad, atomicOp, pause;
+	import core.sys.posix.pthread : pthread_mutex_lock, pthread_mutex_unlock, pthread_cond_wait;
 	import core.time : MonoTime;
 	slqIsWorker=true;
 	qPinSelf(me);
@@ -21364,17 +21481,17 @@ void qWorker(size_t me){
 				}
 				continue;
 			}
-			pthread_mutex_lock(&qWakeLock);
+			pthread_mutex_lock(qWakeLock);
 			atomicOp!"+="(qAsleep,1);
 			bool over=false;
 			for(;;){
 				s=atomicLoad(qLoop);
 				if((s&1)&&s!=last) break;
 				if(atomicLoad(qOver)){ over=true; break; }
-				pthread_cond_wait(&qWake,&qWakeLock);
+				pthread_cond_wait(qWake,qWakeLock);
 			}
 			atomicOp!"-="(qAsleep,1);
-			pthread_mutex_unlock(&qWakeLock);
+			pthread_mutex_unlock(qWakeLock);
 			if(over) return;
 			break;
 		}
@@ -21455,9 +21572,10 @@ void qLoopOver(size_t units,size_t pieces,scope void delegate(size_t,size_t) par
 	immutable open=atomicLoad(qLoop)+1;
 	atomicStore(qLoop,open);
 	if(atomicLoad(qAsleep)){
-		pthread_mutex_lock(&qWakeLock);
-		pthread_cond_broadcast(&qWake);
-		pthread_mutex_unlock(&qWakeLock);
+		import core.sys.posix.pthread : pthread_mutex_lock, pthread_mutex_unlock, pthread_cond_broadcast;
+		pthread_mutex_lock(qWakeLock);
+		pthread_cond_broadcast(qWake);
+		pthread_mutex_unlock(qWakeLock);
 	}
 	qInLoop=true;
 	qTake(0);
@@ -28268,6 +28386,7 @@ struct Cli{
 	string mainFunction="main";
 	bool emit; string emitPath;
 	string exePath, dc, dflags="-O3 -mcpu=native", library, jsonOut;
+	double repeats=1;
 	bool noCache, clearCache;
 	bool projectForget; // --project-forget: `forget(x=v)` keeps the basis states where that is so
 	bool skipDead; // --skip-dead-branches: no ghosts, see `Emitter.skipDead`
@@ -28326,6 +28445,7 @@ Kept keptAs(string name,bool isDir){
 	static bool hash(string s){ return s.length==40&&s.all!(c=>(c>='0'&&c<='9')||(c>='A'&&c<='F')); }
 	static bool number(string s){ return s.length&&s.all!(c=>c>='0'&&c<='9'); }
 	if(isDir){
+		if(name.length>43&&hash(name[0..40])&&name[40]=='.'&&name.endsWith(".q")&&number(name[41..$-2])) return Kept.unfinished; // (see `race`)
 		if(!name.startsWith("rt-")) return Kept.no;
 		auto rest=name[3..$];
 		if(hash(rest)) return Kept.runtime;
@@ -28461,9 +28581,28 @@ struct Toolchain{
 		noGhosts=cli.noGhosts;
 		if(noGhosts) built~="\0no ghosts";
 		cache=cacheDirectory();
+		findLinker(cli);
 	}
 	bool noGhosts;
-	string runtimeSource(){ return "// Generated by slq2d; do not edit.\nmodule slqrt;\n"~ghostSetting(noGhosts)~runtime; }
+	// (`machines`: for a program of HQIR or OpenQASM, which has them. A Silq program is compiled against a runtime without:
+	// the compiler reads all of the runtime for each program.)
+	string runtimeSource(bool machines){ return "// Generated by slq2d; do not edit.\nmodule slqrt;\n"~ghostSetting(noGhosts)~(machines?runtime:silqRuntime); }
+	string[] quickFlags(){ return flags.filter!(f=>f!="-O3").array~"-O0"; }
+	// The flags for the linker of a program that is run from the cache: the quickest one that is there, as the system's own
+	// takes as long as half of the rest for a small program. (A program built to keep is linked as the compiler does it.)
+	string[] linker;
+	void findLinker(ref Cli cli){
+		import std.process: environment;
+		import std.path: pathSeparator;
+		import std.file: exists;
+		version(linux){
+			if(cli.exePath.length||cli.dflags.canFind("linker=")||environment.get("SLQ2D_LINKER","")=="0") return;
+			immutable name=baseName(dc);
+			if(!name.canFind("ldc")&&!name.canFind("ldmd")) return;
+			auto path=environment.get("PATH","").split(pathSeparator);
+			foreach(l;["mold","lld","gold"]) foreach(dir;path) if(dir.length&&exists(buildPath(dir,"ld."~l))){ linker=["--linker="~l]; return; }
+		}
+	}
 }
 void discard(string f){ import std.file; try{ if(exists(f)) remove(f); }catch(Exception){} }
 // For the cache: something that is in it has been used now.
@@ -28478,6 +28617,9 @@ struct Program{
 	string exe;   // what is built
 	string dFile; // out of what; none if it is there
 	size_t parts=1; // in how many parts (see `inParts`)
+	bool machines;  // against the runtime with the machines for HQIR and OpenQASM
+	bool quick;     // built without optimization, as it does too little to gain by it (see `Emitter.workOf`)
+	string other;   // what is built without optimization beside it, where nothing is known (see `race`)
 }
 // ---- Programs in parts ----
 // The D compiler works on one processor, and takes longer for a large program than its translation. So such a program is
@@ -28857,7 +28999,7 @@ int runWords(string delegate(string) code,const(ubyte)[] words,string what,ref C
 	// (Words that are in the program are a file for the compiler, named by what they are.)
 	auto name=apart?null:toHexString(sha1Of(words)).idup~".words";
 	Program translated;
-	if(!writeProgram(code(name),null,cli,translated)) return 4;
+	if(!writeProgram(code(name),null,cli,translated,true)) return 4;
 	if(translated.dFile.length&&!apart){
 		auto folder=translated.dFile[0..$-2]~".j";
 		std.file.mkdirRecurse(folder);
@@ -28865,14 +29007,11 @@ int runWords(string delegate(string) code,const(ubyte)[] words,string what,ref C
 	}
 	if(!buildProgram(translated,cli)) return 4;
 	if(cli.exePath.length) return 0;
-	stdout.flush();
-	stderr.flush();
-	// The program in place of this process, which has read and translated all of it, which can be much.
+	// (This process, which has read and translated all of it, which can be much, becomes the program: see `become`.)
 	version(Posix){
-		import core.sys.posix.unistd : execv, write;
+		import core.sys.posix.unistd : write;
 		import core.sys.posix.stdio : fileno;
 		import core.stdc.stdio : tmpfile, fflush;
-		import std.string : toStringz;
 		auto handed=tmpfile();
 		if(handed is null){ stderr.writeln("slq2d: no temporary file can be written"); return 4; }
 		immutable f=fileno(handed);
@@ -28883,13 +29022,8 @@ int runWords(string delegate(string) code,const(ubyte)[] words,string what,ref C
 		}
 		import std.process : environment;
 		environment["SLQ2D_WORDS"]=text(f);
-		const(char)*[] argv;
-		foreach(a;[translated.exe]~cli.programArgs) argv~=a.toStringz;
-		argv~=null;
-		execv(argv[0],argv.ptr);
 	}
-	import std.process : spawnProcess, wait;
-	return wait(spawnProcess([translated.exe]~cli.programArgs));
+	return become(translated.exe,cli.programArgs);
 }
 // A program of OpenQASM (see qasm2d.d): a table of gates and what is done to bits, or that and D code.
 int runQasm(string[] files,ref Cli cli){
@@ -28907,9 +29041,18 @@ int runQasm(string[] files,ref Cli cli){
 	catch(Exception e){ stderr.writeln(e.msg); return 1; }
 	return runWords((file)=>(cli.json?jsonRuntime:"")~c.program(file,cli.json),c.words,"OpenQASM",cli);
 }
-bool writeProgram(string source,string[] tables,ref Cli cli,out Program r){
-	import std.file, std.path, std.process, std.digest.sha: SHA1, toHexString;
+// (The runtime is half a megabyte, and this is asked for each time that a program is run: with SHA-1, that took as long as all
+// else for a small one.)
+string runtimeDigest(bool machines){
+	import std.digest.murmurhash: MurmurHash3;
+	import std.digest: digest, toHexString;
+	auto text=machines?runtime:silqRuntime;
+	return digest!(MurmurHash3!(128,64))(text).toHexString.idup~text.length.to!string;
+}
+bool writeProgram(string source,string[] tables,ref Cli cli,ref Program r,bool machines=false){
+	import std.file, std.path, std.process, std.digest.sha: SHA1, sha1Of, toHexString;
 	auto t=Toolchain(cli);
+	r.machines=machines;
 	try mkdirRecurse(t.cache);
 	catch(Exception){ stderr.writeln("slq2d: cannot create the cache directory ",t.cache); return false; }
 	if(cli.exePath.length) r.exe=absolutePath(cli.exePath);
@@ -28920,56 +29063,64 @@ bool writeProgram(string source,string[] tables,ref Cli cli,out Program r){
 		void add(string part){ all.put(cast(const(ubyte)[])part); all.put(cast(ubyte)0); }
 		add(source);
 		foreach(table;tables) add(table);
-		foreach(part;[runtime,t.dc,t.built]) add(part);
+		foreach(part;[runtimeDigest(machines),t.dc,t.built,r.quick?"quick":""]) add(part);
 		auto digest=all.finish();
 		r.exe=buildPath(t.cache,toHexString(digest).idup);
-		if(!cli.noCache&&exists(r.exe)){
-			used(r.exe);
+		if(r.other.length) r.other=buildPath(t.cache,toHexString(sha1Of(r.exe~"\0quick")).idup);
+		foreach(exe;[r.exe,r.other]) if(!cli.noCache&&exe.length&&exists(exe)){
+			r.exe=exe;
+			used(exe);
 			return true;
 		}
 	}
 	// (In how many parts depends on what is free now. It is the same program however it is built.)
 	r.parts=partsFor(source,cli,t);
-	if(r.parts>1) inParts(source,tables,r.parts);
+	if(r.parts>1){ inParts(source,tables,r.parts); r.other=null; }
 	r.dFile=r.exe~"."~text(thisProcessID)~".d";
 	auto to=File(r.dFile,"w");
 	to.write("// Generated by slq2d; do not edit.\nmodule slqmain;\nimport slqrt;\n",source);
 	foreach(table;tables) to.write("\n",table);
 	return true;
 }
-// Runs the D compiler where the program is not there yet.
-bool buildProgram(Program p,ref Cli cli){
+void discardFolder(string d){ import std.file; try{ if(exists(d)) rmdirRecurse(d); }catch(Exception){} }
+// The runtime that the program is built against, and where it is: it is compiled once per compiler and flags and kept
+// beside the programs. (Null after an error.)
+string runtimeFor(ref Program p,ref Toolchain t){
 	import std.file, std.path, std.process, std.digest.sha: sha1Of, toHexString;
-	if(!p.dFile.length) return true;
-	auto t=Toolchain(cli);
-	auto stem=p.dFile[0..$-2];
-	static void discardFolder(string d){ try{ if(exists(d)) rmdirRecurse(d); }catch(Exception){} }
-	scope(exit){
-		foreach(f;[p.dFile,stem~".o",stem~".tmp",stem~".tmp.o"]) discard(f);
-		discardFolder(stem~".j");
-	}
-	// The runtime is compiled once per compiler and flags and kept beside the programs.
-	auto rtSource=t.runtimeSource;
+	auto rtSource=t.runtimeSource(p.machines);
 	auto rtDir=buildPath(t.cache,"rt-"~toHexString(sha1Of(rtSource~"\0"~t.dc~"\0"~t.built)).idup);
 	used(rtDir); // before it is looked at: no other slq2d removes it now
 	if(!exists(buildPath(rtDir,"slqrt.o"))){
 		auto tmp=rtDir~"."~text(thisProcessID);
 		mkdirRecurse(tmp);
-		static void discardDir(string d){ try{ if(exists(d)) rmdirRecurse(d); }catch(Exception){} }
-		scope(exit) discardDir(tmp);
+		scope(exit) discardFolder(tmp);
 		std.file.write(buildPath(tmp,"slqrt.d"),rtSource);
 		// (Without its table of lines: the calls that an error is told with are calls in the program.)
 		auto r=execute([t.dc]~t.flags.filter!(f=>f!="-gline-tables-only").array~["-c","-of="~buildPath(tmp,"slqrt.o"),buildPath(tmp,"slqrt.d")]);
 		if(r.status!=0){
 			stderr.writeln("slq2d: the D compiler failed on the runtime of generated programs; this is a bug in slq2d.");
 			stderr.write(r.output);
-			return false;
+			return null;
 		}
 		// Another slq2d may have built it meanwhile: either copy will do.
 		try rename(tmp,rtDir); catch(Exception){}
-		if(!exists(buildPath(rtDir,"slqrt.o"))){ stderr.writeln("slq2d: cannot write to the cache directory ",t.cache); return false; }
+		if(!exists(buildPath(rtDir,"slqrt.o"))){ stderr.writeln("slq2d: cannot write to the cache directory ",t.cache); return null; }
 		used(rtDir);
 	}
+	return rtDir;
+}
+// Runs the D compiler where the program is not there yet.
+bool buildProgram(Program p,ref Cli cli){
+	import std.file, std.path, std.process;
+	if(!p.dFile.length) return true;
+	auto t=Toolchain(cli);
+	auto stem=p.dFile[0..$-2];
+	scope(exit){
+		foreach(f;[p.dFile,stem~".o",stem~".tmp",stem~".tmp.o"]) discard(f);
+		discardFolder(stem~".j");
+	}
+	auto rtDir=runtimeFor(p,t);
+	if(!rtDir) return false;
 	cleanCache(t.cache,cli.exePath.length?0:1);
 	if(p.parts>1){
 		if(buildInParts(p,t,rtDir,stem)){ rename(stem~".tmp",p.exe); return true; }
@@ -28977,7 +29128,10 @@ bool buildProgram(Program p,ref Cli cli){
 		t.flags~=versionFlag(t.dc,"SlqWhole");
 	}
 	// (What the program imports, the words of a program of HQIR, is in a folder of its own: see `runHqir`.)
-	auto r=execute([t.dc]~t.flags~["-I"~rtDir,"-J"~stem~".j","-of="~stem~".tmp","-od="~dirName(stem),p.dFile,buildPath(rtDir,"slqrt.o")]);
+	auto args=[t.dc]~(p.quick?t.quickFlags:t.flags)~["-I"~rtDir,"-J"~stem~".j","-of="~stem~".tmp","-od="~dirName(stem),p.dFile,buildPath(rtDir,"slqrt.o")];
+	auto r=execute(args~t.linker);
+	// (Whatever another linker cannot do, the one that the compiler takes by itself may.)
+	if(r.status!=0&&t.linker.length) r=execute(args);
 	if(r.status!=0){
 		stderr.writeln("slq2d: the D compiler failed on the generated program; this is a bug in slq2d.");
 		stderr.write(r.output);
@@ -29001,18 +29155,108 @@ bool buildInParts(Program p,ref Toolchain t,string rtDir,string stem){
 	}
 	foreach(pid;running) if(wait(pid)!=0) good=false;
 	if(good){
-		auto r=execute([t.dc]~t.flags~["-of="~stem~".tmp"]~iota(p.parts).map!(k=>of(k,"o")).array~[buildPath(rtDir,"slqrt.o"),"-L--allow-multiple-definition"]);
+		auto args=[t.dc]~t.flags~["-of="~stem~".tmp"]~iota(p.parts).map!(k=>of(k,"o")).array~[buildPath(rtDir,"slqrt.o"),"-L--allow-multiple-definition"];
+		auto r=execute(args~t.linker);
+		if(r.status!=0&&t.linker.length) r=execute(args);
 		good=r.status==0;
 		if(!good&&environment.get("SLQ2D_PARTS_SHOW","").length) stderr.writeln(r.output);
 	}else if(environment.get("SLQ2D_PARTS_SHOW","").length) foreach(k;0..p.parts) try stderr.writeln(readText(of(k,"txt"))); catch(Exception){}
 	return good;
 }
-int buildAndRun(Program p,ref Cli cli){
-	import std.process: spawnProcess, wait;
-	if(!buildProgram(p,cli)) return 4;
-	if(cli.exePath.length) return 0;
+// Where nothing is known of how much a program does, because of a loop or a function that calls itself, it is built with
+// and without optimization at the same time. What is there first runs until the other is: a program that does little is
+// done by then, and one that does more has lost nothing. What it writes is kept until that is decided.
+enum Raced{ no, done, built } // (`built`: it is there with optimization, and not run yet)
+version(linux) Raced race(ref Program p,ref Cli cli,out int status){
+	import std.file, std.path, std.process;
+	import core.sys.posix.signal: kill, SIGKILL;
+	import core.thread: Thread;
+	import core.time: usecs;
+	import util.terminal: isATTy;
+	// (None of them goes on if this process is ended. The compiler runs others: they are a group, which can be ended as one.)
+	static bool with_()nothrow @nogc @trusted{
+		import core.sys.linux.sys.prctl: prctl, PR_SET_PDEATHSIG;
+		prctl(PR_SET_PDEATHSIG,SIGKILL,0,0,0);
+		return true;
+	}
+	static bool group()nothrow @nogc @trusted{
+		import core.sys.posix.unistd: setpgid;
+		setpgid(0,0);
+		return with_();
+	}
+	auto t=Toolchain(cli);
+	auto stem=p.dFile[0..$-2], folder=stem~".q";
+	auto rtDir=runtimeFor(p,t);
+	if(!rtDir) return Raced.no;
+	cleanCache(t.cache,2);
+	scope(exit) discardFolder(folder);
+	try{
+		mkdirRecurse(folder);
+		auto quick=buildPath(folder,"p");
+		Config compiling=Config.none, plain=Config.none;
+		compiling.preExecFunction=&group; plain.preExecFunction=&with_;
+		Pid compile(string[] flags,string to,string objects){
+			auto said=File("/dev/null","w"); // (what it says of an error, it says again when the program is built in the usual way)
+			return spawnProcess([t.dc]~flags~["-I"~rtDir,"-of="~to,"-od="~objects,p.dFile,buildPath(rtDir,"slqrt.o")]~t.linker,File("/dev/null","r"),said,said,null,compiling);
+		}
+		void end(Pid pid,bool all=true){ if(tryWait(pid).terminated) return; kill(all?-pid.processID:pid.processID,SIGKILL); wait(pid); }
+		auto first=compile(t.quickFlags,quick,folder), second=compile(t.flags,stem~".tmp",dirName(stem));
+		scope(failure){ end(first); end(second); }
+		if(wait(first)!=0){ end(second); return Raced.no; } // (it is built in the usual way)
+		auto wrote=buildPath(folder,"out"), complained=buildPath(folder,"err");
+		auto running=spawnProcess([quick]~cli.programArgs,stdin,File(wrote,"w"),File(complained,"w"),["SLQ_TERMINAL":isATTy(stderr)?"1":"0"],plain);
+		scope(failure) end(running,false);
+		for(bool only=false;;){
+			auto done=only?typeof(tryWait(running))(true,wait(running)):tryWait(running);
+			if(done.terminated){
+				end(second);
+				status=done.status;
+				foreach(chunk;File(wrote).byChunk(1<<16)) stdout.rawWrite(chunk);
+				stdout.flush();
+				foreach(chunk;File(complained).byChunk(1<<16)) stderr.rawWrite(chunk);
+				try rename(quick,p.other); catch(Exception){}
+				foreach(f;[p.dFile,stem~".o",stem~".tmp",stem~".tmp.o"]) discard(f);
+				return Raced.done;
+			}
+			auto built=tryWait(second);
+			if(built.terminated){
+				if(built.status!=0){ only=true; continue; }
+				end(running,false);
+				rename(stem~".tmp",p.exe);
+				foreach(f;[p.dFile,stem~".o",stem~".tmp.o"]) discard(f);
+				return Raced.built;
+			}
+			Thread.sleep(500.usecs);
+		}
+	}catch(Exception e){ return Raced.no; }
+}
+// The program in place of this process, so that what is done to this one, as ending it, is done to the program.
+int become(string exe,string[] args){
 	stdout.flush();
-	return wait(spawnProcess([p.exe]~cli.programArgs));
+	stderr.flush();
+	version(Posix){
+		import core.sys.posix.unistd: execv;
+		import std.string: toStringz;
+		const(char)*[] argv;
+		foreach(a;[exe]~args) argv~=a.toStringz;
+		argv~=null;
+		execv(argv[0],argv.ptr);
+	}
+	import std.process: spawnProcess, wait;
+	return wait(spawnProcess([exe]~args));
+}
+int buildAndRun(Program p,ref Cli cli){
+	version(linux) if(p.dFile.length&&p.other.length){
+		int status;
+		stdout.flush();
+		final switch(race(p,cli,status)){
+			case Raced.done: return status;
+			case Raced.built: return become(p.exe,cli.programArgs);
+			case Raced.no:
+		}
+	}
+	if(!buildProgram(p,cli)) return 4;
+	return cli.exePath.length?0:become(p.exe,cli.programArgs);
 }
 
 // The frontend keeps all that it makes, soon a gigabyte or more. It is needed
@@ -29064,15 +29308,15 @@ version(linux){
 		}
 		status=WEXITSTATUS(how);
 		auto parts=said.split('\0');
-		if(status!=0||parts.length!=4) return Apart.ended;
-		p=Program(parts[0],parts[1],to!size_t(parts[2]));
+		if(status!=0||parts.length!=6) return Apart.ended;
+		p=Program(parts[0],parts[1],to!size_t(parts[2]),false,parts[3]=="quick",parts[4]);
 		return Apart.translated;
 	}
 	// In the process that translates, at its end.
 	int tell(int told,Program p){
 		import core.sys.posix.unistd: write, close;
 		import core.stdc.errno: errno, EINTR;
-		auto said=p.exe~"\0"~p.dFile~"\0"~p.parts.text~"\0";
+		auto said=p.exe~"\0"~p.dFile~"\0"~p.parts.text~"\0"~(p.quick?"quick":"")~"\0"~p.other~"\0";
 		while(said.length){
 			auto n=write(told,said.ptr,said.length);
 			if(n<0&&errno==EINTR) continue;
@@ -29175,7 +29419,7 @@ int main(string[] args){
 		.add!("and-run")((string arg){ cli.andRun~=arg; return 0; })
 		.add!("main-function")((string arg){ cli.mainFunction=arg; return 0; })
 		.add!("root")((string arg){ cli.roots~=arg; return 0; })
-		.add!("repeat")((string arg){ cli.compile=false; cli.programArgs~="--repeat="~arg; return 0; })
+		.add!("repeat")((string arg){ cli.compile=false; cli.programArgs~="--repeat="~arg; try cli.repeats=max(1.0,to!double(arg)); catch(Exception) cli.repeats=double.infinity; return 0; })
 		.add!("seed")((string arg){
 			try to!uint(arg);
 			catch(Exception){ stderr.writeln("error: random seed must be 32-bit unsigned integer"); return 1; }
@@ -29449,6 +29693,7 @@ int main(string[] args){
 	em.onStates=environment.get("SLQ2D_STATES","0")!="0";
 	em.json=cli.json;
 	string program;
+	bool quick, unknown;
 	try{
 		// A function that is run or translated on its own is given no types or functions.
 		Inst top(FunctionDef fd){
@@ -29550,13 +29795,20 @@ int main(string[] args){
 			}
 		}
 		emitPending();
+		if(!cli.emit&&!cli.exePath.length&&cli.dflags==Cli.init.dflags&&environment.get("SLQ2D_QUICK","1")!="0"&&!environment.get("SLQ_PROFILE","").length){
+			double work=double.infinity;
+			try work=em.workOf(entries.map!(fd=>top(fd)).array)*cli.repeats; catch(Exception){}
+			quick=work<=1e6;
+			version(linux){ import std.parallelism: totalCPUs; unknown=work==double.infinity&&totalCPUs>1; }
+			if(environment.get("SLQ2D_SHOW","")=="work") stderr.writeln("// at most ",work," statements in rows",em.workUnknown.length?": "~em.workUnknown:"");
+		}
 		if(em.sitePlaces.length) program~="shared static this(){ slqPlaces="~dString(em.sitePlaces.join("\n"))~"; slqLines="~dString(em.siteLines.join("\n"))~";"~(em.siteWaits.length?" slqWaits="~dString(em.siteWaits.join("\n"))~";":"")~" }\n";
 		program=em.structDecls.join("\n")~"\n"~em.widenings.byValue.array.sort.join("\n")~"\n"~em.settledBodies()~program;
 		// A D program that is only written out, of functions that are only
 		// translated (`--emit-d` with `--root`s and nothing to run), is a
 		// module for another program, which has the `main`.
 		if(cli.json) program=jsonRuntime~program;
-		if(entries.length||!cli.emit) program~="int main(string[] args){ "~(em.projectForget?"qProjecting=true; ":"")~(em.printsState?"qWhole=true; ":"")~(cli.json?"slqJsonStream=true; ":"")~"return slqMain(args,["~names.join(",")~"]); }\n";
+		if(entries.length||!cli.emit) program~="int main(string[] args){ "~(em.projectForget?"qProjecting=true; ":"")~(em.printsState?"qWhole=true; ":"")~(cli.json?"slqJsonStream=true; ":"")~format("static immutable void function()[%s] entries=[%s]; return slqMain(args,entries[]); }\n",names.length,names.join(",")); // (static: what makes an array takes the compiler as long as all of a small program)
 	}catch(Exception ex){
 		// (SLQ2D_SHOW: with where in slq2d it was refused.)
 		if(environment.get("SLQ2D_SHOW","").length) stderr.writeln(ex.toString());
@@ -29570,6 +29822,8 @@ int main(string[] args){
 		return 0;
 	}
 	Program translated;
+	translated.quick=quick;
+	if(unknown) translated.other="?"; // (it gets its name when it is written)
 	if(!writeProgram(Emitter.laidOut(program,true,3),em.globalDecls,cli,translated)) return 4; // (after three lines: see there)
 	version(linux) if(told!=-1) return tell(told,translated);
 	return buildAndRun(translated,cli);

@@ -85,6 +85,64 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(self.run_slq2d("program.slq"), (0, "8\n", ""))
         self.assertEqual(self.run_slq2d("--run=part()*2", "part.slq"), (0, "14\n", ""))
 
+    def test_what_does_little_is_not_optimized(self):
+        # With the default flags: a program that is known to do little is built without optimization, and one of which that
+        # cannot be told in both ways at the same time: what is there first runs until the other is, and what it writes is
+        # kept until then. It is the same whatever was built, and one program is kept.
+        def run(tool, *arguments, **environment):
+            ran = subprocess.run([tool, *arguments, "program.slq"], cwd=self.work, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 timeout=300, check=False, env={**os.environ, "SLQ2D_CACHE": str(self.cache), **environment})
+            return ran.returncode, ran.stdout, ran.stderr
+        programs = ["def main(){ x:=H(0:𝔹); return (x,3); }",
+                    "def main(){ i:=0; while i<10{ print(i); i+=1; } x:=H(0:𝔹); return (i,x); }",
+                    "def f(n:!ℕ):!ℕ{ if n=0{ return 0; } print(n); return f((n-1) coerce !ℕ)+1; }\ndef main(){ return f(4); }",
+                    "def main(){ i:=0; while i<10{ print(i); i+=1; } assert(i<10); return i; }",
+                    "def main(){ i:=0; s:=0; while i<100000000{ s=(s+i)%1000003; i+=1; if i%50000000==0{ print(i); } } return s; }"]
+        for number, text in enumerate(programs, 1):
+            with self.subTest(program=text):
+                self.source.write_text(text + "\n", encoding="utf-8")
+                # (The last one takes the simulator minutes.)
+                expected = run(self.tools.silq, "--run") if number < len(programs) else (0, f"50000000\n100000000\n{sum(range(100000000)) % 1000003}\n", "")
+                self.assertEqual([run(self.tools.slq2d) for _ in range(2)], [expected] * 2)
+                self.assertEqual(len(self.programs()), number)
+                self.assertEqual(sorted(p.name for p in self.cache.iterdir() if "." in p.name), [])
+        with tempfile.TemporaryDirectory(prefix="slq2d-cache-") as other:
+            self.source.write_text(programs[1] + "\n", encoding="utf-8")
+            self.assertEqual(run(self.tools.slq2d, SLQ2D_QUICK="0", SLQ2D_LINKER="0", SLQ2D_CACHE=other), run(self.tools.silq, "--run"))
+
+    @unittest.skipUnless(sys.platform == "linux", "looks at /proc")
+    def test_nothing_goes_on_without_slq2d(self):
+        self.source.write_text("def main(){ i:=0; while true{ i+=1; } return i; }\n", encoding="utf-8")
+        command = [self.tools.slq2d, "program.slq"]
+        environment = {**os.environ, "SLQ2D_CACHE": str(self.cache)}
+
+        def running():
+            found = 0
+            for entry in Path("/proc").iterdir():
+                try:
+                    found += entry.name.isdigit() and str(self.cache) in (entry / "cmdline").read_bytes().decode("utf-8", "replace")
+                except OSError:
+                    pass
+            return found
+        # Ended while the programs are built, and while one of them runs (the runtime is there from the second on).
+        for seconds in (0, 0.05, 0.2, 0.3, 1):
+            with self.subTest(seconds=seconds):
+                process = subprocess.Popen(command, cwd=self.work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment)
+                if not seconds:
+                    until = time.time() + 120
+                    while not any(p.name.endswith(".q") for p in (self.cache.iterdir() if self.cache.is_dir() else ())) and time.time() < until:
+                        time.sleep(0.01)
+                time.sleep(seconds)
+                process.kill()
+                process.wait()
+                until = time.time() + 20
+                while running() and time.time() < until:
+                    time.sleep(0.1)
+                self.assertEqual(running(), 0)
+                for path in self.cache.iterdir():
+                    if path.is_file():
+                        path.unlink()
+
     def test_a_program_in_parts(self):
         # A large program is compiled in parts, by several D compilers at the same time. It does the same, fails in the same
         # places and calls, and to the cache it is the same program.
