@@ -1,0 +1,17 @@
+// One run of the order finding in Shor's algorithm with a single control qubit, as bench/order.slq: a residue of 20 bits is in
+// a superposition of 11,592 values at the end
+def order(n:!ℕ,a:!ℕ){
+	m := ceil(log2(n)) coerce !ℕ;
+	(q,x,a) := (0,1,a) coerce _×!ℤstar[n]×!ℤstar[n];
+	for i in 0..2·m+1 {
+		(bit,y) := (H(0),2^(2·m sub i));
+		if bit {
+			x ·= a^y;
+			phase(-2·π·q·y);
+		}
+		q += measure(H(bit))/(2·y);
+	}
+	measure(x);
+	return q;
+}
+def main() ⇒ order(1022117,2);

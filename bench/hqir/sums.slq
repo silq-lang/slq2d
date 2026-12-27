@@ -1,0 +1,15 @@
+// Sums of two registers of 9 qubits, all in a superposition, computed and taken back
+def main(){
+	x := 0:uint[9]; y := 0:uint[9];
+	for k in 0..9{ x[k] := H(x[k]); y[k] := H(y[k]); }
+	for i in 0..20{
+		s := x+y;
+		if s<i·17{ phase(0.3·i); }
+		t := s·3;
+		if t[2]{ phase(0.1); }
+		forget(t=s·3);
+		forget(s=x+y);
+		x[i%9] := H(x[i%9]);
+	}
+	return measure(x,y);
+}

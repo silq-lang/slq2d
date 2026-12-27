@@ -20544,7 +20544,6 @@ final class Col{
 	bool isLive;            // holds a variable: is among what tells rows apart
 	bool bit;               // has had a gate: is 0 or 1 in every row
 	bool asked;             // what a condition asks, while its blocks run: no part of the state that a dump shows
-	uint hqRefs;            // of a program of HQIR: how many of its quantum values have the column
 	size_t keyAt=size_t.max; // where it stood among the live columns when it was last looked for there (see `qPlaceOf`)
 	Z n;                    // the modulus, for a column of residues
 	pragma(inline,true) @property View v(){ return slot==size_t.max?View(&qRunBit,0):View(qBuf+slot,qStride); }
@@ -21016,14 +21015,8 @@ void qNarrow(){
 }
 // A column gets its place when it is first written: until then it costs nothing.
 Col qNew(){ return new Col; }
-// A column that went, made like new (see `hqColumn` of the runtime of HQIR, which keeps them).
-void qRenew(Col c){
-	c.slot=size_t.max; c.into=null; c.mark=false; c.isLive=false; c.bit=false; c.asked=false; c.hqRefs=0;
-	c.keyAt=size_t.max; c.n=Z.init;
-}
 // A new column gets the first place that is free. The places before `qFree` are all held, and a place that
-// is let go of moves it back: a program of HQIR, where every qubit is a column, has thousands, which were
-// gone through from the first for each.
+// is let go of moves it back: a state can have many columns, which would be gone through from the first for each.
 void qPlace(Col c){
 	if(qFree>qOwner.length) qFree=0;
 	foreach(s;qFree..qOwner.length) if(qOwner[s] is null){ qOwner[s]=c; c.slot=s; qFree=s+1; return; }
@@ -21083,8 +21076,8 @@ void qTouch(Col c,Col mask){
 }
 // Which of the live columns one is.
 // (From the end: what came last is what is asked for most, as an ancilla.)
-// The live columns are added at the end and taken away at the end all the time, in a program of HQIR once for each
-// qubit: the block that holds them keeps its room, without asking the GC each time. (A block that the state did not
+// The live columns are added at the end and taken away at the end all the time: the block that holds them keeps its room,
+// without asking the GC each time. (A block that the state did not
 // get from here, as that of a state that was put aside and comes back, gives way to a new one when it is full. Only
 // the state has the block, so no one else sees what is written past the end.)
 __gshared Col* qKeyBlock;
@@ -21098,8 +21091,7 @@ void qKeyAdd(Col c){
 	qKeyBlock=b.ptr; qKeyRoom=b.length;
 	qKey=b[0..n+1];
 }
-// (Where it stood the last time, if it still stands there: a program of HQIR has thousands of live columns, every
-// qubit, and lets go of them in any order.)
+// (Where it stood the last time, if it still stands there: they go in any order.)
 size_t qPlaceOf(Col c){
 	immutable h=c.keyAt;
 	if(h<qKey.length&&qKey[h] is c) return h;
@@ -21159,8 +21151,7 @@ void qSetLive(Col c,bool on){
 	immutable at=qPlaceOf(c);
 	immutable last=at+1==qKey.length;
 	if(qN<=1&&qPart is null&&!last){
-		// (A single row is in the order of any columns: the last one takes the place, and no others move,
-		// as they did in a program of HQIR, where every qubit is a column, for each that went.)
+		// (A single row is in the order of any columns: the last one takes the place, and no others move.)
 		qKey[at]=qKey[$-1]; qKey[at].keyAt=at;
 		qKey=qKey[0..$-1];
 		foreach(ref d;qDirty) if(d&&d.from>at) d.from=at;

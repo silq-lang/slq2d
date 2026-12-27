@@ -1,0 +1,36 @@
+// 40 rounds of a multiplication and a division of numbers of 16.16 bits, in two registers of qubits of which 4 are in a
+// superposition: many statements, most of them of the library's arithmetic, on few basis states
+def wide(const x:int[32])lifted:int[64]{
+	return ((x as 𝔹^32)~vector(32,x[31])) as int[64];
+}
+def narrow(const x:int[64])lifted:int[32]{
+	return ((x as 𝔹^64)[0..32]) as int[32];
+}
+def fixedMul(const a:int[32],const b:int[32])lifted:int[32]{
+	return narrow((wide(a)·wide(b)) div 65536);
+}
+def fixedDiv(const a:int[32],const b:int[32])lifted:int[32]{
+	size := if a<0 then -wide(a) else wide(a);
+	by := if b<0 then -wide(b) else wide(b);
+	negative := (a<0)≠(b<0);
+	if size div 16384 ≥ by{
+		if negative{ return (-2147483648):!int[32]; }
+		return 2147483647:!int[32];
+	}
+	q := (size·65536) div by;
+	if negative{ return narrow(-q); }
+	return narrow(q);
+}
+def main(){
+	x := (123456:int[32]); y := (54321:int[32]);
+	for k in 0..4{ y[k] := H(y[k]:𝔹); }
+	for i in 0..40{
+		p := fixedMul(x,y);
+		q := fixedDiv(p,y);
+		x += q;
+		x += 1;
+		forget(q=fixedDiv(p,y));
+		forget(p);
+	}
+	return measure(x,y);
+}

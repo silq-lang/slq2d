@@ -1,0 +1,9 @@
+// A quantum walk on a circle of 2^12 places, 200 steps
+def main(){
+	x := 2048:uint[12]; c := 0:𝔹;
+	for i in 0..200{
+		c := H(c);
+		if c{ x += 1; }else{ x -= 1; }
+	}
+	return measure(x,c);
+}

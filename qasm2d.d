@@ -3575,21 +3575,65 @@ struct QaWait{
 	double re=1, im=0;
 	uint w;
 	uint first, n;       // its conditions
+	uint before;         // the step that changed the same qubit before this one, plus 1, or 0
+	ubyte check;         // no row may be where they hold (see `qaNone`)
+	bool gone;           // something undid it
+	QaWide wide;         // something else that it does
+	ulong time;          // when it came into the list
 }
-enum uint qaMost=256;
+// A step that does more than `X` or a factor, as a sum of two words of qubits.
+abstract class QaWide{
+	uint[] before;          // the steps that changed what it changes before it did, plus 1
+	QaCond[] reads, writes; // the bits that it asks for, beside its conditions, and those that it changes,
+	abstract const(uint)[] changed()const; // by their places
+	// To `n` rows, where `on` is not 0 (and all ones).
+	abstract void rows(ref const QaRoom words,size_t n,const(ulong)* on);
+	// The same with a plane for each qubit (see `QaPlane`), where `on` is 1: `turned` says which one each is, before.
+	abstract void turned(const(uint)[] place);
+	abstract void planes(QaPlane* p,QaPlane on);
+	abstract void planes(ulong* p,ulong on);
+	// Whether the two, one right after the other, leave everything as it was: whether that is so if what they ask for beside
+	// what they change is the same, and whether it is.
+	bool inverse(const QaWide other)const{ return false; }
+	bool undoes(const QaWide other)const{ return false; }
+	// For `qaChanges`: whether it only turns qubits around, by what it asks for, and a number for what it does, by those of the
+	// qubits that it asks for (without those that it changes, unless it only turns them around).
+	abstract bool flips()const;
+	abstract ulong told(const(ulong)[] numbers)const;
+}
+__gshared uint qaChecks; // so many of the list are checks
+// What is left to be done at the end of the list, to qubits that nothing in it asks for after that, by words: those that have to
+// be 0, where a row that has another value goes and counts as an error (`qaMust`) or only goes (`qaMay`), and those that become
+// 0, as other qubits say what they were (`qaLose`).
+__gshared ulong[] qaMust, qaMay, qaLose;
+__gshared bool qaEnds;
+__gshared void function() qaDone; // what is to be done when a list is
+// Whether something of the list or at its end makes a qubit 0 like that. There it is as good as undoing what it was made by. But
+// until it is done, rows that differ in nothing else are not the pairs that a gate like `H` needs.
+__gshared bool qaLoses;
+enum uint qaMost=2048;
 __gshared QaWait[qaMost] qaQueue;
 __gshared uint qaQueued;
 __gshared QaCond[] qaConds;
 __gshared uint qaCondsUsed;
-__gshared ulong[] qaReads, qaWrites;       // the qubits that conditions in the list ask for, and those that it changes
+__gshared ulong[] qaReads, qaWrites;       // the qubits that the list asks for, and those that it changes,
+__gshared ushort[] qaReadBy;               // and how many steps ask for each, by places;
+__gshared uint[] qaLast;                   // the last step that changes each, plus 1; and when one that asks for it came last
+__gshared ulong[] qaAskedAt;               // (or one that is gone)
+__gshared uint qaGoneSteps, qaFactorsIn;       // how many steps of the list are gone, and how many are factors
 // Programs compute something into qubits that are 0, ask for it, and compute it out of them again. So of a qubit that is the
 // same in all rows, and that one step of the list changes, it is known what it holds after that: whether the conditions of
 // that step held. What asks for it later in the list asks for those instead. So the step that puts the qubit back is
 // the one that changed it again, with nothing in between that needs it, and both are gone.
-struct QaDef{ ubyte state; bool was; uint first, n; } // 0: as in the rows, 1: `was`, or the opposite where these conditions hold, 2: something else
+// 0: as in the rows, 1: `was`, or the opposite where these conditions hold, 2: something else, 3: `was`, or anything where they hold.
+// (As long as none of the qubits that these ask for has changed after `time`: see `qaTold`.)
+struct QaDef{ ubyte state; bool was; uint first, n; ulong time; }
 __gshared QaDef[] qaDefs;                  // of the qubits, by their places,
 __gshared ushort[] qaCounts;               // and how many steps change each
-__gshared ulong[] qaMaskOf, qaValueOf;     // (room for conditions, by words)
+__gshared ulong[] qaTime;                  // when each was changed last, and
+__gshared ulong qaNow;                     // how many changes there were
+__gshared ulong[] qaMaskOf, qaValueOf;     // (room for conditions, by words: 0 but where one is looked at)
+__gshared uint[] qaTouched;                // (and which words those are)
 __gshared QaM[] qaPend;                    // of the qubits, by their places
 __gshared ubyte[] qaHas;                   // 0: nothing waits, 1: a matrix that only gives factors, 2: another one
 __gshared bool qaDirect;                   // for tests: nothing waits here
@@ -3600,12 +3644,14 @@ void qaWaitNothing(){
 	auto e=getenv("SLQ_QASM_WAIT");
 	qaDirect=e !is null&&e[0]=='0';
 	immutable w=qaWords.length;
-	qaQueued=0; qaCondsUsed=0;
-	if(qaConds.length<4*w+1024) qaConds=new QaCond[4*w+1024];
-	qaReads=new ulong[w]; qaWrites=new ulong[w];
-	qaMaskOf=new ulong[w]; qaValueOf=new ulong[w];
-	qaDefs=new QaDef[64*w]; qaCounts=new ushort[64*w];
-	qaPend=new QaM[64*w];
+	qaQueued=0; qaCondsUsed=0; qaChecks=0; qaLoses=qaEnds=false;
+	qaMust=new ulong[w]; qaMay=new ulong[w]; qaLose=new ulong[w];
+	if(qaConds.length<64*w+8192) qaConds=new QaCond[64*w+8192];
+	qaReads=new ulong[w]; qaWrites=new ulong[w]; qaReadBy=new ushort[64*w]; qaLast=new uint[64*w]; qaAskedAt=new ulong[64*w];
+	qaGoneSteps=qaFactorsIn=0;
+	qaMaskOf=new ulong[w]; qaValueOf=new ulong[w]; qaTouched=new uint[4*w+16];
+	qaDefs=new QaDef[64*w]; qaCounts=new ushort[64*w]; qaTime=new ulong[64*w]; qaNow=0;
+	qaPend=new QaM[64*w]; qaFill=new ulong[w];
 	qaHas=new ubyte[64*w];
 	qaFixed=new ulong[w]; qaFixed[]=ulong.max;
 	e=getenv("SLQ_QASM_LATE");
@@ -3629,6 +3675,19 @@ bool qaInFull(uint at){
 	foreach(k;0..bsr(qN)+qFullNews) if(qFullCol[k] is c&&(qFullFlip[k]&one)) return true;
 	return false;
 }
+// What the first row has for a word. (One that is the same in all rows need not have a column: see `hpGrow`.)
+__gshared ulong[] qaFill; // what the words without a column are
+pragma(inline,true) ulong qaFirst(size_t w){ auto c=qaWords[w]; return c.isLive?cast(ulong)qFirstRow()[c.slot]:qaFill[w]; }
+// Such a word gets its column.
+void qaReal(size_t w){
+	auto c=qaWords[w];
+	if(c.isLive) return;
+	qNeed(c,null);
+	auto v=c.v;
+	immutable fill=cast(long)qaFill[w];
+	qChunks(qN,(lo,hi){ foreach(i;lo..hi) v[i]=fill; });
+	c.live=true;
+}
 // A gate on one qubit, at the place `at`, after what waits for it.
 void qaOne(uint at,ref const QaM g){
 	QaM m=qaOther(at)?qaTurned(g):g;
@@ -3651,12 +3710,14 @@ void qaPendOut(uint at){
 	if(!has) return;
 	QaM m=qaPend[at];
 	qaHas[at]=0;
-	if(has==1&&!qaDirect&&!qaFullNow()){ qaFactors(m,at,null); return; }
+	// (A factor goes into the list, in a full state only if it has to come after it: see `qaUnder`.)
+	if(has==1&&!qaDirect&&(qaWrites[w]&one||!qaFullNow())){ qaFactors(m,at,null); return; }
 	enum double half=0.70710678118654752440;
 	static immutable QaM xh=[half,0, -half,0, half,0, half,0];
 	if(m==xh){ m=qH; qaNot[w]^=one; } // (`X` after `H`: only `H` touches the rows)
-	if(((has==2?qaReads[w]:0)|qaWrites[w])&one) qaQueueOut();
+	if(((has==2?qaReads[w]:0)|qaWrites[w])&one||has==2&&qaLoses) qaQueueOut();
 	if(has==2) qaFixed[w]&=~one;
+	qaReal(w);
 	qGateIf(qaWords[w],at&63,one,false,m);
 }
 // The conditions of a gate, as they are for the rows: one for each word. `c`: places, with the highest bit set where it
@@ -3683,7 +3744,13 @@ bool qaSame(ref const QaWait a,ref const QaWait b){
 // Whether a changes what b asks for. (With what is known about qubits a step can also ask for the qubit that it changes: one
 // that another qubit holds as well can be made 0 that way. Such a step does not undo itself.)
 bool qaDecides(ref const QaWait a,ref const QaWait b){
-	if(a.flip) foreach(k;0..b.n) if(qaConds[b.first+k].w==a.w&&(qaConds[b.first+k].mask&a.flip)) return true;
+	bool asks(uint w,ulong bits){
+		foreach(k;0..b.n) if(qaConds[b.first+k].w==w&&(qaConds[b.first+k].mask&bits)) return true;
+		if(b.wide !is null) foreach(ref r;b.wide.reads) if(r.w==w&&(r.mask&bits)) return true;
+		return false;
+	}
+	if(a.flip) return asks(a.w,a.flip);
+	if(a.wide !is null) foreach(ref r;a.wide.writes) if(asks(r.w,r.mask)) return true;
 	return false;
 }
 // Whether two of the list can change places.
@@ -3691,66 +3758,213 @@ bool qaCommute(ref const QaWait a,ref const QaWait b){ return !qaDecides(a,b)&&!
 // The conditions of a step, asked of the rows as they were before the list as far as that is known, in its place in
 // `qaConds`. Says 0 if they never hold.
 bool qaKnownNow(ref QaWait x){
-	import core.bitop : bsf, popcnt;
-	auto row=qFirstRow();
+	import core.bitop : bsf;
+	auto from=&qaConds[0]+x.first;
 	bool needed=false;
-	foreach(k;0..x.n){ auto c=&qaConds[x.first+k]; if(c.mask&(qaWrites[c.w]|qaFixed[c.w])){ needed=true; break; } }
-	if(!needed) return true;
-	qaMaskOf[]=0; qaValueOf[]=0;
-	bool never=false;
+	foreach(k;0..x.n) if(from[k].mask&(qaWrites[from[k].w]|qaFixed[from[k].w])){ needed=true; break; }
+	if(!needed){ qaInOrder(from[0..x.n]); return true; }
+	uint touched=0;
+	bool never=false, more=false;
 	void ask(size_t w,ulong mask,ulong value){
-		if((qaValueOf[w]^value)&(qaMaskOf[w]&mask)) never=true;
+		if(!qaMaskOf[w]){
+			if(touched==qaTouched.length) qaTouched.length*=2;
+			qaTouched[touched++]=cast(uint)w;
+		}else if((qaValueOf[w]^value)&(qaMaskOf[w]&mask)) never=true;
 		qaMaskOf[w]|=mask; qaValueOf[w]|=value;
+		if(mask&qaWrites[w]) more=true;
 	}
+	scope(exit) foreach(w;qaTouched[0..touched]) qaMaskOf[w]=qaValueOf[w]=0;
 	foreach(k;0..x.n){
-		auto c=qaConds[x.first+k];
+		auto c=from[k];
 		immutable fixed=c.mask&qaFixed[c.w]&~qaWrites[c.w];
 		if(fixed){
-			if((cast(ulong)row[qaWords[c.w].slot]^c.value)&fixed) return false;
+			if((qaFirst(c.w)^c.value)&fixed) return false;
 			c.mask&=~fixed; c.value&=~fixed;
 		}
-		ulong rest=c.mask;
-		for(ulong left=c.mask&qaWrites[c.w];left;left&=left-1){
-			immutable b=bsf(left), one=1UL<<b;
-			auto d=&qaDefs[c.w*64+b];
-			if(d.state!=1) continue;
-			if(((c.value&one)!=0)!=d.was){
-				foreach(j;0..d.n){ auto e=&qaConds[d.first+j]; ask(e.w,e.mask,e.value); }
-				rest&=~one;
-			}else if(d.n==1&&popcnt(qaConds[d.first].mask)==1){
-				auto e=&qaConds[d.first];
-				ask(e.w,e.mask,e.value^e.mask);
-				rest&=~one;
+		if(c.mask) ask(c.w,c.mask,c.value);
+	}
+	// Those that the list changed: with what each is told by, and with the others that hold as well.
+	while(more&&!never){
+		more=false;
+		for(uint t=0;t<touched;t++){
+			immutable w=qaTouched[t];
+			for(ulong left=qaMaskOf[w]&qaWrites[w];left;left&=left-1){
+				immutable one=left&-left;
+				auto d=&qaDefs[w*64+bsf(left)];
+				if(!(d.state&1)||!qaTold(*d)) continue;
+				immutable holds=((qaValueOf[w]&one)!=0)!=d.was;
+				void gone(){ qaMaskOf[w]&=~one; qaValueOf[w]&=~one; more=true; }
+				if(d.state==3){
+					if(holds) foreach(ref e;qaConds[d.first..d.first+d.n]) if((qaValueOf[e.w]^e.value)&(qaMaskOf[e.w]&e.mask)) never=true;
+				}else if(holds){
+					gone();
+					foreach(ref e;qaConds[d.first..d.first+d.n]) ask(e.w,e.mask,e.value);
+				}else{
+					// (One of its conditions does not hold. If all but one do, that one.)
+					size_t other=size_t.max;
+					ulong which=0;
+					bool against=false;
+					foreach(k;d.first..d.first+d.n){
+						auto e=&qaConds[k];
+						if((qaValueOf[e.w]^e.value)&(qaMaskOf[e.w]&e.mask)){ against=true; break; }
+						immutable rest=e.mask&~qaMaskOf[e.w];
+						if(!rest) continue;
+						which=other==size_t.max?rest:0;
+						other=k;
+					}
+					if(against) gone();
+					else if(other==size_t.max) never=true;
+					else if(which&&!(which&(which-1))){ gone(); auto e=&qaConds[other]; ask(e.w,which,(e.value^which)&which); }
+				}
+				if(never) return false;
 			}
 		}
-		if(rest) ask(c.w,rest,c.value&rest);
 	}
 	if(never) return false;
 	x.n=0;
-	foreach(w,m;qaMaskOf) if(m) qaConds[x.first+x.n++]=QaCond(cast(uint)w,m,qaValueOf[w]);
+	foreach(w;qaTouched[0..touched]) if(auto m=qaMaskOf[w]){ from[x.n++]=QaCond(w,m,qaValueOf[w]); qaMaskOf[w]=0; }
+	qaInOrder(from[0..x.n]);
 	return true;
 }
-// Step k goes.
-void qaForget(uint k){
-	foreach(j;k..qaQueued-1) qaQueue[j]=qaQueue[j+1];
-	qaQueued--;
-	qaReads[]=0;
-	foreach(ref x;qaQueue[0..qaQueued]) foreach(j;0..x.n) qaReads[qaConds[x.first+j].w]|=qaConds[x.first+j].mask;
-}
-// The qubit at `at` is changed: by the step x, or, without it, back to what it was before another one.
-void qaChanged(uint at,const(QaWait)* x){
-	immutable w=at>>6, one=1UL<<(at&63);
-	auto d=&qaDefs[at];
-	immutable n=qaCounts[at];
-	d.state=n==0?0:n==1&&x !is null&&(qaFixed[w]&one)?1:2;
-	if(d.state==1){ d.was=(cast(ulong)qFirstRow()[qaWords[w].slot]&one)!=0; d.first=x.first; d.n=x.n; }
-	if(n) qaWrites[w]|=one; else qaWrites[w]&=~one;
-	// (What others hold is told by what this one was.)
-	import core.bitop : bsf;
-	foreach(v,written;qaWrites) for(ulong left=written;left;left&=left-1){
-		auto e=&qaDefs[v*64+bsf(left)];
-		if(e.state==1&&e !is d) foreach(j;0..e.n) if(qaConds[e.first+j].w==w&&(qaConds[e.first+j].mask&one)){ e.state=2; break; }
+// Conditions are in the order of their words, so that the same ones look the same.
+void qaInOrder(QaCond[] c){
+	foreach(k;1..c.length){
+		auto x=c[k];
+		size_t j=k;
+		while(j&&c[j-1].w>x.w){ c[j]=c[j-1]; j--; }
+		c[j]=x;
 	}
+}
+// Whether the qubits that the conditions of a definition ask for are what they were when it was made.
+bool qaTold(ref const QaDef d){
+	import core.bitop : bsf;
+	foreach(ref e;qaConds[d.first..d.first+d.n]) for(ulong left=e.mask;left;left&=left-1) if(qaTime[e.w*64+bsf(left)]>d.time) return false;
+	return true;
+}
+// Room for another step.
+void qaRoom(){
+	bool full(){ return qaQueued==qaMost||qaCondsUsed+2*qaWords.length>qaConds.length; }
+	if(full()&&qaGoneSteps>=qaMost/4) qaCompact();
+	if(full()) qaQueueOut();
+}
+// A step comes into the list.
+void qaComes(ref QaWait x){
+	import core.bitop : bsf;
+	x.time=++qaNow;
+	qaCondsUsed+=x.n;
+	immutable id=qaQueued+1; // (its number, plus 1)
+	void asks(size_t w,ulong mask){
+		qaReads[w]|=mask;
+		for(ulong left=mask;left;left&=left-1){ immutable at=w*64+bsf(left); qaReadBy[at]++; qaAskedAt[at]=x.time; }
+	}
+	foreach(ref c;qaConds[x.first..x.first+x.n]) asks(c.w,c.mask);
+	if(x.flip){
+		immutable at=x.w*64+bsf(x.flip);
+		x.before=qaLast[at];
+		qaQueue[qaQueued++]=x;
+		qaIsChanged(at,id);
+	}else if(x.wide !is null){
+		foreach(ref c;x.wide.reads) asks(c.w,c.mask);
+		auto changed=x.wide.changed;
+		x.wide.before=new uint[changed.length];
+		foreach(j,at;changed) x.wide.before[j]=qaLast[at];
+		qaQueue[qaQueued++]=x;
+		foreach(at;changed) qaIsChanged(at,id);
+	}else{ qaQueue[qaQueued++]=x; if(!x.check) qaFactorsIn++; }
+}
+void qaIsChanged(uint at,uint id){
+	qaCounts[at]++;
+	qaLast[at]=id;
+	qaTime[at]=qaQueue[id-1].time;
+	qaWrites[at>>6]|=1UL<<(at&63);
+	qaDefine(at);
+}
+// What is known of a qubit by the steps that change it.
+void qaDefine(uint at){
+	auto d=&qaDefs[at];
+	immutable w=at>>6, one=1UL<<(at&63), n=qaCounts[at];
+	if(n!=1||!(qaFixed[w]&one)){ d.state=n?2:0; return; }
+	auto x=&qaQueue[qaLast[at]-1];
+	d.state=x.wide is null?1:3;
+	d.was=(qaFirst(w)&one)!=0;
+	d.first=x.first; d.n=x.n; d.time=x.time;
+}
+// Which step changed a qubit before step k did.
+ref uint qaBefore(uint k,uint at){
+	auto x=&qaQueue[k];
+	if(x.wide is null) return x.before;
+	foreach(j,a;x.wide.changed) if(a==at) return x.wide.before[j];
+	assert(0);
+}
+// Step k goes: something undid it, or nothing needs what it does.
+void qaGoes(uint k){
+	import core.bitop : bsf;
+	auto x=&qaQueue[k];
+	void asks(size_t w,ulong mask){
+		for(ulong left=mask;left;left&=left-1) if(!--qaReadBy[w*64+bsf(left)]) qaReads[w]&=~(left&-left);
+	}
+	foreach(ref c;qaConds[x.first..x.first+x.n]) asks(c.w,c.mask);
+	void change(uint at){
+		uint* link=&qaLast[at];
+		while(*link!=k+1) link=&qaBefore(*link-1,at);
+		*link=qaBefore(k,at);
+		immutable last=qaLast[at];
+		if(!--qaCounts[at]) qaWrites[at>>6]&=~(1UL<<(at&63));
+		qaTime[at]=last?qaQueue[last-1].time:0;
+		qaDefine(at);
+	}
+	if(x.flip) change(cast(uint)(x.w*64+bsf(x.flip)));
+	else if(x.wide !is null){
+		foreach(ref c;x.wide.reads) asks(c.w,c.mask);
+		foreach(at;x.wide.changed) change(at);
+	}else if(x.check) qaChecks--; else qaFactorsIn--;
+	x.gone=true;
+	qaGoneSteps++;
+	if(k+1!=qaQueued) return;
+	while(qaQueued&&qaQueue[qaQueued-1].gone){ qaQueued--; qaGoneSteps--; }
+	qaCondsUsed=qaQueued?qaQueue[qaQueued-1].first+qaQueue[qaQueued-1].n:0;
+}
+// Those that are gone leave the list.
+void qaCompact(){
+	import core.bitop : bsf;
+	__gshared uint[qaMost+1] to;
+	uint n=0, used=0;
+	foreach(k;0..qaQueued){
+		auto x=qaQueue[k];
+		if(x.gone) continue;
+		foreach(j;0..x.n) qaConds[used+j]=qaConds[x.first+j];
+		x.first=used; used+=x.n;
+		x.before=to[x.before];
+		if(x.wide !is null) foreach(ref b;x.wide.before) b=to[b];
+		qaQueue[n++]=x;
+		to[k+1]=n;
+	}
+	qaQueued=n; qaCondsUsed=used; qaGoneSteps=0;
+	foreach(w,written;qaWrites) for(ulong left=written;left;left&=left-1){
+		immutable at=cast(uint)(w*64+bsf(left));
+		qaLast[at]=to[qaLast[at]];
+		if(qaDefs[at].state&1) qaDefs[at].first=qaQueue[qaLast[at]-1].first;
+	}
+}
+// Whether a step after the one with the number k-1 asks for a qubit.
+bool qaAskedSince(uint at,uint k){
+	if(!qaReadBy[at]||qaAskedAt[at]<=qaQueue[k-1].time) return false;
+	if(qaQueued-k>256) return true;
+	immutable w=at>>6, one=1UL<<(at&63);
+	foreach_reverse(j;k..qaQueued){
+		auto x=&qaQueue[j];
+		if(x.gone) continue;
+		foreach(ref c;qaConds[x.first..x.first+x.n]) if(c.w==w&&(c.mask&one)) return true;
+		if(x.wide !is null) foreach(ref c;x.wide.reads) if(c.w==w&&(c.mask&one)) return true;
+	}
+	return false;
+}
+// When something that conditions ask for changed last.
+ulong qaSince(const(QaCond)[] c){
+	import core.bitop : bsf;
+	ulong r=0;
+	foreach(ref e;c) for(ulong left=e.mask&qaWrites[e.w];left;left&=left-1){ immutable t=qaTime[e.w*64+bsf(left)]; if(t>r) r=t; }
+	return r;
 }
 // Something that is done to each row by itself: `X` at the place `flip`, or a factor, under conditions.
 void qaPut(uint flip,double re,double im,const(uint)[] c){
@@ -3759,38 +3973,145 @@ void qaPut(uint flip,double re,double im,const(uint)[] c){
 		else{ immutable QaM was=qaHas[flip]?qaPend[flip]:qaOneM, x=qaX; qaWaits(flip,qaMul(was,x)); }
 	}
 	if(!c.length){ always(); return; }
-	if(qaQueued==qaMost||qaCondsUsed+2*qaWords.length>qaConds.length) qaQueueOut();
+	qaRoom();
 	QaWait x;
 	x.first=qaCondsUsed;
 	x.n=qaAsk(c);
 	if(!qaDirect&&!qaKnownNow(x)) return;
 	if(!x.n){ always(); return; }
-	if(flip!=uint.max){ x.w=flip>>6; x.flip=1UL<<(flip&63); }
-	else{ x.re=re; x.im=im; }
-	qaCondsUsed+=x.n;
-	// (One of the last ones under the same conditions undoes it, or does it as well.)
-	foreach_reverse(k;qaQueued>24?qaQueued-24:0..qaQueued){
-		auto y=&qaQueue[k];
-		if((y.flip==0)==(x.flip==0)&&(!x.flip||y.w==x.w)&&qaSame(*y,x)&&!qaDecides(*y,x)){
-			if(x.flip){
-				immutable had=(y.flip&x.flip)!=0;
-				y.flip^=x.flip;
-				if(had) qaCounts[flip]--; else qaCounts[flip]++;
-				if(!y.flip) qaForget(k);
-				qaChanged(flip,had?null:&x);
-			}else{
+	// (One under the same conditions undoes it, if nothing between them is in the way.)
+	if(flip!=uint.max){
+		x.w=flip>>6; x.flip=1UL<<(flip&63);
+		if(qaCounts[flip]&&!asksItself(x)){
+			immutable since=qaSince(qaConds[x.first..x.first+x.n]);
+			for(uint k=qaLast[flip];k;){
+				auto y=&qaQueue[k-1];
+				if(y.time<=since) break;
+				if(y.wide !is null){ if(y.wide.changed.length!=1) break; k=y.wide.before[0]; continue; }
+				if(qaSame(*y,x)){ if(qaAskedSince(flip,k)) break; qaGoes(k-1); return; }
+				k=y.before;
+			}
+		}
+	}else{
+		x.re=re; x.im=im;
+		if(qaFactorsIn) foreach_reverse(k;qaQueued>24?qaQueued-24:0..qaQueued){
+			auto y=&qaQueue[k];
+			if(y.gone) continue;
+			if(!y.flip&&!y.check&&y.wide is null&&qaSame(*y,x)){
 				immutable f=qTimes(Amp(y.re,y.im),Amp(re,im));
 				y.re=f.re; y.im=f.im;
 				import std.math : abs;
-				if(abs(f.re-1)<=1e-15&&abs(f.im)<=1e-15) qaForget(k);
+				if(abs(f.re-1)<=1e-15&&abs(f.im)<=1e-15) qaGoes(k);
+				return;
 			}
-			return;
+			if(!qaCommute(*y,x)) break;
 		}
-		if(!qaCommute(*y,x)) break;
 	}
-	qaQueue[qaQueued++]=x;
-	foreach(k;0..x.n) qaReads[qaConds[x.first+k].w]|=qaConds[x.first+k].mask;
-	if(x.flip){ qaCounts[flip]++; qaChanged(flip,&x); }
+	qaComes(x);
+}
+// A step of another kind, under conditions, after what waits for the qubits that it changes. (`make` gets the conditions, as they
+// are for the rows: see `qaMeans`.)
+void qaPutWide(const(uint)[] c,scope QaWide delegate(ref const QaWait) make){
+	foreach(u;c) if(qaHas[u&~qaZero]==2) qaPendOut(u&~qaZero);
+	qaRoom();
+	QaWait x;
+	x.first=qaCondsUsed;
+	x.n=qaAsk(c);
+	if(!qaDirect&&!qaKnownNow(x)) return;
+	auto wide=x.wide=make(x);
+	// (The last one that changed the same, under the same conditions, is what it takes back.)
+	auto changed=wide.changed;
+	immutable k=qaLast[changed[0]];
+	if(k&&!asksItself(x)&&qaTakesBack(x,k)) qaGoes(k-1);
+	else qaComes(x);
+	if(qaDirect) qaQueueOut();
+}
+bool qaTakesBack(ref const QaWait x,uint k){
+	auto y=&qaQueue[k-1];
+	if(y.wide is null||!qaSame(*y,x)||!x.wide.undoes(y.wide)) return false;
+	foreach(at;x.wide.changed) if(qaLast[at]!=k||qaAskedSince(at,k)) return false;
+	return qaSince(qaConds[x.first..x.first+x.n])<y.time&&qaSince(x.wide.reads)<=y.time;
+}
+// What a qubit is for a step at the end of the list, where the conditions of the step hold, as the rows have it: a place, or
+// nothing (`uint.max`), and whether it is the opposite of that (or 1). A qubit that was the same in all rows, and is a copy
+// of another one now, is that one: so the copy goes, when it is taken back, and never gets to the rows.
+struct QaMeans{ uint at; bool other; }
+QaMeans qaMeans(uint at,ref const QaWait x){
+	immutable w=at>>6, one=1UL<<(at&63);
+	bool v;
+	if(qaKnows(at,v)) return QaMeans(uint.max,v);
+	immutable no=qaOther(at);
+	if(qaDirect||!(qaWrites[w]&one)) return QaMeans(at,no);
+	auto d=&qaDefs[at];
+	if(d.state!=1||!qaTold(*d)) return QaMeans(at,no);
+	// (It is `was`, or the opposite where these hold.)
+	uint only=uint.max; bool sense=false;
+	foreach(j;0..d.n){
+		auto e=qaConds[d.first+j];
+		ulong left=e.mask;
+		foreach(k;0..x.n){
+			auto c=&qaConds[x.first+k];
+			if(c.w!=e.w) continue;
+			if((c.value^e.value)&(c.mask&e.mask)) return QaMeans(uint.max,d.was!=no); // (they never do, there)
+			left&=~c.mask;
+		}
+		if(!left) continue;
+		if(only!=uint.max||left&(left-1)) return QaMeans(at,no);
+		import core.bitop : bsf;
+		only=e.w*64+bsf(left); sense=(e.value&left)!=0;
+	}
+	if(only==uint.max) return QaMeans(uint.max,d.was==no);
+	// (As the row has it: was^(bit==sense).)
+	return QaMeans(only,(d.was==sense)!=no);
+}
+// Whether a step asks, in its conditions, for something that it changes.
+bool asksItself(ref const QaWait x){
+	foreach(k;0..x.n){
+		auto c=&qaConds[x.first+k];
+		if(x.flip&&c.w==x.w&&(c.mask&x.flip)) return true;
+		if(x.wide !is null) foreach(ref r;x.wide.writes) if(r.w==c.w&&(r.mask&c.mask)) return true;
+	}
+	return false;
+}
+// No row may be where these conditions hold. Those that are go, and if that `counts`, what they weigh adds to the error of the
+// run, and more than 1e-8 of it is a bad forget.
+void qaNone(const(uint)[] c,bool counts){
+	foreach(u;c) if(qaHas[u&~qaZero]==2) qaPendOut(u&~qaZero);
+	qaRoom();
+	QaWait x;
+	x.check=counts?1:2;
+	x.first=qaCondsUsed;
+	x.n=qaAsk(c);
+	if(!qaKnownNow(x)) return;
+	if(!x.n){
+		// (All rows are.)
+		if(qaChecks) qaQueueOut();
+		if(counts) slqFail("bad forget");
+		return;
+	}
+	qaComes(x);
+	qaChecks++;
+	if(qaDirect) qaQueueOut();
+}
+__gshared double qaError=0;
+enum qaErrorBound=1e-8;
+// The rows with a mark go.
+void qaRowsGo(const(ubyte)[] marks){
+	immutable n=qN;
+	auto gone=new bool[n];
+	double lost=0, total=0;
+	bool any=false;
+	foreach(i;0..n){
+		immutable p=qProb(i);
+		total+=p;
+		if(marks[i]){ gone[i]=true; any=true; if(marks[i]&1) lost+=p; }
+	}
+	if(!any) return;
+	if(lost>0&&total>0){
+		qaError+=lost/total*(1-qaError);
+		if(qaError>qaErrorBound) slqFail("bad forget");
+	}
+	qLeave(gone);
 }
 // A matrix that only gives factors, under conditions: one for all, and one where the qubit is 1.
 void qaFactors(ref const QaM m,uint at,const(uint)[] c){
@@ -3910,60 +4231,184 @@ void qaUnder(ref const QaM g,uint at,const(uint)[] c){
 }
 void qaToRows(ref const QaM g,uint at,const(uint)[] c){
 	immutable QaM m=qaOther(at)?qaTurned(g):g;
+	if(qaLoses&&!qaDiag(m)) qaQueueOut();
 	immutable from=qaCondsUsed, n=qaAsk(c);
 	QIf[8] room;
 	auto when=n<=8?room[0..n]:new QIf[n];
+	qaReal(at>>6);
+	foreach(k;0..n) qaReal(qaConds[from+k].w);
 	foreach(k;0..n) when[k]=QIf(qaWords[qaConds[from+k].w],qaConds[from+k].mask,qaConds[from+k].value);
 	if(!qaDiag(m)) qaFixed[at>>6]&=~(1UL<<(at&63));
 	qGateIf(qaWords[at>>6],at&63,1UL<<(at&63),false,m,when);
 }
-// Whether the list leaves every qubit as it was: whether its `X` undo each other, whatever factors stand between them.
-bool qaRestores(const(QaWait)[] list){
-	ushort[qaMost] left=void;
+// What the list changes for good (`qaWrites`). Each qubit has a number that says what it is, as a function of what the rows
+// have before the list. `X` where a qubit is 1 adds (`^`) the number of that one; where more conditions hold, a number that is
+// made of all of theirs. So what is done to a qubit twice goes away, whatever else is done to it and whatever asks for it
+// in between, as long as the conditions are the same functions then. (Of a sum there is no such number: the last one that a word
+// of qubits got, if it is what they still have, goes when the same is taken away. That two functions have the same number by
+// chance happens once in 2^64 times.)
+__gshared ulong[] qaNumbers; // of the qubits, by their places
+enum ulong qaTrue=0x9E37_79B9_7F4A_7C15; // of what always holds; and 0 of what never does
+pragma(inline,true) ulong qaMix(ulong x){ x^=x>>30; x*=0xBF58_476D_1CE4_E5B9; x^=x>>27; x*=0x94D0_49BB_1331_11EB; return x^x>>31; }
+pragma(inline,true) ulong qaNumberAt(size_t at){ return qaMix((at+1)*qaTrue); }
+// Of whether conditions hold, in a list.
+ulong qaHolding(const(QaCond)[] c){
+	import core.bitop : bsf;
+	ulong[8] all=void;
+	ulong sum=0;
 	size_t n=0;
+	foreach(ref e;c) next: for(ulong left=e.mask;left;left&=left-1){
+		immutable x=qaNumbers[e.w*64+bsf(left)]^(e.value&left&-left?0:qaTrue);
+		if(x==qaTrue) continue;
+		if(!x) return 0;
+		foreach(y;all[0..n<$?n:$]){ if(y==x) continue next; if((y^x)==qaTrue) return 0; }
+		if(n<all.length) all[n]=x;
+		n++;
+		sum+=qaMix(x);
+	}
+	return n==0?qaTrue:n==1?all[0]:qaMix(sum+n);
+}
+void qaChanges(QaWait[] list){
+	import core.bitop : bsf;
+	__gshared ulong[qaMost] asked, gave;
+	__gshared uint[qaMost] kept;
+	__gshared ulong[] was; // (the numbers that qubits had before a sum changed them)
+	size_t top=0;
+	if(qaNumbers.length<64*qaWords.length){
+		immutable had=qaNumbers.length;
+		qaNumbers.length=64*qaWords.length;
+		foreach(at;had..qaNumbers.length) qaNumbers[at]=qaNumberAt(at);
+	}
 	foreach(k,ref x;list){
-		if(!x.flip) continue;
-		bool gone=false;
-		foreach_reverse(j;0..n){
-			auto y=&list[left[j]];
-			if(y.flip==x.flip&&y.w==x.w&&qaSame(*y,x)&&!qaDecides(*y,x)){ foreach(i;j..n-1) left[i]=left[i+1]; n--; gone=true; break; }
+		if(!x.flip&&x.wide is null) continue;
+		immutable holds=qaHolding(qaConds[x.first..x.first+x.n]);
+		if(!holds) continue;
+		if(x.flip){ qaNumbers[x.w*64+bsf(x.flip)]^=holds; continue; }
+		auto changed=x.wide.changed;
+		immutable h=qaMix(x.wide.told(qaNumbers)^qaMix(holds));
+		if(x.wide.flips){ foreach(j,at;changed) qaNumbers[at]^=qaMix(h+j*qaTrue); continue; }
+		immutable last=qaLast[changed[0]];
+		bool undone=last&&asked[last-1]==h&&x.wide.inverse(list[last-1].wide);
+		if(undone) foreach(j,at;changed) if(qaLast[at]!=last||qaNumbers[at]!=qaMix(gave[last-1]+j*qaTrue)){ undone=false; break; }
+		if(undone){
+			foreach(j,at;changed){ qaNumbers[at]=was[kept[last-1]+j]; qaLast[at]=list[last-1].wide.before[j]; }
+			continue;
+		}
+		if(was.length<top+changed.length) was.length=2*(top+changed.length);
+		asked[k]=h; kept[k]=cast(uint)top;
+		ulong g=h;
+		foreach(j,at;changed){
+			g=qaMix(g+qaNumbers[at]);
+			was[top++]=qaNumbers[at];
+			x.wide.before[j]=qaLast[at]; qaLast[at]=cast(uint)k+1;
+		}
+		gave[k]=g;
+		foreach(j,at;changed) qaNumbers[at]=qaMix(g+j*qaTrue);
+	}
+	foreach(w,ref x;qaWrites) for(ulong left=x;left;left&=left-1){
+		immutable at=w*64+bsf(left), before=qaNumberAt(at);
+		if(qaNumbers[at]==before) x&=~(left&-left);
+		qaNumbers[at]=before; qaLast[at]=0;
+	}
+}
+// The steps that only make what is lost at the end of the list go.
+QaWait[] qaNeeded(QaWait[] list){
+	auto dead=qaLose.dup; // (of each word, the qubits that nothing after this step asks for)
+	auto stays=new bool[list.length];
+	foreach_reverse(k,ref x;list){
+		bool idle=x.flip||x.wide !is null;
+		if(x.flip&&(x.flip&~dead[x.w])) idle=false;
+		if(x.wide !is null) foreach(ref y;x.wide.writes) if(y.mask&~dead[y.w]) idle=false;
+		if(idle) continue;
+		stays[k]=true;
+		foreach(ref c;qaConds[x.first..x.first+x.n]) dead[c.w]&=~c.mask;
+		if(x.wide !is null) foreach(ref y;x.wide.reads) dead[y.w]&=~y.mask;
+	}
+	size_t n=0;
+	foreach(k,s;stays) if(s){ if(n!=k) list[n]=list[k]; n++; }
+	return list[0..n];
+}
+// Those `X` that change qubits of one word under the same conditions are one step.
+QaWait[] qaTogether(QaWait[] list){
+	size_t n=0;
+	outer: foreach(k,ref x;list){
+		if(x.flip) foreach_reverse(j;n>12?n-12:0..n){
+			auto y=&list[j];
+			if(y.flip&&y.w==x.w&&qaSame(*y,x)&&!qaDecides(*y,x)){ y.flip^=x.flip; continue outer; }
 			if(!qaCommute(*y,x)) break;
 		}
-		if(!gone) left[n++]=cast(ushort)k;
+		if(n!=k) list[n]=x;
+		n++;
 	}
-	return n==0;
+	return list[0..n];
 }
+bool qaAny(const(ulong)[] a){ foreach(x;a) if(x) return true; return false; }
 // The list is done.
 void qaQueueOut(){
-	if(!qaQueued) return;
+	import core.bitop : bsf;
+	if(!qaQueued&&!qaEnds) return;
+	if(qaGoneSteps){ uint n=0; foreach(k;0..qaQueued) if(!qaQueue[k].gone){ if(n!=k) qaQueue[n]=qaQueue[k]; n++; } qaQueued=n; }
 	auto list=qaQueue[0..qaQueued];
-	bool writes=false;
-	foreach(k,x;qaWrites) if(x){
-		import core.bitop : bsf;
-		writes=true;
-		for(ulong left=x;left;left&=left-1){ immutable at=k*64+bsf(left); qaDefs[at].state=0; qaCounts[at]=0; }
+	foreach(k,x;qaReads) for(ulong left=x;left;left&=left-1) qaReadBy[k*64+bsf(left)]=0;
+	foreach(k,x;qaWrites) for(ulong left=x;left;left&=left-1){ immutable at=k*64+bsf(left); qaDefs[at].state=0; qaCounts[at]=0; qaLast[at]=0; }
+	if(qaLoses) list=qaNeeded(list);
+	if(!qaDirect&&(qN>=64||qChecking)) qaChanges(list); // (for few rows it does not pay)
+	if(qChecking){ qaStays0.length=qaWords.length; qaStays0[]=0; }
+	if(qaEnds){
+		// (What was 0 in all rows, and is 0 at the end, is as it was. If the list does not change it at all, it need not be looked at.)
+		foreach(k;0..qaWords.length) if(auto all=qaMust[k]|qaMay[k]|qaLose[k]){
+			immutable zero=all&qaFixed[k]&~(qaFirst(k)^qaNot[k]), idle=zero&~qaWrites[k];
+			qaMust[k]&=~idle; qaMay[k]&=~idle; qaLose[k]&=~idle;
+			qaWrites[k]&=~zero;
+			if(qChecking) qaStays0[k]=zero;
+			if(!qaWrites[k]&&!(qaLose[k]&~zero)) qaLose[k]=0; // (nothing of the word is written)
+		}
+		qaEnds=qaAny(qaMust)||qaAny(qaMay)||qaAny(qaLose);
 	}
-	immutable restores=writes&&!qaDirect&&qaRestores(list);
-	if(writes&&!restores) foreach(k,x;qaWrites) qaFixed[k]&=~x;
+	immutable writes=qaAny(qaWrites);
+	bool restores=false; // it does something to qubits, and undoes it
+	if(!writes) foreach(ref x;list) if(x.flip||x.wide !is null){ restores=true; break; }
+	foreach(k,x;qaWrites) qaFixed[k]&=~x;
+	static ulong[] kept;
+	if(kept.length<qaWrites.length) kept=new ulong[2*qaWrites.length];
+	auto written=kept[0..qaWrites.length]; // (what the list changes for good)
+	written[]=qaWrites[];
+	qaWritten=written;
 	qaReads[]=0; qaWrites[]=0;
-	qaQueued=0; qaCondsUsed=0;
-	bool full=qaDirect||qaFullNow();
+	immutable checks=qaChecks||qaEnds&&(qaAny(qaMust)||qaAny(qaMay));
+	immutable ends=qaEnds;
+	qaQueued=0; qaCondsUsed=0; qaChecks=0; qaLoses=false; qaGoneSteps=qaFactorsIn=0;
+	scope(exit){
+		if(ends){ qaMust[]=0; qaMay[]=0; qaLose[]=0; qaEnds=false; }
+		if(qaDone !is null) qaDone();
+	}
+	if(!list.length&&!ends) return;
+	bool full=!checks&&!ends&&(qaDirect||qaFullNow());
 	if(full&&restores){
 		// It changes nothing but factors, though it needs the qubits for that: it can wait with the gates of a full state.
 		auto h=new QaHeld;
-		uint most=0;
-		foreach(ref x;list) if(x.first+x.n>most) most=x.first+x.n;
-		h.list=list.dup; h.conds=qaConds[0..most].dup;
+		h.list=list.dup;
+		uint n=0;
+		foreach(ref x;list) n+=x.n;
+		h.conds=new QaCond[n];
+		n=0;
+		foreach(ref x;h.list){ h.conds[n..n+x.n]=qaConds[x.first..x.first+x.n]; x.first=n; n+=x.n; }
+		h.words=qaWordsOf(h.list,h.conds);
+		h.turned=qaTurnedList(h.list,h.conds,h.words,qN,0,true);
+		if(qChecking) h.stays0=qaStays0.dup;
 		if(qOweRows(&h.rows)) return;
 		full=false;
 	}
-	if(full&&writes&&!qaDirect){ import core.bitop : bsf; foreach(ref x;list) for(ulong left=x.flip;left;left&=left-1) if(!qaInFull(x.w*64+bsf(left))){ full=false; break; } }
+	// (For gates one by one: nothing but `X` and factors, each under conditions on other qubits.)
+	if(full) foreach(ref x;list) if(x.wide !is null||x.flip&&asksItself(x)){ full=false; break; }
+	if(full&&writes&&!qaDirect){ foreach(ref x;list) for(ulong left=x.flip;left;left&=left-1) if(!qaInFull(x.w*64+bsf(left))){ full=false; break; } }
 	if(full){
 		for(size_t i=0;i<list.length;i++){
 			auto x=list[i];
-			import core.bitop : bsf;
 			QIf[8] room;
 			auto when=x.n<=8?room[0..x.n]:new QIf[x.n];
+			if(x.flip) qaReal(x.w);
+			foreach(ref c;qaConds[x.first..x.first+x.n]) qaReal(c.w);
 			foreach(k;0..x.n) when[k]=QIf(qaWords[qaConds[x.first+k].w],qaConds[x.first+k].mask,qaConds[x.first+k].value);
 			// (`X` and a factor under the same conditions are one matrix.)
 			bool same=false;
@@ -3991,61 +4436,132 @@ void qaQueueOut(){
 	}
 	qProfile("gates without pairing");
 	qNarrowNow();
-	if(writes&&!restores){ foreach(k,c;qaWords) foreach(ref x;list) if(x.flip&&x.w==k){ qNeed(c,null); break; } }
-	else{ qReal(); qWrites=false; }
+	uint[] changed;
+	foreach(k;0..qaWords.length) if(written[k]||ends&&qaLose[k]) changed~=cast(uint)k;
+	auto words=qaWordsOf(list,qaConds);
+	if(qN>=64&&!qaTurnedPays(list,words.used.length+changed.length,qN)) list=qaTogether(list);
+	if(checks) qPlain();
+	// (Those without a column get one if they are changed for good.)
+	foreach(k;changed) if(qaWords[k].isLive) qNeed(qaWords[k],null); else qaReal(k);
+	if(!changed.length){ qReal(); qWrites=false; }
 	immutable n=qN;
 	qCount(n,n);
-	qChunks(n,(lo,hi){ for(size_t x=lo;x<hi;x+=qMost) qaRowsOf(list,x,x+qMost<hi?qMost:hi-x,!restores); });
+	ubyte[] marks;
+	if(checks){ marks=new ubyte[n]; }
+	auto turned=qaTurnedList(list,qaConds,words,n,changed.length);
+	immutable most=turned?turned.most:words.most;
+	qChunks(n,(lo,hi){ for(size_t x=lo;x<hi;x+=most) qaRowsOf(list,turned,words,changed,x,x+most<hi?most:hi-x,checks?marks.ptr+x:null); });
 	qProfile(null);
+	if(checks) qaRowsGo(marks);
+}
+// The words that a list asks for or changes, and those at the end of it: they are what is taken from the rows, so many rows
+// at a time that all of them are at hand in the processor's first cache.
+struct QaWords{ uint[] used, place; size_t most; } // (`place`: of a word, which of those it is)
+QaWords qaWordsOf(const(QaWait)[] list,const(QaCond)[] conds){
+	auto uses=new bool[qaWords.length];
+	foreach(ref x;list){
+		foreach(ref c;conds[x.first..x.first+x.n]) uses[c.w]=true;
+		if(x.flip) uses[x.w]=true;
+		if(x.wide !is null){ foreach(ref y;x.wide.reads) uses[y.w]=true; foreach(ref y;x.wide.writes) uses[y.w]=true; }
+	}
+	if(qaEnds) foreach(k,ref x;uses) if(qaMust[k]|qaMay[k]|qaLose[k]) x=true;
+	QaWords r;
+	r.place=new uint[uses.length];
+	foreach(k,x;uses) if(x){ r.place[k]=cast(uint)r.used.length; r.used~=cast(uint)k; }
+	r.most=qMost;
+	while(r.most>64&&r.most*r.used.length>4096) r.most/=2;
+	return r;
+}
+// Where they are, for some rows, in a thread.
+struct QaRoom{
+	ulong* p; const(uint)[] place; size_t most;
+	pragma(inline,true) ulong* opIndex(size_t w)const{ return cast(ulong*)p+place[w]*most; }
+}
+QaRoom qaRoomFor(ref QaWords words){
+	static ulong* room; static size_t have; // (of the thread)
+	immutable n=words.used.length*words.most;
+	if(have<n){
+		import core.stdc.stdlib : malloc, free;
+		static void* block;
+		free(block);
+		block=malloc(2*n*8+64);
+		room=cast(ulong*)((cast(size_t)block+63)&~size_t(63)); have=2*n;
+	}
+	return QaRoom(room,words.place,words.most);
 }
 // A list that waits in a full state.
 final class QaHeld{
-	QaWait[] list; QaCond[] conds;
+	QaWait[] list; QaCond[] conds; QaWords words; QaTurned turned;
+	const(ulong)[] stays0; // (see `qaCheckKept`)
+	void check(uint k,size_t x,const(ulong)* now,size_t n){
+		align(64) ulong[qMost] was=void;
+		qTake(cast(long*)was.ptr,qaWords[k],x,n);
+		foreach(i;0..n) if((was[i]^now[i])&~stays0[k]) slqFail("SLQ_CHECK: a list that waits in a full state changes more than factors");
+	}
 	void rows(size_t lo,size_t hi){
 		align(64) double[qMost] ra=void, ia=void;
-		auto words=qaWordRoom();
-		for(size_t x=lo;x<hi;x+=qMost){
-			immutable n=x+qMost<hi?qMost:hi-x;
-			foreach(k,c;qaWords) qTake(cast(long*)words+k*qMost,c,x,n);
+		auto room=qaRoomFor(words);
+		immutable most=turned?turned.most:words.most;
+		for(size_t x=lo;x<hi;x+=most){
+			immutable n=x+most<hi?most:hi-x;
 			double* re=ra.ptr, im=ia.ptr;
+			if(turned){
+				align(64) ulong[qMost] t=void;
+				auto planes=qaPlaneRoom(words.used.length);
+				foreach(k;words.used){
+					auto c=qaWords[k];
+					if(!c.isLive){ turned.fill(planes,k,qaFill[k]); continue; }
+					qTake(cast(long*)t.ptr,c,x,n);
+					turned.load(planes,k,t.ptr,1,n);
+				}
+				qTakeAmps(re,im,x,n);
+				turned.run(planes,re,im,n,null);
+				qGiveAmps(re,im,x,n);
+				if(qChecking) foreach(k;words.used) if(qaWords[k].isLive){
+					turned.store(planes,k,t.ptr,1,n);
+					check(k,x,t.ptr,n);
+				}
+				continue;
+			}
+			foreach(k;words.used){ auto c=qaWords[k]; if(c.isLive) qTake(cast(long*)room[k],c,x,n); else room[k][0..n]=qaFill[k]; }
 			qTakeAmps(re,im,x,n);
-			qaSteps(list,conds,words,re,im,n);
+			qaSteps(list,conds,room,re,im,n);
 			qGiveAmps(re,im,x,n);
+			if(qChecking) foreach(k;words.used) if(qaWords[k].isLive) check(k,x,room[k],n);
 		}
 	}
 }
-ulong* qaWordRoom(){
-	static ulong* room; static size_t have; // (of the thread)
-	immutable n=qaWords.length*qMost;
-	if(have<n){ import core.stdc.stdlib : malloc; room=cast(ulong*)((cast(size_t)malloc(n*8+64)+63)&~size_t(63)); have=n; }
-	return room;
-}
 // A list, done to up to `qMost` rows, whose words and amplitudes are arrays, so that the processor takes several rows at once.
-void qaSteps(const(QaWait)[] list,const(QaCond)[] conds,ulong* words,double* re,double* im,size_t n){
+void qaSteps(QaWait[] list,const(QaCond)[] conds,ref const QaRoom words,double* re,double* im,size_t n,ubyte* marks=null){
 	enum ulong sign=1UL<<63;
 	align(64) ulong[qMost] on=void;
 	foreach(ref x;list){
-		auto c=&conds[x.first];
-		auto t=words+c.w*qMost;
-		immutable mask=c.mask, value=c.value;
-		if(x.n==1){
-			if(x.flip){
-				immutable flip=x.flip;
-				if(x.w==c.w) foreach(i;0..n) t[i]^=(t[i]&mask)==value?flip:0;
-				else{ auto u=words+x.w*qMost; foreach(i;0..n) u[i]^=(t[i]&mask)==value?flip:0; }
-				continue;
-			}
-			if(x.im==0&&x.re==-1){
-				foreach(i;0..n){ immutable s=(t[i]&mask)==value?sign:0; *cast(ulong*)&re[i]^=s; *cast(ulong*)&im[i]^=s; }
-				continue;
-			}
+		auto c=x.n?&conds[x.first]:null;
+		if(x.flip&&x.n&&x.n<=4){
+			// (The word that changes first among those that are asked for: the compiler has to know that they are apart.)
+			QaCond[4] d=void;
+			d[0..x.n]=c[0..x.n];
+			auto u=words[x.w];
+			bool own=false;
+			foreach(k;0..x.n) if(d[k].w==x.w){ immutable t=d[0]; d[0]=d[k]; d[k]=t; own=true; }
+			static foreach(N;1..5) if(x.n==N){ if(own) qaFlipRows!(N,true)(u,x.flip,d.ptr,words,n); else qaFlipRows!(N,false)(u,x.flip,d.ptr,words,n); }
+			continue;
 		}
-		foreach(i;0..n) on[i]=(t[i]&mask)==value?ulong.max:0;
-		foreach(k;1..x.n){
-			auto u=words+c[k].w*qMost; immutable m=c[k].mask, v=c[k].value;
-			foreach(i;0..n) on[i]&=(u[i]&m)==v?ulong.max:0;
+		if(x.n==1&&!x.flip&&!x.check&&x.wide is null&&x.im==0&&x.re==-1){
+			auto t=words[c.w];
+			immutable mask=c.mask, value=c.value;
+			foreach(i;0..n){ immutable s=(t[i]&mask)==value?sign:0; *cast(ulong*)&re[i]^=s; *cast(ulong*)&im[i]^=s; }
+			continue;
 		}
-		if(x.flip){ auto u=words+x.w*qMost; immutable flip=x.flip; foreach(i;0..n) u[i]^=on[i]&flip; continue; }
+		if(!x.n) on[0..n]=ulong.max;
+		foreach(k;0..x.n){
+			auto t=words[c[k].w]; immutable mask=c[k].mask, value=c[k].value;
+			if(!k) foreach(i;0..n) on[i]=(t[i]&mask)==value?ulong.max:0;
+			else foreach(i;0..n) on[i]&=(t[i]&mask)==value?ulong.max:0;
+		}
+		if(x.flip){ auto u=words[x.w]; immutable flip=x.flip; foreach(i;0..n) u[i]^=on[i]&flip; continue; }
+		if(x.check){ immutable mark=x.check; foreach(i;0..n) marks[i]|=on[i]?mark:0; continue; }
+		if(x.wide !is null){ x.wide.rows(words,n,on.ptr); continue; }
 		immutable fr=x.re, fi=x.im;
 		foreach(i;0..n){
 			immutable a=re[i]*fr-im[i]*fi, b=re[i]*fi+im[i]*fr;
@@ -4053,18 +4569,263 @@ void qaSteps(const(QaWait)[] list,const(QaCond)[] conds,ulong* words,double* re,
 		}
 	}
 }
-void qaRowsOf(const(QaWait)[] list,size_t lo,size_t n,bool back){
+// `X` where N words are what they have to be (`own`: the first of them is the one that changes).
+pragma(inline,false) void qaFlipRows(int N,bool own)(ulong* u,ulong flip,const(QaCond)* c,ref const QaRoom words,size_t n){
+	import std.conv : to;
+	static foreach(k;0..N){
+		static if(k||!own) mixin("const(ulong)* t"~k.to!string~"=words[c["~k.to!string~"].w];");
+		mixin("immutable m"~k.to!string~"=c["~k.to!string~"].mask, v"~k.to!string~"=c["~k.to!string~"].value;");
+	}
+	static string all(){
+		string r;
+		foreach(k;0..N) r~=(k?"&":"")~"((t"~k.to!string~"[i]&m"~k.to!string~")==v"~k.to!string~")";
+		return r;
+	}
+	static if(own) alias t0=u;
+	foreach(i;0..n) u[i]^=mixin(all())?flip:0;
+}
+// (SLQ_CHECK=1: whether the list left as it was what it is said to leave so, see `qaChanges`.)
+__gshared const(ulong)[] qaWritten; // what it changes, by words,
+__gshared ulong[] qaStays0;         // and what it is said to make 0 at its end, as it was, so that it need not
+void qaCheckKept(uint k,const(ulong)* was,const(ulong)* now,size_t n){
+	immutable changes=qaWritten[k]|qaStays0[k]|(qaEnds?qaLose[k]:0);
+	foreach(i;0..n) if((was[i]^now[i])&~changes) slqFail("SLQ_CHECK: a list changes a qubit that it is said to leave as it was");
+}
+void qaRowsOf(QaWait[] list,QaTurned turned,ref QaWords plan,const(uint)[] changed,size_t lo,size_t n,ubyte* marks){
 	align(64) double[qMost] re=void, im=void;
-	auto words=qaWordRoom();
 	immutable st=qStride;
 	auto base=qBuf+lo*st, amps=base+qSlots;
-	bool factors=false, flips=false;
-	foreach(ref x;list) if(x.flip) flips=true; else factors=true;
-	foreach(k,c;qaWords){ auto p=base+c.slot; auto t=words+k*qMost; foreach(i;0..n) t[i]=p[i*st]; }
+	bool factors=false;
+	foreach(ref x;list) if(!x.flip&&!x.check&&x.wide is null){ factors=true; break; }
+	if(turned){
+		auto planes=qaPlaneRoom(plan.used.length);
+		foreach(k;plan.used) if(qaWords[k].isLive) turned.load(planes,k,cast(ulong*)base+qaWords[k].slot,st,n); else turned.fill(planes,k,qaFill[k]);
+		if(factors) foreach(i;0..n){ auto a=cast(const(Amp)*)(amps+i*st); re[i]=a.re; im[i]=a.im; }
+		turned.run(planes,re.ptr,im.ptr,n,marks);
+		if(qChecking) foreach(k;plan.used) if(qaWords[k].isLive){
+			align(64) ulong[qMost] was=void, now=void;
+			auto p=cast(ulong*)base+qaWords[k].slot;
+			foreach(i;0..n) was[i]=p[i*st];
+			turned.store(planes,k,now.ptr,1,n);
+			qaCheckKept(k,was.ptr,now.ptr,n);
+			turned.load(planes,k,now.ptr,1,n);
+		}
+		foreach(k;changed) turned.store(planes,k,cast(ulong*)base+qaWords[k].slot,st,n);
+		if(factors) foreach(i;0..n){ auto a=cast(Amp*)(amps+i*st); a.re=re[i]; a.im=im[i]; }
+		return;
+	}
+	auto words=qaRoomFor(plan);
+	foreach(k;plan.used){
+		auto t=words[k];
+		if(!qaWords[k].isLive){ t[0..n]=qaFill[k]; continue; }
+		auto p=base+qaWords[k].slot;
+		foreach(i;0..n) t[i]=p[i*st];
+	}
 	if(factors) foreach(i;0..n){ auto a=cast(const(Amp)*)(amps+i*st); re[i]=a.re; im[i]=a.im; }
-	qaSteps(list,qaConds,words,re.ptr,im.ptr,n);
-	if(flips&&back) foreach(k,c;qaWords){ auto p=base+c.slot; auto t=words+k*qMost; foreach(i;0..n) p[i*st]=t[i]; }
+	qaSteps(list,qaConds,words,re.ptr,im.ptr,n,marks);
+	if(qaEnds) foreach(k;plan.used){
+		auto t=words[k];
+		immutable must=qaMust[k], may=qaMay[k], lose=qaLose[k], no=qaNot[k];
+		if(must) foreach(i;0..n) marks[i]|=(t[i]^no)&must?1:0;
+		if(may) foreach(i;0..n) marks[i]|=(t[i]^no)&may?2:0;
+		if(lose) foreach(i;0..n) t[i]^=(t[i]^no)&lose;
+	}
+	if(qChecking) foreach(k;plan.used) if(qaWords[k].isLive){
+		align(64) ulong[qMost] was=void;
+		auto p=cast(ulong*)base+qaWords[k].slot;
+		foreach(i;0..n) was[i]=p[i*st];
+		qaCheckKept(k,was.ptr,words[k],n);
+	}
+	foreach(k;changed){ auto p=base+qaWords[k].slot; auto t=words[k]; foreach(i;0..n) p[i*st]=t[i]; }
 	if(factors) foreach(i;0..n){ auto a=cast(Amp*)(amps+i*st); a.re=re[i]; a.im=im[i]; }
+}
+// ---- Rows turned around ----
+// A list of many steps is done to the qubits, not to the words, of 512 rows at a time, or of 64: for each qubit there is a
+// plane, a bit for each row. So `X` under conditions is a few operations for all of these rows, and a sum a few for each of
+// its bits. That is worth turning the words around, 64 rows by 64 bits at a time, and those that change back again.
+version(LDC) alias QaPlane=__vector(ulong[8]);
+else struct QaPlane{
+	ulong[8] array;
+	this(ulong x){ array[]=x; }
+	QaPlane opUnary(string op:"~")()const{ QaPlane r; foreach(i;0..8) r.array[i]=~array[i]; return r; }
+	QaPlane opBinary(string op)(const QaPlane b)const{ QaPlane r; foreach(i;0..8) mixin("r.array[i]=array[i]"~op~"b.array[i];"); return r; }
+	QaPlane opBinary(string op)(int k)const if(op=="<<"||op==">>"){ QaPlane r; foreach(i;0..8) mixin("r.array[i]=array[i]"~op~"k;"); return r; }
+	ref QaPlane opOpAssign(string op)(const QaPlane b){ this=opBinary!op(b); return this; }
+}
+struct QaPlaneStep{
+	ubyte kind;    // 0: `X`, 1: a sign, 2: a factor, 3: a check, 4: something else
+	ubyte mark;
+	uint to;       // the plane that changes
+	uint first, n; // the conditions: planes, twice their number, plus 1 where they have to be 0
+	double re, im;
+	QaWide wide;
+}
+QaPlane* qaPlaneRoom(size_t words){
+	static void* block; static QaPlane* room; static size_t have; // (of the thread)
+	if(have<words){
+		import core.stdc.stdlib : malloc, free;
+		free(block);
+		block=malloc(2*words*64*64+64);
+		room=cast(QaPlane*)((cast(size_t)block+63)&~size_t(63)); have=2*words;
+	}
+	return room;
+}
+// Whether that is less work, by what each took when it was measured, in cycles for up to 512 rows (`words`: as many are turned).
+bool qaTurnedPays(const(QaWait)[] list,size_t words,size_t rows){
+	size_t wide=0;
+	foreach(ref x;list) if(x.wide !is null) wide++;
+	immutable n=rows<qMost?rows:qMost, few=n<=64;
+	return words*(few?500:900)+list.length*(few?6:10)+wide*(few?200:600)<list.length*(40+2*n)+wide*(100+50*n);
+}
+QaTurned qaTurnedList(QaWait[] list,const(QaCond)[] conds,ref QaWords words,size_t rows,size_t changed,bool waits=false){
+	return qaTurnedPays(list,words.used.length+changed,rows)?new QaTurned(list,conds,words,rows,waits):null;
+}
+final class QaTurned{
+	QaPlaneStep[] steps;
+	uint[] conds;
+	const(uint)[] used, place;
+	size_t most;
+	bool few; // 64 rows at a time
+	bool waits; // it is not done at once
+	this(QaWait[] list,const(QaCond)[] c,ref QaWords words,size_t rows,bool waits){
+		import core.bitop : bsf;
+		used=words.used; place=words.place;
+		this.waits=waits;
+		few=rows<=64;
+		most=few?64:512;
+		size_t n=0;
+		foreach(ref x;list) foreach(ref y;c[x.first..x.first+x.n]){ import core.bitop : popcnt; n+=popcnt(y.mask); }
+		size_t flips=0;
+		foreach(ref x;list) if(x.flip&(x.flip-1)){ import core.bitop : popcnt; flips+=popcnt(x.flip)-1; }
+		if(waits){ conds=new uint[n]; steps=new QaPlaneStep[list.length+flips]; }
+		else{
+			// (In arrays for all: these lists are done one after the other.)
+			__gshared uint[] condsRoom; __gshared QaPlaneStep[] stepsRoom;
+			if(condsRoom.length<n) condsRoom=new uint[2*n];
+			if(stepsRoom.length<list.length+flips) stepsRoom=new QaPlaneStep[2*(list.length+flips)];
+			conds=condsRoom[0..n];
+			steps=stepsRoom[0..list.length+flips];
+		}
+		uint k=0;
+		size_t m=0;
+		foreach(ref x;list){
+			auto s=&steps[m++];
+			*s=QaPlaneStep.init;
+			s.first=k;
+			foreach(ref y;c[x.first..x.first+x.n]) for(ulong left=y.mask;left;left&=left-1) conds[k++]=2*(place[y.w]*64+bsf(left))+((y.value&left&-left)==0);
+			s.n=k-s.first;
+			if(x.flip){
+				s.kind=0; s.to=place[x.w]*64+bsf(x.flip);
+				// (More than one qubit under the same conditions.)
+				for(ulong left=x.flip&(x.flip-1);left;left&=left-1){
+					auto t=&steps[m++];
+					*t=*s; t.to=place[x.w]*64+bsf(left);
+				}
+			}else if(x.wide !is null){ s.kind=4; s.wide=x.wide; x.wide.turned(place); }
+			else if(x.check){ s.kind=3; s.mark=x.check; }
+			else{ s.kind=x.re==-1&&x.im==0?1:2; s.re=x.re; s.im=x.im; }
+		}
+	}
+	// The words of `n` rows, `st` apart, into the planes of word k; and back.
+	void load(QaPlane* planes,size_t k,const(ulong)* from,size_t st,size_t n){
+		if(few){
+			auto v=cast(ulong*)planes+place[k]*64;
+			foreach(i;0..n) v[i]=from[i*st];
+			v[n..64]=0;
+			qaTurn(v);
+			return;
+		}
+		auto v=cast(ulong*)(planes+place[k]*64);
+		if(n==512) foreach(i;0..64) foreach(g;0..8) v[8*i+g]=from[(64*g+i)*st];
+		else foreach(g;0..8) foreach(i;0..64){ immutable j=64*g+i; v[8*i+g]=j<n?from[j*st]:0; }
+		qaTurn(cast(QaPlane*)v);
+	}
+	void store(QaPlane* planes,size_t k,ulong* to,size_t st,size_t n){
+		if(few){
+			auto v=cast(ulong*)planes+place[k]*64;
+			qaTurn(v);
+			foreach(i;0..n) to[i*st]=v[i];
+			return;
+		}
+		auto v=planes+place[k]*64;
+		qaTurn(v);
+		auto w=cast(ulong*)v;
+		if(n==512) foreach(i;0..64) foreach(g;0..8) to[(64*g+i)*st]=w[8*i+g];
+		else foreach(j;0..n) to[j*st]=w[8*(j&63)+(j>>6)];
+	}
+	void fill(QaPlane* planes,size_t k,ulong x){
+		if(few){ auto v=cast(ulong*)planes+place[k]*64; foreach(b;0..64) v[b]=-(x>>b&1); }
+		else{ auto v=cast(ulong*)(planes+place[k]*64); foreach(b;0..64) v[8*b..8*b+8]=-(x>>b&1); }
+	}
+	void run(QaPlane* planes,double* re,double* im,size_t n,ubyte* marks){
+		if(few) qaPlanesDo!ulong(this,cast(ulong*)planes,re,im,n,marks); else qaPlanesDo!QaPlane(this,planes,re,im,n,marks);
+	}
+}
+// 64 numbers of 64 bits (of each of 8 groups): bit b of number i is bit i of number b, then.
+void qaTurn(P)(P* v){
+	ulong m=0xffff_ffff;
+	for(uint j=32;j;j>>=1,m^=m<<j) for(uint k=0;k<64;k=((k|j)+1)&~j){
+		immutable P t=((v[k]>>j)^v[k|j])&P(m);
+		v[k|j]=v[k|j]^t; v[k]=v[k]^(t<<j);
+	}
+}
+void qaPlanesDo(P)(QaTurned q,P* p,double* re,double* im,size_t n,ubyte* marks){
+	enum size_t groups=P.sizeof/8;
+	immutable P[2] turn=[P(0UL),P(ulong.max)];
+	auto conds=q.conds.ptr;
+	P signs=P(0UL), bad=P(0UL), gone=P(0UL);
+	bool signed=false;
+	foreach(ref x;q.steps){
+		auto c=conds+x.first;
+		pragma(inline,true) P asks(size_t k){ immutable u=c[k]; return p[u>>1]^turn[u&1]; }
+		P on=void;
+		switch(x.n){
+			case 0: on=turn[1]; break;
+			case 1: on=asks(0); break;
+			case 2: on=asks(0)&asks(1); break;
+			case 3: on=asks(0)&asks(1)&asks(2); break;
+			default: on=asks(0)&asks(1)&asks(2); foreach(k;3..x.n) on=on&asks(k); break;
+		}
+		switch(x.kind){
+			case 0: p[x.to]=p[x.to]^on; break;
+			case 1: signs=signs^on; signed=true; break;
+			case 3: if(x.mark==1) bad=bad|on; else gone=gone|on; break;
+			case 4: x.wide.planes(p,on); break;
+			default:
+				immutable fr=x.re, fi=x.im;
+				auto bits=cast(const(ulong)*)&on;
+				foreach(g;0..groups){
+					immutable w=bits[g];
+					immutable lo=64*g, hi=n<lo+64?n:lo+64;
+					if(w) foreach(i;lo..hi){
+						immutable yes=(w>>(i&63)&1)!=0;
+						immutable a=re[i]*fr-im[i]*fi, b=re[i]*fi+im[i]*fr;
+						re[i]=yes?a:re[i]; im[i]=yes?b:im[i];
+					}
+				}
+				break;
+		}
+	}
+	if(signed){
+		auto bits=cast(const(ulong)*)&signs;
+		foreach(g;0..groups){
+			immutable w=bits[g];
+			immutable lo=64*g, hi=n<lo+64?n:lo+64;
+			if(w) foreach(i;lo..hi){ immutable s=(w>>(i&63))<<63; *cast(ulong*)&re[i]^=s; *cast(ulong*)&im[i]^=s; }
+		}
+	}
+	if(q.waits||!qaEnds&&!marks) return; // (the end that is there while a list that waited is done is that of another)
+	import core.bitop : bsf;
+	if(qaEnds) foreach(k;q.used){
+		immutable must=qaMust[k], may=qaMay[k], lose=qaLose[k], no=qaNot[k];
+		auto v=p+q.place[k]*64;
+		for(ulong left=must;left;left&=left-1){ immutable b=bsf(left); bad=bad|(v[b]^turn[no>>b&1]); }
+		for(ulong left=may;left;left&=left-1){ immutable b=bsf(left); gone=gone|(v[b]^turn[no>>b&1]); }
+		for(ulong left=lose;left;left&=left-1){ immutable b=bsf(left); v[b]=turn[no>>b&1]; }
+	}
+	if(!marks) return;
+	auto x=cast(const(ulong)*)&bad, y=cast(const(ulong)*)&gone;
+	foreach(g;0..groups) if(x[g]|y[g]) foreach(i;64*g..n<64*g+64?n:64*g+64) marks[i]|=cast(ubyte)((x[g]>>(i&63)&1)|(y[g]>>(i&63)&1)<<1);
 }
 // Everything that waits here is done.
 void qaSettle(){
@@ -4077,7 +4838,7 @@ void qaSettle(){
 bool qaKnows(uint at,ref bool v){
 	immutable w=at>>6, one=1UL<<(at&63);
 	if(qaHas[at]==2||!(qaFixed[w]&~qaWrites[w]&one)) return false;
-	v=((cast(ulong)qFirstRow()[qaWords[w].slot]^qaNot[w])&one)!=0;
+	v=((qaFirst(w)^qaNot[w])&one)!=0;
 	return true;
 }
 // A gate is done now, without the conditions on qubits that are known.

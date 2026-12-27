@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import differential  # noqa: E402
+import random_hqir  # noqa: E402
 
 PROBES = Path(__file__).resolve().parent / "probes" / "hqir"
 
@@ -52,9 +53,9 @@ class HqirTests(unittest.TestCase):
         if hasattr(cls, "temporary_directory"):
             cls.temporary_directory.cleanup()
 
-    def run_tool(self, arguments, cwd, timeout=600):
+    def run_tool(self, arguments, cwd, timeout=600, settings=None):
         ran = subprocess.run(arguments, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
-                             check=False, env={**os.environ, "SLQ2D_CACHE": str(self.work / "cache")})
+                             check=False, env={**os.environ, "SLQ2D_CACHE": str(self.work / "cache"), **(settings or {})})
         return ran.returncode, ran.stdout, ran.stderr
 
     def lowered(self, source: Path, form: str) -> Path:
@@ -73,12 +74,14 @@ class HqirTests(unittest.TestCase):
         target.write_text(text)
         return target
 
-    def compare(self, source: Path, form: str, expected=None):
+    def compare(self, source: Path, form: str, expected=None, settings=({},)):
         """slq2d on the HQIR of `source` prints what `silq --run` prints for it (or `expected`), with its status."""
         if expected is None:
             expected = self.run_tool([self.tools.silq, "--run", source.name], source.parent)[:2]
-        got = self.run_tool([self.tools.slq2d, str(self.lowered(source, form))], source.parent)
-        self.assertEqual((got[0], got[1]), expected, f"{source.name} ({form}): {got[2][-500:]}")
+        lowered = str(self.lowered(source, form))
+        for setting in settings:
+            got = self.run_tool([self.tools.slq2d, lowered], source.parent, settings=setting)
+            self.assertEqual((got[0], got[1]), expected, f"{source.name} ({form}, {setting}): {got[2][-500:]}")
 
     def test_compiled(self):
         for name in SUITE + FIXED:
@@ -92,6 +95,34 @@ class HqirTests(unittest.TestCase):
         for name in SUITE:
             with self.subTest(name):
                 self.compare(self.suite / (name + ".slq"), "o")
+
+    def test_words_of_qubits(self):
+        # What the machine does to qubits, step by step or for many rows at a time, with checks of the runtime and what
+        # waits done at once, and with every loop on several threads: sums of a register and what is made of itself,
+        # values that are only there under a condition, a search, and a failure between what a program prints.
+        settings = ({}, {"SLQ_CHECK": "1", "SLQ_QASM_WAIT": "0"}, {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "2", "SLQ_NARROW_WORDS": "0"},
+                    {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "4", "SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2", "SLQ_BUCKET_ROWS": "2"})
+        for name in ("shifted", "halves", "order", "search"):
+            for form in ["c"] + (["o"] if self.hqir else []):
+                with self.subTest(name=name, form=form):
+                    self.compare(PROBES / f"{name}.slq", form, settings=settings)
+
+    def test_random_programs(self):
+        # (See random_hqir.py, which found the first two of the probes above.)
+        folder = self.work / "random"
+        folder.mkdir()
+        before = os.environ.get("SLQ2D_CACHE")
+        os.environ["SLQ2D_CACHE"] = str(self.work / "cache")
+        try:
+            for kind, first in (("words", 0), ("conditions", 0), ("rounds", 0)):
+                for number in range(first, first + 8):
+                    with self.subTest(kind=kind, number=number):
+                        self.assertIn(random_hqir.compare(self.tools.silq, self.hqir or "-", self.tools.slq2d, kind, number, folder), ([], ["skipped"]))
+        finally:
+            if before is None:
+                del os.environ["SLQ2D_CACHE"]
+            else:
+                os.environ["SLQ2D_CACHE"] = before
 
     def test_fixed_point_functions(self):
         # The library's fixed-point functions, which hqir does not have, on classical values as the simulator

@@ -1,0 +1,13 @@
+// Conditional sums, comparisons and phases on a register of 16 qubits, and H on one of them in between
+def main(){
+	x := 0:uint[16]; b := 0:𝔹;
+	for k in 0..16{ x[k] := H(x[k]); }
+	for i in 0..30{
+		b := H(b);
+		if b{ x += 12345; }
+		if x>40000{ phase(0.7); }
+		x -= 777·i;
+		x[(3·i)%16] := H(x[(3·i)%16]);
+	}
+	return measure(x,b);
+}

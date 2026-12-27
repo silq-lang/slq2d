@@ -1,0 +1,17 @@
+// Grover's search among 2^9 numbers, for one whose square ends in the bits of 7225: the state after 12 rounds.
+def diffusion[n:!ℕ](x:𝔹^n)mfree:𝔹^n{
+	for k in 0..n{ x[k]:=H(x[k]); }
+	if x=vector(n,0:𝔹){ phase(π); }
+	for k in 0..n{ x[k]:=H(x[k]); }
+	return x;
+}
+def oracle(const x:uint[9])lifted:𝔹{ y:=x·x; return y=57 && x<100; }
+def main(){
+	x:=0:uint[9];
+	for k in 0..9{ x[k]:=H(x[k]); }
+	for i in 0..12{
+		if oracle(x){ phase(π); }
+		x:=diffusion(x as 𝔹^9) as uint[9];
+	}
+	return x;
+}

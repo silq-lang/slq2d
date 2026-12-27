@@ -1,0 +1,17 @@
+// Sums of a register of 70 qubits and shifted copies of itself, with and without a condition, taken back or not: what is
+// added is what the register was, though the sum is made in place.
+def up[n:!ℕ](const x:uint[n],k:!ℕ)lifted:uint[n]{ return ((vector(k,0:𝔹)~((x as 𝔹^n)[0..n sub k])) coerce 𝔹^n) as uint[n]; }
+def down[n:!ℕ](const x:uint[n],k:!ℕ)lifted:uint[n]{ return ((((x as 𝔹^n)[k..n])~vector(k,0:𝔹)) coerce 𝔹^n) as uint[n]; }
+def main(){
+	x:=0:uint[70]; c:=H(0:𝔹);
+	for k in 0..3{ x[k]:=H(x[k]); }
+	for k in 62..64{ x[k]:=H(x[k]); }
+	y:=dup(x);
+	x+=up(y,1);
+	z:=dup(x);
+	if c{ x+=up(z,3); }
+	if c{ x-=up(z,3); }
+	if !c{ x-=down(z,3); }
+	forget(z=y+up(y,1));
+	return (c,x,y);
+}

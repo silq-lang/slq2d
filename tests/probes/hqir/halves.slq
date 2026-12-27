@@ -1,0 +1,22 @@
+// Values that are only there where a qubit is 0 or 1, made of copies: each half of a copy goes by itself.
+def split(const c:𝔹,x:𝔹,y:𝔹)qfree:𝔹×𝔹{
+	t:=x⊕c;
+	u:=t⊕x;
+	y⊕=u;
+	forget(u=dup(c));
+	forget(t=x⊕c);
+	return (x,y);
+}
+def pick(const c:𝔹,const x:uint[3],const y:uint[3])lifted:uint[3]{ if c{ return dup(x); }else{ return dup(y); } }
+def main(){
+	c:=H(0:𝔹); x:=H(0:𝔹); y:=H(1:𝔹);
+	(x,y):=split(c,x,y);
+	(x,y):=reverse(split)(c,(x,y));
+	(c,y):=split(x,c,y);
+	a:=5:uint[3]; b:=2:uint[3]; b[0]:=H(b[0]);
+	p:=pick(c,a,b); q:=pick(x,b,p);
+	if q<p{ phase(π/3); }
+	forget(q=pick(x,b,p));
+	if c{ p+=1; }else{ p-=b; }
+	return (c,x,y,a,b,p);
+}
