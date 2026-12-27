@@ -1,0 +1,18 @@
+// Residues as indices.
+def some(){ x:=0:ℤmod[5]; c:=0:uint[3]; for k in [0..3){ c[k]:=H(c[k]); } x+=1; if c[0]{ x+=1; } if c[1]{ x+=2; } if c[2]{ x+=3; } return (x,c); }
+def r1(){ i:=3:!ℤmod[5]; a:=[1,0,1,1,0]:!𝔹^5; return a[i]; }
+def r2(){ i:=3:!ℤmod[5]; a:=[10,20,30,40,50]; return a[i]; }
+def r3(){ i:=3:!ℤmod[5]; x:=13:!uint[5]; return x[i]; }
+def r4(){ i:=3:!ℤmod[5]; x:=13:uint[5]; x[i]:=H(x[i]); return x; }
+def r5(){ i:=3:!ℤmod[5]; a:=[10,20,30,40,50]; a[i]=7; a[i]+=1; return a; }
+def r6(){ (x,c):=some(); a:=[10,20,30,40,50]:!uint[6]^5; y:=a[x]; return (x,y,c); }
+def r7(){ (x,c):=some(); v:=vector(5,0:𝔹); v[x]⊕=1; return (x,c,v); }
+def r8(){ (x,c):=some(); v:=vector(5,0:𝔹); v[x]:=X(v[x]); return (x,c,v); }
+def r9(){ (x,c):=some(); a:=[[1,2],[3,4],[5,6],[7,8],[9,10]]:(!uint[4]^2)^5; y:=a[x]; return (x,y,c); }
+def r10(){ (x,c):=some(); a:=vector(5,0:uint[3]); a[x]+=c; return (x,c,a); }
+def r11(){ (x,c):=some(); a:=[1,0,1,1,0]:!𝔹^5; if a[x]{ phase(1); } return (x,c); }
+def r12(){ (x,c):=some(); a:=[1,0,1,1,0]:!𝔹[]; if a[x]{ phase(1); } return (x,c); }
+def r13(){ i:=3:!ℤmod[5]; v:=vector(5,0:𝔹); v[i]:=H(v[i]); return v; }
+def r14(){ i:=3:!ℤmod[5]; (a,b):=(vector(5,0:!ℕ),0); a[i]=i as !ℕ; for j in 0..5 { b+=a[j coerce !ℤmod[5]]; } return (a,b); }
+def r15(){ (x,c):=some(); x2:=x; m:=3; a:=[1,0,1,1,0]:𝔹[]; b:=a[x2]; return (x2,c,b,a); }
+def main(){ return r1(); }

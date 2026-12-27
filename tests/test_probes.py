@@ -446,7 +446,8 @@ class ProbeTests(unittest.TestCase):
         # `f1` and `f5` were wrong where gates wait: the rows of the state differed in bits 2 and up, as if those
         # were the sign of a number, and the first row had a 1 in bit 2, so that the conditions on that bit were
         # said of the other rows. (The random circuits of 17 qubits found it, batch 873.)
-        self.superposed("fullbits.slq", [f"f{k}()" for k in range(1, 6)], "fullbits")
+        # `f6` and `f7`, conditions on all bits of a number that has fewer values than its width, were wrong as well.
+        self.superposed("fullbits.slq", [f"f{k}()" for k in range(1, 8)], "fullbits")
 
     def test_parts_of_a_full_state(self):
         # A block that runs on a part of the state by itself: that has other rows, and has to be looked at anew.
@@ -900,6 +901,10 @@ class ProbeTests(unittest.TestCase):
         source = (PROBES / "handedparts.slq").read_text(encoding="utf-8")
         (self.work / "handedclassical.slq").write_text(source.replace("N:=int[32];", "N:=!ℕ;").replace("!N", "N"), encoding="utf-8")
         differential.compare_expressions(self, self.tools, self.work, self.work, ["handedclassical.slq"], calls, "handedclassical")
+
+    def test_residues_as_indices(self):
+        # The D compiler refused the programs that slq2d made of these.
+        self.superposed("residueindex.slq", [f"r{k}()" for k in range(1, 16)], "residueindex")
 
     def test_lengths_in_types_that_are_stated(self):
         # What computes them says so: they are computed as often as in the simulator.

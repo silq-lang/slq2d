@@ -19955,6 +19955,7 @@ Z slqFixed(string f)(Z val,long m,bool signedIn,Z size,bool signedOut,R extra=R.
 }
 Z slqCeil(double x,uint at=0){ return slqExact(x,at).ceil(); }
 Z slqRound(Q x,uint at=0){ return (x+Q(Z(1),Z(2))).floor(); } // conversion to an integer rounds half up
+pragma(inline,true) long slqIdx(Mod i){ return slqIdx(i.v); }
 // An element of ℤmod[n] or ℤstar[n]: the modulus travels with the value.
 struct Mod{
 	Z n, v;
@@ -24744,16 +24745,20 @@ bool qOwe(Col c,ulong flip,const double[8] m,bool qubit,scope QIf[] when...){
 	ulong care=0, value=0;
 	foreach(ref w;when){
 		if(!w.c.isLive) return false;
+		immutable first=cast(ulong)qFirstRow()[w.c.slot];
 		ulong left=w.mask;
 		foreach(k;0..known) if(qFullCol[k] is w.c&&(left&qFullFlip[k])){
-			immutable low=qFullFlip[k]&-qFullFlip[k], one=1UL<<k;
-			if(!(left&low)) return false;
-			if((care&one)&&((value&one)!=0)!=((w.value&low)!=0)) return true; // (never)
-			care|=one; if(w.value&low) value|=one;
-			left&=~qFullFlip[k];
+			// (A bit of the number can be a sign, which is all bits of the word from there on: they are those of the first
+			// row, or all of them are the others. What asks for a part of each, as x=5 does where x is from -2 to 1, holds for no row.)
+			immutable its=qFullFlip[k], asked=left&its, others=(first^w.value)&asked, one=1UL<<k;
+			if(others!=0&&others!=asked) return true;
+			immutable bool set=((first&its&-its)!=0)!=(others!=0);
+			if((care&one)&&((value&one)!=0)!=set) return true; // (never)
+			care|=one; if(set) value|=one;
+			left&=~its;
 		}
 		// What is the same in all rows says once whether it is done.
-		if((cast(ulong)qFirstRow()[w.c.slot]^w.value)&left) return true;
+		if((first^w.value)&left) return true;
 	}
 	if((care>>b&1)&&!diag) return false;
 	qCheckFull();

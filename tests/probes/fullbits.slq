@@ -52,3 +52,31 @@ def f5(){
 	for i in 0..5 sub 1 { if z[i]&&z[i+1] { phase(π/8); } if ¬z[i+1] { z[i]:=rotX(0.3,z[i]); } }
 	return z;
 }
+// Conditions on all bits of a number that has fewer values than its width: what tells the rows apart is the sign, with all
+// bits above it, and those below. No row is 5, or -7; the gate was done to those that agree with it in the lowest of these bits.
+def few(){ x:=0:int[7]; x[0]:=H(x[0]); b:=H(0:𝔹); if b { x-=2; } b⊕=x<0; forget(b=0); return x; }
+def f6(){
+	x:=few(); c:=0:uint[4];
+	for k in [0..4){ c[k]:=rotY(0.3+k,c[k]); }
+	if x=5 { phase(0.9); }
+	c[1]:=H(c[1]);
+	if x=1 { phase(0.3); }
+	c[2]:=H(c[2]);
+	if x=-7 { phase(0.8); }
+	c[0]:=H(c[0]);
+	if x≠-3 { phase(0.7); } else { phase(0.1); }
+	if x=-1 { c[3]:=H(c[3]); }
+	if x=3 { c[3]:=H(c[3]); }
+	if x=-6 { c[2]:=X(c[2]); }
+	return (x,c);
+}
+// In a state that is so large that they are gates on the lowest bit under conditions on the others.
+def f7(){
+	x:=few(); c:=0:uint[11];
+	for k in [0..11){ c[k]:=H(c[k]); }
+	if x=5 { phase(0.9); }
+	if x=1 { phase(0.4); }
+	if x≠7 { phase(0.2); }
+	for k in [0..11){ c[k]:=H(c[k]); }
+	return (x,c);
+}
