@@ -28711,7 +28711,7 @@ void inParts(ref string source,ref string[] tables,size_t count){
 			foreach_reverse(c;fns[k].calls) if(c !in seen) todo~=c;
 		}
 	}
-	bool atTop(string l){ return l.startsWith("void slqEntry")||l.startsWith("int main(")||l.startsWith("shared static this()"); }
+	bool atTop(string l){ return l.startsWith("void slqEntry")||l.startsWith("int main(")||l.startsWith("shared static this()")||l==slqCollector[0..$-1]; }
 	foreach(l;lines) if(atTop(l)) foreach(k;mentioned([l])) reach(k);
 	foreach(k;0..fns.length) reach(k);
 	size_t so=0;
@@ -28966,7 +28966,7 @@ int runHqir(string[] files,ref Cli cli){
 		stderr.writeln(e.msg);
 		return 1;
 	}
-	return runWords((file)=>(cli.json?jsonRuntime:"")~hqir2d.vmProgram(file,cli.json),words,"HQIR",cli);
+	return runWords((file)=>slqCollector~(cli.json?jsonRuntime:"")~hqir2d.vmProgram(file,cli.json),words,"HQIR",cli);
 }
 // Runs a program that is a machine of the runtime and the words that it runs: `code` is the machine, with the words of a
 // file or, without its name, those that it is handed (see `slqWords`).
@@ -29030,7 +29030,7 @@ int runQasm(string[] files,ref Cli cli){
 	try c=qasm2d.compileFile(files[0],cli.runExp,cli.onlyBits);
 	catch(qasm2d.QasmError e){ import util.terminal : isATTy; stderr.write(e.rendered(isATTy(stderr))); return 1; }
 	catch(Exception e){ stderr.writeln(e.msg); return 1; }
-	return runWords((file)=>(cli.json?jsonRuntime:"")~c.program(file,cli.json),c.words,"OpenQASM",cli);
+	return runWords((file)=>slqCollector~(cli.json?jsonRuntime:"")~c.program(file,cli.json),c.words,"OpenQASM",cli);
 }
 // (The runtime is half a megabyte, and this is asked for each time that a program is run: with SHA-1, that took as long as all
 // else for a small one.)
@@ -29319,7 +29319,12 @@ version(linux){
 	}
 }
 
-extern(C) __gshared string[] rt_options=["gcopt=cleanup:none"]; // (nothing is collected at the end)
+// What a program that is run tells D's garbage collector. It marks what is in use with as many threads as there are processors
+// (up to 100) unless it is told not to, and these share a lock and the words that they mark in: with two threads, a heap of
+// 800 MB takes ten times as long as with one. Nothing is collected at the end. And memory for the collector comes in steps of
+// 32 MB instead of 3, as it looks for a pointer in all of the pieces.
+enum slqCollector="extern(C) __gshared string[] rt_options=[\"gcopt=parallel:0 cleanup:none incPoolSize:32\"];\n";
+extern(C) __gshared string[] rt_options=["gcopt=parallel:0 cleanup:none"]; // (the same for slq2d itself)
 // Most of what the frontend and the translation make stays, so that collecting finds little, in a tenth of the time that
 // the translation of a large program takes. So nothing is collected while there is memory: not before the process has
 // taken a third of what there was for it when it began. A thread looks at that every 20 ms. (One without the collector's
@@ -29799,7 +29804,7 @@ int main(string[] args){
 		// translated (`--emit-d` with `--root`s and nothing to run), is a
 		// module for another program, which has the `main`.
 		if(cli.json) program=jsonRuntime~program;
-		if(entries.length||!cli.emit) program~="int main(string[] args){ "~(em.projectForget?"qProjecting=true; ":"")~(em.printsState?"qWhole=true; ":"")~(cli.json?"slqJsonStream=true; ":"")~format("static immutable void function()[%s] entries=[%s]; return slqMain(args,entries[]); }\n",names.length,names.join(",")); // (static: what makes an array takes the compiler as long as all of a small program)
+		if(entries.length||!cli.emit) program~=slqCollector~"int main(string[] args){ "~(em.projectForget?"qProjecting=true; ":"")~(em.printsState?"qWhole=true; ":"")~(cli.json?"slqJsonStream=true; ":"")~format("static immutable void function()[%s] entries=[%s]; return slqMain(args,entries[]); }\n",names.length,names.join(",")); // (static: what makes an array takes the compiler as long as all of a small program)
 	}catch(Exception ex){
 		// (SLQ2D_SHOW: with where in slq2d it was refused.)
 		if(environment.get("SLQ2D_SHOW","").length) stderr.writeln(ex.toString());
