@@ -1,0 +1,16 @@
+// A number that is used up as the vector of its bits, and the other way round: the word stays where it is.
+def all(){ x:=0:uint[5]; for k in [0..5){ x[k]:=H(x[k]); } if x[1]{ phase(0.3); } return x; }
+def flip[n:!ℕ](v:𝔹^n)mfree:𝔹^n{ for k in [0..n){ v[k]:=H(v[k]); } if v=vector(n,0:𝔹){ phase(π); } for k in [0..n){ v[k]:=H(v[k]); } return v; }
+def a1(){ x:=all(); y:=x as 𝔹^5; y[2]:=H(y[2]); z:=y as uint[5]; z+=3; return z; }
+def a2(){ x:=all(); y:=dup(x) as 𝔹^5; y[2]:=X(y[2]); return (x,y); }
+def a3(){ x:=(all() as 𝔹^5) as int[5]; y:=x as 𝔹^5; y[4]:=H(y[4]); y[0]:=H(y[0]); return y as int[5]; }
+def a4(){ x:=all(); b:=H(0:𝔹); (y,c):=(x as 𝔹^5,b); y[3]:=H(y[3]); z:=y as uint[5]; z+=1; return (z,c); }
+def a5(){ x:=all(); for i in [0..6){ if x·x%32=9 { phase(π); } x:=flip(x as 𝔹^5) as uint[5]; } return x; }
+def a6(){ x:=all(); v:=[dup(x) as 𝔹^5,x as 𝔹^5]; v[1][0]:=X(v[1][0]); return v; }
+def a7(){ x:=all(); x:=(((x as 𝔹^5) as int[5]) as 𝔹^5) as uint[5]; x-=1; return x as 𝔹^5; }
+def a8(){ x:=all(); b:=H(0:𝔹); if b { x:=(flip(x as 𝔹^5) as uint[5]); x+=1; } return (x,b); }
+def a9(){ x:=all(); y:=x as 𝔹^5; x:=y as uint[5]; y:=x as 𝔹^5; y[0]:=H(y[0]); return y as uint[5]; }
+def a10(){ n:=5; x:=0:uint[n]; for k in [0..n){ x[k]:=H(x[k]); } y:=x as 𝔹^n; y[1]:=H(y[1]); z:=y as uint[n]; z+=1; return z; }
+def a11(){ x:=vector(1,1:𝔹); x[0]:=H(x[0]); y:=x as uint[1]; b:=y as 𝔹^1; b[0]:=H(b[0]); return b; }
+def a12(){ x:=all(); (p,q,r,s,t):=x as 𝔹^5; q:=H(q); return (t,q,r,s,p); }
+def main(){ return a1(); }

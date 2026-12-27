@@ -530,6 +530,23 @@ class ProbeTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SLQ2D_STATES": "1"}):
             self.superposed("together.slq", calls, "togetherstates")
 
+    def test_variables_that_no_row_holds(self):
+        # Made, used and taken back by statements that go over the rows together: they are in no column, and what they are
+        # taken back with is not computed again where it is known to be what they were made as.
+        self.superposed("passing.slq", [f"p{k}()" for k in range(1, 17)], "passing")
+        differential.compare_failures(self, self.tools, PROBES, "passing.slq", [(f"e{k}()", "bad forget") for k in (1, 2, 3)])
+
+    def test_what_with_does_and_takes_back(self):
+        # Its variables are in no column, and those that it changes for its block are not written, if they are what they were
+        # after it; else they are.
+        self.superposed("passing.slq", [f"w{k}()" for k in range(1, 8)], "with")
+        differential.compare_failures(self, self.tools, PROBES, "passing.slq", [("e6()", "bad forget"), ("e7()", "bad forget")])
+
+    def test_blocks_under_a_quantum_condition_that_go_over_the_rows_with_the_rest(self):
+        # Statements per row, phases and variables of the block's own: the state is not taken apart for them.
+        self.superposed("passing.slq", [f"q{k}()" for k in range(1, 5)], "blocks")
+        differential.compare_failures(self, self.tools, PROBES, "passing.slq", [("e4()", "division by zero"), ("e5()", "bad forget")])
+
     def test_what_is_classical_under_a_quantum_condition(self):
         # It is computed once, whether or not a basis state takes the block: it fails there, and prints once.
         calls = [f"q{k}()" for k in (3, 4, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 19)]
@@ -905,6 +922,10 @@ class ProbeTests(unittest.TestCase):
     def test_residues_as_indices(self):
         # The D compiler refused the programs that slq2d made of these.
         self.superposed("residueindex.slq", [f"r{k}()" for k in range(1, 16)], "residueindex")
+
+    def test_numbers_that_go_on_as_the_vector_of_their_bits(self):
+        self.superposed("asbits.slq", [f"a{k}()" for k in range(1, 13)], "asbits")
+
 
     def test_lengths_in_types_that_are_stated(self):
         # What computes them says so: they are computed as often as in the simulator.
@@ -1324,6 +1345,15 @@ class ProbeTests(unittest.TestCase):
         for number, qubits in [(1, 8), (2, 8), (3, 8), (4, 8), (5, 8), (1, 13), (1, 16), (2, 16)]:
             with self.subTest(batch=number, qubits=qubits):
                 self.assertEqual(random_circuits.compare(silq, slq2d, number, qubits), [])
+
+    def test_random_temporaries_match_the_interpreter(self):
+        # Programs that tests/random_temporaries.py makes up: variables made from registers in superposition and taken back.
+        import random_temporaries
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number in range(1, 13):
+            with self.subTest(program=number):
+                verdict, note = random_temporaries.compare(silq, slq2d, number, self.work)
+                self.assertNotEqual(verdict, "different", note)
 
     def test_random_reflections_have_the_same_amplitudes(self):
         # Rounds of Grover's search and the like that tests/random_reflections.py makes up: whatever waits, on one thread

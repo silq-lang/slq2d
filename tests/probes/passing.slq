@@ -1,0 +1,373 @@
+// Variables that statements one after the other make, use and take back: no row holds them, and what they are taken back with
+// is computed again only where it is not known to be the same.
+def start(){
+	x:=0:uint[3]; y:=5:uint[3];
+	for k in 0..3 { x[k]:=H(x[k]); }
+	y[1]:=H(y[1]);
+	return (x,y);
+}
+def f(const a:uint[3])lifted:uint[3]{ return a·a+1; }
+
+def p1(){ // taken back with the value that they were made with
+	(x,y):=start();
+	s:=x+y;
+	if s<4 { phase(0.3); }
+	t:=s·3;
+	if t[2] { phase(0.5); }
+	forget(t=s·3);
+	forget(s=x+y);
+	return (x,y);
+}
+def p2(){ // without a word, at the end of a round
+	(x,y):=start();
+	for i in 0..3 {
+		s:=x+i·y;
+		if s[0] { phase(π/(i+2)); }
+	}
+	return (x,y);
+}
+def p3(){ // one that another one uses up, and that changes
+	(x,y):=start();
+	s:=x+y;
+	t:=s;
+	if t>3 { phase(0.7); }
+	t+=1;
+	if t>3 { phase(0.2); }
+	forget(t=x+y+1);
+	return (x,y);
+}
+def p4(){ // `x` is what it was
+	(x,y):=start();
+	s:=x+y;
+	if s[1] { phase(0.4); }
+	x+=1;
+	if x[0] { phase(0.1); }
+	x-=1;
+	forget(s=x+y);
+	return (x,y);
+}
+def p5(){ // the same, written in another way
+	(x,y):=start();
+	s:=x+y;
+	if s[1] { phase(0.4); }
+	forget(s=y+x);
+	return (x,y);
+}
+def p6(){ // one of them stays
+	(x,y):=start();
+	s:=x+y;
+	t:=f(s);
+	if t<3 { phase(1.1); }
+	forget(t=f(s));
+	return (x,y,s);
+}
+def p7(){ // a name for two of them, of different types
+	(x,y):=start();
+	t:=x+y;
+	if t[0] { phase(0.3); }
+	forget(t=x+y);
+	t:=x[0]∧y[1];
+	if t { phase(0.6); }
+	forget(t=x[0]∧y[1]);
+	return (x,y);
+}
+def g(x:uint[3],const y:uint[3])mfree{ // gone as the function returns
+	s:=x+y;
+	if s>2 { phase(0.9); }
+	return x;
+}
+def p8(){
+	(x,y):=start();
+	x:=g(x,y);
+	return (x,y);
+}
+def p9(){ // two at once
+	(x,y):=start();
+	(s,t):=(x+y,x⊕y);
+	if s=t { phase(0.2); }
+	forget((s,t)=(x+y,x⊕y));
+	return (x,y);
+}
+def p10(){ // under a condition, in a block that need not run, and in rounds in rounds
+	(x,y):=start();
+	c:=H(0:𝔹);
+	if c {
+		s:=x·y;
+		if s[1] { phase(0.8); }
+		forget(s=x·y);
+	}
+	for i in 0..3 {
+		if i≠1 {
+			s:=x+i;
+			for j in 0..2 {
+				t:=s⊕(j·y);
+				if t[j] { phase(0.1·(i+1)); }
+			}
+			forget(s=x+i);
+		}
+	}
+	return (x,y,c);
+}
+def rounds(x:uint[13],y:𝔹,sign:!ℤ,k:!ℕ)mfree{
+	// (More states than the first ones: gates and statements wait here, with what the rounds computed before the rows.)
+	for i in 0..4 {
+		s:=x+(5^(i+k));
+		if s[i]∧y { phase(sign·0.1·(i+k)); }
+		t:=s·(2·k+1);
+		if t<1000·(i+1) { phase(sign·0.01·(k+1)); }
+		forget(t=s·(2·k+1));
+		forget(s=x+(5^(i+k)));
+	}
+	return (x,y);
+}
+def p11(){ // there and back again
+	x:=0:uint[13]; y:=H(0:𝔹);
+	for k in 0..13 { x[k]:=H(x[k]); }
+	for k in 0..5 { (x,y):=rounds(x,y,1,k); x[2·k]:=H(x[2·k]); }
+	for l in 0..5 { k:=4-l; x[2·k]:=H(x[2·k]); (x,y):=rounds(x,y,-1,k); }
+	for k in 0..13 { x[k]:=H(x[k]); }
+	return measure(x,H(y));
+}
+def p12(){ // what a function holds of them
+	(x,y):=start();
+	s:=x+y;
+	def h(){ if s[0] { phase(0.3); } }
+	h();
+	if s>4 { phase(0.6); }
+	forget(s=x+y);
+	return (x,y);
+}
+def p13(){ // `x` changes under a condition in between
+	(x,y):=start();
+	s:=x+y;
+	if s[2] { phase(0.3); }
+	if y[1] { x+=1; }
+	forget(s=(if y[1] then x-1 else x)+y);
+	return (x,y);
+}
+def said(const a:uint[3],k:!ℕ)lifted{ print(k); return a+k; }
+def p14(){ // a value that prints, where it is computed and where it is computed again
+	(x,y):=start();
+	s:=x+y;
+	k:=3;
+	t:=said(s,k);
+	if t[0] { phase(0.3); }
+	k=4;
+	forget(t=said(s,k-1));
+	u:=said(s,k);
+	if u[0] { phase(0.3); }
+	forget(u=said(s,k));
+	forget(s=x+y);
+	return (x,y);
+}
+
+// Blocks under a condition on qubits that consist of such statements: they go over the rows with the others, for the rows
+// of the block.
+def q1(){ // something that stays, a phase of its own, and a variable
+	(x,y):=start();
+	c:=H(0:𝔹);
+	if c {
+		x+=1;
+		phase(0.3);
+		s:=x·y;
+		if s[1] { phase(0.8); }
+		forget(s=x·y);
+		x-=3;
+	}
+	return (x,y,c);
+}
+def q2(){ // one in the other, with something in each of them
+	(x,y):=start();
+	c:=H(0:𝔹);
+	w:=0:uint[3];
+	for i in 0..3 {
+		if x[i] {
+			phase(0.1·(i+1));
+			if y>i { w⊕=(if i=0 then 6 else 1); phase(0.2); } else { c:=X(c); s:=y+i; if s[0] { phase(0.7); } }
+			if i≠1 { phase(0.05); }
+		} else {
+			s:=f(y);
+			if s=x { phase(1.3); }
+			forget(s=f(y));
+		}
+	}
+	return (x,y,c,w);
+}
+def q3(){ // the condition is a call, and what the block needs is computed for each round
+	(x,y):=start();
+	z:=0:uint[8];
+	for i in 0..4 {
+		if f(x)>i {
+			z+=3^i;
+			if z[i] { phase(π/(i+1)); }
+		}
+	}
+	return (x,y,z);
+}
+def turns(x:uint[12],y:𝔹,c:𝔹,sign:!ℤ,k:!ℕ)mfree{
+	// (Many states: this waits with the gates.)
+	for i in 0..3 {
+		if c {
+			s:=x+(7^(i+k));
+			if s[i]∧y { phase(sign·0.1·(i+k)); } else { phase(sign·0.03); }
+			if y { if s<100·(k+1) { phase(sign·0.2); } phase(sign·0.07·i); }
+			forget(s=x+(7^(i+k)));
+		}
+	}
+	return (x,y,c);
+}
+def q4(){ // there and back again
+	x:=0:uint[12]; y:=H(0:𝔹); c:=H(0:𝔹);
+	for k in 0..12 { x[k]:=H(x[k]); }
+	for k in 0..5 { (x,y,c):=turns(x,y,c,1,k); x[2·k]:=H(x[2·k]); }
+	for l in 0..5 { k:=4-l; x[2·k]:=H(x[2·k]); (x,y,c):=turns(x,y,c,-1,k); }
+	for k in 0..12 { x[k]:=H(x[k]); }
+	return measure(x,H(y),H(c));
+}
+
+def p15(){ // it is what it was again, but nothing says so
+	(x,y):=start();
+	s:=x+y;
+	if s[1] { phase(0.4); }
+	x+=3;
+	if x[0] { phase(0.1); }
+	x+=5;
+	if y[1] { x+=1; }
+	x⊕=y;
+	if x[2] { phase(0.2); }
+	x⊕=y;
+	if y[1] { x-=1; }
+	forget(s=x+y);
+	return (x,y);
+}
+def p16(){ // with what each round leaves as it was, and one that a condition changes
+	(x,y):=start();
+	s:=x+y;
+	for i in 0..3 {
+		x+=i;
+		if x<4 { phase(0.1·(i+1)); }
+		x-=i;
+		if y[i] { x⊕=5; if x[i] { phase(0.3); } x⊕=5; }
+	}
+	forget(s=x+y);
+	if y[1] { x+=2; }
+	for i in 0..2 { x+=i; if x<3 { phase(0.2); } }
+	return (x,y);
+}
+
+// `with … do …`: what the first block does is taken back at the end.
+def w1(){ // variables of its own, and changes one after the other
+	(x,y):=start();
+	z:=vector(3,0:𝔹);
+	with { s:=x+1; t:=s·3; x+=2; z[1]:=X(z[1]); x⊕=1; } do {
+		if s<2 { phase(0.3); }
+		if t[2]∧z[1] { phase(0.1); }
+		if x>y { phase(0.7); }
+	}
+	return (x,y,z);
+}
+def w2(){ // the block changes what they were changed by: what they are taken back by is another value then
+	(x,y):=start();
+	k:=2;
+	with { x+=y; } do { if x<3 { phase(0.3); } y+=1; }
+	with { x+=k; } do { if x<5 { phase(0.4); } k+=1; }
+	return (x,y);
+}
+def w3(){ // and here the variable itself
+	(x,y):=start();
+	with { x⊕=y; } do { if x<3 { phase(0.3); } x+=1; if x<3 { phase(0.4); } }
+	return (x,y);
+}
+def w4(){ // in rounds, in one another and under conditions
+	(x,y):=start();
+	c:=H(0:𝔹);
+	for i in 0..3 {
+		with { x+=i; } do {
+			if x[0] { phase(0.1); }
+			with { y⊕=x; u:=x<y; } do {
+				if u∧c { phase(0.2·(i+1)); }
+				if c { with { y-=1; } do { if y[1] { phase(0.5); } } }
+			}
+		}
+		if c { with { x+=i; } do { if x[1] { phase(0.6); } } } else { with { x-=1; } do { if x[2] { phase(0.8); } y+=1; } }
+	}
+	return (x,y,c);
+}
+def w5(){ // with gates in the block
+	(x,y):=start();
+	z:=0:𝔹;
+	with { s:=x+y; if y[1] { s+=1; } } do {
+		z:=H(z);
+		if s[0]∧z { phase(0.6); }
+		if s[1] { z:=H(z); }
+	}
+	return (x,y,z);
+}
+def w6(){ // the first block has a condition
+	(x,y):=start();
+	with { if y[1] { x+=1; } else { x-=1; } } do { if x<3 { phase(0.6); } }
+	return (x,y);
+}
+def around(x:uint[12],y:𝔹,sign:!ℤ,k:!ℕ)mfree{
+	for i in 0..3 {
+		with { x+=7^(i+k); s:=x·3; } do {
+			if s[i]∧y { phase(sign·0.1·(i+k)); }
+			if y { with { x⊕=5; } do { if x<900 { phase(sign·0.3); } } }
+		}
+	}
+	return (x,y);
+}
+def w7(){ // there and back again, in a large state
+	x:=0:uint[12]; y:=H(0:𝔹);
+	for k in 0..12 { x[k]:=H(x[k]); }
+	for k in 0..5 { (x,y):=around(x,y,1,k); x[2·k]:=H(x[2·k]); }
+	for l in 0..5 { k:=4-l; x[2·k]:=H(x[2·k]); (x,y):=around(x,y,-1,k); }
+	for k in 0..12 { x[k]:=H(x[k]); }
+	return measure(x,H(y));
+}
+
+def e1(){ // not what it was made as
+	(x,y):=start();
+	s:=x+y;
+	if s<4 { phase(0.3); }
+	forget(s=x+y+1);
+	return (x,y);
+}
+def e2(){ // `y` has changed
+	(x,y):=start();
+	s:=x+y;
+	if s<4 { phase(0.3); }
+	y+=1;
+	forget(s=x+y);
+	return (x,y);
+}
+def e3(){ // so has the number
+	(x,y):=start();
+	k:=3;
+	s:=x+k;
+	if s<4 { phase(0.3); }
+	k=4;
+	forget(s=x+k);
+	return (x,y);
+}
+def e4(){ // what is classical in the block fails, whoever takes it
+	(x,y):=start();
+	w:=0:uint[3];
+	for i in 0..3 { if x[i]∧y[0]∧(!y[0]) { w+=1; phase(1/(i-1)); } }
+	return (x,y,w);
+}
+def e5(){ // a wrong value, for the rows of the block
+	(x,y):=start();
+	if x[2] { s:=x+y; if s[0] { phase(0.4); } forget(s=x+y+(if x=7 then 1 else 0)); }
+	return (x,y);
+}
+def e6(){ // `x` has changed when `s` goes
+	(x,y):=start();
+	with { s:=x+y; } do { if s[0] { phase(0.4); } x+=1; }
+	return (x,y);
+}
+def e7(){ // and here `s` itself
+	(x,y):=start();
+	with { s:=x+y; } do { if s[0] { phase(0.4); } s+=1; }
+	return (x,y);
+}
