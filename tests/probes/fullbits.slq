@@ -80,3 +80,35 @@ def f7(){
 	for k in [0..11){ c[k]:=H(c[k]); }
 	return (x,c);
 }
+// A number that is 0, -1 or 1, in as many rows as there would be if it were 0 or -1: a walk on a line, and a qubit beside it.
+def f8(){
+	c:=0:uint[2]; x:=0:int[2]; z:=H(0:𝔹);
+	c[0]:=H(c[0]); c[1]:=H(c[1]);
+	if c=1 { x-=1; }
+	if c=2 { x+=1; }
+	c[0]:=H(c[0]);
+	c[1]:=H(c[1]);
+	return (x,c,z);
+}
+def f9(){
+	c:=0:uint[2]; x:=0:int[5]; z:=0:uint[3];
+	for k in [0..3){ z[k]:=H(z[k]); }
+	for i in [0..3){
+		for k in [0..2){ c[k]:=rotX(0.7+k,c[k]); }
+		if c=1 { x-=1; } else if c=2 { x+=1; } else if c=3 { if z[0] { x+=2; } }
+		if x=1 { phase(0.4); }
+	}
+	c[0]:=H(c[0]); z[1]:=H(z[1]);
+	return (x,c,z);
+}
+// In a state of 65,536 rows.
+def f10(){
+	c:=0:uint[2]; x:=0:int[5]; z:=0:uint[12];
+	for k in [0..12){ z[k]:=H(z[k]); }
+	c[0]:=H(c[0]); c[1]:=H(c[1]);
+	if c=1 { x-=1; }
+	if c=2 { x+=1; }
+	c[0]:=H(c[0]); c[1]:=H(c[1]);
+	for k in [0..12){ z[k]:=H(z[k]); }
+	return (x,c,z);
+}

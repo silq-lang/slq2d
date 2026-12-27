@@ -24903,7 +24903,7 @@ bool qFindFull(){
 	const(long)* first=qBuf;
 	bool no(){ qNotFull=true; return false; }
 	// If it is, these rows differ from the first one in one bit each (or in the sign of a number, with all bits above it).
-	ulong[64] room=void;
+	ulong[64] room=void, signs=0;
 	auto varies=room[0..key.length];
 	varies[]=0;
 	foreach(b;0..bits){
@@ -24919,9 +24919,11 @@ bool qFindFull(){
 		// (`z[3]⊕=z[2]; z[4]⊕=z[3]` for a `z:int[5]` that is 12 and -16 then, ...01100 and ...10000).
 		if(cast(ulong)first[key[at]]&low) return no();
 		varies[at]|=flip;
+		if(flip!=low) signs[at]=flip;
 		qFullCol[b]=qKey[at]; qFullFlip[b]=flip;
 	}
-	// And no row differs in anything else: as no two are alike, there are as many as there can be then.
+	// And no row differs in anything else, nor in a part of a sign, as a number that is 0, -1 or 1 does: as no two are alike,
+	// there are as many as there can be then.
 	// If only the column that counts least varies, and it in its lowest bits, the last row says that.
 	{
 		auto end=first+(n-1)*st;
@@ -24935,8 +24937,9 @@ bool qFindFull(){
 	qShare(n,n,(lo,hi){
 		ulong rest=0;
 		foreach(k,slot;key){
-			immutable a=cast(ulong)first[slot], v=~varies[k];
+			immutable a=cast(ulong)first[slot], v=~varies[k], sign=signs[k], low=sign&-sign;
 			foreach(i;lo..hi) rest|=(cast(ulong)first[i*st+slot]^a)&v;
+			if(sign) foreach(i;lo..hi){ immutable d=(cast(ulong)first[i*st+slot]^a)&sign; rest|=d&low?d^sign:d; }
 		}
 		if(rest) atomicStore(other,true);
 	});

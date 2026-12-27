@@ -447,7 +447,8 @@ class ProbeTests(unittest.TestCase):
         # were the sign of a number, and the first row had a 1 in bit 2, so that the conditions on that bit were
         # said of the other rows. (The random circuits of 17 qubits found it, batch 873.)
         # `f6` and `f7`, conditions on all bits of a number that has fewer values than its width, were wrong as well.
-        self.superposed("fullbits.slq", [f"f{k}()" for k in range(1, 8)], "fullbits")
+        # So were `f8` to `f10`: that a number is 0, -1 or 1 in the rows was taken for 0 or -1.
+        self.superposed("fullbits.slq", [f"f{k}()" for k in range(1, 11)], "fullbits")
 
     def test_parts_of_a_full_state(self):
         # A block that runs on a part of the state by itself: that has other rows, and has to be looked at anew.
