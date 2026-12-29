@@ -12,7 +12,9 @@ make            # fetches the pinned Silq's D compiler on first use, then builds
 make test       # builds the pinned interpreter as well and compares the two
 ```
 
-The Silq frontend that slq2d is known to work with is the `silq` submodule. `make` checks it out if it is missing and lets Silq's own `dependencies-release.sh` download the LDC that Silq names in `version-ldc.txt`; that compiler builds slq2d and, later, the programs slq2d emits. To build against another checkout instead, pass `SILQ_SRC=/path/to/silq` (with its `ast/` and `util/` submodules); then nothing is fetched. `LDMD` and `SILQ` override the compiler and the interpreter used by the tests, and `DFLAGS=-O` gives a faster emitter for a build that takes minutes instead of about twenty seconds. The build needs about 5.5 GB of memory, 4 GB of it for Silq's own modules; with `DFLAGS=-lowmem` it needs 4 GB and takes a third longer.
+The Silq frontend that slq2d is known to work with is the `silq` submodule. `make` checks it out if it is missing and lets Silq's own `dependencies-release.sh` download the LDC that Silq names in `version-ldc.txt`; that compiler builds slq2d and, later, the programs slq2d emits. To build against another checkout instead, pass `SILQ_SRC=/path/to/silq` (with its `ast/` and `util/` submodules); then nothing is fetched. `LDMD` and `SILQ` override the compiler and the interpreter used by the tests.
+
+Silq's modules and slq2d's own are compiled in six groups, as many at the same time as there are processors and 2.2 GB of free memory for each (`JOBS=n` for another number). All of them take one processor of the machine that this is written on 180 s, and slq2d's own, which are all that a new version of slq2d needs, 44 s. They are optimized: that halves the time that slq2d takes for a large program (Doom's replay is translated in 4.8 s instead of 9.7). `make DFLAGS=` leaves that out and takes a fifth of the time.
 
 ## Use
 
