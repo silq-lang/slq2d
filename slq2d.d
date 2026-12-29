@@ -4460,6 +4460,17 @@ final class Emitter{
 	// yet: they are what the innermost expression around them does itself. A
 	// call that has one is marked with a character that the D program does not get.
 	enum placedMark='\x02';
+	// Past what is in quotes and in parentheses, from the first of these on.
+	static size_t pastCall(string code,size_t a){
+		int depth=0;
+		for(size_t b=a;b<code.length;b++){
+			immutable c=code[b];
+			if(c=='"'||c=='\''){ for(b++;b<code.length&&code[b]!=c;b++) if(code[b]=='\\') b++; }
+			else if(c=='(') depth++;
+			else if(c==')'&&!--depth) return b+1;
+		}
+		return size_t.max;
+	}
 	string placed(string code){
 		size_t done=0;
 		string r;
@@ -4471,17 +4482,7 @@ final class Emitter{
 			while(j<code.length&&word(code[j])) j++;
 			i=j;
 			if(k&&word(code[k-1])||j>=code.length||code[j]==placedMark||!takesPlace(code[k..j])) continue;
-			// Past what is in quotes and in parentheses.
-			size_t past(size_t a){
-				int depth=0;
-				for(size_t b=a;b<code.length;b++){
-					immutable c=code[b];
-					if(c=='"'||c=='\''){ for(b++;b<code.length&&code[b]!=c;b++) if(code[b]=='\\') b++; }
-					else if(c=='(') depth++;
-					else if(c==')'&&!--depth) return b+1;
-				}
-				return size_t.max;
-			}
+			size_t past(size_t a){ return pastCall(code,a); }
 			size_t open=j;
 			if(code[open]=='!'){
 				open++;
@@ -6534,7 +6535,7 @@ final class Emitter{
 			auto same=freshLocal(ht);
 			kernelBlock((){
 				kernelProbes=true; kernelAnyRow=true;
-				line("if(qProbing) "~same~" = slqDup("~expr(ho.held)~");");
+				fromFirst(same,expr(ho.held));
 			});
 			flags(ho.held);
 			heldCode[cast(void*)ho]=same;
@@ -6688,12 +6689,19 @@ final class Emitter{
 		if(auto ie=cast(IndexExp)lhs){ liftPlaces(ie.e); lift(ie.a); return; }
 		if(auto se=cast(SliceExp)lhs){ liftPlaces(se.e); lift(se.l); lift(se.r); return; }
 	}
+	// A value that is the same in every row, `code`, goes to `tmp` from the first one that is asked for it. The others compute it
+	// as well where something can fail that differs from row to row, and the ghost pass does for what is classical (`slqE<id>`:
+	// see `settleGhosts`).
+	void fromFirst(string tmp,string code){
+		immutable id=ghostCounter++;
+		line(format("if(slqE%s||qProbing||qGhostPass){ %s } // slqE%s",id,tmp.length?format("auto one = %s; if(qProbing) %s = slqDup(one);",code,tmp):format("cast(void)(%s);",code),id));
+	}
 	// A value that is the same in every row, out of a variable of a quantum type: taken from one of them.
 	void fromOneRow(Expression e,CTy t){
 		auto tmp=freshLocal(t);
 		kernelBlock((){
 			kernelProbes=true; kernelAnyRow=true;
-			line("if(qProbing) "~tmp~" = slqDup("~expr(e)~");");
+			fromFirst(tmp,expr(e));
 		});
 		flags(e);
 		lifted[cast(void*)e]=Lifted(tmp,false,t);
@@ -6896,7 +6904,7 @@ final class Emitter{
 					auto tmp=freshLocal(t);
 					kernelBlock((){
 						kernelProbes=true; kernelAnyRow=true;
-						line("if(qProbing) "~tmp~" = slqDup("~value()~");");
+						fromFirst(tmp,value());
 					});
 					// (It is, if the function is what its type says. A `pun` can say that without its being so.)
 					if(puns&&!holdsFunctions(ty(e))) kernelBlock((){ line(format("if(%s != %s) slqFailQ\x02(\"bad forget\",%s);",tmp,value(),site(ce.loc))); });
@@ -7260,7 +7268,8 @@ final class Emitter{
 		line("}");
 		if(!stretch) line(format("// slqK%s}",kid));
 		if(once||shaped.length||probes){
-			auto probe="qProbe(&"~name~(anyRow||mask=="null"?"":","~mask)~")";
+			// (One that cannot fail is asked for in any row, and others in one of the block, if there is one.)
+			auto probe="qProbe(&"~name~(mask=="null"||anyRow&&once?"":","~mask~(anyRow?",true":""))~")";
 			if(asks) probe=format("%s(&%s,%s,true,{ %s; })",first,name,mask,probe);
 			line(format("static if (slqK%s) qGhostSays(&%s,%s,true,{ %s; }); else %s;",kid,name,mask,probe,probe));
 		}
@@ -7379,8 +7388,7 @@ final class Emitter{
 		}
 		kernelBlock((){
 			kernelProbes=true; kernelAnyRow=true;
-			auto v=expr(e);
-			line("if(qProbing) "~tmp~" = slqDup("~v~");");
+			fromFirst(tmp,expr(e));
 		},plain);
 		flags(e);
 		lifted[cast(void*)e]=Lifted(tmp,false,t);
@@ -9639,7 +9647,7 @@ final class Emitter{
 			// (One out of a variable of a quantum type: looked at in one row.)
 			kernelBlock((){
 				kernelProbes=true; kernelAnyRow=true;
-				line("if(qProbing) cast(void)("~expr(e)~");");
+				fromFirst(null,expr(e));
 			});
 			return;
 		}
@@ -9978,10 +9986,8 @@ final class Emitter{
 			// (What is classical in the value is the same in every row: it is taken from one of them.)
 			if(parts.any!(p=>!p.quantum)) kernelBlock((){
 				kernelProbes=true; kernelAnyRow=true;
-				line("if(qProbing) {"); indent++;
 				auto v=value();
-				foreach(p;parts) if(!p.quantum) line(p.code~" = slqDup("~part(v,p)~");");
-				indent--; line("}");
+				foreach(p;parts) if(!p.quantum) fromFirst(p.code,part(v,p));
 			});
 			foreach(p;parts) if(p.quantum&&columnar(p.ct)) line(p.code~".live=true;");
 			flags(t.packed);
@@ -10200,7 +10206,7 @@ final class Emitter{
 				auto tmp=freshLocal(curRet);
 				kernelBlock((){
 					kernelProbes=true; kernelAnyRow=true;
-					line("if(qProbing) "~tmp~" = slqDup("~exprAs(re.e,curRet,true)~");");
+					fromFirst(tmp,exprAs(re.e,curRet,true));
 				});
 				flags(re.e);
 				if(inBlock){ if(retHolder.length) line(retHolder~" = "~tmp~";"); leaveBlock(re); return; }
@@ -11144,7 +11150,7 @@ final class Emitter{
 			if(fc?was !in columns:was !in treeDefined) return;
 			kernelBlock((){
 				kernelProbes=true; kernelAnyRow=true;
-				line("if(qProbing) cast(void)("~coerce(readLocal(name,f,true),f,t,at,explicit)~");");
+				fromFirst(null,coerce(readLocal(name,f,true),f,t,at,explicit));
 			});
 			if(fc) line(was~".live=false;");
 			else if(was !in lent){ line("qDrop("~was~");"); rebound(was); }
@@ -12768,6 +12774,26 @@ final class Emitter{
 			}
 			return false;
 		}
+		// (Or a place where what differs between basis states can fail: those that are asked for are marked, see `placed`.)
+		static bool quantumPlace(string code){
+			for(size_t i=0;;){
+				immutable k=code.indexOf(placedMark,i);
+				if(k<0) return false;
+				i=k+1;
+				if(i<code.length&&code[i]=='!'){
+					i++;
+					if(i<code.length&&code[i]=='(') i=pastCall(code,i);
+					else if(i<code.length&&code[i]=='"') i=code.indexOf('"',i+1)+1;
+					else while(i<code.length&&(isAlphaNum(code[i])||code[i]=='_')) i++;
+				}
+				immutable end=i<code.length&&code[i]=='('?pastCall(code,i):size_t.max;
+				if(end==size_t.max) return true;
+				size_t a=end-1;
+				while(a>0&&(isAlphaNum(code[a-1])||code[a-1]=='_')) a--;
+				if(!classicalPlace(code[a..end-1])) return true;
+				i=k+1;
+			}
+		}
 		static void callees(string code,scope void delegate(string) dg){
 			for(size_t i=0;;){
 				immutable k=code.indexOf("slq_",i);
@@ -12891,6 +12917,31 @@ final class Emitter{
 				st.enums~=format("enum slqK%s = %s;\n",id,yes(needs));
 				if(needs) calledFrom(code[e..z]);
 			}
+		}
+		// A value that is the same in every row is one that all of them compute if something can fail that is not (see `fromFirst`).
+		size_t[][string] codeOf;
+		bool[string] quantumIn;
+		foreach(k,code;codes) codeOf[names[k]]~=k;
+		foreach(code;codes) for(size_t i=0;;){
+			immutable a=code.indexOf("if(slqE",i);
+			if(a<0) break;
+			immutable e=code.indexOf('|',a);
+			auto id=code[a+"if(slqE".length..e];
+			immutable z=code.indexOf("} // slqE"~id,e);
+			i=e;
+			if(z<0) continue;
+			auto text=code[e..z];
+			bool can=quantumPlace(text);
+			bool[string] met;
+			string[] work;
+			callees(text,(string g){ if(g !in met){ met[g]=true; work~=g; } });
+			while(!can&&work.length){
+				auto g=work[$-1]; work.length-=1;
+				if(g !in quantumIn) quantumIn[g]=codeOf.get(g,null).any!(k=>quantumPlace(codes[k]));
+				if(quantumIn[g]) can=true;
+				foreach(h;calls.get(g,null).byKey) if(h !in met){ met[h]=true; work~=h; }
+			}
+			st.enums~=format("enum slqE%s = %s;\n",id,yes(can));
 		}
 		downwards(asGhost);
 		// (What a statement per row calls can run for a row that is there for nothing else, see `qPhantom`.)
@@ -24870,15 +24921,17 @@ V[] qRowValues(V,R)(R q){
 // instead (the statement asks qProbing), and whatever else it writes goes to
 // the copy, which is no row.
 __gshared bool qProbing;
-void qProbe(scope void delegate(size_t,size_t) rows,Col mask=null){
+void qProbe(scope void delegate(size_t,size_t) rows,Col mask=null,bool any=false){
 	qReal();
 	if(!qN) return;
-	// (Under a quantum condition: the first of its rows; if it has none, nothing is tried.)
+	// (Under a quantum condition: the first of its rows. If it has none, nothing is tried, or, for what is the same in every row
+	// of the state, `any`, the first of those, as a ghost: what fails there for what the row holds is no failure.)
 	size_t src=0;
+	bool none=false;
 	if(mask !is null){
 		auto m=qRead(mask);
 		while(src<qN&&!m[src]) src++;
-		if(src==qN) return;
+		if(src==qN){ if(!any) return; src=0; none=true; }
 	}
 	qGrow(qBuf,qBytes,(qN+1)*qStride*8);
 	qPut(qBuf+qN*qStride,qBuf+src*qStride,qStride);
@@ -24887,12 +24940,12 @@ void qProbe(scope void delegate(size_t,size_t) rows,Col mask=null){
 	qProbing=true;
 	slqRows++;
 	scope(exit){ qProbing=false; qRunBit=saved; slqRows--; }
-	if(qPhantom){
+	if(qPhantom||none){
 		immutable g=slqGhost;
 		slqGhost++;
 		scope(exit) slqGhost=g;
 		try rows(qN,qN+1);
-		catch(SlqError e){ slqGhost=g; if(e.classical) throw e; qPoisoned=true; }
+		catch(SlqError e){ slqGhost=g; if(e.classical) throw e; if(qPhantom) qPoisoned=true; }
 	}else rows(qN,qN+1);
 }
 // The ghost pass of a statement per row (see `slqRows`): on a copy of the

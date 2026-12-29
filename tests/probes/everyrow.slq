@@ -1,0 +1,107 @@
+// What is the same for all basis states, computed from what differs between them: each of them has to be asked, as it can fail
+// for some; and those that do not get to a block have no say in it.
+def aA(z:!ℤ,const q:𝔹):!ℕ{ r:=0:uint[4]; if q{ assert(z=0); r+=1; }else{ r+=2; } forget(r); return 1; }
+def bA(z:!ℤ,const q:𝔹):!ℕ{ if q{ assert(z=0); } return 1; }
+def cA(z:!ℤ,const q:𝔹){ r:=0:uint[4]; if q{ assert(z=0); r+=1; }else{ r+=2; } return r; }
+def dA(z:!ℤ,const q:𝔹):!ℕ{ r:=0:uint[4]; for i in 0..2{ if q{ assert(z=0); r+=1; }else{ r+=2; } } forget(r); return 1; }
+def eA(z:!ℤ,const q:𝔹){ r:=0:uint[4]; for i in 0..2{ if q{ assert(z=0); r+=1; }else{ r+=2; } } return r; }
+def a1(){ q:=H(0:𝔹); x:=aA(1,q); return (x,q); }
+def a2(){ q:=H(0:𝔹); x:=bA(1,q); return (x,q); }
+def a3(){ q:=H(0:𝔹); x:=cA(1,q); return (x,q); }
+def a4(){ q:=H(0:𝔹); x:=dA(1,q); return (x,q); }
+def a5(){ q:=H(0:𝔹); x:=eA(1,q); return (x,q); }
+def a6(){ q:=1:𝔹; x:=aA(1,q); return (x,q); }
+def a7(){ q:=0:𝔹; x:=aA(1,q); return (x,q); }
+def a8(){ q:=0:𝔹; x:=dA(1,q); return (x,q); }
+def bB(z:!ℤ,const q:𝔹):!ℕ{ if q{ assert(z=0); } return 1; }
+def b2B(z:!ℤ,const q:𝔹):!ℕ{ if q{ assert(z=0); }else{ assert(z=1); } return 1; }
+def b3B(const z:!ℕ[],const q:𝔹):!ℕ{ if q{ y:=z[2]; } return 1; }
+def b4B(const z:!ℕ[],const q:𝔹):!ℕ{ if q{ y:=z[2]; }else{ y:=z[1]; } return z[0]; }
+def b5B(z:!ℕ,const q:𝔹):!ℕ{ if q{ y:=z sub 3; } return z; }
+def b6B(z:!ℕ,const q:𝔹):!ℕ{ if q{ if z<3{ y:=z sub 3; } }else{ y:=z; } return z; }
+def b1(){ q:=H(0:𝔹); x:=bB(1,q); return (x,q); }
+def b2(){ q:=H(0:𝔹); x:=b2B(1,q); return (x,q); }
+def b3(){ q:=H(0:𝔹); x:=b3B([1,2],q); return (x,q); }
+def b4(){ q:=H(0:𝔹); x:=b4B([1,2],q); return (x,q); }
+def b5(){ q:=H(0:𝔹); x:=b5B(1,q); return (x,q); }
+def b6(){ q:=H(0:𝔹); x:=b6B(1,q); return (x,q); }
+def b7(){ q:=H(0:𝔹); x:=bB(1,q); y:=bB(0,q); return (x,q); }
+def b8(){ q:=H(0:𝔹); x:=b5B(1,¬q); return (x,q); }
+def b9(){ q:=H(0:𝔹); x:=1:uint[4]; x+=b5B(1,q); return (x,q); }
+def b10(){ q:=H(0:𝔹); x:=(b5B(1,q),2); return (x,q); }
+def b11(){ q:=H(0:𝔹); if b5B(1,q)=1{ phase(π); } return q; }
+tableC:=[3,1,4]:!uint[3][];
+def bC(const x:uint[2],const q:𝔹):!ℕ{ if q{ y:=tableC[x]; } return 1; }
+def b2C(const x:uint[2]):!ℕ{ y:=x sub 1; return 1; }
+def b3C(const x:uint[2],n:!ℕ):!ℕ{ y:=x sub 1; return n+1; }
+def b4C(const xs:𝔹[],const x:uint[2]):!ℕ{ y:=x sub 1; return xs.length; }
+def startC(){ x:=0:uint[2]; x[0]:=H(x[0]); x[1]:=H(x[1]); return x; }
+def c1(){ q:=H(0:𝔹); x:=startC(); r:=bC(x,q); return (r,x,q); }
+def c2(){ x:=startC(); r:=b2C(x); return (r,x); }
+def c3(){ x:=startC(); r:=b3C(x,2); return (r,x); }
+def c4(){ x:=startC(); v:=[0:𝔹,1:𝔹]; r:=b4C(v,x); return (r,x,v); }
+def c5(){ x:=startC(); r:=b3C(x,2)+b2C(x); return (r,x); }
+def c6(){ x:=startC(); if b2C(x)=1{ x[0]:=H(x[0]); } return x; }
+def c7(){ x:=startC(); for i in 0..b2C(x){ x[0]:=H(x[0]); } return x; }
+def c9(){ x:=startC(); r:=[b2C(x),b3C(x,1)]; return (x,r); }
+def c10(){ x:=2:uint[2]; x[0]:=H(x[0]); r:=[b2C(x),b3C(x,1)]; return (x,r); }
+tableD:=[3,1,4]:!uint[3][];
+def bD(const x:uint[2]):!ℕ{ y:=tableD[x]; return 1; }
+def b2D(const x:uint[2]):!ℕ{ y:=(2:uint[2]) sub x; return 1; }
+def b3D(const x:uint[2],n:!ℕ):!ℕ{ y:=(2:uint[2]) sub x; return n+1; }
+def b4D(const xs:𝔹[],const x:uint[2]):!ℕ{ y:=(2:uint[2]) sub x; return xs.length; }
+def b5D(const x:uint[2]):!ℕ{ if x=3{ y:=(0:uint[2]) sub x; } return 1; }
+def b6D(const x:uint[2])lifted:!ℕ{ y:=(2:uint[2]) sub x; return 7; }
+def b7D(const x:uint[2])lifted:𝔹×!ℕ{ y:=(2:uint[2]) sub x; return (x=1,7); }
+def startD(){ x:=0:uint[2]; x[0]:=H(x[0]); x[1]:=H(x[1]); return x; }
+def d1(){ x:=startD(); r:=bD(x); return (r,x); }
+def d2(){ x:=startD(); r:=b2D(x); return (r,x); }
+def d3(){ x:=startD(); r:=b3D(x,2); return (r,x); }
+def d4(){ x:=startD(); v:=[0:𝔹,1:𝔹]; r:=b4D(v,x); return (r,x,v); }
+def d5(){ x:=startD(); r:=b3D(x,2)+b2D(x); return (r,x); }
+def d6(){ x:=startD(); if b2D(x)=1{ x[0]:=H(x[0]); } return x; }
+def d7(){ x:=startD(); for i in 0..b2D(x){ x[0]:=H(x[0]); } return x; }
+def d9(){ x:=startD(); r:=[b2D(x),b3D(x,1)]; return (x,r); }
+def d10(){ x:=2:uint[2]; x[0]:=H(x[0]); r:=[b2D(x),b3D(x,1)]; return (x,r); }
+def d11(){ x:=startD(); r:=b5D(x); return (r,x); }
+def d12(){ x:=startD(); r:=b6D(x); return (r,x); }
+def d13(){ x:=startD(); r:=b7D(x)[1]; return (r,x); }
+def d14(){ x:=startD(); y:=[1,2,3]:!ℕ[]; r:=y[b6D(x)-7]; return (r,x); }
+def d15(){ x:=startD(); b2D(x); return x; }
+def d16(){ x:=startD(); (r,s):=(b2D(x),dup(x[0])); return (r,s,x); }
+def d17(){ x:=startD(); r:=1; r+=b2D(x); return (r,x); }
+def d18(){ x:=startD(); print(b2D(x)); return x; }
+def d19(){ x:=startD(); q:=x+b2D(x); return (q,x); }
+def b2E(const x:uint[2]):!ℕ{ y:=(2:uint[2]) sub x; return 1; }
+def b5E(const x:uint[2]):!ℕ{ if x=0{ y:=(0:uint[2]) sub (x+1); } return 1; }
+def gE(const x:uint[2],const c:𝔹):!ℕ{ if c{ y:=(2:uint[2]) sub x; } return 1; }
+def startE(){ x:=0:uint[2]; x[0]:=H(x[0]); x[1]:=H(x[1]); return x; }
+def e1(){ x:=startE(); y:=0:uint[2]; if x=2{ r:=b5E(x); y+=r; } return (x,y); }
+def e2(){ x:=startE(); y:=0:uint[2]; if x=0{ r:=b5E(x); y+=r; } return (x,y); }
+def e3(){ x:=startE(); y:=0:uint[2]; if x=3{ r:=b2E(x); y+=r; } return (x,y); }
+def e4(){ x:=startE(); y:=0:uint[2]; if x!=3{ r:=b2E(x); y+=r; } return (x,y); }
+def e5(){ x:=startE(); y:=0:uint[2]; if x!=0{ for i in 0..b5E(x){ y+=1; } } return (x,y); }
+def e6(){ x:=startE(); y:=0:uint[2]; if x!=0{ y+=b5E(x); y+=[1,2,3][b5E(x)]; } return (x,y); }
+def e7(){ x:=startE(); y:=0:uint[2]; if x!=0{ if b5E(x)=1{ y+=1; } } return (x,y); }
+def e8(){ x:=startE(); y:=0:uint[2]; c:=dup(x)!=0; if c{ r:=(b5E(x),b2E(x)); y+=r[1]; } return (x,y,c); }
+def e9(){ x:=startE(); y:=0:uint[2]; if x!=0{ y[b5E(x)]:=X(y[b5E(x)]); } return (x,y); }
+def e10(){ x:=startE(); y:=0:uint[2]; if x!=0{ y[1]:=rotY(π*b5E(x)/3,y[1]); } return (x,y); }
+def e11(){ x:=startE(); y:=0:uint[2]; c:=x<3; if x!=0{ y[1]:=rotY(π*gE(x,c)/3,y[1]); } return (x,y,c); }
+def e12(){ x:=startE(); y:=0:uint[2]; c:=x=3; if x!=0{ y[1]:=rotY(π*gE(x,c)/3,y[1]); } return (x,y,c); }
+def e13(){ x:=startE(); y:=0:uint[2]; if x!=0{ phase(π*b5E(x)/3); } return (x,y); }
+def e14(){ x:=startE(); y:=0:uint[2]; if x!=0{ v:=vector(b5E(x),1:𝔹); y[1]:=X(y[1]); if v[0]{ y[0]:=X(y[0]); } forget(v); } return (x,y); }
+tableG:=[3,1,2]:!uint[2][];
+def gG(const x:uint[2],n:!ℕ):uint[2]×!ℕ{ return (dup(x),n+1); }
+def g2G(const x:uint[2],n:!ℕ):uint[2]×!ℕ{ if x=1{ assert(n=5); } return (dup(x),n+1); }
+def startG(){ x:=0:uint[2]; x[0]:=H(x[0]); x[1]:=H(x[1]); return x; }
+def g1(){ x:=startG(); y:=0:uint[2]; if x!=x{ (z,n):=gG(x,7); y+=tableG[n]; forget(z=x); } return (x,y); }
+def g2(){ x:=startG(); y:=0:uint[2]; if x=3{ (z,n):=gG(x,7); y+=tableG[n]; forget(z=x); } return (x,y); }
+def g3(){ x:=startG(); y:=0:uint[2]; if x!=x{ (z,n):=gG(x,1); y+=tableG[n]; forget(z=x); } return (x,y); }
+def g4(){ x:=startG(); y:=0:uint[2]; if x!=x{ (z,n):=gG(x,1); for i in 0..n{ y+=tableG[i+1]; } forget(z=x); } return (x,y); }
+def g5(){ x:=startG(); y:=0:uint[2]; if x!=x{ (z,n):=gG(x,1); for i in 0..n{ y+=tableG[i+2]; } forget(z=x); } return (x,y); }
+def g6(){ x:=startG(); y:=0:uint[2]; if x!=x{ r:=gG(x,1); for i in 0..r[1]{ y+=tableG[i+2]; } forget(r=(x,2)); } return (x,y); }
+def g7(){ x:=startG(); y:=0:uint[2]; (z,n):=g2G(x,1); forget(z=x); return (x,y,n); }
+def g8(){ x:=0:uint[2]; x[1]:=H(x[1]); y:=0:uint[2]; (z,n):=g2G(x,1); forget(z=x); return (x,y,n); }
+def g9(){ x:=0:uint[2]; x[1]:=H(x[1]); y:=0:uint[2]; r:=g2G(x,1); forget(r=(x,2)); return (x,y); }
+def g10(){ x:=0:uint[2]; x[1]:=H(x[1]); y:=0:uint[2]; r:=[g2G(x,1)]; forget(r=[(x,2)]); return (x,y); }
+def main(){}

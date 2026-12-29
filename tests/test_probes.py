@@ -1015,6 +1015,33 @@ class ProbeTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2"}):
             differential.compare_failures(self, self.tools, PROBES, "whichfirst.slq", calls[:len(makes)])
 
+    def test_what_is_the_same_for_all_basis_states(self):
+        # A classical value out of quantum ones, as a function gives it, or the length of an array: one basis state has it, but
+        # each of them can fail on the way, and one that does not get to a block has no say in it.
+        source = (PROBES / "everyrow.slq").read_text(encoding="utf-8")
+        calls = [f"{name}()" for name in re.findall(r"(?m)^def ([a-eg]\d+)\(\)", source)]
+        works = [f"{name}()" for name in ("c10", "e1", "e4", "e5", "e6", "e7", "e9", "e10", "e11", "e13", "e14", "g3", "g4")]
+        def message(name):
+            letter, k = name[0], int(name[1:-2])
+            if letter == "a" or letter == "b" and k in (1, 2, 7) or letter == "g" and k >= 7:
+                return "assertion failure"
+            return "index out of bounds" if letter == "g" or name in ("b3()", "b4()", "c1()", "d1()") else "result of sub is negative"
+        fails = [(name, message(name)) for name in calls if name not in works]
+        self.assertGreater(len(fails), 50)
+        differential.compare_failures(self, self.tools, PROBES, "everyrow.slq", fails)
+        with mock.patch.dict(os.environ, {"SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2"}):
+            differential.compare_failures(self, self.tools, PROBES, "everyrow.slq", fails[::4])
+        self.superposed("everyrow.slq", works, "everyrowstates")
+
+    def test_random_functions_whose_conditions_say_what_cannot_fail(self):
+        # Functions that tests/random_known.py makes up, on small numbers and short arrays, and on a qubit and a small quantum
+        # number that they fail for some values of.
+        import random_known
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number in range(1, 4):
+            with self.subTest(batch=number):
+                self.assertEqual(random_known.compare(silq, slq2d, number)[0], [])
+
     def test_which_part_of_an_expression_fails_first(self):
         # Arithmetic on quantum values waits, in the simulator, until its result is needed: what is computed at once fails
         # first, also where it stands behind it.
