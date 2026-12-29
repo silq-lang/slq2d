@@ -22256,19 +22256,23 @@ string slqQuoted(string s){
 // The words of a program that is a table and not D code (see hqir2d.d and qasm2d.d): the same executable runs all of them.
 // slq2d hands them over as an open file that has no name any more; its number is in the environment.
 const(ubyte)[] slqWords(){
-	import core.stdc.stdlib : getenv, atoi;
-	import core.sys.posix.stdlib : unsetenv;
-	import core.sys.posix.unistd : read, close, lseek;
-	import core.stdc.stdio : SEEK_SET, SEEK_END;
-	auto e=getenv("SLQ2D_WORDS");
-	if(e is null){ fprintf(stderr,"error: this program is run by slq2d, which gives it what to do\n"); return null; }
-	immutable f=atoi(e), n=lseek(f,0,SEEK_END);
-	unsetenv("SLQ2D_WORDS");
-	if(n<=0||lseek(f,0,SEEK_SET)!=0) return null;
-	auto r=new ubyte[cast(size_t)n];
-	for(size_t at=0;at<r.length;){ immutable k=read(f,r.ptr+at,r.length-at); if(k<=0) return null; at+=k; }
-	close(f);
-	return r;
+	version(Posix){
+		import core.stdc.stdlib : getenv, atoi;
+		import core.sys.posix.stdlib : unsetenv;
+		import core.sys.posix.unistd : read, close, lseek;
+		import core.stdc.stdio : SEEK_SET, SEEK_END;
+		if(auto e=getenv("SLQ2D_WORDS")){
+			immutable f=atoi(e), n=lseek(f,0,SEEK_END);
+			unsetenv("SLQ2D_WORDS");
+			if(n<=0||lseek(f,0,SEEK_SET)!=0) return null;
+			auto r=new ubyte[cast(size_t)n];
+			for(size_t at=0;at<r.length;){ immutable k=read(f,r.ptr+at,r.length-at); if(k<=0) return null; at+=k; }
+			close(f);
+			return r;
+		}
+	}
+	fprintf(stderr,"error: this program is run by slq2d, which gives it what to do\n");
+	return null;
 }
 // Options of the generated program; slq2d passes its own on.
 __gshared ulong slqRepeats=1; // how often it runs

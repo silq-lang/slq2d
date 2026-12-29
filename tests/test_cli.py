@@ -274,6 +274,21 @@ void main(){
         self.assertEqual(code, 1)
         self.assertIn("--exe is for that", error)
 
+    def test_the_programs_are_for_windows_as_well(self):
+        # What --emit-d writes compiles for Windows with nothing but D's own library, whose modules for POSIX are empty there:
+        # a program of Silq and a circuit, which is a table that the program reads.
+        compiler = self.run_tool(self.tools.slq2d, "--help")[2].rsplit("the D compiler is ", 1)[1].strip()
+        if "LDC" not in subprocess.run([compiler, "--version"], text=True, stdout=subprocess.PIPE, check=True).stdout:
+            self.skipTest("the D compiler has one target")
+        (self.work / "coin.slq").write_text("def main(){ x:=H(0:𝔹); y:=0:uint[9]; if x { y+=300; } return (measure(x),y); }\n", encoding="utf-8")
+        (self.work / "bell.qasm").write_text("OPENQASM 3;\ninclude \"stdgates.inc\";\nqubit[2] q; bit[2] b;\nh q[0]; cx q[0],q[1]; b=measure q;\n", encoding="utf-8")
+        for source in ("coin.slq", "bell.qasm"):
+            with self.subTest(source=source):
+                self.assertEqual(self.run_tool(self.tools.slq2d, f"--emit-d={self.work / 'windows.d'}", str(self.work / source)), (0, "", ""))
+                ran = subprocess.run([compiler, "-mtriple=x86_64-windows-msvc", "-J.", "-c", "-o-", "windows.d"], cwd=self.work, text=True,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+                self.assertEqual((ran.returncode, ran.stdout), (0, ""))
+
     def test_the_same_program_every_time(self):
         # What slq2d writes for a program does not depend on where in memory things are. Tables of what is worked
         # out once for an expression once had the addresses of expressions as keys: a copy of a type's width that was
