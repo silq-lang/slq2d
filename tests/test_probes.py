@@ -1792,6 +1792,29 @@ class ProbeTests(unittest.TestCase):
                 )
                 self.assertEqual((ran.returncode, ran.stdout), (0, "0\n0\n0\n"), ran.stderr)
 
+    def test_threads_on_blocks_of_rows_and_with_memory_of_their_own(self):
+        # Blocks of a run that a statement put out of order are sorted side by side, one by each thread; variables that are measured
+        # as they are, all of their columns at once; and what a row makes, arrays and integers of many words, lies in memory that
+        # its thread has for itself.
+        import os
+        import subprocess
+        threads = {"SLQ_CHECK": "1", "SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2", "SLQ_BUCKET_ROWS": "2"}
+        calls = ["turned(3,4,3)", "exchanged(2,4,3)", "shuffled(2,3,3)", "uneven(4)", "copies()", "coins()", "coin()", "grown(3)", "signs()", "wide()", "residue()",
+                 "nothing()", "rest()", "appended(5)", "around(5)", "handedOver(4)", "both(4)", "summed(5)", "many(2)", "squared(4)", "lists(4)", "nested(5)"]
+        for tag, settings in (("besides", {}), ("besides-rows", {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "0"}), ("besides-threads", {**threads, "SLQ_FULL_ROWS": "0"}),
+                              ("besides-full", {**threads, "SLQ_FULL_ROWS": "4", "SLQ_SORT": "fused"}), ("besides-stay", {"SLQ_THREADS": "4", "SLQ_PARALLEL_ROWS": "2", "SLQ_PIN": "2"})):
+            with self.subTest(tag):
+                differential.compare_expressions(self, self.tools, self.work, PROBES, ["besides.slq"], calls, tag, settings)
+        # Blocks of 2^13 rows, 64 of them, and of 2^15: the same row is picked whatever the number of threads.
+        binary = differential.build_expressions(self.tools, self.work, PROBES, ["besides.slq"], ["large(6,13,2)", "large(3,15,2)"], "besides-large")
+        said = set()
+        for number, settings in (("1", {}), ("3", {}), ("3", {"SLQ_BUCKET_ROWS": "4096"}), ("5", {"SLQ_BUCKET_ROWS": "1000", "SLQ_SORT": "fused"})):
+            ran = subprocess.run([str(binary), "--seed=5"], env={**os.environ, "SLQ_FULL_ROWS": "0", "SLQ_THREADS": number, **settings}, text=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300, check=False)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            said.add(ran.stdout)
+        self.assertEqual(len(said), 1, said)
+
     def test_a_fault_inside_a_shared_loop_ends_the_program(self):
         # One row divides by zero in a statement per row. The piece that meets
         # it runs on whichever thread; the error has to reach the thread that

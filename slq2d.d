@@ -7516,6 +7516,19 @@ final class Emitter{
 		line(format("foreach (uint k; 0..%s) qGateBit(%s,k,qFlipOf(k,%s,%s),qH,null);",t.bits,dst,t.bits,signed));
 		return true;
 	}
+	// Whether a value is made of quantum variables, each as a whole, and of what is classical, side by side: it says then what is in
+	// all columns of these (`held`), and the other way round.
+	bool wholly(Expression e,ref string[] held){
+		if(auto l=cast(void*)e in lifted){ if(l.column||l.tree) held~=l.code; return true; }
+		if(!mentionsQuantum(e)) return true;
+		if(auto tpl=cast(TupleExp)e) return tpl.e.all!(x=>wholly(x,held));
+		if(auto vec=cast(VectorExp)e) return vec.e.all!(x=>wholly(x,held));
+		if(!cast(Identifier)e) return false;
+		if(isColumn(e)) held~=columnOf(e);
+		else if(isTree(e)) held~=treeOf(e);
+		else return false;
+		return true;
+	}
 	bool[void*] projected; // the `__qabort(τ)` whose basis states have gone
 	void liftEffect(Expression e,int kind){
 		auto t=cty(ty(e),e);
@@ -7601,13 +7614,23 @@ final class Emitter{
 				else line(tmp~" = qMeasureCol("~of~");");
 				applyEvents(keys,live);
 			}else{
-				auto vals=format("t%s",tmpCounter++);
-				locals[vals]=t.cname()~"[] "~vals~";";
-				// (One more than there are rows: a statement can be tried on a copy of the first row.)
-				line("qReal(); "~vals~" = new "~t.cname()~"[qN+1];");
-				kernelBlock((){ line(vals~"[qi] = "~(columnar(t)?exprAs(ce.arg,t):"slqDup("~exprAs(ce.arg,t)~")")~";"); });
-				flags(ce.arg);
-				line(tmp~" = qMeasure("~vals~"[0..qN]);");
+				string value(){ return columnar(t)?exprAs(ce.arg,t):"slqDup("~exprAs(ce.arg,t)~")"; }
+				string[] whole;
+				if(wholly(ce.arg,whole)){
+					// Their columns are measured, all at once; then every row has the value.
+					string[] keys; bool[] live;
+					events(ce.arg,keys,live);
+					line(format("qMeasureAll(%s%-(,%s%));",live.any!(x=>x),whole));
+					kernelBlock((){ line(tmp~" = "~value()~";"); },true);
+					flags(ce.arg);
+				}else{
+					auto vals=format("t%s",tmpCounter++);
+					locals[vals]=t.cname()~"[] "~vals~";";
+					line("qReal(); "~vals~" = qPerRow!("~t.cname()~")();");
+					kernelBlock((){ line(vals~"[qi] = "~(columnar(t)?exprAs(ce.arg,t):"slqKept("~exprAs(ce.arg,t)~")")~";"); });
+					flags(ce.arg);
+					line(tmp~" = qMeasure("~vals~"[0..qN]);");
+				}
 				// (What is classical in it, as for a parameter.)
 				void kinds(string code,CTy t,Expression e){
 					if(!kinded(t)||!e.type||typeLike(ty(e))) return;
@@ -22235,6 +22258,10 @@ struct SlqTable(V,bool held=false){
 		}
 	}
 	void put(const(char)[] k,ulong h,V v){
+		// (In a loop over rows: not in the midst of what a row leaves behind, see `SlqChunks`.)
+		immutable was=slqInRows;
+		scope(exit) slqInRows=was;
+		if(was){ slqInRows=2; static if(!held) v=slqDup(v); }
 		if(count==most||used+k.length>mostText){ slots=null; keys=null; count=used=0; }
 		if(2*(count+1)>slots.length){
 			auto old=slots;
@@ -23276,6 +23303,14 @@ pragma(inline,false){
 	}
 	int slqBigCmp(const Z a,const Z b){ return a.big.opCmp(b.big); }
 	size_t slqBigHash(const Z a)nothrow{ try{ return a.big.toHash(); }catch(Exception){ return 0; } }
+	// The same number with digits of its own, which share their memory with nothing.
+	Z slqBigOwn(Z a){
+		auto b=a.big;
+		static if(__traits(compiles,b.tupleof[0].tupleof[0]=b.tupleof[0].tupleof[0].idup)) b.tupleof[0].tupleof[0]=b.tupleof[0].tupleof[0].idup;
+		Z r;
+		r.ptr=Z.box(b);
+		return r;
+	}
 	long slqBigLong(const Z a){ return a.big.toLong(); }
 	long slqBigLow(const Z a){
 		import std.bigint : BigInt;
@@ -24072,20 +24107,66 @@ pragma(inline,true) Z slqWide(long w,bool signed){ return signed?Z(w):Z.fromU(ca
 // their column as well: the number itself if it is small. A larger one is kept beside the state, once, and its word is the
 // place where it is kept. So equal numbers have equal words, which is all that the rows need to be told apart and to meet.
 enum long qBigFirst=1L<<62;
+// (The places are found by the hash of the number, in 256 tables, so that threads seldom meet at one. A table only gets
+// more places, and a larger one takes its turn when it is ready: what is in it is found without a lock, and what is not is looked
+// for again with the lock of the table, and then added. A thread adds to 1024 places of its own.)
 __gshared Z*[1<<16] qBigs;     // 1024 each, and they stay where they are: a thread can read while another one adds a number
-__gshared size_t qBigCount;
-__gshared size_t[Z] qBigOf;
+shared size_t qBigCount;
+size_t qBigNext, qBigEnd;      // per thread: the places that it adds to
+struct QBigTable{ align(64) shared uint locked; size_t count; shared(ulong)* slots; } // (`slots`: how many less one, and then they)
+__gshared QBigTable[256] qBigTables;
 long qBigWord(Z v){
-	synchronized{
-		if(auto k=v in qBigOf) return qBigFirst+cast(long)*k;
-		immutable k=qBigCount;
-		if((k>>10)>=qBigs.length) slqFail("too many integers of more than 62 bits in a superposition");
-		if((k&1023)==0) qBigs[k>>10]=(new Z[1024]).ptr;
-		qBigs[k>>10][k&1023]=v;
-		qBigOf[v]=k;
-		qBigCount=k+1;
-		return qBigFirst+cast(long)k;
+	import core.atomic : atomicLoad, atomicStore, atomicOp, cas, pause, MemoryOrder;
+	immutable h=slqBigHash(v)*0x9E3779B97F4A7C15UL;
+	immutable ulong tag=h>>32<<32;
+	immutable at=cast(uint)h>>8;
+	auto t=&qBigTables[h&255];
+	// The word of the number, or -1 and where it belongs.
+	long look(shared(ulong)* s,out size_t free){
+		if(s is null) return -1;
+		immutable mask=cast(size_t)s[0];
+		for(size_t i=at&mask;;i=(i+1)&mask){
+			immutable x=atomicLoad!(MemoryOrder.acq)(s[1+i]);
+			if(!x){ free=1+i; return -1; }
+			if((x^tag)>>32) continue;
+			immutable k=cast(uint)x-1;
+			if(slqBigCmp(qBigs[k>>10][k&1023],v)==0) return qBigFirst+k;
+		}
 	}
+	size_t free;
+	{ immutable w=look(atomicLoad!(MemoryOrder.acq)(t.slots),free); if(w>=0) return w; }
+	while(!cas(&t.locked,0u,1u)) pause();
+	immutable was=slqInRows;
+	scope(exit){ slqInRows=was; atomicStore!(MemoryOrder.rel)(t.locked,0u); }
+	{ immutable w=look(atomicLoad!(MemoryOrder.raw)(t.slots),free); if(w>=0) return w; }
+	slqInRows=0;
+	immutable size=t.slots is null?0:cast(size_t)t.slots[0]+1;
+	if(2*(t.count+1)>size){
+		immutable next=size?2*size:16;
+		auto more=new ulong[next+1];
+		more[0]=next-1;
+		if(size) foreach(x;t.slots[1..size+1]) if(x){
+			// (The hash again: a slot keeps only half of it.)
+			immutable k=cast(uint)x-1;
+			size_t i=cast(uint)(slqBigHash(qBigs[k>>10][k&1023])*0x9E3779B97F4A7C15UL)>>8&(next-1);
+			while(more[1+i]) i=(i+1)&(next-1);
+			more[1+i]=x;
+		}
+		atomicStore!(MemoryOrder.rel)(t.slots,cast(shared(ulong)*)more.ptr);
+		cast(void)look(t.slots,free);
+	}
+	if(qBigNext==qBigEnd){
+		immutable k=atomicOp!"+="(qBigCount,1024)-1024;
+		if((k>>10)>=qBigs.length) slqFail("too many integers of more than 62 bits in a superposition");
+		qBigs[k>>10]=(new Z[1024]).ptr;
+		qBigNext=k; qBigEnd=k+1024;
+	}
+	immutable k=qBigNext++;
+	if(was) slqInRows=2;
+	qBigs[k>>10][k&1023]=slqBigOwn(v);
+	t.count++;
+	atomicStore!(MemoryOrder.rel)(t.slots[free],tag|(k+1));
+	return qBigFirst+cast(long)k;
 }
 pragma(inline,true) Z slqWideOf(long w){ return w<qBigFirst?Z.tiny(w):qBigs[(w-qBigFirst)>>10][(w-qBigFirst)&1023]; }
 pragma(inline,true) Z slqWideAt(Col c,size_t i,bool signed){ return slqWideOf(c.v[i]); }
@@ -24884,6 +24965,153 @@ void qInit(){
 // are more threads than CPUs. A loop of a small state is for few threads, the
 // first ones: the others do not look at it, and go to sleep, in groups of
 // eight, so that it does not wake them.
+// What a row allocates, an array or an integer of many words, it would get from the garbage collector, which has one lock: on two
+// threads such a statement took two to five times as long as on one. So in a loop over the rows of a large state small blocks come
+// one after the other from a chunk that the thread has got from the collector, which takes the chunk back once nothing points
+// into it. (Not elsewhere: what is kept for long would keep all that was made around it. A template, as another version of druntime
+// may have another interface: that does without.)
+ubyte slqInRows; // per thread: 1 in such a loop, and 2 for what is kept there (see `qBigWord`), which has chunks of its own
+static import core.gc.gcinterface;
+final class SlqChunks(): core.gc.gcinterface.GC{
+	import core.gc.gcinterface: GC, BlkInfo, BlkAttr, RootIterator, RangeIterator;
+	import core.thread.threadbase: ThreadBase;
+	private enum size_t chunk=60<<10, largest=2<<10;
+	private static struct Rest{ ubyte* start, last, at; size_t left; ubyte* used; } // (`last`: the block that came last, of which the bytes before `used` are taken)
+	private static Rest[4] rests; // per thread: of a chunk that can have pointers in it, and of one that has none; and the same for what is kept
+	private static uint taken; // per thread: how many of the first kind, one after the other
+	private GC gc;
+	// Some rows are done, and what comes next points to nothing that they made. What a row makes can lie in two chunks and point from
+	// one to the other. So the collector, for which all of a chunk is there as long as something points into it, would find
+	// every chunk from the last one on: now and then it is left, and the next one starts anew.
+	static void done() nothrow{ if(taken>=16){ taken=0; rests[0]=Rest.init; } }
+	private void* take(size_t size,uint bits,out size_t got) nothrow{
+		if(!slqInRows||size-1>=largest||bits&~(BlkAttr.NO_SCAN|BlkAttr.APPENDABLE|BlkAttr.NO_INTERIOR)) return null;
+		got=(size+15)&~size_t(15);
+		auto r=&rests[2*(slqInRows-1)+(bits&BlkAttr.NO_SCAN?1:0)];
+		if(r.left<got){
+			auto c=cast(ubyte*)gc.malloc(chunk,bits&BlkAttr.NO_SCAN,null);
+			if(!c) return null;
+			// (Not from its beginning: a pointer to that is one to the chunk, for the collector.)
+			*r=Rest(c,null,c+16,chunk-16);
+			if(r is &rests[0]) taken++;
+		}
+		auto p=r.at;
+		r.last=p; r.at+=got; r.left-=got; r.used=p+size;
+		return p;
+	}
+	// Whether an array is in a chunk that the thread is at, and, if it ends with what the last block there has, of which.
+	private bool mine(const(void)* p,size_t length,out Rest* last) nothrow @nogc{
+		if(!p) return true;
+		foreach(ref r;rests) if(p>=r.start&&p<r.at){
+			if(r.last&&p>=r.last&&p+length is r.used) last=&r;
+			return true;
+		}
+		return false;
+	}
+	// Room for so many bytes from `p` on, if the last block can get it.
+	private bool roomFor(ref Rest r,const(void)* p,size_t bytes) nothrow @nogc{
+		immutable need=(cast(size_t)(p-cast(const(void)*)r.last)+bytes+15)&~size_t(15), has=cast(size_t)(r.at-r.last);
+		if(need<=has) return true;
+		if(need>largest||need-has>r.left) return false;
+		r.at+=need-has; r.left-=need-has;
+		return true;
+	}
+	static void use(){
+		import core.internal.gc.proxy: gc_getProxy, gc_setProxy;
+		if(used) return;
+		used=new SlqChunks();
+		auto collector=gc_getProxy();
+		gc_setProxy(used); // (which tells `used` of the roots that the collector has: not again)
+		used.gc=collector;
+	}
+	private static __gshared SlqChunks used;
+	void enable(){ gc.enable(); }
+	void disable(){ gc.disable(); }
+	void collect() nothrow{ gc.collect(); }
+	void minimize() nothrow{ gc.minimize(); }
+	uint getAttr(void* p) nothrow{ return gc.getAttr(p); }
+	uint setAttr(void* p,uint mask) nothrow{ return gc.setAttr(p,mask); }
+	uint clrAttr(void* p,uint mask) nothrow{ return gc.clrAttr(p,mask); }
+	void* malloc(size_t size,uint bits,const TypeInfo ti) nothrow{
+		size_t got;
+		if(auto p=take(size,bits,got)) return p;
+		return gc.malloc(size,bits,ti);
+	}
+	BlkInfo qalloc(size_t size,uint bits,const scope TypeInfo ti) nothrow{
+		size_t got;
+		if(auto p=take(size,bits,got)) return BlkInfo(p,got,bits);
+		return gc.qalloc(size,bits,ti);
+	}
+	void* calloc(size_t size,uint bits,const TypeInfo ti) nothrow{
+		import core.stdc.string: memset;
+		size_t got;
+		if(auto p=take(size,bits,got)) return memset(p,0,size);
+		return gc.calloc(size,bits,ti);
+	}
+	void* realloc(void* p,size_t size,uint bits,const TypeInfo ti) nothrow{
+		import core.stdc.string: memcpy;
+		if(!p) return malloc(size,bits,ti);
+		auto i=gc.query(p);
+		if(!i.base||i.base is p) return gc.realloc(p,size,bits,ti);
+		if(!size) return null;
+		immutable had=cast(size_t)(i.base+i.size-p);
+		auto r=malloc(size,bits?bits:i.attr,ti);
+		if(r) memcpy(r,p,size<had?size:had);
+		return r;
+	}
+	size_t extend(void* p,size_t least,size_t most,const TypeInfo ti) nothrow{ return gc.addrOf(p) is p?gc.extend(p,least,most,ti):0; }
+	size_t reserve(size_t size) nothrow{ return gc.reserve(size); }
+	void free(void* p) nothrow @nogc{
+		foreach(ref r;rests) if(p>=r.start&&p<r.at){
+			if(p is r.last){ r.left+=r.at-r.last; r.at=r.last; r.last=null; }
+			return;
+		}
+		if(gc.addrOf(p) is p) gc.free(p);
+	}
+	void* addrOf(void* p) nothrow @nogc{ return gc.addrOf(p); }
+	size_t sizeOf(void* p) nothrow @nogc{ return gc.sizeOf(p); }
+	BlkInfo query(void* p) nothrow{ return gc.query(p); }
+	core.memory.GC.Stats stats() @safe nothrow @nogc{ return gc.stats(); }
+	core.memory.GC.ProfileStats profileStats() @safe nothrow @nogc{ return gc.profileStats(); }
+	void addRoot(void* p) nothrow @nogc{ if(gc) gc.addRoot(p); }
+	void removeRoot(void* p) nothrow @nogc{ if(gc) gc.removeRoot(p); }
+	RootIterator rootIter() @property @nogc{ return gc.rootIter; }
+	void addRange(void* p,size_t size,const TypeInfo ti) nothrow @nogc{ if(gc) gc.addRange(p,size,ti); }
+	void removeRange(void* p) nothrow @nogc{ if(gc) gc.removeRange(p); }
+	RangeIterator rangeIter() @property @nogc{ return gc.rangeIter; }
+	void runFinalizers(const scope void[] segment) nothrow{ gc.runFinalizers(segment); }
+	bool inFinalizer() nothrow @nogc @safe{ return gc.inFinalizer(); }
+	ulong allocatedInCurrentThread() nothrow{ return gc.allocatedInCurrentThread(); }
+	// (An array in a chunk grows where it is as long as it is what came last there.)
+	void[] getArrayUsed(void* p,bool atomic) nothrow{
+		foreach(ref r;rests) if(p>=r.start&&p<r.at) return r.last&&p>=r.last&&p<r.used?r.last[0..r.used-r.last]:null;
+		return gc.getArrayUsed(p,atomic);
+	}
+	bool expandArrayUsed(void[] slice,size_t used,bool atomic) nothrow @trusted{
+		Rest* r;
+		if(!mine(slice.ptr,slice.length,r)) return gc.expandArrayUsed(slice,used,atomic);
+		if(!r||used<slice.length||!roomFor(*r,slice.ptr,used)) return false;
+		r.used=cast(ubyte*)slice.ptr+used;
+		return true;
+	}
+	size_t reserveArrayCapacity(void[] slice,size_t request,bool atomic) nothrow @trusted{
+		Rest* r;
+		if(!mine(slice.ptr,slice.length,r)) return gc.reserveArrayCapacity(slice,request,atomic);
+		if(!r||request&&!roomFor(*r,slice.ptr,request)) return 0;
+		return cast(size_t)(r.at-cast(ubyte*)slice.ptr);
+	}
+	bool shrinkArrayUsed(void[] slice,size_t used,bool atomic) nothrow{
+		Rest* r;
+		if(!mine(slice.ptr,used,r)) return gc.shrinkArrayUsed(slice,used,atomic);
+		if(!r||used<slice.length) return false;
+		r.used=cast(ubyte*)slice.ptr+slice.length;
+		return true;
+	}
+	void initThread(ThreadBase t) nothrow @nogc{ gc.initThread(t); }
+	void cleanupThread(ThreadBase t) nothrow @nogc{ gc.cleanupThread(t); }
+}
+enum slqHasChunks=__traits(compiles,SlqChunks!().use());
+pragma(inline,true) void slqRowsDone(){ static if(slqHasChunks) SlqChunks!().done(); }
 __gshared size_t qCpus;
 __gshared shared(ulong)[] qLots; // per thread, a cache line each: the pieces left of its share (first<<32 | end), and its time at work
 shared ulong qLoop;              // the number of the loop << 17, how many threads it is for << 1, and 1 while it is open
@@ -24948,6 +25176,7 @@ bool qInLoop; // per thread: at work on a piece, from where no loop is shared ag
 // share a core tries again at the next loop, by when the system has usually
 // moved it.
 __gshared int[] qPinTo, qCoreOf;
+__gshared ulong[16] qPinAll; // the CPUs that the process may use: a thread starts out with those of the one that started it, which can have been tied by then
 __gshared shared(ubyte)[] qCoreTaken, qCpuTaken;
 __gshared int qPinMode;
 shared int qCoresLeft, qStaying;
@@ -24998,6 +25227,8 @@ void qPinPlan(){
 			else firsts~=c.id;
 		}
 		if(qPinMode==2){
+			static assert(cpu_set_t.sizeof<=qPinAll.sizeof);
+			*cast(cpu_set_t*)qPinAll.ptr=allowed;
 			int most=0;
 			foreach(c;cpus) if(c.id>most) most=c.id;
 			qCoreOf=new int[most+1];
@@ -25020,6 +25251,7 @@ void qPinPlan(){
 void qPinSelf(size_t me){
 	version(linux){
 		import core.sys.linux.sched : cpu_set_t, sched_setaffinity, CPU_SET;
+		if(qPinMode==2&&me) sched_setaffinity(0,cpu_set_t.sizeof,cast(cpu_set_t*)qPinAll.ptr);
 		if(me>=qPinTo.length) return;
 		cpu_set_t one;
 		CPU_SET(qPinTo[me],&one);
@@ -25093,7 +25325,7 @@ void qWorker(size_t me){
 		last=s;
 		// Only while the loop is open is what describes it to be relied on.
 		atomicOp!"+="(qInside,1);
-		if(atomicLoad(qLoop)==s){ qInLoop=true; qTake(me); qInLoop=false; }
+		if(atomicLoad(qLoop)==s){ qInLoop=true; slqInRows=1; qTake(me); qInLoop=false; slqInRows=0; }
 		atomicOp!"-="(qInside,1);
 	}
 }
@@ -25109,7 +25341,7 @@ void qTake(size_t me){
 		immutable lo=units/pieces*k+(k<units%pieces?k:units%pieces), hi=units/pieces*(k+1)+(k+1<units%pieces?k+1:units%pieces);
 		immutable began=qTimed?MonoTime.currTime.ticks:0;
 		immutable g=slqGhost; // (what fails in a ghost run leaves it there, see `slqGhost`)
-		try{ if(lo<hi) part(lo,hi); }
+		try{ if(lo<hi) part(lo,hi); slqRowsDone(); }
 		catch(Throwable e){ slqGhost=g; if(cas(&qFailed,false,true)) qThrown=e; }
 		qFence();
 		if(began) atomicOp!"+="(qLots[me*8+1],cast(ulong)(MonoTime.currTime.ticks-began));
@@ -25158,11 +25390,11 @@ void qLoopOver(size_t units,size_t pieces,scope void delegate(size_t,size_t) par
 		immutable hi=units/pieces+(units%pieces?1:0);
 		atomicStore(qLots[0],(1UL<<32)|(pieces/threads));
 		immutable t0=MonoTime.currTime.ticks;
-		qInLoop=true;
+		qInLoop=true; slqInRows=1;
 		immutable g=slqGhost;
 		try part(0,hi);
 		catch(Throwable e){ slqGhost=g; if(cas(&qFailed,false,true)) qThrown=e; }
-		qInLoop=false;
+		qInLoop=false; slqInRows=0;
 		qFence();
 		solo=MonoTime.currTime.ticks-t0; soloUnits=hi;
 		atomicOp!"-="(qPending,1);
@@ -25170,9 +25402,9 @@ void qLoopOver(size_t units,size_t pieces,scope void delegate(size_t,size_t) par
 	immutable open=((atomicLoad(qLoop)>>17)+1)<<17|threads<<1|1;
 	atomicStore(qLoop,open);
 	foreach(k;0..(threads+7)/8) if(atomicLoad(qNaps[k].asleep)) qNaps[k].wake();
-	qInLoop=true;
+	qInLoop=true; slqInRows=1;
 	qTake(0);
-	qInLoop=false;
+	qInLoop=false; slqInRows=0;
 	// Until all pieces are done, and then until no thread looks at the loop any more.
 	for(size_t i=0;atomicLoad(qPending);i++){ if(qSpinTicks&&(i&4095)!=4095) pause(); else Thread.yield(); }
 	atomicStore(qLoop,open-1);
@@ -25284,7 +25516,7 @@ void qShare(size_t units,size_t rows,scope void delegate(size_t,size_t) part,siz
 	immutable wide=qWide(rows)&&units>=2;
 	// The profile counts a loop that more threads would share, however many there are,
 	// also one that is a single piece because there is one thread (see `qGateBlocks`).
-	immutable began=qProfiling&&qWide(rows)?MonoTime.currTime.ticks:0;
+	immutable began=qProfiling&&!qInLoop&&qWide(rows)?MonoTime.currTime.ticks:0;
 	scope(exit) if(began){ immutable t=MonoTime.currTime.ticks-began; qSplit+=t; if(qCurrent.length) qSharedIn[qCurrent]+=t; }
 	// (The threads that take part: see `qThreadBytes`. All of them where tests force loops onto the pool.)
 	if(wide){ if(!qThreads) qInit(); if(qThreads>1) qCaches(); }
@@ -25292,7 +25524,15 @@ void qShare(size_t units,size_t rows,scope void delegate(size_t,size_t) part,siz
 	if(wide&&!qParallelRows&&qThreadBytes){ immutable can=rows*qStride*8/qThreadBytes; if(can<active) active=can>1?can:1; }
 	size_t pieces=wide&&!qInLoop&&active>1?qPieces(rows,most?most:qItemMax,active):1;
 	if(pieces>units) pieces=units;
-	if(pieces<=1){ part(0,units); qFence(); return; }
+	static if(slqHasChunks) if(wide&&!qInLoop) SlqChunks!().use();
+	if(pieces<=1){
+		immutable was=slqInRows;
+		if(wide&&!was) slqInRows=1;
+		scope(exit) slqInRows=was;
+		part(0,units);
+		qFence();
+		return;
+	}
 	qWasShared=true;
 	qLoopOver(units,pieces,part,qAuto&&!qDecided&&most==0&&(qParallelRows||(qDealFrom&&rows*qStride*8>=2*qDealFrom)),active);
 }
@@ -25413,6 +25653,7 @@ QPair[] qOrderBeside(const(long)* rows,size_t m,size_t st,const(size_t)[] key){
 long[] qRowBuf, qHeld; // per thread
 ubyte[] qHeldRows;
 __gshared size_t[] qCounts;
+size_t[] qCountsHere; // per thread, for rows that it sorts while others sort theirs
 // What a gate that is measured at once asks of the sort of the second run:
 // when a bucket is in order, its rows are walked against the rows of the
 // first run with keys of the same range, which are in order already. To two
@@ -25525,16 +25766,23 @@ struct QLead{
 // is done to it, and the second run is put in order into the other block: if
 // the outcome is 1, that block is the state as it is.
 __gshared bool qPaired;
-// States of this many rows or fewer are sorted without buckets.
-// SLQ_BUCKET_ROWS sets it, for tests.
-__gshared size_t qBucketRows=4096;
+// A run of this many rows or fewer is sorted without buckets (default: 4096). SLQ_BUCKET_ROWS sets it, for tests.
+__gshared size_t qBucketRows=0;
+// A block of a run that is in order otherwise (see `qSortWithin`) is sorted by one thread, in buffers of its own, as far as eight
+// times its share of the second-level cache holds the rows. (Buckets took twice as long for blocks of 2^13 rows of four words and
+// a third longer for 2^18, with 1 MB of that cache, and less only for 2^20.)
+size_t qShortMost(){
+	if(qBucketRows) return qBucketRows;
+	immutable n=8*qChunk/(qStride*8);
+	return n>4096?n:4096;
+}
 void qBucketInto(R)(R row,size_t n,long* dst,const(size_t)[] key,QGated* gate=null){
 	import std.algorithm : sort;
 	enum made=R.made;
 	immutable st=qStride;
 	if(n==0) return;
-	qRoom(n);
-	auto tmp=gate !is null&&gate.via !is null?gate.via:qOld;
+	auto aside=qAside(dst,n);
+	auto tmp=gate !is null&&gate.via !is null?gate.via:aside;
 	auto stage=gate !is null?gate.stage:null;
 	immutable past=n>4096&&qPast(n);
 	// One bucket, in order, from `from` to `to`.
@@ -25589,8 +25837,8 @@ void qBucketInto(R)(R row,size_t n,long* dst,const(size_t)[] key,QGated* gate=nu
 		if(qRowBuf.length<st+16) qRowBuf.length=st+16;
 		return qRowBuf.ptr+8;
 	}
-	if(n<=qBucketRows&&gate is null){
-		qCount(2*n,2*n);
+	if(n<=(qBucketRows?qBucketRows:4096)&&gate is null){
+		if(!qInLoop) qCount(2*n,2*n);
 		long[64] space=void; auto buf=scratch(space);
 		static if(made){
 			foreach(i;0..n) qPut(tmp+i*st,row.row(i,buf),st);
@@ -25602,8 +25850,10 @@ void qBucketInto(R)(R row,size_t n,long* dst,const(size_t)[] key,QGated* gate=nu
 		return;
 	}
 	// The widths of the leading key columns, from a sample of the rows.
+	// (On the stack: threads that sort rows for themselves would wait for each other at the garbage collector.)
 	enum samples=1024;
-	ulong[] most; int[] width;
+	ulong[64] mostRoom=void; int[64] widthRoom=void;
+	size_t used=0;
 	int total=0;
 	foreach(s;key){
 		ulong mx=0;
@@ -25612,12 +25862,11 @@ void qBucketInto(R)(R row,size_t n,long* dst,const(size_t)[] key,QGated* gate=nu
 		int w=1;
 		while(w<64&&(mx>>w)) w++;
 		if(total+w>64) break;
-		most~=w==64?ulong.max:(1UL<<w)-1; width~=w; total+=w;
+		mostRoom[used]=w==64?ulong.max:(1UL<<w)-1; widthRoom[used++]=w; total+=w;
 		if(total==64) break;
 	}
-	if(!width.length){ most~=ulong.max; width~=64; total=64; }
-	immutable used=width.length;
-	const lead=QLead(used==1,key[0],most[0],total==64?ulong.max:(1UL<<total)-1,key,most,width,total,used);
+	if(!used){ mostRoom[0]=ulong.max; widthRoom[0]=64; used=1; total=64; }
+	const lead=QLead(used==1,key[0],mostRoom[0],total==64?ulong.max:(1UL<<total)-1,key,mostRoom[0..used],widthRoom[0..used],total,used);
 	int digits=1;
 	while(digits<12&&(n>>(digits+9))) digits++;
 	if(digits>total) digits=total;
@@ -25634,7 +25883,7 @@ void qBucketInto(R)(R row,size_t n,long* dst,const(size_t)[] key,QGated* gate=nu
 	size_t group=8;
 	for(size_t x=st;group>1&&(x&1)==0;x>>=1) group>>=1;
 	if(dealt){
-		qRowsPast+=n;
+		if(!qInLoop) qRowsPast+=n;
 		while(digits>6&&(size_t(1)<<digits)*group*st*8>qChunk) digits--;
 	}
 	immutable buckets=size_t(1)<<digits, down=total-digits;
@@ -25648,10 +25897,11 @@ void qBucketInto(R)(R row,size_t n,long* dst,const(size_t)[] key,QGated* gate=nu
 	if(pieces<1) pieces=1;
 	if(pieces>256) pieces=256;
 	// The counts are kept from sort to sort, and every piece clears its own.
-	if(qCounts.length<pieces*buckets+2*buckets+1) qCounts=new size_t[pieces*buckets+2*buckets+1];
-	auto counts=qCounts[0..pieces*buckets], start=qCounts[pieces*buckets..pieces*buckets+buckets+1];
-	auto next=qCounts[pieces*buckets+buckets+1..pieces*buckets+2*buckets+1];
-	qCount(3*n,stage !is null?3*n:2*n);
+	auto room=qInLoop?&qCountsHere:&qCounts;
+	if(room.length<pieces*buckets+2*buckets+1) *room=new size_t[pieces*buckets+2*buckets+1];
+	auto counts=(*room)[0..pieces*buckets], start=(*room)[pieces*buckets..pieces*buckets+buckets+1];
+	auto next=(*room)[pieces*buckets+buckets+1..pieces*buckets+2*buckets+1];
+	if(!qInLoop) qCount(3*n,stage !is null?3*n:2*n);
 	immutable stagePast=stage !is null&&st<=64&&qPast(n);
 	qShare(pieces,n,(a,b){
 		long[64] space=void; auto buf=scratch(space);
@@ -25934,6 +26184,9 @@ void qSortWithin(size_t lo,size_t hi,const(size_t)[] key,size_t before){
 		auto first=key[0..before], rest=key[before..$];
 		immutable pieces=(hi-lo+qBlock-1)/qBlock;
 		auto found=new Long[][pieces];
+		if(!qThreads) qInit();
+		if(qWide(hi-lo)) qCaches();
+		immutable most=qShortMost();
 		// Where the first block begins that does so at row p or after it.
 		size_t from(size_t p){
 			if(p<=lo) return lo;
@@ -25953,20 +26206,51 @@ void qSortWithin(size_t lo,size_t hi,const(size_t)[] key,size_t before){
 			immutable end=from(lo+y*qBlock);
 			while(p<end){
 				auto r=base+p*st;
-				size_t e=p+1;
-				bool sorted=true;
-				while(e<end&&e-p<=qBucketRows&&qCmp(r,base+e*st,first)==0){
-					if(sorted&&qCmp(base+(e-1)*st,base+e*st,rest)>0) sorted=false;
+				size_t e=p+1, second=0;
+				uint falls=0; // how often a row comes before the one in front of it, up to twice, and where first
+				while(e<end&&e-p<=most&&qCmp(r,base+e*st,first)==0){
+					if(falls<2&&qCmp(base+(e-1)*st,base+e*st,rest)>0&&!falls++) second=e;
 					e++;
 				}
-				if(e-p>qBucketRows){ e=from(p+1); found[x]~=Long(p,e); }
-				else if(!sorted) qSortShort(base+p*st,e-p,rest);
+				if(e-p>most){ e=from(p+1); found[x]~=Long(p,e); }
+				else if(falls==1&&qCmp(base+(e-1)*st,r,rest)<0) qTurnShort(r,second-p,e-p);
+				else if(falls) qSortShort(r,e-p,rest);
 				p=e;
 			}
 		});
 		foreach(f;found) todo~=f;
 	}
-	foreach(t;todo) if(!qInOrder(t.lo,t.hi,key)&&!qTurnRound(t.lo,t.hi,key)) qBucketSort(t.lo,t.hi,key);
+	void one(ref Long t){ if(!qInOrder(t.lo,t.hi,key)&&!qTurnRound(t.lo,t.hi,key)) qBucketSort(t.lo,t.hi,key); }
+	if(todo.length<2||!qWide(hi-lo)||qThreads<=1){ foreach(ref t;todo) one(t); return; }
+	// The largest ones are sorted one after the other, each by as many threads as it is for, and the others side by side, each
+	// by one thread: how many are taken for large is what makes that shortest, as far as the number of rows says.
+	import std.algorithm : sort;
+	todo.sort!((x,y)=>x.hi-x.lo!=y.hi-y.lo?x.hi-x.lo>y.hi-y.lo:x.lo<y.lo);
+	double left=0, before_=0, best=double.infinity;
+	foreach(ref t;todo) left+=t.hi-t.lo;
+	size_t large=0;
+	foreach(k;0..todo.length+1){
+		immutable rows=k<todo.length?cast(double)(todo[k].hi-todo[k].lo):0.0, whole=before_+(rows>left/qThreads?rows:left/qThreads);
+		if(whole<best){ best=whole; large=k; }
+		immutable threads=qThreadBytes?rows*st*8/qThreadBytes:cast(double)qThreads;
+		before_+=rows/(threads<1?1:threads>qThreads?qThreads:threads);
+		left-=rows;
+	}
+	foreach(ref t;todo[0..large]) one(t);
+	auto rest=todo[large..$];
+	if(!rest.length) return;
+	size_t rows=0;
+	foreach(ref t;rest) rows+=t.hi-t.lo;
+	qRoom(qN); // (Each has the part of the second block that it has of the first, see `qAside`.)
+	qCount(4*rows,4*rows);
+	qShare(rest.length,rows,(x,y){ foreach(ref t;rest[x..y]) one(t); });
+}
+// The room beside the rows from `rows` on, `n` of them: the second block, or, where a thread sorts these rows for itself while others
+// sort theirs, the part of it where the rows are in the first.
+long* qAside(const(long)* rows,size_t n){
+	if(qInLoop) return qOld+(rows-qBuf);
+	qRoom(n);
+	return qOld;
 }
 // `x += c` for an x that counts most among what is left of the key makes the same numbers larger by c, but for those that
 // begin again at 0: rows that were in order are two stretches that are, and the second one comes before the first.
@@ -25980,9 +26264,8 @@ bool qTurnRound(size_t lo,size_t hi,const(size_t)[] key){
 	while(a+1<b){ immutable mid=(a+b)/2; if(qCmp(base+mid*st,base,key)<0) b=mid; else a=mid; }
 	if(!qInOrder(lo,lo+b,key)||!qInOrder(lo+b,hi,key)) return false;
 	immutable first=b, second=n-b;
-	qRoom(qN);
-	auto aside=qOld;
-	if(qThreads>1&&qWide(n)){
+	auto aside=qAside(base,qN);
+	if(qThreads>1&&qWide(n)&&!qInLoop){
 		qCount(2*n,2*n);
 		qShare(n,n,(x,y){
 			// (Those before `second` come from behind `first`, the others from the beginning.)
@@ -25993,8 +26276,14 @@ bool qTurnRound(size_t lo,size_t hi,const(size_t)[] key){
 		qShare(n,n,(x,y){ base[x*st..y*st]=aside[x*st..y*st]; });
 		return true;
 	}
+	if(!qInLoop) qCount(n,n);
+	qTurnRows(base,first,second,aside);
+	return true;
+}
+// The rows behind the first `first` ones move in front of them.
+void qTurnRows(long* base,size_t first,size_t second,long* aside){
 	import core.stdc.string : memmove, memcpy;
-	qCount(n,n);
+	immutable st=qStride;
 	if(first<=second){
 		memcpy(aside,base,first*st*8);
 		memmove(base,base+first*st,second*st*8);
@@ -26004,7 +26293,11 @@ bool qTurnRound(size_t lo,size_t hi,const(size_t)[] key){
 		memmove(base+second*st,base,first*st*8);
 		memcpy(base,aside,second*st*8);
 	}
-	return true;
+}
+void qTurnShort(long* v,size_t first,size_t m){
+	immutable second=m-first, words=(first<second?first:second)*qStride;
+	if(qShortRows.length<words) qShortRows.length=words+words/2;
+	qTurnRows(v,first,second,qShortRows.ptr);
 }
 // Whether rows are in order: looked at from many places at once, until one is found that is not.
 bool qInOrder(size_t lo,size_t hi,const(size_t)[] key){
@@ -26013,7 +26306,7 @@ bool qInOrder(size_t lo,size_t hi,const(size_t)[] key){
 	auto base=qBuf+lo*st;
 	foreach(k;0..64){ immutable i=n/64*k; if(i<n&&qCmp(base+i*st,base+(i+1)*st,key)>0) return false; }
 	shared bool all=true;
-	qCount(n,0);
+	if(!qInLoop) qCount(n,0);
 	qShare(n,n,(a,b){
 		const key=key;
 		if(key.length==1){
@@ -27223,8 +27516,13 @@ void qRowsOf(scope void delegate(size_t,size_t) rows,Col mask){
 		scope(exit) slqRows--;
 		// Run by run, for a dealing qubit without a place.
 		immutable x=lo+a, y=lo+b;
-		if(x<n0&&y>n0){ qRunBit=0; rows(x,n0); qRunBit=1; rows(n0,y); }
-		else{ qRunBit=x>=n0; rows(x,y); }
+		void some(size_t x,size_t y){
+			if(!slqInRows){ rows(x,y); return; }
+			for(;y-x>qBlock;x+=qBlock){ rows(x,x+qBlock); slqRowsDone(); }
+			rows(x,y);
+		}
+		if(x<n0&&y>n0){ qRunBit=0; some(x,n0); qRunBit=1; some(n0,y); }
+		else{ qRunBit=x>=n0; some(x,y); }
 	},qChunk);
 	qProfile(null);
 }
@@ -27495,19 +27793,16 @@ void qPrintError(){
 	import std.algorithm : max;
 	printf("Pr[error] = %f\n",max(0.0,cast(double)(1.0L-(qDeep?0:qNormNow()))));
 }
-// Measures a value that each row has: picks a row by probability and keeps
-// the rows with the same value, in their order and in their runs. Three
-// passes: the probabilities, what the outcome leaves, and the rows that stay.
-// Making the norm one again is a factor.
-T qMeasureBy(T,alias at)(){
+// A row, by its probability.
+size_t qPickRow(out double total){
 	import std.random : uniform01;
 	qGatesHere=0;
-	immutable n=qN, n0=qN0, st=qStride, blocks=(n+qBlock-1)/qBlock;
+	immutable n=qN, n0=qN0, blocks=(n+qBlock-1)/qBlock;
 	immutable double[2] w=[qNorm(qScale[0]),qNorm(qScale[1])];
 	auto sums=new double[blocks];
 	qCount(n,0);
 	qBlocks(n,(b,lo,hi){ double s=0; foreach(i;lo..hi) s+=qProb(i)*w[i>=n0?1:0]; sums[b]=s; });
-	double total=0;
+	total=0;
 	foreach(s;sums) total+=s;
 	// Where a random number in [0, total) falls among the rows.
 	double x=uniform01()*total;
@@ -27520,6 +27815,18 @@ T qMeasureBy(T,alias at)(){
 		if(p>0){ pick=i; if(x<p) break; }
 		x-=p;
 	}
+	return pick;
+}
+// Measures a value that each row has: picks a row by probability and keeps
+// the rows with the same value, in their order and in their runs. Three
+// passes: the probabilities, what the outcome leaves, and the rows that stay.
+// Making the norm one again is a factor.
+T qMeasureBy(T,alias at)(){
+	double total;
+	immutable pick=qPickRow(total);
+	immutable n=qN, n0=qN0, st=qStride, blocks=(n+qBlock-1)/qBlock;
+	immutable double[2] w=[qNorm(qScale[0]),qNorm(qScale[1])];
+	auto sums=new double[blocks];
 	T value=cast(T)at(pick);
 	auto at0=new size_t[blocks+1], at1=new size_t[blocks+1];
 	qCount(n,0);
@@ -27551,6 +27858,81 @@ T qMeasureBy(T,alias at)(){
 	qOneRow();
 	return value;
 }
+// Room for a value of each row, and for one of a copy of the first row, on which a statement can be tried. (Of many rows it is
+// not set to anything first, which one thread would do: the rows write it.)
+T slqKept(T)(T v){
+	immutable was=slqInRows;
+	scope(exit) slqInRows=was;
+	if(was) slqInRows=2;
+	return slqDup(v);
+}
+T[] qPerRow(T)(){
+	import core.memory : GC;
+	import std.traits : hasIndirections;
+	immutable n=qN+1;
+	if(n*T.sizeof<size_t(1)<<16) return new T[n];
+	auto p=cast(T*)GC.malloc(n*T.sizeof,hasIndirections!T?0:GC.BlkAttr.NO_SCAN);
+	return p[0..n];
+}
+// Measures variables as they are, all of their columns at once, which then say the same in every row. (`on`: they go on, or one
+// of them does.)
+void qMeasureAll(R...)(bool on,R held){
+	size_t n=0;
+	foreach(q;held) qEach(q,(Col c){ n++; });
+	Col[16] few;
+	auto cs=n<=few.length?few[0..n]:new Col[n];
+	n=0;
+	foreach(q;held) qEach(q,(Col c){ cs[n++]=c; });
+	qMeasureCols(cs,on);
+}
+void qMeasureCols(scope Col[] cs,bool on){
+	if(!cs.length) return;
+	if(cs.length==1){ qMeasureCol(cs[0],true); return; }
+	qProfile("measurement");
+	scope(exit) qProfile(null);
+	if(qOwed||qDense){
+		qPay(true);
+		if(qDense){ immutable r=qMeasureDense(cs)[cs[$-1].slot]; if(!qDense){ qConst=cs[$-1]; qConstValue=r; } return; }
+	}
+	qNarrowNow();
+	qReal();
+	bool among(Col c){ foreach(x;cs) if(x is c) return true; return false; }
+	bool all=true;
+	foreach(c;qKey) if(!among(c)){ all=false; break; }
+	auto part=qPart;
+	if(all){
+		// They are all that tells the rows apart: the one that the outcome picks is all that stays.
+		double total;
+		immutable pick=qPickRow(total), run=pick>=qN0?1:0, st=qStride;
+		immutable kept=qProb(pick)*qNorm(qScale[run]);
+		if(pick){ auto base=qBuf; qCount(1,1); qPut(base,base+pick*st,st); }
+		qFullLost();
+		qPart=null; qFix=null;
+		qN=qN0=1;
+		qDirty[]=QOrder.init;
+		immutable scale=sqrt(total/kept);
+		qScale[0]=Amp(qScale[run].re*scale,qScale[run].im*scale);
+		qScale[1]=Amp(1,0);
+		if(part !is null){ qConst=null; qOutcome(part,run); }
+		qOneRow();
+		return;
+	}
+	if(part !is null&&among(part)){ immutable r=qMeasurePart(); qConst=null; qOutcome(part,r); }
+	auto slots=new size_t[cs.length];
+	size_t m=0;
+	foreach(c;cs) if(c !is part) slots[m++]=c.slot;
+	slots=slots[0..m];
+	auto rows=qBuf;
+	immutable st=qStride;
+	auto was=new long[m];
+	bool known=false;
+	qMeasureBy!(bool,(size_t i){
+		auto r=rows+i*st;
+		if(!known){ foreach(k,s;slots) was[k]=r[s]; known=true; return true; }
+		foreach(k,s;slots) if(r[s]!=was[k]) return false;
+		return true;
+	})();
+}
 T qMeasure(T)(const(T)[] vals){
 	if(qNarrowWanted){ if(qOwed||qDense) qPay(); qNarrow(); }
 	qProfile("measurement");
@@ -27569,7 +27951,7 @@ long qMeasureCol(Col c,bool on=false){
 	}
 	if(qOwed||qDense){
 		qPay(true);
-		if(qDense){ immutable r=qMeasureDense(c); qConst=c; qConstValue=r; return r; }
+		if(qDense){ Col[1] one=c; immutable r=qMeasureDense(one)[c.slot]; qConst=c; qConstValue=r; return r; }
 	}
 	qNarrowNow();
 	qReal();
@@ -27622,7 +28004,8 @@ void qOneRow(){
 }
 // While only the amplitudes of a full state are there: the number of a row says what is in it, and only those that stay
 // are written.
-long qMeasureDense(Col c){
+// (Of several columns at once as well: what a row has in all of its places is returned.)
+const(long)[] qMeasureDense(scope Col[] cs){
 	import std.random : uniform01;
 	import core.bitop : bsf, bsr, popcnt;
 	qGatesHere=0;
@@ -27652,12 +28035,16 @@ long qMeasureDense(Col c){
 	size_t mine=0;
 	uint[64] gaps, others;
 	uint g=0, m=0;
-	foreach(b;0..bits) if(qFullCol[b] is c){ mine|=size_t(1)<<b; gaps[g++]=b; }else others[m++]=b;
-	if(!mine) return qDenseRow[c.slot];
+	foreach(b;0..bits){
+		bool asked=false;
+		foreach(c;cs) asked|=qFullCol[b] is c;
+		if(asked){ mine|=size_t(1)<<b; gaps[g++]=b; }else others[m++]=b;
+	}
+	if(!mine) return qDenseRow;
 	auto first=new long[as];
 	first[]=qDenseRow[0..as];
 	for(size_t left=pick&mine;left;left&=left-1){ immutable b=bsf(left); first[qFullCol[b].slot]^=cast(long)qFullFlip[b]; }
-	immutable value=first[c.slot], rows=size_t(1)<<m;
+	immutable rows=size_t(1)<<m;
 	immutable uint low=m<9?m:9;
 	auto near=new long[as<<low];
 	auto where=new size_t[size_t(1)<<low];
@@ -27693,7 +28080,8 @@ long qMeasureDense(Col c){
 	immutable scale=sqrt(total/sum);
 	foreach(ref f;qScale){ f.re*=scale; f.im*=scale; }
 	if(holes) qCompact();
-	return value;
+	qOneRow();
+	return first;
 }
 double qNorms(const(double)* re,const(double)* im,size_t n){
 	double r=0;
@@ -31904,7 +32292,7 @@ long qGateMeasure(Col c,long tm,const double[8] m,Col mask){
 		qProfile(null);
 		return o;
 	}
-	if(c is qPart&&qFix is null&&!qDirty[0]&&qN-qN0>qBucketRows){
+	if(c is qPart&&qFix is null&&!qDirty[0]&&qN-qN0>(qBucketRows?qBucketRows:4096)){
 		// The second run has yet to be put in order, or to be made at all:
 		// the gate is applied while it is.
 		immutable owed=qGhost&&qLazy.on&&qLazy.c.isLive;
