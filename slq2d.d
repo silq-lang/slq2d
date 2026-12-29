@@ -997,7 +997,7 @@ final class Emitter{
 		callGraph=null; effectMemo=null; effectsSettled=false; hasGates=false; printsReferences=false;
 		inQuantumBlocks=null; saysInQuantumBlock=false; afterReturns=null; assertsItself=null;
 		targetMemo=null; dispatchMemo=null; reverseMemo=null;
-		fieldTable=null; fieldBusy=null; boxed=null; structDecls=null; structSeen=null; widenings=null;
+		fieldTable=null; fieldBusy=null; boxed=null; structDecls=null; structSeen=null; widenings=null; laid=null;
 		foreach(_,inst;instTable){ inst.state=0; inst.retClash=null; }
 	}
 	// A type as it is in the instance being emitted: with the type parameters
@@ -1140,7 +1140,15 @@ final class Emitter{
 	Inst[string] instTable;
 	static bool isFunTy(Expression t){ return cast(ProductTy)t !is null; }
 	// (⊥ is a subtype of every type, of the type of types too: it is no type for that.)
-	static bool isTypeTy(Expression t){ return t&&!cast(BottomTy)unclassical(t)&&(ast.type.isTypeTy(t)||isQNumericTy(t)); } // (`ℤ` is of the kind `qnumeric`)
+	// (This is asked of the same types over and over: what was found out is kept, with the type, for some of them.)
+	static bool isTypeTy(Expression t){
+		static struct Asked{ Expression of; bool yes; }
+		static Asked[2048] asked;
+		if(!t) return false;
+		auto a=&asked[(cast(size_t)cast(void*)t>>4)&($-1)];
+		if(a.of !is t){ a.yes=!cast(BottomTy)unclassical(t)&&(ast.type.isTypeTy(t)||isQNumericTy(t)); a.of=t; } // (`ℤ` is of the kind `qnumeric`)
+		return a.yes;
+	}
 	// The type of a parameter that is given a type, or types (`τ:*[]` for a
 	// `∏ τ`, a kind of numbers): what it is given is part of the instance.
 	static bool typeLike(Expression t){
@@ -3107,8 +3115,17 @@ final class Emitter{
 		// (`[4,5]:!int[3][]` has the literals `4` and `5` of type `!int[3]`, which are the numbers -4 and -3. And the `-4` of
 		// `[-4]:!int[3][]` is minus such a 4.)
 		void held(Expression type){
+			if(v>=0&&v<=1) return;
+			bool isSigned;
+			immutable width=widthIn(type,isSigned);
+			if(width==none) return;
+			if(width!=computed){
+				immutable bits=width-isSigned;
+				if(v<0||v.ulongLength>1||bits<=0||bits<64&&v.getDigit!ulong(0)>>bits) v=wrapped(v,width,isSigned);
+				return;
+			}
 			BigInt bits;
-			if(type&&!isBoolTy(type)&&(v<0||v>1)) if(auto it=isFixedIntTy(unclassical(type))) if(sizeValue(it.bits,bits)&&bits>=0&&bits<100_000) v=wrapped(v,bits.toInt(),it.isSigned);
+			if(auto it=isFixedIntTy(unclassical(type))) if(sizeValue(it.bits,bits)&&bits>=0&&bits<100_000) v=wrapped(v,bits.toInt(),it.isSigned);
 		}
 		if(auto ta=cast(TypeAnnotationExp)e) return constValue(ta.e,v)&&(!ta.type||constAs(ta.type,v));
 		if(auto le=cast(LiteralExp)e){
@@ -3211,15 +3228,17 @@ final class Emitter{
 		foreach(c;digits) if(c<'0'||c>'9') return false;
 		if(digits=="0"){ negative=false; return true; }
 		// (Nor of one that is too large for the type that the literal has: `9` in `[9,7]:!uint[3][]` is 1.)
-		foreach(x;[whole.type,le.type]) if(x&&!isBoolTy(x)) if(auto it=isFixedIntTy(unclassical(x))){
-			auto c=it.bits.asIntegerConstant();
-			if(!c||negative||c.get()<1) return false;
-			immutable bits=c.get()>64?64:c.get().toInt()-(it.isSigned?1:0);
+		bool fits(Expression type){
+			bool isSigned;
+			immutable width=widthIn(type,isSigned);
+			if(width==none) return true;
+			if(width==computed||negative||width<1) return false;
+			immutable bits=width>64?64:width-isSigned;
 			ulong v=0;
 			foreach(d;digits.length<20?digits:null) v=10*v+(d-'0');
-			if(digits.length>=20||bits<64&&v>>bits) return false;
+			return !(digits.length>=20||bits<64&&v>>bits);
 		}
-		return true;
+		return fits(whole.type)&&(le.type is whole.type||fits(le.type));
 	}
 	// A top-level variable stands for its value. A table of numbers is a
 	// table of the program; anything else is computed where the variable is
@@ -3338,8 +3357,30 @@ final class Emitter{
 	}
 	// Whether components of the value of `e`, laid out as `t`, can have a type of their own that is narrower than that of all.
 	bool narrower(Expression e,CTy t){ return t.kind==K.array&&cast(TupleTy)unclassical(ty(e)); }
+	// (The same types are asked for over and over. What a type is laid out as is kept with it, for some thousand of them, if that
+	// depends on nothing else: on no variable, function or union.)
+	private static struct Laid{ Expression of; bool plain; CTy t; }
+	private Laid[] laid;
+	private static bool plainType(Expression t){
+		if(cast(NumericTy)t) return true;
+		if(auto ct=cast(ClassicalTy)t) return plainType(ct.inner);
+		if(auto vt=cast(VectorTy)t) return cast(LiteralExp)vt.num&&plainType(vt.next);
+		if(auto at=cast(ArrayTy)t) return plainType(at.next);
+		if(auto tt=cast(TupleTy)t) return tt.runs.length<=8&&tt.types.all!(x=>plainType(x));
+		if(cast(CallExp)t&&t.isSemEvaluated()) if(auto it=isFixedIntTy(t)) return cast(LiteralExp)it.bits!is null;
+		return false;
+	}
 	CTy cty(Expression t,Expression at,long[] place=null,int level=0){
 		if(t is null) unsupported(at,"expression that the frontend left without a type");
+		if(!laid.length) laid=new Laid[4096];
+		auto known=&laid[(cast(size_t)cast(void*)t>>4)&($-1)];
+		if(known.of is t&&known.plain) return known.t;
+		immutable plain=known.of !is t&&plainType(t);
+		auto r=layout(t,at,place,level);
+		*known=Laid(t,plain,plain?r:CTy.init); // (which can be that of another one by now)
+		return r;
+	}
+	private CTy layout(Expression t,Expression at,long[] place,int level){
 		if(auto ct=cast(ClassicalTy)t) return cty(ct.inner,at,place,level);
 		// Nothing has the type ⊥: an expression of that type fails, or does
 		// not end, when it is computed.
@@ -4153,8 +4194,28 @@ final class Emitter{
 		return r[];
 	}
 	static bool isBoolTy(Expression t){
-		if(auto ct=cast(ClassicalTy)t) return isBoolTy(ct.inner);
-		return t==Bool(true)||t==Bool(false);
+		if(t is Bool(true)||t is Bool(false)) return true; // (there is one of each)
+		auto ct=cast(ClassicalTy)t;
+		return ct&&isBoolTy(ct.inner);
+	}
+	// How wide the integers of a type are that says it as a number, `!uint[16]`; `none` for `𝔹` and what is no integer of a width,
+	// `computed` for `uint[n]`. (This is asked for each number of a table, and these share a few types.)
+	enum: int{ none=-1, computed=-2 }
+	static int widthIn(Expression type,out bool isSigned){
+		static struct Asked{ Expression of; int bits; bool isSigned; }
+		static Asked[256] asked;
+		auto a=&asked[(cast(size_t)cast(void*)type>>4)&($-1)];
+		if(a.of !is type||!type){
+			int bits=none;
+			if(type&&!isBoolTy(type)) if(auto it=isFixedIntTy(unclassical(type))){
+				a.isSigned=it.isSigned;
+				auto c=it.bits.asIntegerConstant();
+				bits=c&&c.get()>=0&&c.get()<100_000?c.get().toInt():computed;
+			}
+			a.bits=bits; a.of=type;
+		}
+		isSigned=a.isSigned;
+		return a.bits;
 	}
 	// Two functions can share a name (a nested function, a lambda), and one
 	// function can have several instances: the D names differ.
