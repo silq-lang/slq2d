@@ -3788,6 +3788,12 @@ bool qaKnownNow(ref QaWait x){
 	uint touched=0;
 	bool never=false, more=false;
 	void ask(size_t w,ulong mask,ulong value){
+		immutable fixed=mask&qaFixed[w]&~qaWrites[w];
+		if(fixed){
+			if((qaFirst(w)^value)&fixed){ never=true; return; }
+			mask&=~fixed; value&=~fixed;
+			if(!mask) return;
+		}
 		if(!qaMaskOf[w]){
 			if(touched==qaTouched.length) qaTouched.length*=2;
 			qaTouched[touched++]=cast(uint)w;
@@ -3796,15 +3802,7 @@ bool qaKnownNow(ref QaWait x){
 		if(mask&qaWrites[w]) more=true;
 	}
 	scope(exit) foreach(w;qaTouched[0..touched]) qaMaskOf[w]=qaValueOf[w]=0;
-	foreach(k;0..x.n){
-		auto c=from[k];
-		immutable fixed=c.mask&qaFixed[c.w]&~qaWrites[c.w];
-		if(fixed){
-			if((qaFirst(c.w)^c.value)&fixed) return false;
-			c.mask&=~fixed; c.value&=~fixed;
-		}
-		if(c.mask) ask(c.w,c.mask,c.value);
-	}
+	foreach(k;0..x.n) ask(from[k].w,from[k].mask,from[k].value);
 	// Those that the list changed: with what each is told by, and with the others that hold as well.
 	while(more&&!never){
 		more=false;
@@ -3857,10 +3855,11 @@ void qaInOrder(QaCond[] c){
 		c[j]=x;
 	}
 }
-// Whether the qubits that the conditions of a definition ask for are what they were when it was made.
+// Whether the qubits that the conditions of a definition ask for are what they were when it was made. (Its own step can have changed one
+// of them.)
 bool qaTold(ref const QaDef d){
 	import core.bitop : bsf;
-	foreach(ref e;qaConds[d.first..d.first+d.n]) for(ulong left=e.mask;left;left&=left-1) if(qaTime[e.w*64+bsf(left)]>d.time) return false;
+	foreach(ref e;qaConds[d.first..d.first+d.n]) for(ulong left=e.mask;left;left&=left-1) if(qaTime[e.w*64+bsf(left)]>=d.time) return false;
 	return true;
 }
 // Room for another step.

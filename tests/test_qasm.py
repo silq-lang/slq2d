@@ -112,7 +112,7 @@ class QasmTests(unittest.TestCase):
     def test_random_programs(self):
         os.environ["SLQ2D_CACHE"] = str(self.work / "cache")
         try:
-            for how, seeds in (({}, range(400)), ({"SLQ_CHECK": "1"}, range(400, 500)), ({"SLQ2D_QASM_TABLE": "0"}, range(500, 530)),
+            for how, seeds in (({}, [*range(400), 23709]), ({"SLQ_CHECK": "1"}, range(400, 500)), ({"SLQ2D_QASM_TABLE": "0"}, range(500, 530)),
                                ({"SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2", "SLQ_BUCKET_ROWS": "2"}, range(600, 700)), ({"SLQ_FULL_ROWS": "0"}, range(700, 800)),
                                ({"SLQ_QASM_LATE": "1"}, range(800, 1100)), ({"SLQ_QASM_FUSE": "0", "SLQ_FULL_ROWS": "2"}, range(1100, 1200)),
                                ({"SLQ_QASM_MOVES": "1", "SLQ_FULL_ROWS": "1", "SLQ_HOLES": "64", "SLQ_CHECK": "1"}, range(1200, 1300))):
@@ -126,6 +126,14 @@ class QasmTests(unittest.TestCase):
                         del os.environ[name]
         finally:
             del os.environ["SLQ2D_CACHE"]
+
+    def test_a_measurement_that_leaves_one_basis_state(self):
+        # The last `swap` changes a qubit under a condition on that same qubit, as another one is a copy of it, and after the measurement
+        # it is known what each qubit is. (Once, one amplitude was wrong, and for the other outcome the program did not end.)
+        gates = "rx(1.43) q[0]; cx q[0], q[1]; cx q[1], q[2]; swap q[0], q[1]; c = measure q[0]; cy q[2], q[0]; reset q[1]; y q[2]; negctrl @ swap q[3], q[0], q[2];"
+        program = self.file("one.qasm", f'OPENQASM 3.0;\ninclude "stdgates.inc";\nqubit[4] q;\nbit c;\n{gates}\n')
+        printed = {self.output(program, f"--seed={seed}") for seed in range(16)}
+        self.assertEqual(printed, {f" √1.0000000∠1.5707963 · |([{1 - c},0,0,0],{c})⟩\n" for c in range(2)})
 
     def test_how_often_outcomes_come(self):
         os.environ.update({"SLQ2D_CACHE": str(self.work / "cache"), "SLQ_QASM_LATE": "1"})
