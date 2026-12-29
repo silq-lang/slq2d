@@ -690,6 +690,18 @@ class ProbeTests(unittest.TestCase):
                 ("calls", 0, 4, index), ("calls", 0, 2, zero), ("whiles", 0, 2, zero), ("repeats", 1, 1, zero), ("list", 0, 2, zero), ("over", 0, 4, index))),
             ("stated(0,4)", index), ("stated(0,2)", zero)])
 
+    def test_dumps_of_what_is_classical(self):
+        differential.compare_dumps(self, self.tools, self.work, PROBES, ["heldindumps.slq"],
+                                   [f"h{k}()" for k in range(1, 18)] + [f"k{k}()" for k in range(1, 10)] + [f"l{k}()" for k in range(1, 11)]
+                                   + [f"m{k}()" for k in range(1, 5)], "heldindumps")
+
+    def test_random_programs_that_print_their_states(self):
+        import random_changes
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run([sys.executable, str(PROBES.parent / "probe_programs.py"), folder], check=True, stdout=subprocess.PIPE)
+            self.assertEqual(random_changes.campaign(silq, slq2d, folder, range(1, 26), dumps=True)[1], [])
+
     def test_dumps_where_no_basis_state_gets(self):
         differential.compare_dumps(self, self.tools, self.work, PROBES, ["deepdumps.slq"], [f"d{k}()" for k in range(1, 17)], "deepdumps")
 

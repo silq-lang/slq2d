@@ -1,0 +1,105 @@
+// What a dump shows of variables of quantum types that hold something classical, and in which brackets.
+def show(const x:𝔹,const y:𝔹){ dump(); }
+def turned(const x:𝔹,const y:𝔹){ if x { phase(π); } dump(); }
+def flipped(x:𝔹){ y:=X(x); dump(); return y; }
+def twice(const x:𝔹,const y:𝔹){ show(x,y); show(y,x); z:=dup(y); show(y,z); forget(z); }
+def deep(const x:𝔹,n:!ℕ){ dump(); if n>0 { deep(x,n sub 1); } }
+def changing(x:𝔹,n:!ℕ){ dump(); if n>0 { x:=H(x); return changing(x,n sub 1); } return x; }
+def number(const x:uint[3],const y:uint[3]){ s:=x+y; dump(); forget(s=x+y); } // (a value made of classical ones)
+def array(const xs:𝔹[],const y:𝔹){ x:=xs[1]; dump(); forget(x); }
+def pair(const p:𝔹×𝔹){ (a,b):=dup(p); dump(); forget(a); forget(b); }
+def h1(){ x:=1:𝔹; y:=1:!𝔹; show(x,y); return x; }
+def h2(){ x:=1:𝔹; y:=1:!𝔹; turned(x,y); return x; }
+def h3(){ x:=1:𝔹; return flipped(x); }
+def h4()⇒flipped(1);
+def h5(){ x:=H(0:𝔹); twice(x,1); twice(0,x); return x; } // (the same function with both)
+def h6(){ deep(1,2); x:=H(0:𝔹); return x; }
+def h7()⇒changing(0,2);
+def h8(){ array([0,1],0); x:=H(0:𝔹); return x; }
+def h9(){ pair((1,0)); x:=H(0:𝔹); return x; }
+def h10(){ x:=H(0:𝔹); if x { show(1,0); }else{ show(0,1); } return x; }
+def h11(){ x:=vector(3,0:𝔹); x[0]=true; dump(); x[0]=H(0:𝔹); dump(); return x; } // (still a vector)
+def h12(){ x:=([0,0]:!𝔹^2,[0]:!𝔹^1); x[0][0]:=H(x[0][0]); dump(); x[0][1]:=H(x[0][1]); dump(); return x; }
+def h13(){ t:=(λ()⇒(vector(2,0:𝔹),1:𝔹))(); t[0][1]:=H(t[0][1]); dump(); return t; }
+def h14(){ // a function that is one of several, and holds one of them
+	a:=0:𝔹; b:=H(0:𝔹); c:=dup(a); f:=λ(const x:𝔹)qfree⇒dup(x);
+	for i in [0..3){ c⊕=1; f=λ(const x:𝔹)qfree⇒f(x)⊕c; if i%2==0 { f=λ(const x:𝔹)qfree⇒f(x)⊕1; } }
+	dump();
+	r:=f(a); forget(f); forget(c); return (a,b,r);
+}
+def h15(){ z:=H(0:𝔹); w:=1:!𝔹; def g(){ r:=X(z); dump(); return (r,w); } return g(); } // (a function that holds something classical beside a qubit)
+def h16(){ x:=H(0:𝔹); for i in 0..2 { show(i%2=1,x); } m:=measure(1:𝔹); if m { show(m,0); }else{ show(0,m); } return x; }
+def h17(){ a:=1:!uint[3]; b:=2:!uint[3]; number(a,b); x:=H(0:𝔹); y:=0:uint[3]; if x { y+=3; } number(y,b); return (x,y); }
+// Which variables there are after a `return` under a condition.
+def left1(n:!ℕ,const q:𝔹)mfree{ if n<3{ if q{ return 3:uint[3]; } } dump(); return 4:uint[3]; }
+def left2(n:!ℕ,const q:𝔹)mfree{ if n=5{ return 1:uint[3]; } dump(); return 4:uint[3]; }
+def left3(n:!ℕ,const q:𝔹)mfree{ if n=5{ return 1:uint[3]; } if q{ return 3:uint[3]; } dump(); return 4:uint[3]; }
+def left4(n:!ℕ,const q:𝔹)mfree{ if q{ return 3:uint[3]; } dump(); return 4:uint[3]; }
+def left5(n:!ℕ,const q:𝔹)mfree{ if n<3{ phase(n); } dump(); return 4:uint[3]; }
+def left6(n:!ℕ,const q:𝔹)mfree{ dump(); return 4:uint[3]; }
+def left7(n:!ℕ,const q:𝔹)mfree{ m:=n+1; if m<3{ if q{ return 3:uint[3]; } } dump(); return 4:uint[3]; }
+def k1(){ q:=H(0:𝔹); return (left1(1,q),q); }
+def k2(){ q:=H(0:𝔹); return (left2(1,q),q); }
+def k3(){ q:=H(0:𝔹); return (left3(1,q),q); }
+def k4(){ q:=H(0:𝔹); return (left4(1,q),q); }
+def k5(){ q:=H(0:𝔹); return (left5(1,q),q); }
+def k6(){ q:=H(0:𝔹); return (left6(1,q),q); }
+def k7(){ q:=H(0:𝔹); return (left7(1,q),q); }
+def k8(){ q:=H(0:𝔹); return (left1(4,q),q); }
+def k9(){ q:=1:𝔹; return (left1(1,q),q); }
+// Vectors whose length a loop changes.
+def l1(){ x:=H(0:𝔹); t:=2:!ℕ; z:=vector(t,0:𝔹); for i in 0..2 { dump(); y:=dup(z); forget(y); dump(); } return x; }
+def l2(){ x:=H(0:𝔹); t:=2:!ℕ; z:=vector(t,0:𝔹); y:=dup(z); forget(y); dump(); return x; }
+def l3(){ x:=H(0:𝔹); t:=[2,3]; z:=vector(t[0],0:𝔹); for i in 0..2 { dump(); y:=dup(z); forget(y); dump(); } return x; }
+def l4(){ x:=H(0:𝔹); t:=[2,3]; z:=vector(t[0],0:𝔹); y:=dup(z); forget(y); dump(); return x; }
+def l5(){ x:=H(0:𝔹); t:=[2,3]; z:=vector(t[0],0:𝔹); dump(); return x; }
+def l6(){ x:=H(0:𝔹); t:=[2,3]; z:=vector(t[0],0:𝔹); t[0]+=1; dump(); return x; }
+def l7(){ x:=H(0:𝔹); t:=[2,3]; z:=vector(t[0],0:𝔹); for j in 0..2 { t[0]+=1; } dump(); return x; }
+def l8(){ x:=H(0:𝔹); t:=[2,3]; z:=vector(t[0],0:𝔹); for j in 0..2 { t[0]+=1; } dump(); z[1]:=X(z[1]); dump(); return x; }
+def l9(){ x:=H(0:𝔹); t:=[2,3]; z:=vector(t[0],0:𝔹); t[0]+=1; y:=dup(z); dump(); return (x,y); }
+def l10(){ x:=(0,0); i:=H(0:𝔹); x[i]=1; forget(i=(x=(0,1))); (u,v):=x as 𝔹^2; forget(v=!u); dump(); return u; } // (classical until then)
+// What a function around it was given, where a function changes that and calls itself; functions are among it.
+def m1(){
+	fs:=[λ(x:!ℕ)⇒x+1];
+	def go(i:!ℕ):!ℕ[]{
+		if i==0{ return [f(10) for f in fs]; }
+		fs~=[λ(x:!ℕ)⇒x*i];
+		dump();
+		return go(i sub 1);
+	}
+	return go(3);
+}
+def m2(){
+	f:=λ(x:!ℕ)⇒x+1;
+	def go(i:!ℕ):!ℕ{
+		if i==0{ return f(10); }
+		g:=f;
+		f=λ(x:!ℕ)⇒g(x)*i;
+		dump();
+		return f(3);
+	}
+	return go(3);
+}
+def m3(){
+	t:=(1,λ(x:!ℕ)⇒x);
+	def go(i:!ℕ):!ℕ{
+		if i==0{ return t[1](t[0]); }
+		dump();
+		(k,g):=t;
+		t:=(k+i,λ(x:!ℕ)⇒g(x)+k);
+		dump();
+		return go(i sub 1);
+	}
+	return go(2);
+}
+def m4(){
+	t:=[1,2,3]; k:=5;
+	def go(i:!ℕ):!ℕ{
+		if i==0{ return t[1]; }
+		k+=1; t~=[k];
+		dump();
+		return go(i sub 1);
+	}
+	return go(2);
+}
+def main(){}

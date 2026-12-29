@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Silq's own tests with a few places changed, run by the simulator and by slq2d.
 
-    python3 tests/random_changes.py SILQ SLQ2D DIRECTORY FIRST COUNT [OUT]
+    python3 tests/random_changes.py SILQ SLQ2D DIRECTORY FIRST COUNT [OUT] [--dumps]
 
 DIRECTORY is Silq's `test`. Program number N is one of its files that run and do not measure something random, with one to three
 changes: a number, an operator or a variable is another one, a classical bit is a qubit, a statement is
 left out, doubled, exchanged with the next, or under a condition, something is printed, `main` is called under a
 quantum condition or twice, and the like. Most of what comes out is no program, and is changed anew until the frontend
 takes it. What the two tools print, and where and how the program fails, has to be the same; if not, and if it is
-not random, the program is written to OUT (as N.slq, with what both said).
+not random, the program is written to OUT (as N.slq, with what both said). With `--dumps` the changes are statements that
+print the state, in one to three places, and sometimes another one; the numbers of the references do not count.
 """
 import json, os, random, re, signal, subprocess, sys, tempfile
 from pathlib import Path
@@ -29,7 +30,8 @@ def is_name(t):
 
 class Changed:
     """The text of a file, with changes."""
-    def __init__(self, text, r):
+    def __init__(self, text, r, dumps=False):
+        self.dumps = dumps
         self.r, self.text = r, re.sub(r"^\s*//.*\n", "", text, flags=re.M)
 
     def tokens(self, wanted):
@@ -160,8 +162,23 @@ class Changed:
             "def main(){ c_:=H(0:𝔹); if c_ { return (0:𝔹,main_()); } r_:=main_(); return (c_,r_); }"]) + "\n"
         return True
 
+    def dump(self):
+        l, where = self.lines()
+        where = [i for i in where if l[i][:1] in " \t"]
+        if not where:
+            return False
+        i = self.r.choice(where)
+        l.insert(i + self.r.randrange(2), l[i][:len(l[i]) - len(l[i].lstrip())] + "dump();")
+        self.text = "\n".join(l)
+        return True
+
     def change(self):
         r = self.r
+        if self.dumps:
+            for _ in range(r.choice([1, 1, 2, 3])):
+                self.dump()
+            if r.randrange(3):
+                return self.text
         kinds = [self.number, *[self.computed] * r.choice([0, 0, 0, 3]), self.operator, self.variable, self.around, self.bit, self.mode, self.add_mode, self.negate, self.statement, self.statement, self.statement, self.main]
         for _ in range(r.choice([1, 1, 2, 2, 3])):
             for _ in range(5):
@@ -204,14 +221,14 @@ def candidates(directory):
     return r
 
 
-def program(number, files, folder, silq, cache):
+def program(number, files, folder, silq, cache, dumps=False):
     """Changes a file until the frontend takes it: its name, or None."""
     r = random.Random(number)
     f = r.choice(files)
     text = f.read_text(encoding="utf-8", errors="replace")
     name = os.path.join(folder, "changed%d.slq" % number)
     for _ in range(30):
-        new = Changed(text, r).change()
+        new = Changed(text, r, dumps).change()
         with open(name, "w", encoding="utf-8") as o:
             o.write(new)
         code, out, err = run([silq, os.path.basename(name)], folder, 10, cache)
@@ -241,7 +258,7 @@ def compare(name, folder, silq, slq2d, cache):
     return "DIFFERENT", want, got
 
 
-def campaign(silq, slq2d, directory, numbers, keep=None):
+def campaign(silq, slq2d, directory, numbers, keep=None, dumps=False):
     """How often each outcome came, and what is to be said about the programs that differ."""
     files, tally, said = candidates(directory), {}, []
     with tempfile.TemporaryDirectory(prefix="slq2d-changes-") as folder:
@@ -251,7 +268,7 @@ def campaign(silq, slq2d, directory, numbers, keep=None):
         for f in Path(directory).glob("*.slq"):
             os.symlink(f, os.path.join(folder, f.name))
         for number in numbers:
-            name, of = program(number, files, folder, silq, cache)
+            name, of = program(number, files, folder, silq, cache, dumps)
             if not name:
                 tally["no program"] = tally.get("no program", 0) + 1
                 continue
@@ -272,8 +289,9 @@ def campaign(silq, slq2d, directory, numbers, keep=None):
 
 def main():
     silq, slq2d, directory, first, count = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), os.path.abspath(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
-    keep = sys.argv[6] if len(sys.argv) > 6 else None
-    tally, said = campaign(silq, slq2d, directory, range(first, first + count), keep)
+    dumps = "--dumps" in sys.argv
+    keep = next((x for x in sys.argv[6:] if x != "--dumps"), None)
+    tally, said = campaign(silq, slq2d, directory, range(first, first + count), keep, dumps)
     if not keep:
         print("\n".join(said), end="\n" if said else "")
     print(", ".join(f"{n} {k}" for k, n in sorted(tally.items(), key=lambda x: -x[1])))

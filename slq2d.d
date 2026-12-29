@@ -13865,6 +13865,7 @@ final class Emitter{
 		foreach(k,ref code;codes) code=inVersions(code,names[k],st);
 		foreach(k;toldNumber.keys.sort) if(toldNumber[k]) codes~="int "~toldName(k)~";\n";
 		foreach(k;gaveAsked.keys.sort) codes~="int "~gaveName(k)~";\n";
+		codes~=whatDumpsShow();
 		codes~=st.enums;
 		return codes.join("");
 	}
@@ -18032,7 +18033,7 @@ final class Emitter{
 		auto fd=cur?bodyOf(cur):null;
 		if(!e||!fd||!fd.ret||!e.type||e.type!=fd.ret||!lengthsCall(fd.ret)) return null;
 		auto w=writtenType(cur,e);
-		return w&&w!=fd.ret?callingSizes(fd.ret):null;
+		return w&&w.getClassical()!=fd.ret.getClassical()?callingSizes(fd.ret):null; // (not to make something classical that was given back as quantum)
 	}
 	// They are computed, whatever has been computed of them before.
 	void sizesNow(Expression[] sizes){
@@ -19516,10 +19517,10 @@ final class Emitter{
 		if(s.isSet){
 			// One of several functions: the one that it is. (In a function
 			// of its own: one of the functions may hold such a value again.)
-			auto name=format("slqPrintSet%s%s",s.id,spent?"s":"");
+			auto name=format("slqPrintSet%s%s%s",s.id,spent?"s":"",refs?"q":"");
 			if(name !in widenings){
 				widenings[name]="";
-				auto code=format("void %s(C%s v){ switch(v.tag){",name,s.id);
+				auto code=refs?format("void %s(%s v){ qShow(v); switch(cast(int)qFirst!long(v.tag)){",name,qrep(fnTy(s))):format("void %s(C%s v){ switch(v.tag){",name,s.id);
 				foreach(i,a;s.alts) code~=format(" case %s: { %s } break;",i,printClosure(a,altOf(s,"v",i),spent));
 				widenings[name]=code~" default: assert(0); } }";
 			}
@@ -19673,22 +19674,29 @@ final class Emitter{
 	private bool[string] heldAssumed; // that a function which calls itself gives something classical
 	private int heldSteps;
 	bool givesClassical(Inst inst){ heldMemo=null; heldAssumed=null; heldSteps=0; return heldOfCall(inst,null) !is null; }
-	private Held heldOfCall(Inst inst,Held[string] given){
-		auto fd=inst.merged?templateBody(inst.fd):inst.fd;
-		if(!fd||!fd.body_||++heldSteps>1000) return null;
+	private static string heldKey(Inst inst,Held[string] given){
 		auto key=text(cast(void*)inst);
 		foreach(p;given.keys.sort) key~=" "~p~(given[p].type?":"~pkey(given[p].type):"")~(given[p].known?"="~given[p].number.to!string:"");
+		return key;
+	}
+	private Held heldOfCall(Inst inst,Held[string] given){
+		auto fd=inst.merged?templateBody(inst.fd):inst.fd;
+		if(!fd||!fd.body_||++heldSteps>(heldSeeing?20_000:1000)){ heldLost=true; return null; }
+		auto key=heldKey(inst,given);
 		if(auto known=key in heldMemo){ heldAssumed[key]=true; return *known; }
+		immutable savedWay=way;
+		scope(exit) way=savedWay;
+		if(heldSeeing) way=wayFor(key,inst);
 		auto savedEnv=env, savedCur=cur; auto savedVars=heldVars; auto savedReturns=heldReturns; auto savedRet=heldRet; immutable savedDone=heldOver;
 		scope(exit){ env=savedEnv; cur=savedCur; heldVars=savedVars; heldReturns=savedReturns; heldRet=savedRet; heldOver=savedDone; }
 		heldOver=false;
 		env=inst.env; cur=inst;
 		heldRet=rt(fd.ret); heldVars=given.dup; heldReturns=null;
 		heldAssumed.remove(key);
-		heldMemo[key]=new Held(heldRet); // (if a function that calls itself gives something classical where it does not, it does)
+		heldMemo[key]=key in heldUnheld?null:new Held(heldRet); // (if a function that calls itself gives something classical where it does not, it does)
 		heldRun(fd.body_);
 		auto got=heldReturns.length&&heldReturns.all!(h=>h !is null)?heldReturns[0]:null;
-		if(!got&&key in heldAssumed) heldMemo=null; // (what was said of others because of that may be wrong)
+		if(!got&&key in heldAssumed){ heldMemo=null; if(heldSeeing) heldUnheld[key]=true; } // (what was said of others because of that may be wrong)
 		return heldMemo[key]=got;
 	}
 	private static bool severalIn(Expression type){ return cast(ArrayTy)type||cast(VectorTy)type||type.isTupleTy()||isUnit(type); }
@@ -19815,10 +19823,7 @@ final class Emitter{
 			if(preludeBuiltin(tg.fd)=="dup") return heldAs(heldIn(ce.arg),type); // (which makes a number of a quantum type quantum)
 			if(preludeBuiltin(tg.fd)=="X") return all(ce.arg)?new Held(type):null;
 			if(!tg.inst||inPrelude(tg.fd)&&!ofReverse(tg.fd)) return null;
-			Held[string] given;
-			if(tg.packed){ if(all(tg.packed)) foreach(p;tg.params) given[p.getName]=heldPart(rt(vty(p))); }
-			else if(tg.args.length==tg.params.length) foreach(i,p;tg.params) if(!typeLike(ty(tg.args[i]))) if(auto h=heldIn(tg.args[i])) given[p.getName]=h;
-			return heldOfCall(tg.inst,given);
+			return heldOfCall(tg.inst,heldGiven(tg));
 		}
 		// (Of `a && b` and `a || b`, the right one may never be computed; if it is, what comes out is classical if both are.)
 		if(cast(AndThenExp)e||cast(OrElseExp)e){
@@ -19861,8 +19866,13 @@ final class Emitter{
 		else if(auto ve=cast(VectorExp)e) foreach(i,x;ve.e) heldPut(x,h&&x.type?heldAt(h,i):null);
 		else if(auto ta=cast(TypeAnnotationExp)e) heldPut(ta.e,ta.type?heldAs(h,rt(ta.type)):null);
 		else if(h&&(cast(IndexExp)e||cast(SliceExp)e)){
-			// (The others are classical if all of them were.)
+			// (The others are classical if all of them were, and if it is one place in all basis states.)
 			auto root=rootOf(e);
+			for(auto x=e;;){
+				if(auto ie=cast(IndexExp)x){ if(isQuantum(ty(ie.a))&&!heldIn(ie.a)) return forget(root?root:e); x=ie.e; }
+				else if(auto se=cast(SliceExp)x){ if(isQuantum(ty(se.l))&&!heldIn(se.l)||isQuantum(ty(se.r))&&!heldIn(se.r)) return forget(root?root:e); x=se.e; }
+				else break;
+			}
 			auto was=root&&root.type?heldVars.get(root.meaning?root.meaning.getName:root.name,null):null;
 			forget(root?root:e);
 			if(!was) return;
@@ -19904,6 +19914,16 @@ final class Emitter{
 		if(auto ce=cast(CompoundExp)s){ foreach(x;ce.s) heldRun(x); return; }
 		if(auto ce=cast(CommaExp)s){ heldRun(ce.e1); heldRun(ce.e2); return; }
 		if(auto ls=loweredReverse(s)){ foreach(x;ls) heldRun(x); return; }
+		if(heldSeeing){
+			if(trace) heldSee(s);
+			if(auto re=cast(ReturnExp)s) heldCalls(re.e);
+			else if(auto ie=cast(IteExp)s) heldCalls(ie.cond);
+			else if(auto be=cast(ABinaryExp)s){ heldCalls(be.e2); heldCalls(be.e1); }
+			else if(auto fe=cast(ForExp)s){ if(auto r=fe.aggr.isRange()){ heldCalls(r.left); heldCalls(r.step); heldCalls(r.right); } }
+			else if(auto re=cast(RepeatExp)s) heldCalls(re.num);
+			else if(auto we=cast(WhileExp)s) heldCalls(we.cond);
+			else if(!cast(WithExp)s&&!cast(DoWhileExp)s) heldCalls(s);
+		}
 		if(auto re=cast(ReturnExp)s){ heldReturns~=heldAs(heldIn(re.e),heldRet); heldOver=true; return; }
 		if(auto de=cast(DefineExp)s){
 			auto to=cast(TupleExp)de.e1, from=cast(TupleExp)de.e2;
@@ -19933,7 +19953,10 @@ final class Emitter{
 			auto returns=heldReturns.length;
 			// (One of a quantum type that has a classical value: the other block runs as a ghost, and what that leaves is gone.)
 			if(!ie.cond.type||isQuantum(ty(ie.cond))&&(!heldIn(ie.cond)||returnsInside(ie))){
-				heldRun(ie.then); heldOver=false; heldRun(ie.othw); heldOver=false;
+				auto before=heldVars.dup;
+				heldRun(ie.then); heldOver=false;
+				if(heldSeeing) heldVars=before;
+				heldRun(ie.othw); heldOver=false;
 				heldReturns[returns..$]=null; // (what comes back is in a superposition)
 				heldForget(ie);
 				return;
@@ -20091,6 +20114,10 @@ final class Emitter{
 		loop();
 		return format("{ auto %s=%s; putchar('%s'); %sputchar('%s'); }",a,v,brackets?'[':'(',all,brackets?']':')');
 	}
+	static bool mixedBits(Expression type){
+		auto bt=cast(VectorTy)type?null:type.isTupleTy();
+		return bt&&bt.length&&!iota(bt.length).all!(i=>pkey(bt[i],true)==pkey(bt[0],true));
+	}
 	string printer(Expression type,string v,bool exact=false,bool closed=false,long[] place=null,Expression fmt=null,string vv=null){
 		if(refs&&!isQuantum(type)&&!isFunTy(type)){
 			// A classical part of a variable that is held in columns: the same in every row.
@@ -20137,7 +20164,7 @@ final class Emitter{
 				auto bt=cast(VectorTy)type?null:type.isTupleTy();
 				string[] bs;
 				foreach(i;0..t.bits) bs~=part(text(i),true,()=>bt&&i<bt.length&&!isQuantum(bt[i])?format("{ qShow(%s); putchar('0'+cast(int)((qFirst!long(%s)>>%s)&1)); }",v,v,i):format("qPutRef(%s,%s,QAs.signed);",v,i));
-				immutable mixed=bt&&bt.length&&!iota(bt.length).all!(i=>pkey(bt[i],true)==pkey(bt[0],true));
+				immutable mixed=mixedBits(fmt?fmt:type);
 				return format("putchar('%s'); %s putchar('%s');",mixed?'(':'[',bs.join(" putchar(','); "),mixed?')':']');
 			default: break;
 		}
@@ -20149,8 +20176,7 @@ final class Emitter{
 			case K.sum: return printPicked(type,v,(Expression x,string y)=>printer(x,y,exact,closed,place));
 			case K.bits:
 				// Bits of mixed classicality are a tuple in a printed state.
-				auto bt=exact&&!cast(VectorTy)type?type.isTupleTy():null;
-				bool mixed=bt&&bt.length&&!iota(bt.length).all!(i=>pkey(bt[i],true)==pkey(bt[0],true));
+				immutable mixed=exact&&mixedBits(fmt?fmt:type);
 				if(holes.length){
 					string[] bs;
 					foreach(i;0..t.bits) bs~=part(text(i),true,()=>format("putchar('0'+cast(int)((%s>>%s)&1));",v,i));
@@ -20567,23 +20593,27 @@ final class Emitter{
 	// body as it is evaluated and keeps that list.
 	static struct FrameVars{
 		Declaration[] vars;
+		Expression[string] types; // of those that have been converted to another type where a loop starts
 		void put(Declaration d){
 			if(!d||!d.name) return;
+			types=types.dup; types.remove(d.getName);
 			foreach(ref x;vars) if(x.getName==d.getName){ x=d; return; }
 			vars~=d;
 		}
 		// (Another declaration of a variable that is there: after an assignment, or inside a block.)
 		void turn(Declaration d){
 			if(!d||!d.name) return;
+			types=types.dup; types.remove(d.getName);
 			foreach(ref x;vars) if(x.getName==d.getName){ x=d; return; }
 		}
 		void take(Declaration d){ if(d&&d.name) take(d.getName); }
 		void take(string name){ vars=vars.filter!(x=>x.getName!=name).array; }
 	}
-	bool frameBlock(CompoundExp c,Expression value,Expression at,ref FrameVars f){
+	// (`alone`: a block that is a statement by itself, as what follows a `return` in a condition is. What it does not need stays there.)
+	bool frameBlock(CompoundExp c,Expression value,Expression at,ref FrameVars f,bool alone=false){
 		auto sc=c?c.blscope_:null;
 		if(sc){
-			foreach(d;sc.forgottenVarsOnEntry) f.take(d);
+			if(!alone) foreach(d;sc.forgottenVarsOnEntry) f.take(d);
 			foreach(d;sc.splitVars) f.turn(d);
 		}
 		if(c) foreach(x;c.s) if(frameWalk(x,at,f)) return true;
@@ -20603,10 +20633,11 @@ final class Emitter{
 		if(frameBefore&&e is at) return true;
 		bool walk(Expression x){ return frameWalk(x,at,f); }
 		// (What a function that is made takes with it.)
-		void taken(FunctionDef fd,Identifier[] recaptures=null){
+		// (`lent`: a call in the function itself has what that holds as long as something else needs it, too.)
+		void taken(FunctionDef fd,Identifier[] recaptures=null,bool lent=false){
 			foreach(d;contextDecls(fd)) if(!cast(ComponentCaptureDecl)d&&d in fd.captures){
 				auto now=recaptured(recaptures,d);
-				if(now&&!now.constLookup?!now.implicitDup:fd.isConsumedCapture(d)) f.take(now?now.meaning:d);
+				if(now&&!now.constLookup?!now.implicitDup:!lent&&fd.isConsumedCapture(d)) f.take(now?now.meaning:d);
 			}
 		}
 		void defined(Expression lhs){
@@ -20621,6 +20652,10 @@ final class Emitter{
 		// (Where the body of a loop never gets to its end, what follows the loop has what was there before it.)
 		bool rounds(CompoundExp c,Declaration counter){
 			import ast.semantic_: definitelyReturns;
+			if(auto bs=c?cast(BlockScope)c.blscope_:null) if(bs.entryConversions.length){
+				f.types=f.types.dup;
+				foreach(x;bs.entryConversions) if(x[0].name&&x[2]) f.types[x[0].getName]=x[2];
+			}
 			auto g=f;
 			g.vars=f.vars.dup;
 			if(counter) g.put(counter);
@@ -20631,7 +20666,7 @@ final class Emitter{
 		if(auto ls=loweredReverse(e)){ foreach(x;ls) if(walk(x)) return true; return false; }
 		if(auto fd=cast(FunctionDef)e){ if(!fd.body_) return false; f.put(fd); taken(fd); return false; }
 		if(cast(Declaration)e) return false;
-		if(auto c=cast(CompoundExp)e) return frameBlock(c,null,at,f);
+		if(auto c=cast(CompoundExp)e) return frameBlock(c,null,at,f,c !is frameFunction().body_);
 		if(auto le=cast(LetExp)e) return frameBlock(le.s,le.e,at,f);
 		if(auto we=cast(WithExp)e){
 			if(walk(we.trans)||walk(we.bdy)||walk(we.itrans)) return true;
@@ -20705,9 +20740,10 @@ final class Emitter{
 		}
 		if(auto le=cast(LambdaExp)e){ if(le.fd) taken(le.fd); return false; }
 		if(auto id=cast(Identifier)e){
-			if(id.constLookup||id.implicitDup||!id.meaning) return false;
-			if(id.lazyCapture) if(auto fd=cast(FunctionDef)id.meaning){ taken(fd,id.recaptures); return false; }
-			f.take(id.meaning);
+			if(!id.meaning) return false;
+			immutable lent=id.constLookup||id.implicitDup;
+			if(id.lazyCapture) if(auto fd=cast(FunctionDef)id.meaning){ taken(fd,id.recaptures,lent); return false; }
+			if(!lent) f.take(id.meaning);
 			return false;
 		}
 		if(auto oe=cast(OpenExp)e){
@@ -20722,7 +20758,9 @@ final class Emitter{
 	}
 	// The variables of the function being emitted at the call `at`, and those that it holds.
 	FunctionDef frameFunction(){ return cur.merged?templateBody(cur.fd):cur.fd; }
+	Expression[string] frameTypes; // see `FrameVars.types`
 	Declaration[] frameAt(Expression at){
+		frameTypes=null;
 		auto fd=frameFunction();
 		FrameVars start;
 		if(fd.isNested) foreach(d;contextDecls(fd)) start.put(d);
@@ -20730,7 +20768,7 @@ final class Emitter{
 		foreach(p;fd.params) foreach(w;p.witnesses) start.put(w);
 		auto f=start;
 		f.vars=start.vars.dup;
-		if(frameWalk(fd.body_,at,f)) return f.vars;
+		if(frameWalk(fd.body_,at,f)){ frameTypes=f.types; return f.vars; }
 		// (A call that the program does not have there, of a function in the type of a value: what there is before the
 		// innermost part of the program that the call is made for.)
 		immutable before=frameBefore;
@@ -20739,12 +20777,22 @@ final class Emitter{
 		foreach_reverse(x;translating){
 			f=start;
 			f.vars=start.vars.dup;
-			if(frameWalk(fd.body_,x,f)) return f.vars;
+			if(frameWalk(fd.body_,x,f)){ frameTypes=f.types; return f.vars; }
 		}
 		return start.vars;
 	}
 	// What a function was given of the variables around it, where it has given its own ones other values since.
 	string[string] heldBefore;
+	CTy[string] heldTypes; // (how they are laid out)
+	Shape functionIn(CTy t,long[] place){
+		foreach(k;place){
+			if(t.kind!=K.array&&t.kind!=K.tuple||!t.elems.length) return null;
+			immutable i=t.kind==K.array?0:k;
+			if(i<0||i>=t.elems.length) return null;
+			t=t.elems[cast(size_t)i];
+		}
+		return t.kind==K.fn?shapeList[t.fn]:null;
+	}
 	void keepHeld(FunctionDef fd){
 		heldBefore=null;
 		if(!fd.isNested) return;
@@ -20766,11 +20814,15 @@ final class Emitter{
 			if(!type) type=typeForDecl(d);
 			if(!type) continue;
 			type=rt(type);
-			if(isFunTy(type)||typeLike(type)||isQuantum(type)||isUnit(type)) continue;
-			auto t=cty(type,fd);
+			if(typeLike(type)||isQuantum(type)||isUnit(type)) continue;
+			CTy t;
+			if(!holdsFunctions(type)) t=cty(type,fd);
+			else if(auto h=d.getName in holds) t=*h; // (the functions that the variable can hold here, whichever call it is)
+			else continue;
 			auto tmp=freshLocal(t);
 			line(tmp~" = slqDup("~readLocal(d.getName,t,false)~");");
 			heldBefore[d.getName]=tmp;
+			heldTypes[d.getName]=t;
 		}
 	}
 	// Prints what a variable of the function being emitted has.
@@ -20778,6 +20830,7 @@ final class Emitter{
 		auto savedRefs=refs, savedHoles=holes, savedSource=shapeSource;
 		scope(exit){ refs=savedRefs; holes=savedHoles; shapeSource=savedSource; }
 		refs=false; holes=null;
+		if(!startsAs&&!before) if(auto now=d.getName in frameTypes) startsAs=*now;
 		auto type=startsAs?startsAs:typeForDecl(d);
 		if(!type) unsupported(at,"`dump` where there is a variable without a type (`"~d.getName~"`)");
 		type=rt(type);
@@ -20799,6 +20852,7 @@ final class Emitter{
 			auto s=shapeOf(id);
 			if(!s) unsupported(at,"`dump` where there is a function that is not known (`"~d.getName~"`)");
 			auto t=fnTy(s);
+			if(before) if(auto was=d.getName in heldBefore) return printClosure(functionIn(heldTypes[d.getName],null),*was,spentFn(type));
 			if(fnQ(t)&&isQuantum(type)&&treeKey(d.getName,t) in treeDefined){ refs=true; return printClosure(s,tree(d.getName,t),spentFn(type)); }
 			return printClosure(s,expr(id),spentFn(type));
 		}
@@ -20821,11 +20875,155 @@ final class Emitter{
 		}
 		auto t=cty(type,at);
 		if(isUnit(type)) return printer(type,t.cname()~"()",false,true);
-		if(before) if(auto was=d.getName in heldBefore) return printer(type,*was,false,true);
-		if(!isQuantum(type)) return printer(type,readLocal(d.getName,t,false),false,true);
+		if(before) if(auto was=d.getName in heldBefore){
+			auto as=heldTypes[d.getName];
+			shapeSource=(long[] place)=>functionIn(as,place);
+			return printer(type,*was,false,true);
+		}
+		if(!isQuantum(type)) return printer(type,readLocal(d.getName,t,false),false,true,null,startsAs?null:madeAsWhole(d,type));
 		refs=true;
 		auto held=columnar(t)?column(d.getName,t):tree(d.getName,t);
-		return printer(type,held,true);
+		auto made=startsAs||before?null:madeAsWhole(d,type);
+		auto code=printer(type,held,true,false,null,made);
+		if(startsAs||before||holes.length) return code;
+		return format("if (slqShown(%s)) { %s } else { %s }",shownAs(d.getName,at),printer(type.getClassical(),held,true),code);
+	}
+	// The type that everything has that a variable is made as a whole, where that is another one than it has after a component
+	// has been written: `x := vector(3,0:𝔹); x[0] = true;` is still a vector.
+	Expression madeAsWhole(Declaration d,Expression type){
+		auto defs=definitions();
+		auto name=d.getName;
+		if(!defs||name in defs.remade||name !in defs.unclear&&name !in defs.written) return null;
+		auto of=name in defs.of;
+		if(!of||!(*of).length) return null;
+		Expression r;
+		foreach(x;*of){
+			auto t=x.value&&x.value.type?ty(x.value):null;
+			if(!t||r&&t!=r) return null;
+			r=t;
+		}
+		return r!=type&&sameShape(r,type)?r:null;
+	}
+	// ---- What dumps show as classical ----
+	// A variable of a quantum type can hold something classical in the simulator: a parameter that is given `0`, or a component
+	// that a tuple pattern writes. A dump shows it as a value then, and the state has nothing of it. A function can be called in
+	// both ways. So the program is gone through once it has been translated, each function for each way in which its calls give
+	// something classical for its parameters (`heldOfCall`), and there is a table: which call of which function in which way
+	// calls the next one in which (`slqWays`), and what is classical at which place then (`slqClassical`). A dump follows the
+	// calls that it is in through the table (see `slqShown` in the runtime).
+	static struct Shown{ Inst inst; const(void)* at; string name; }
+	Shown[] shownSites;
+	size_t[string] shownIds;
+	size_t shownAs(string name,Expression at){
+		auto key=format("%s %s %s",cast(void*)cur,cast(void*)at,name);
+		if(auto p=key in shownIds) return *p;
+		shownSites~=Shown(cur,cast(void*)at,name);
+		return shownIds[key]=shownSites.length-1;
+	}
+	static struct FramedCall{ Inst caller; const(void)* at; }
+	FramedCall[] framedCalls; // the calls that the frame of the function is kept for
+	size_t[PairKey] framedIds;
+	size_t framedAs(Expression at){
+		auto key=PairKey(cast(void*)cur,cast(void*)at);
+		if(auto p=key in framedIds) return *p;
+		framedCalls~=FramedCall(cur,cast(void*)at);
+		return framedIds[key]=framedCalls.length-1;
+	}
+	Inst[] heldRoots; // the functions that are run
+	private bool heldSeeing, heldLost;
+	private bool[string] heldUnheld; // what does not give something classical, of what was assumed to
+	private static struct HeldWay{ Inst inst; bool[string][const(void)*] there; Held[string][const(void)*] given; size_t[const(void)*] next; }
+	private HeldWay[] ways;
+	private size_t[string] wayOf;
+	private size_t way; // the one that is gone through
+	private size_t wayFor(string key,Inst inst){
+		if(auto p=key in wayOf) return *p;
+		ways~=HeldWay(inst);
+		return wayOf[key]=ways.length-1;
+	}
+	private void heldSee(Expression at){
+		bool[string] now;
+		if(auto was=cast(void*)at in ways[way].there){ foreach(name,_;*was) if(name in heldVars) now[name]=true; }
+		else foreach(name,_;heldVars) now[name]=true;
+		ways[way].there[cast(void*)at]=now;
+	}
+	// The call `at` of `inst`, which gives this. (One that is made several times, in a loop, gives what is so each time.)
+	private void heldCall(Expression at,Inst inst,Held[string] given){
+		heldSee(at);
+		if(auto was=cast(void*)at in ways[way].given) if(heldKey(inst,*was)!=heldKey(inst,given)) given=heldOf(*was,given);
+		ways[way].given[cast(void*)at]=given;
+		ways[way].next[cast(void*)at]=wayFor(heldKey(inst,given),inst);
+		heldOfCall(inst,given);
+	}
+	string whatDumpsShow(){
+		if(!shownSites.length) return "";
+		foreach(turn;0..20){
+			heldMemo=null; heldAssumed=null; heldSteps=0; heldLost=false;
+			ways=null; wayOf=null;
+			foreach(k,inst;heldRoots) wayOf[format("%s",k)]=ways.length, ways~=HeldWay(inst);
+			immutable known=heldUnheld.length;
+			heldSeeing=true;
+			foreach(k,inst;heldRoots){
+				immutable root=wayFor(heldKey(inst,null),inst);
+				heldOfCall(inst,null);
+				ways[k]=ways[root];
+			}
+			heldSeeing=false;
+			if(heldLost||heldUnheld.length==known) break;
+		}
+		if(heldLost) return "";
+		int[] calls, classical;
+		foreach(w,ref x;ways){
+			foreach(k,c;framedCalls) if(c.caller is x.inst) if(auto next=c.at in x.next) calls~=[cast(int)w,cast(int)k,cast(int)*next];
+			foreach(k,c;shownSites) if(c.inst is x.inst) if(auto there=c.at in x.there) if(c.name in *there) classical~=[cast(int)w,cast(int)k];
+		}
+		if(!classical.length) return "";
+		static string table(int[] x){ return x.length?format("[%(%s,%)]",x):"null"; }
+		return format("shared static this(){ static immutable int[] ways=%s, classical=%s; slqWays=ways; slqClassical=classical; }\n",table(calls),table(classical));
+	}
+	// The calls in an expression that can get to a dump, with what they are given.
+	private void heldCalls(Expression e){
+		if(!e||cast(FunctionDef)e||cast(LambdaExp)e||cast(Type)e||isType(e)) return;
+		if(auto le=cast(LetExp)e){
+			auto saved=heldVars.dup; immutable over=heldOver;
+			heldRun(le.s); heldCalls(le.e);
+			heldVars=saved; heldOver=over;
+			return;
+		}
+		if(auto ite=cast(IteExp)e){
+			heldCalls(ite.cond);
+			auto saved=heldVars.dup; immutable over=heldOver;
+			foreach(b;[ite.then,ite.othw]) if(b){
+				foreach(x;b.s) if(isStatement(x)) heldRun(x); else heldCalls(x);
+				heldVars=saved.dup; heldOver=over;
+			}
+			return;
+		}
+		if(auto ve=cast(VectorForExp)e){
+			if(auto r=ve.fe.aggr.isRange()){ heldCalls(r.left); heldCalls(r.step); heldCalls(r.right); }
+			else if(auto c=ve.fe.aggr.isContainer()) heldCalls(c.e);
+			if(ve.fd&&ve.fd.ftype){ auto inst=instanceOf(ve.fd); if(effect(inst)&8) heldCall(ve,inst,null); }
+			return;
+		}
+		if(auto ce=cast(CallExp)e){
+			if(auto d=dispatch(ce)){ heldCalls(d); return; }
+			heldCalls(ce.e); heldCalls(ce.arg);
+			auto tg=target(ce);
+			if(tg.fd&&dumps(tg.fd)) heldSee(ce);
+			else if(tg.inst&&effect(tg.inst)&8) heldCall(ce,tg.inst,heldGiven(tg));
+			return;
+		}
+		if(auto ho=cast(HoldExp)e){ heldCalls(ho.held); heldCalls(ho.body); return; }
+		foreach(x;e.components) heldCalls(x);
+	}
+	private static bool isStatement(Expression e){
+		return cast(DefineExp)e||cast(AAssignExp)e||cast(ReturnExp)e||cast(AssertExp)e||cast(ForgetExp)e||cast(WithExp)e||loopBody(e)||cast(CompoundExp)e||cast(IteExp)e&&!cast(IteExp)e.type;
+	}
+	private Held[string] heldGiven(Target tg){
+		Held[string] given;
+		if(tg.packed){ if(heldIn(tg.packed)) foreach(p;tg.params) given[p.getName]=heldPart(rt(vty(p))); }
+		else if(tg.args.length==tg.params.length) foreach(i,p;tg.params) if(!typeLike(ty(tg.args[i]))) if(auto h=heldIn(tg.args[i])) given[p.getName]=h;
+		return given;
 	}
 	// The variables that a function holds, as the simulator has them beside the function's own.
 	string contextRecord(FunctionDef fd,Expression at){
@@ -20840,7 +21038,15 @@ final class Emitter{
 		}
 		return code~" putchar('}');";
 	}
-	string framed(Inst inst,string code,Expression at){ return effect(inst)&8?format("slqUnframed(slqFrame(%s),%s)",pushFrame(at),code):code; }
+	// What a function holds of classical variables beside quantum ones is in columns, which are those of variables that are shown.
+	void showHeld(){
+		if(!branch||cur.merged||!hasCtx(cur)||!holdsQuantum(cur.shape)) return;
+		foreach(i,f;fieldsOf(cur.shape)) if(!(f.t.kind==K.fn?fnQ(f.t):f.q)&&f.t.kind!=K.fn&&qrep(f.t)!=f.t.cname()) line(format("qShow(ctx.f%s);",i));
+	}
+	string framed(Inst inst,string code,Expression at){
+		if(!(effect(inst)&8)) return code;
+		return format("slqUnframed(slqFrame(%s,%s),%s)",pushFrame(at),framedAs(at),code);
+	}
 	// While a call runs that can get to a `dump`: what this function has, for that to print.
 	string pushFrame(Expression at){
 		auto fd=frameFunction();
@@ -20849,6 +21055,7 @@ final class Emitter{
 		line("void "~name~"(){"); indent++;
 		foreach(x;passedSame) line(x);
 		line("putchar('{'); bool sep=slqFrameParent();");
+		showHeld();
 		string[] names;
 		void entry(string name,string code){
 			line("if(sep) putchar(','); sep=true; slqPut("~dString(name~" ↦ ")~"); "~code);
@@ -20877,6 +21084,7 @@ final class Emitter{
 		foreach(d;vars) line("slqPut("~dString(d.getName~" ↦ ")~"); "~frameValue(d,at)~" putchar('\\n');");
 		immutable any=vars.length!=0;
 		if(fd.isNested) line((any?"putchar('\\n'); ":"")~"slqPut("~dString(fd.contextName~" ↦ ")~"); "~contextRecord(fd,at)~" putchar('\\n');");
+		showHeld();
 		line("if(slqFrames.length){ "~(any&&!fd.isNested?"putchar('\\n'); ":"")~"slqPut(\"`parent ↦ \"); slqFrameUp(); putchar('\\n'); }");
 		line("qDumpEnd();");
 		if(said) line("slqPut("~dString("\nSTATEMENT\n"~said.toString()~"\n\n")~");");
@@ -22398,7 +22606,29 @@ void slqFlush(){ import core.stdc.stdio : fflush; fflush(stdout); }
 // first: what prints the variables that each has. `slqFrameNow`: how many of
 // them are around the one that is printing.
 __gshared void delegate()[] slqFrames;
+__gshared int[] slqFrameCalls; // which calls they are
 __gshared size_t slqFrameNow;
+// Whether what a variable of a quantum type has at a place is classical in the simulator (see `Emitter.whatDumpsShow`): in the
+// function that is printing, which has been called by those before it in one of several ways.
+__gshared int slqFirstWay;
+__gshared immutable(int)[] slqWays;      // a way, a call in it, and the way in which that calls
+__gshared immutable(int)[] slqClassical; // a way, and a place where something is classical in it
+bool slqShown(int place){
+	static bool[ulong] classical;
+	static int[ulong] ways;
+	if(!slqClassical.length) return false;
+	if(classical is null){
+		for(size_t k=0;k<slqClassical.length;k+=2) classical[ulong(slqClassical[k])<<32|slqClassical[k+1]]=true;
+		for(size_t k=0;k<slqWays.length;k+=3) ways[ulong(slqWays[k])<<32|slqWays[k+1]]=slqWays[k+2];
+	}
+	int way=slqFirstWay;
+	foreach(c;slqFrameCalls[0..slqFrameNow==size_t.max?$:slqFrameNow]){
+		auto next=(ulong(way)<<32|c) in ways;
+		if(!next) return false;
+		way=*next;
+	}
+	return ((ulong(way)<<32|place) in classical)!is null;
+}
 void slqFrameUp(){
 	immutable saved=slqFrameNow;
 	slqFrameNow=saved==size_t.max?slqFrames.length-1:saved-1;
@@ -22407,9 +22637,10 @@ void slqFrameUp(){
 }
 // `slqUnframed(slqFrame(f),call)`: with `f` among them while the call runs. (The
 // call is one of the function that makes it, for what is told of an error.)
-size_t slqFrame(void delegate() frame){ slqFrames~=frame; return slqFrames.length-1; }
+size_t slqFrame(void delegate() frame,int call){ slqFrames~=frame; slqFrameCalls~=call; return slqFrames.length-1; }
 auto ref slqUnframed(T)(size_t before,auto ref T result){
 	slqFrames.length=before; slqFrames.assumeSafeAppend();
+	slqFrameCalls.length=before; slqFrameCalls.assumeSafeAppend();
 	return result;
 }
 bool slqFrameParent(){
@@ -26166,6 +26397,7 @@ void qGather(V,R)(ref V v,R q,size_t i){
 	static if(is(R==Col)){
 		if(q is null) return;
 		static if(is(V==Mod)){ v.n=q.n; v.v=slqWideOf(q.v[i]); }
+		else static if(is(V==Z)) v=slqWideOf(q.v[i]);
 		else v=q.v[i];
 	}else static if(is(R==QS)||is(R==QU)){ if(q.c !is null) v=slqWideOf(q.c.v[i]); }
 	else static if(is(R==E[],E)){
@@ -33597,6 +33829,8 @@ int main(string[] args){
 			auto n=t.cname();
 			auto name=format("slqEntry%s",i);
 			names~="&"~name;
+			em.heldRoots~=inst;
+			auto begin=em.printsState?format("qReset(); slqFirstWay=%s;",em.heldRoots.length-1):"qReset();";
 			// The value in every row, what prints one of them, and which of two comes first;
 			// or, of a result that is classical, the value and what prints it.
 			string rows, show, less="false", plain="false", plainShow;
@@ -33635,12 +33869,12 @@ int main(string[] args){
 				catch(Exception e){ if(!e.msg.startsWith("slq2d: cannot print")) throw e; show=format("slqCannotPrint(%s);",dString(e.msg)); }
 			}
 			auto order=less=="false"?"(size_t ia,size_t ib)=>false":format("(size_t ia,size_t ib){ auto a=r[ia], b=r[ib]; return %s; }",less);
-			if(cli.json) program~=format("void %s(){ qReset(); %s[] r = %s; slqJsonState(r.length,(size_t i){ auto v=r[i]; %s },%s); putchar('\\n'); }\n",
-				name,n,rows?rows:"["~call~"]",em.jsonPrinter(fd.ftype.cod,"v"),order);
-			else if(!rows) program~=format("void %s(){ qReset(); %s r = %s; %s putchar('\\n'); }\n",name,n,call,show);
+			if(cli.json) program~=format("void %s(){ %s %s[] r = %s; slqJsonState(r.length,(size_t i){ auto v=r[i]; %s },%s); putchar('\\n'); }\n",
+				name,begin,n,rows?rows:"["~call~"]",em.jsonPrinter(fd.ftype.cod,"v"),order);
+			else if(!rows) program~=format("void %s(){ %s %s r = %s; %s putchar('\\n'); }\n",name,begin,n,call,show);
 			else{
 				auto state=format("qPrintState((size_t i){ auto v=r[i]; %s },%s);",show,order);
-				program~=format("void %s(){ qReset(); %s[] r = %s; %s putchar('\\n'); }\n",name,n,rows,plain=="false"?state:"if("~plain~"){ "~plainShow~" }else "~state);
+				program~=format("void %s(){ %s %s[] r = %s; %s putchar('\\n'); }\n",name,begin,n,rows,plain=="false"?state:"if("~plain~"){ "~plainShow~" }else "~state);
 			}
 		}
 		emitPending();
