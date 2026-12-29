@@ -11448,7 +11448,9 @@ final class Emitter{
 				auto whole=there?ut:cast(UnionTy)unclassical(to.outer);
 				auto keeping=keepLayers;
 				keepLayers=true;
-				scope(exit) keepLayers=keeping;
+				auto before=valueWas;
+				valueWas=was;
+				scope(exit){ keepLayers=keeping; valueWas=before; }
 				auto said=witnessOf(whole,whole.cod,src,from,there?to.elems[1]:CTy(K.big,0,true),at);
 				if(said&&there) witness=said;
 				else if(said){
@@ -16838,14 +16840,15 @@ final class Emitter{
 		return tmp~"[0]";
 	}
 	// What the simulator says where a union has no witness for a value: as code of a string.
+	Expression valueWas; // (the type of the value, where a conversion knows it)
 	string undetermined(UnionTy u,string len,Expression at){
 		// (The type of the value: of its components and its length.)
-		Expression vt=null;
-		if(auto ta=cast(TypeAnnotationExp)at) if(ta.e&&ta.e.type) vt=ty(ta.e);
+		Expression vt=valueWas;
+		if(!vt) if(auto ta=cast(TypeAnnotationExp)at) if(ta.e&&ta.e.type) vt=ty(ta.e);
 		if(!vt&&at&&at.type&&!cast(UnionTy)unclassical(ty(at))) vt=ty(at);
 		string valueType;
 		if(auto et=vt?elementOf(vt):null) valueType=format("%s~\"^\"~(%s).toString()",dString(text(et)),len);
-		else valueType=dString("?");
+		else valueType=vt?typeText(vt):dString("?");
 		return format("\"cannot determine the value of `%s` for a value of type `\"~%s~\"` in `\"~%s~\"`\"",u.name,valueType,typeText(u));
 	}
 	// A type as the simulator prints it where it runs, with the values of the
@@ -16864,17 +16867,18 @@ final class Emitter{
 				closed=closed.substitute(v.id,LiteralExp.makeInteger(ℤ(7_000_001+i*1_000)));
 			}
 			auto printed=text(closed.eval());
-			string r;
-			foreach(i,m;marks) if(printed.count(m)!=1) return dString(text(t));
-			// (In the order in which they are printed.)
-			auto order=iota(marks.length).array.sort!((a,b)=>printed.indexOf(marks[a])<printed.indexOf(marks[b])).array;
+			foreach(m;marks) if(!printed.canFind(m)) return dString(text(t)); // (combined with another number)
 			size_t at=0;
 			string[] parts;
-			foreach(i;order){
-				immutable k=printed.indexOf(marks[i]);
+			for(;;){
+				// (The next one of them.)
+				ptrdiff_t k=-1;
+				size_t which;
+				foreach(i,m;marks){ immutable here=printed.indexOf(m,at); if(here>=0&&(k<0||here<k)){ k=here; which=i; } }
+				if(k<0) break;
 				parts~=dString(printed[at..k]);
-				parts~=format("(%s).toString()",exprAs(vars[i],z));
-				at=k+marks[i].length;
+				parts~=format("(%s).toString()",exprAs(vars[which],z));
+				at=k+marks[which].length;
 			}
 			parts~=dString(printed[at..$]);
 			return "("~parts.join("~")~")";
