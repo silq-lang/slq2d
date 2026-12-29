@@ -351,6 +351,7 @@ Several files are read as one program. The function that runs is `main` (`silq_f
 
 **Its qubits** are bits of the rows, 64 to a word, as those of a program of OpenQASM are, and what is done to them goes into the same list (see [How gates are done](#programs-of-openqasm)): `X` and factors under conditions, gates, and, as one step each, the sums, differences and comparisons of whole registers that HQIR has as calls of `silq_builtin.…`, of any width. The list is done to the rows when it is full, or when a gate like `H` or a measurement needs what is in it. HQIR computes each condition and each value in between into fresh qubits and uncomputes them after their last use; in the list the second undoes the first, where nothing stands between them, and neither gets to a row. Some of it is not even made:
 
+- A value that is known has no bits: a classical one that is made one of qubits (a number beside a register in superposition, an array of numbers) stays that value, as it is without a superposition, until something is done to it that depends on a qubit which is not known. Of a tuple or an array each component is known or not for itself.
 - A copy (`qbuiltin.dup`) has no bit. It is the original, until one of the two changes or the original goes.
 - A value that is split for the two blocks of a condition on a qubit keeps its bits in both, and where the halves are merged, only those that a block made are moved.
 - A word of the rows is there once something in it is not the same in all of them, and goes when its last qubit does.

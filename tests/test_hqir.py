@@ -103,7 +103,7 @@ class HqirTests(unittest.TestCase):
         # values that are only there under a condition, a search, and a failure between what a program prints.
         settings = ({}, {"SLQ_CHECK": "1", "SLQ_QASM_WAIT": "0"}, {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "2", "SLQ_NARROW_WORDS": "0"},
                     {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "4", "SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2", "SLQ_BUCKET_ROWS": "2"})
-        for name in ("shifted", "halves", "order", "search"):
+        for name in ("shifted", "halves", "knownparts", "order", "search"):
             for form in ["c"] + (["o"] if self.hqir else []):
                 with self.subTest(name=name, form=form):
                     self.compare(PROBES / f"{name}.slq", form, settings=settings)

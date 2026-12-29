@@ -1969,7 +1969,7 @@ void slqEntry0(){
 	if(hqVMainBits) hpRunBits(hqVMain,cr,qr); else hpRun(hqVMain,null,cr,qr);
 	immutable view=hqVView, print=hqVPrint;
 	size_t qubits=0;
-	foreach(q;qr) qubits+=q.err?1:q.q.length;
+	foreach(ref q;qr) qubits+=q.err?1:q.t.n;
 	if(hqVMainQ&&qubits==0){
 		// (A quantum result without qubits is a classical value, which Silq prints as one: an empty
 		// array of qubits, say.)
@@ -1983,17 +1983,32 @@ void slqEntry0(){
 		slqPut("\n");
 	}else if(hqVMainQ){
 		// Each row: the print function on the bits that it has of the results.
-		uint[] places; HT[] types;
-		foreach(q;qr){ if(q.err) slqFail("the result is an error"); foreach(id;q.q) places~=hpAt(id); types~=q.t; }
+		// (Of a result, the bits that are the same in all rows, and the others: where they are in the rows, and in it.)
+		static struct Bit{ uint at; size_t to; }
+		auto same=new ulong[][qr.length]; auto other=new Bit[][qr.length];
+		foreach(j,ref q;qr){
+			if(q.err) slqFail("the result is an error");
+			if(q.form==HQForm.known) continue;
+			same[j]=hbRoom(q.t.n);
+			foreach(k,id;hqSee(q)){
+				if(!hpIsAlways(id)) other[j]~=Bit(hpAt(id),k);
+				else if(id==hpYes) same[j][k>>6]|=1UL<<(k&63);
+			}
+		}
 		qaSettle();
 		qReal();
 		auto vals=new HV[qN];
 		auto words=new Read[qaWords.length];
-		foreach(at;places) qaReal(at>>6);
-		foreach(at;places) words[at>>6]=qRead(qaWords[at>>6]); // (the rows stay where they are now)
+		foreach(l;other) foreach(x;l) qaReal(x.at>>6);
+		foreach(l;other) foreach(x;l) words[x.at>>6]=qRead(qaWords[x.at>>6]); // (the rows stay where they are now)
 		foreach(i;0..qN){
-			HB[] args; size_t at=0;
-			foreach(t;types){ auto bits=new bool[t.n]; foreach(k;0..t.n){ immutable x=places[at+k]; bits[k]=((cast(ulong)words[x>>6][i]^qaNot[x>>6])>>(x&63)&1)!=0; } at+=t.n; args~=hbOfBools(t,bits); }
+			auto args=new HB[qr.length];
+			foreach(j,ref q;qr){
+				if(q.form==HQForm.known){ args[j]=q.bits; hbShare(args[j]); continue; }
+				auto w=same[j].dup;
+				foreach(x;other[j]) if((cast(ulong)words[x.at>>6][i]^qaNot[x.at>>6])>>(x.at&63)&1) w[x.to>>6]|=1UL<<(x.to&63);
+				args[j]=hbOfWords(q.t,w);
+			}
 			if(print!=vmNone){
 				HV[] pc; HB[] pq;
 				hqVmBits(print,cr,[],args,pc,pq);
@@ -2439,9 +2454,32 @@ HQ[] hqGives(size_t n){
 	return room[0..n];
 }
 HQ[] hqGives(HQ x){ auto r=hqGives(1); r[0]=x; return r; }
-// The qubits of a quantum value, in the order of its type: places, or copies (see `HpCopy`); an error, where a statement
-// failed under a quantum condition.
-struct HQ{ HT t; uint[] q; bool err; }
+// The qubits of a quantum value, in the order of its type. Most of what a program computes with is the same in all rows that
+// it is in, as what came from classical values is, or has parts that are. Such a value has no qubits: it is `known`, as bits
+// (see `HB`). Else it is a list of qubits (`flat`): each a place, a copy (see `HpCopy`), or one of two places that are 0 and 1
+// in all rows (see `hpAlways`). A large one of which parts are known, or that was put together, is the values that it is made
+// of, one after the other (`tree`): so an array is not copied for each component. (An error, where a statement failed
+// under a quantum condition, has no qubits at all.)
+enum HQForm: ubyte{ flat, known, tree }
+struct HQ{
+	HT t;
+	union{
+		uint[] q;
+		struct{ ulong w; HbNode x; }
+		HqParts node;
+	}
+	bool err;
+	HQForm form;
+	bool lent; // some of its qubits can be copies
+	this(HT t,uint[] q,bool err,bool lent=false){ this.t=t; this.q=q; this.err=err; this.lent=lent; }
+	this(HB b){ t=b.t; w=b.w; x=b.x; form=HQForm.known; }
+	HB bits()const{ HB b; b.t=cast(HT)t; b.w=w; b.x=cast(HbNode)x; return b; }
+}
+final class HqParts{
+	uint refs=1;   // how many values have it: the halves of one that a qubit splits (nothing in it is a copy then)
+	HQ[] parts;    // not one of them without qubits
+	size_t[] ends; // where each ends
+}
 // How many quantum values have a place. The halves of a value that a qubit splits have the same places, until they are one
 // again: what is there is the first half's in the rows where that qubit is 0, and the second half's in the others. A value
 // that is only made, or only there, under a condition is 0 in the other rows. So where a value goes, its places are 0 in the
@@ -2463,6 +2501,21 @@ __gshared uint[] hpFirst; // of the places: one that is a copy of it, plus 1
 pragma(inline,true) uint hpAt(uint id){ return id&hpCopy?hpCopies[id^hpCopy].of:id; }
 pragma(inline,true) bool hpLent(uint id){ return (id&hpCopy)&&!hpCopies[id^hpCopy].own; }
 pragma(inline,true) ref uint hpHolds(uint id){ return *(id&hpCopy?&hpCopies[id^hpCopy].held:&hpHeld[id]); }
+// Two places that are the same in all rows, 0 and 1, in a word that has nothing else, and that no value has for itself: what a
+// qubit is that is known, in a list with others that are not.
+__gshared uint hpNo=uint.max, hpYes=uint.max;
+uint hpAlways(bool v){
+	if(hpNo==uint.max){
+		immutable w=qaWords.length;
+		hpGrow();
+		hpFree[w]=0;
+		hpNo=cast(uint)(64*w+63); hpYes=hpNo-1;
+		qaNot[w]|=1UL<<62;
+		hpHeld[hpNo]=hpHeld[hpYes]=1u<<30;
+	}
+	return v?hpYes:hpNo;
+}
+pragma(inline,true) bool hpIsAlways(uint id){ return id==hpNo||id==hpYes; }
 // A copy of a qubit, in the rows where a condition holds.
 uint hpCopyOf(uint id,const(uint)[] where,bool never){
 	uint k=hpSpare;
@@ -2506,18 +2559,20 @@ void hpSettle(uint k){
 	immutable uint[1] one=[from];
 	if(auto x=hcAll(c.where,one[],room[])) hpX(at,x);
 }
-// What is at a place is about to change, or to go: its copies get another. (One for those that are in some of the rows of another.)
+// What is at a place is about to change, or to go: its copies get another. (One for those that are in some of the rows of another.
+// What a copy has that is in no row at all does not matter: it goes with any of them, and none goes with it.)
 void hpKeep(uint at){
 	while(hpFirst[at]){
-		uint k=hpFirst[at]-1;
-		for(uint j=k+1;j;j=hpCopies[j-1].next) if(hpCopies[j-1].where.length<hpCopies[k].where.length) k=j-1;
+		uint k=uint.max;
+		for(uint j=hpFirst[at];j;j=hpCopies[j-1].next) if(!hpCopies[j-1].never&&(k==uint.max||hpCopies[j-1].where.length<hpCopies[k].where.length)) k=j-1;
+		if(k==uint.max) k=hpFirst[at]-1;
 		hpSettle(k);
 		immutable to=hpCopies[k].of;
 		auto where=hpCopies[k].where;
 		next: for(uint j=hpFirst[at];j;){
 			immutable i=j-1;
 			j=hpCopies[i].next;
-			foreach(u;where){ bool has=false; foreach(v;hpCopies[i].where) if(v==u) has=true; if(!has) continue next; }
+			if(!hpCopies[i].never) foreach(u;where){ bool has=false; foreach(v;hpCopies[i].where) if(v==u) has=true; if(!has) continue next; }
 			hpUnlink(i);
 			hpLink(i,to);
 		}
@@ -2542,7 +2597,7 @@ __gshared ulong[] hpFree, hpLeft; // the places that are free, and those that wi
 __gshared size_t hpLow;           // no word before this one has any that is free
 void hpBegin(){
 	qaQubits=0; qaWords=null; qaNot=null;
-	hpHeld=null; hpFree=null; hpLeft=null; hpLow=0;
+	hpHeld=null; hpFree=null; hpLeft=null; hpLow=0; hpNo=hpYes=uint.max;
 	hpCopies=null; hpFirst=null; hpCopied=hpSpare=0;
 	qaWaitNothing();
 	qaLazy=false;
@@ -2643,10 +2698,363 @@ bool hpClear(uint at){
 	return !known;
 }
 bool hpZero(uint at){ bool v; return qaKnows(at,v)&&!v; }
+HT hqRoom(size_t n){ return HT.vector(n,HT.qubit); } // (the type of so many qubits)
+// Whether the qubit of a value is the same wherever the value is, and what.
+bool hqSure(ref const HQ q,out bool v){
+	if(q.form==HQForm.known){ v=q.w!=0; return true; }
+	if(hpIsAlways(q.q[0])){ v=q.q[0]==hpYes; return true; }
+	return false;
+}
+uint hqOne(ref const HQ q){
+	if(q.t.n!=1) slqFail("Expected a qubit");
+	return q.form==HQForm.known?hpAlways(q.w!=0):q.q[0];
+}
+// A list of qubits as a value: known, if all are.
+HQ hqList(HT t,uint[] q,bool lent){
+	foreach(id;q) if(!hpIsAlways(id)) return HQ(t,q,false,lent);
+	if(q.length<=64){ ulong w=0; foreach(j,id;q) if(id==hpYes) w|=1UL<<j; return HQ(hbSmall(t,w)); }
+	auto w=hbRoom(q.length);
+	foreach(j,id;q) if(id==hpYes) w[j>>6]|=1UL<<(j&63);
+	return HQ(hbOfWords(t,w));
+}
+size_t hqPartOf(const HqParts N,size_t at){
+	size_t lo=0, hi=N.ends.length-1;
+	while(lo<hi){ immutable m=(lo+hi)/2; if(N.ends[m]>at) hi=m; else lo=m+1; }
+	return lo;
+}
+// The qubits of a value, from one on, as they are. (They stay the value's.)
+void hqSeeInto(ref const HQ v,size_t at,uint[] r){
+	final switch(v.form){
+		case HQForm.flat: r[]=v.q[at..at+r.length]; return;
+		case HQForm.known:{
+			auto b=v.bits;
+			immutable no=hpAlways(false), yes=hpAlways(true);
+			for(size_t j=0;j<r.length;j+=64){
+				immutable k=r.length-j<64?r.length-j:64;
+				ulong w=hbAt(b,at+j,k);
+				foreach(ref id;r[j..j+k]){ id=w&1?yes:no; w>>=1; }
+			}
+			return;
+		}
+		case HQForm.tree:
+			size_t got=0;
+			if(r.length) for(size_t p=hqPartOf(v.node,at);got<r.length;p++){
+				immutable from=at+got-(p?v.node.ends[p-1]:0), left=v.node.ends[p]-at-got, k=left<r.length-got?left:r.length-got;
+				hqSeeInto(v.node.parts[p],from,r[got..got+k]);
+				got+=k;
+			}
+			return;
+	}
+}
+const(uint)[] hqSee(ref const HQ v){
+	if(v.form==HQForm.flat) return v.q;
+	auto r=hpArray(v.t.n);
+	hqSeeInto(v,0,r);
+	return r;
+}
+// One more value has the qubits of this one: the other half of it.
+void hqHold(ref HQ v){
+	final switch(v.form){
+		case HQForm.flat: foreach(id;v.q) hpHolds(id)++; return;
+		case HQForm.known: if(v.x !is null) v.x.refs++; return;
+		case HQForm.tree: v.node.refs++; return;
+	}
+}
+// The parts of a value that goes. (An array that nothing else has, if nothing else has the value.)
+HQ[] hqOpen(ref HQ v){
+	auto N=v.node;
+	if(N.refs==1) return N.parts;
+	N.refs--;
+	auto r=N.parts.dup;
+	foreach(ref p;r) hqHold(p);
+	return r;
+}
+// The qubits of a value that goes: they are the list's now.
+void hqTakeInto(ref HQ v,uint[] r){
+	if(v.form!=HQForm.tree){ hqSeeInto(v,0,r); if(v.form==HQForm.known&&v.x !is null) hbLeave(v.x); return; }
+	size_t at=0;
+	foreach(ref p;hqOpen(v)){ hqTakeInto(p,r[at..at+p.t.n]); at+=p.t.n; }
+}
+uint[] hqTake(ref HQ v){
+	if(v.form==HQForm.flat) return v.q;
+	auto r=hpArray(v.t.n);
+	hqTakeInto(v,r);
+	return r;
+}
+// The same, for what changes them: one that is known gets a place, which is what it is where the condition holds.
+uint[] hqReal(ref HQ v,HC h){
+	auto q=hqTake(v);
+	bool any=false;
+	foreach(id;q) any|=hpIsAlways(id);
+	if(!any) return q;
+	auto r=hpKept(q);
+	foreach(ref id;r) if(hpIsAlways(id)){ immutable one=id==hpYes; id=hpNew(); if(one) hpXWhere(id,h); }
+	return r;
+}
+// Values one after the other. Up to 512 qubits are one list, and so many bits one part of what has others; a node has up to 128
+// parts, or parts that are nodes.
+enum size_t hqSmall=512, hqMost=128;
+private bool hqJoins(ref HQ a,ref HQ b){
+	immutable n=a.t.n, m=b.t.n;
+	if(n+m>hqSmall||a.form==HQForm.tree||b.form==HQForm.tree) return false;
+	if(a.form==HQForm.known&&b.form==HQForm.known){ a=HQ(hbJoin(hqRoom(n+m),a.bits,b.bits)); return true; }
+	immutable lent=a.lent||b.lent;
+	auto q=hpArray(n+m);
+	hqTakeInto(a,q[0..n]); hqTakeInto(b,q[n..$]);
+	a=HQ(hqRoom(n+m),q,false,lent);
+	return true;
+}
+// (The array of parts is the node's own.)
+void hqTidy(HqParts N){
+	auto ps=N.parts;
+	size_t k=0;
+	foreach(j;1..ps.length) if(!hqJoins(ps[k],ps[j])) ps[++k]=ps[j];
+	ps=ps[0..k+1];
+	while(ps.length>hqMost){
+		auto up=new HQ[(ps.length+63)/64];
+		foreach(j,ref u;up) u=hqNode(null,ps[64*j..64*j+64<ps.length?64*j+64:ps.length].dup);
+		ps=up;
+	}
+	N.parts=ps;
+	N.ends=new size_t[ps.length];
+	size_t at=0;
+	foreach(j,ref p;ps) N.ends[j]=at+=p.t.n;
+}
+HQ hqNode(HT t,HQ[] parts){
+	bool known=true;
+	foreach(ref p;parts) known&=p.form==HQForm.known;
+	if(parts.length>1&&!known){
+		auto N=new HqParts;
+		N.parts=parts;
+		hqTidy(N);
+		if(N.parts.length>1){
+			HQ r;
+			r.t=t is null?hqRoom(N.ends[$-1]):t; r.node=N; r.form=HQForm.tree;
+			foreach(ref p;N.parts) r.lent|=p.lent;
+			return r;
+		}
+		parts=N.parts;
+	}
+	size_t n=0;
+	foreach(ref p;parts) n+=p.t.n;
+	if(t is null) t=hqRoom(n);
+	if(parts.length==1){ auto r=parts[0]; r.t=t; return r; }
+	auto items=new HB[parts.length];
+	foreach(j,ref p;parts) items[j]=p.bits;
+	return HQ(hbPack(t,items));
+}
+HQ hqOf(HT t,scope HQ[] parts){
+	if(!t.n) return HQ(hbSmall(t,0));
+	size_t some=0, last=0;
+	bool known=true, lent=false;
+	foreach(j,ref p;parts) if(p.t.n){ some++; last=j; known&=p.form==HQForm.known; lent|=p.lent; }
+	if(some==1){ auto r=parts[last]; r.t=t; return r; }
+	if(known&&t.n<=64){
+		ulong w=0; size_t at=0;
+		foreach(ref p;parts) if(p.t.n){ w|=p.w<<at; at+=p.t.n; }
+		return HQ(hbSmall(t,w));
+	}
+	if(!known&&t.n<=hqSmall){
+		auto q=hpArray(t.n);
+		size_t at=0;
+		foreach(ref p;parts) if(p.t.n){ hqTakeInto(p,q[at..at+p.t.n]); at+=p.t.n; }
+		return HQ(t,q,false,lent);
+	}
+	auto ps=new HQ[some];
+	size_t k=0;
+	foreach(ref p;parts) if(p.t.n) ps[k++]=p;
+	return hqNode(t,ps);
+}
+HQ hqJoin(HT t,HQ a,HQ b){
+	immutable n=a.t.n, m=b.t.n;
+	if(!m){ a.t=t; return a; }
+	if(!n){ b.t=t; return b; }
+	if(a.form==HQForm.known&&b.form==HQForm.known) return HQ(hbJoin(t,a.bits,b.bits));
+	if(n+m>hqSmall){
+		// (What grows at one end does so in place.)
+		if(a.form==HQForm.tree&&a.node.refs==1){
+			auto N=a.node;
+			a.t=t; a.lent|=b.lent;
+			if(hqJoins(N.parts[$-1],b)) N.ends[$-1]=n+m;
+			else{ N.parts~=b; if(N.parts.length>hqMost) hqTidy(N); else N.ends~=n+m; }
+			return a;
+		}
+		if(b.form==HQForm.tree&&b.node.refs==1){
+			auto N=b.node;
+			b.t=t; b.lent|=a.lent;
+			N.parts=a~N.parts;
+			hqTidy(N);
+			return b;
+		}
+	}
+	HQ[2] two=[a,b];
+	return hqOf(t,two[]);
+}
+void hqCut(HQ v,HT ta,HT tb,ref HQ a,ref HQ b){
+	immutable n=ta.n, m=tb.n;
+	if(!m){ a=v; a.t=ta; b=HQ(hbSmall(tb,0)); return; }
+	if(!n){ b=v; b.t=tb; a=HQ(hbSmall(ta,0)); return; }
+	final switch(v.form){
+		case HQForm.flat: a=hqList(ta,v.q[0..n],v.lent); b=hqList(tb,v.q[n..$],v.lent); return;
+		case HQForm.known:{ HB x, y; hbCut(v.bits,ta,tb,x,y); a=HQ(x); b=HQ(y); return; }
+		case HQForm.tree:
+			immutable p=hqPartOf(v.node,n), from=p?v.node.ends[p-1]:0, to=v.node.ends[p];
+			auto ps=hqOpen(v);
+			if(from==n){ a=hqOf(ta,ps[0..p]); b=hqOf(tb,ps[p..$]); return; }
+			HQ x, y;
+			hqCut(ps[p],hqRoom(n-from),hqRoom(to-n),x,y);
+			auto left=ps[0..p]~x, right=y~ps[p+1..$];
+			a=hqOf(ta,left); b=hqOf(tb,right);
+			return;
+	}
+}
+// The items of a value, by their types.
+void hqApart(HQ v,scope HT[] types,HQ[] r){
+	if(v.form==HQForm.flat){ size_t at=0; foreach(j,t;types){ r[j]=hqList(t,v.q[at..at+t.n],v.lent); at+=t.n; } return; }
+	if(v.form==HQForm.known){
+		if(types.length==1){ r[0]=v; r[0].t=types[0]; return; }
+		auto b=v.bits;
+		size_t at=0;
+		foreach(j,t;types){ r[j]=HQ(hbPart(b,at,t)); at+=t.n; }
+		hbDrop(b);
+		return;
+	}
+	auto ps=hqOpen(v);
+	size_t k=0;
+	HQ next=ps[0];
+	foreach(j,t;types){
+		HQ[] got;
+		size_t left=t.n;
+		while(left){
+			immutable n=next.t.n;
+			if(n<=left){ got~=next; left-=n; next=++k<ps.length?ps[k]:HQ.init; continue; }
+			HQ x, rest;
+			hqCut(next,hqRoom(left),hqRoom(n-left),x,rest);
+			got~=x; next=rest; left=0;
+		}
+		r[j]=hqOf(t,got);
+	}
+}
+// A large one that is known, in parts, so that one of them can be something else.
+HQ hqPieces(HQ v){
+	immutable n=v.t.n;
+	size_t k=hqSmall;
+	while(64*k<n) k*=64;
+	auto N=new HqParts;
+	N.parts=new HQ[(n+k-1)/k]; N.ends=new size_t[N.parts.length];
+	auto b=v.bits;
+	foreach(j,ref p;N.parts){ immutable m=n-j*k<k?n-j*k:k; p=HQ(hbPart(b,j*k,hqRoom(m))); N.ends[j]=j*k+m; }
+	hbDrop(b);
+	HQ r;
+	r.t=v.t; r.node=N; r.form=HQForm.tree;
+	return r;
+}
+// Another component in place of the one that is there, which is what this gives.
+HQ hqSwapAt(ref HQ v,size_t at,HQ item){
+	immutable n=item.t.n, all=v.t.n;
+	auto ti=item.t, tv=v.t;
+	if(!n) return HQ(hbSmall(ti,0));
+	if(n==all){ auto old=v; old.t=ti; v=item; v.t=tv; return old; }
+	if(v.form==HQForm.known){
+		if(item.form==HQForm.known){ auto b=v.bits; auto old=hbSwap(b,at,item.bits); v=HQ(b); return HQ(old); }
+		v=all>hqSmall?hqPieces(v):HQ(tv,hqTake(v),false);
+	}
+	if(v.form==HQForm.flat){
+		auto old=hqList(ti,v.q[at..at+n],v.lent);
+		immutable lent=v.lent||item.lent, known=item.form==HQForm.known;
+		auto q=hpKept(v.q);
+		hqTakeInto(item,q[at..at+n]);
+		v=known?hqList(tv,q,lent):HQ(tv,q,false,lent);
+		return old;
+	}
+	auto N=v.node;
+	if(N.refs>1){ auto own=new HqParts; own.ends=N.ends.dup; own.parts=hqOpen(v); v.node=N=own; }
+	v.lent|=item.lent;
+	immutable known=item.form==HQForm.known;
+	immutable p=hqPartOf(N,at), from=p?N.ends[p-1]:0;
+	HQ old;
+	if(at+n<=N.ends[p]) old=hqSwapAt(N.parts[p],at-from,item);
+	else{
+		// (It lies in several parts.)
+		size_t e=p;
+		while(N.ends[e]<at+n) e++;
+		immutable to=N.ends[e];
+		HQ a, r, c;
+		hqCut(hqOf(hqRoom(to-from),N.parts[p..e+1]),hqRoom(at-from),hqRoom(to-at),a,r);
+		hqCut(r,ti,hqRoom(to-at-n),old,c);
+		auto ps=N.parts[0..p].dup;
+		if(a.t.n) ps~=a;
+		ps~=item;
+		if(c.t.n) ps~=c;
+		ps~=N.parts[e+1..$];
+		N.parts=ps;
+		hqTidy(N);
+	}
+	if(known){
+		bool every=true;
+		foreach(ref x;N.parts) every&=x.form==HQForm.known;
+		if(every) v=hqNode(tv,N.parts);
+	}
+	return old;
+}
+// What a value has from a qubit on, as a value of a type of its own: a copy, in the rows where a condition holds.
+HQ hqCopy(ref const HQ v,size_t at,HT t,HC h){
+	immutable n=t.n;
+	if(!n) return HQ(hbSmall(t,0));
+	final switch(v.form){
+		case HQForm.known: auto b=v.bits; return HQ(hbPart(b,at,t));
+		case HQForm.flat: return hqList(t,hqCopies(v.q[at..at+n],h),true);
+		case HQForm.tree:
+			HQ[] got;
+			size_t k=0;
+			for(size_t p=hqPartOf(v.node,at);k<n;p++){
+				immutable from=at+k-(p?v.node.ends[p-1]:0), left=v.node.ends[p]-at-k, m=left<n-k?left:n-k;
+				got~=hqCopy(v.node.parts[p],from,hqRoom(m),h);
+				k+=m;
+			}
+			return hqOf(t,got);
+	}
+}
+// A value that goes, and is what another has from a qubit on.
+void hqUncopy(const HQ src,size_t at,HQ q,HC h){
+	immutable n=q.t.n;
+	if(!n) return;
+	if(q.form==HQForm.tree){ foreach(ref p;hqOpen(q)){ immutable m=p.t.n; hqUncopy(src,at,p,h); at+=m; } return; }
+	if(src.form==HQForm.tree){
+		size_t k=0;
+		HQ rest=q;
+		for(size_t p=hqPartOf(src.node,at);k<n;p++){
+			immutable from=at+k-(p?src.node.ends[p-1]:0), left=src.node.ends[p]-at-k, m=left<n-k?left:n-k;
+			HQ x, y;
+			hqCut(rest,hqRoom(m),hqRoom(n-k-m),x,y);
+			hqUncopy(src.node.parts[p],from,x,h);
+			rest=y; k+=m;
+		}
+		return;
+	}
+	if(q.form==HQForm.known){
+		auto b=q.bits;
+		if(src.form==HQForm.known){
+			auto all=src.bits, want=hbPart(all,at,q.t);
+			if(!hbSame(b,want)) hqNever(h);
+			hbDrop(want);
+		}else hqUndup(src.q[at..at+n],hqSee(q),h);
+		hbDrop(b);
+		return;
+	}
+	if(src.form==HQForm.flat){ hqUndup(src.q[at..at+n],q.q,h); return; }
+	auto s=hpArray(n);
+	hqSeeInto(src,at,s);
+	hqUndup(s,q.q,h);
+}
 // A value goes, whatever it is, where a condition holds. Says whether that is something that the rows do not say in another way.
 bool hqDropAll(HQ q,HC h){
+	if(q.err) return false;
+	if(q.form==HQForm.known){ if(q.x !is null) hbLeave(q.x); return false; }
 	bool lost=false;
+	if(q.form==HQForm.tree){ foreach(ref p;hqOpen(q)) lost|=hqDropAll(p,h); return lost; }
 	foreach(id;q.q){
+		if(hpIsAlways(id)) continue;
 		if(hpLent(id)){ hpReturn(id); continue; }
 		if(hpHolds(id)==1){ lost|=hpClear(hpEnds(id)); continue; }
 		hpHolds(id)--;
@@ -2675,7 +3083,7 @@ void hcAdd(HC r,ref size_t k,uint u){
 	foreach(x;r.cs[0..k]) if((x&~qaZero)==(u&~qaZero)){ if(x!=u) r.never=true; return; }
 	r.cs[k++]=u;
 }
-HC hcFor(HQ)(HC base,const(uint)[] qc,HQ[] qv){
+HC hcFor(HC base,const(uint)[] qc,HQ[] qv){
 	HC r;
 	if(hcSpares){ r=hcSpare[--hcSpares]; hcSpare[hcSpares]=null; }
 	else{ r=new HC; r.spare=true; }
@@ -2685,14 +3093,22 @@ HC hcFor(HQ)(HC base,const(uint)[] qc,HQ[] qv){
 	if(base) r.cs[0..nb]=base.c[];
 	size_t k=nb;
 	foreach(x;qc){
-		auto q=qv[x>>1];
+		auto q=&qv[x>>1];
 		// (As `hcWith` has it, one by one: a qubit that is an error is left out, and makes the whole one.)
 		if(q.err){ r.err=true; continue; }
-		if(q.q.length!=1) slqFail("Failed to evaluate condition quantum part: register not a qubit");
+		if(q.t.n!=1) slqFail("Failed to evaluate condition quantum part: register not a qubit");
+		bool v;
+		if(hqSure(*q,v)){ if(v!=((x&1)!=0)) r.never=true; continue; }
 		hcAdd(r,k,x&1?q.q[0]:q.q[0]|qaZero);
 	}
 	r.c=r.cs[0..k];
 	return r;
+}
+// The condition of what never happens.
+HC hcNone(){
+	__gshared HC none;
+	if(none is null){ none=new HC; none.never=true; }
+	return none;
 }
 HC hcWith(HC base,uint at,bool v){
 	auto r=new HC;
@@ -2727,6 +3143,8 @@ const(uint)[] hcAll(const(uint)[] c,const(uint)[] more,uint[] room){
 	bool never=false;
 	void add(uint u){
 		immutable x=hpAt(u&~qaZero)|(u&qaZero);
+		immutable at=x&~qaZero;
+		if(hpIsAlways(at)){ if((at==hpYes)==((x&qaZero)!=0)) never=true; return; } // (it holds, or never does)
 		foreach(y;room[0..k]) if((x^y)<<1==0){ if(x!=y) never=true; return; }
 		room[k++]=x;
 	}
@@ -2786,26 +3204,32 @@ void hpGo(uint id,HC h){
 }
 void hqGo(HQ q,HC h){
 	if(q.err||h&&h.err){ hqDropAll(q,h); return; }
-	foreach_reverse(id;q.q) hpGo(id,h);
+	if(q.form==HQForm.known){
+		// (All of it has to be 0.)
+		bool zero=!q.w;
+		if(q.x !is null){ auto b=q.bits; for(size_t at=0;zero&&at<b.t.n;at+=64) zero=!hbAt(b,at,b.t.n-at<64?b.t.n-at:64); hbLeave(q.x); }
+		if(!zero) hqNever(h);
+		return;
+	}
+	if(q.form==HQForm.tree){ foreach_reverse(ref p;hqOpen(q)) hqGo(p,h); return; }
+	foreach_reverse(id;q.q){
+		if(hpIsAlways(id)){ if(id==hpYes) hqNever(h); }
+		else hpGo(id,h);
+	}
 }
-HQ hqUnit(){ return HQ(HT.unit,null,false); }
-HQ hqNewQubit(long v,HC h){
-	immutable at=hpNew();
-	if(v) hpXWhere(at,h);
-	return HQ(HT.qubit,hpOne(at),false);
-}
-// One that has the bits of a constant.
-void hqFreeBits(HQ q,bool[] bits,HC h){
-	if(q.q.length!=bits.length&&!q.err) slqFail("mismatching quantum type");
-	if(!q.err&&!(h&&h.err)) foreach(j,b;bits) if(b) hpXWhere(hpOwn(q.q[j]),h);
-	hqGo(q,h);
-}
+HQ hqUnit(){ return HQ(hbSmall(HT.unit,0)); }
 // One that is a copy of others (`dup` turned around): what it is, is what they are.
-void hqUndup(const(uint)[] src,bool srcErr,HQ q,HC h){
-	if(srcErr||q.err||h&&h.err){ hqDropAll(q,h); return; }
-	if(src.length!=q.q.length) slqFail("mismatching quantum type");
+void hqUndup(const(uint)[] src,const(uint)[] q,HC h){
+	if(src.length!=q.length) slqFail("mismatching quantum type");
 	foreach_reverse(j,s;src){
-		immutable id=q.q[j];
+		immutable id=q[j];
+		if(hpIsAlways(id)){
+			// (Known: the other has to be the same.)
+			uint[24] room=void;
+			immutable uint[1] other=[id==hpYes?s|qaZero:s];
+			if(s!=id) if(auto c=hcAnd(h,other[],room[])) hqNone(c);
+			continue;
+		}
 		if(hpAt(id)==hpAt(s)){
 			// (It is a copy of the other, or the other way round: then that one has the place now.)
 			if(hpLent(id)){ hpReturn(id); continue; }
@@ -2822,7 +3246,7 @@ void hqUndup(const(uint)[] src,bool srcErr,HQ q,HC h){
 			uint[24] room=void;
 			foreach(k;0..2){
 				immutable uint[2] differ=[k?id|qaZero:id,k?s:s|qaZero];
-				if(auto c=hcAnd(h,differ[],room[])) qaNone(c,hqChecking);
+				if(auto c=hcAnd(h,differ[],room[])) hqNone(c);
 			}
 			hpReturn(id);
 			continue;
@@ -2830,6 +3254,11 @@ void hqUndup(const(uint)[] src,bool srcErr,HQ q,HC h){
 		hpXWhere(hpOwn(id),h,s);
 		hpGo(id,h);
 	}
+}
+// No row is where conditions hold, which can be none.
+void hqNone(const(uint)[] c){
+	if(!c.length){ hpSure(); if(hqChecking) slqFail("bad forget"); return; }
+	qaNone(c,hqChecking);
 }
 // `X` where an operation of two others gives 1.
 void hpOf(string op)(uint at,uint a,uint b,HC h){
@@ -2843,19 +3272,23 @@ void hpOf(string op)(uint at,uint a,uint b,HC h){
 // The qubit of an operation of two others, turned around.
 void hqUnlift(string op)(HQ a,HQ b,HQ q,HC h){
 	if(a.err||b.err||q.err||h&&h.err){ hqDropAll(q,h); return; }
-	hpOf!op(hpOwn(q.q[0]),a.q[0],b.q[0],h);
-	hqGo(q,h);
+	if(q.t.n!=1) slqFail("mismatching quantum type");
+	auto to=hqReal(q,h);
+	hpOf!op(hpOwn(to[0]),hqOne(a),hqOne(b),h);
+	hpGo(to[0],h);
 }
-void hqGate(HQ q,const double[8] m,HC h){
-	if(q.err) return;
-	if(q.q.length!=1) slqFail("Expected a qubit");
-	if(hcNever(h)) return;
+HQ hqGate(HQ q,const double[8] m,HC h){
+	if(q.err) return q;
+	if(q.t.n!=1) slqFail("Expected a qubit");
+	if(hcNever(h)) return q;
 	immutable QaM g=m;
-	immutable at=hpOwn(q.q[0]);
+	auto r=HQ(q.t,hqReal(q,h),false,q.lent);
+	immutable at=hpOwn(r.q[0]);
 	uint[24] room=void;
 	auto c=hcAnd(h,null,room[]);
-	if(c is null) return;
+	if(c is null) return r;
 	if(m==qX) hpX(at,c); else qaDo(at,g,c);
+	return r;
 }
 void hqPhase(double a,HC h){
 	uint[24] room=void;
@@ -2868,12 +3301,15 @@ void hqPhase(double a,HC h){
 	immutable QaM m=u&qaZero?[f.re,f.im, 0,0, 0,0, 1,0]:[1,0, 0,0, 0,0, f.re,f.im];
 	qaDo(u&~qaZero,m,c[0..$-1]);
 }
-void hpMeasure(HQ q,scope void delegate(size_t,bool) to){
+void hpMeasure(HQ given,scope void delegate(size_t,bool) to){
+	if(given.form==HQForm.known){ foreach(k,b;hbBools(given.bits)) to(k,b); if(given.x !is null) hbLeave(given.x); return; }
+	auto q=hqTake(given);
 	hpSure();
 	// (Each place once.)
 	uint[] places;
-	auto which=new size_t[q.q.length];
-	foreach(k,id;q.q){
+	auto which=new size_t[q.length];
+	foreach(k,id;q){
+		if(hpIsAlways(id)) continue;
 		immutable at=hpAt(id);
 		size_t j=0;
 		if(hpFirst[at]) while(j<places.length&&places[j]!=at) j++; else j=places.length;
@@ -2882,26 +3318,27 @@ void hpMeasure(HQ q,scope void delegate(size_t,bool) to){
 	}
 	auto r=new bool[places.length];
 	qaMeasureNow(places,(size_t k,bool v){ r[k]=v; });
-	foreach(k,id;q.q){
-		immutable v=r[which[k]];
+	foreach(k,id;q){
+		if(hpIsAlways(id)){ to(k,id==hpYes); continue; }
+		immutable one=r[which[k]];
 		if(hpLent(id)) hpReturn(id);
 		else if(hpHolds(id)>1) hpHolds(id)--;
 		else{
 			immutable at=hpEnds(id);
-			if(v) qaNot[at>>6]^=1UL<<(at&63);
+			if(one) qaNot[at>>6]^=1UL<<(at&63);
 			hpAway(at);
 		}
-		to(k,v);
+		to(k,one);
 	}
 }
 bool hqMeasureQubit(HQ q){
-	if(q.q.length!=1) slqFail("Expected a qubit");
+	if(q.t.n!=1) slqFail("Expected a qubit");
 	bool r;
 	hpMeasure(q,(size_t k,bool v){ r=v; });
 	return r;
 }
 HV hqMeasureBits(HQ q){
-	auto r=new HV[q.q.length];
+	auto r=new HV[q.t.n];
 	hpMeasure(q,(size_t k,bool v){ r[k]=hvBool(v); });
 	return hvBox(hqBitvec,r);
 }
@@ -2909,52 +3346,38 @@ HV hqMeasureBits(HQ q){
 uint[] hqCopies(const(uint)[] src,HC h){
 	auto r=hpArray(src.length);
 	auto where=hcKept(h);
-	foreach(j,s;src) r[j]=hpCopyOf(s,where,hcNever(h));
+	foreach(j,s;src) r[j]=hpIsAlways(s)?s:hpCopyOf(s,where,hcNever(h));
 	return r;
 }
 HQ hqDup(HQ src,HC h){
 	if(src.err) return HQ(src.t,null,true);
-	return HQ(src.t,hqCopies(src.q,h),false);
+	return hqCopy(src,0,src.t,h);
 }
 // A qubit of an operation of two others, where the condition holds, and 0 elsewhere.
 HQ hqLifted(string op)(HQ a,HQ b,HC h){
 	if(a.err||b.err) return HQ(HT.qubit,null,true);
 	immutable at=hpNew();
-	hpOf!op(at,a.q[0],b.q[0],h);
+	hpOf!op(at,hqOne(a),hqOne(b),h);
 	return HQ(HT.qubit,hpOne(at),false);
-}
-// The items of a quantum value, by the types of its items.
-HQ[] hqItems(HQ v,HT[] types){
-	auto r=hqGives(types.length);
-	if(v.err){ foreach(j,t;types) r[j]=HQ(t,null,true); return r; }
-	size_t at=0;
-	foreach(j,t;types){
-		if(at+t.n>v.q.length) slqFail("mismatching quantum type");
-		r[j]=HQ(t,v.q[at..at+t.n],false);
-		at+=t.n;
-	}
-	if(at!=v.q.length) slqFail("mismatching quantum type");
-	return r;
 }
 HQ hqPack(HV[] types,HQ[] items){
 	if(types.length!=items.length) slqFail("pack: wrong number of items");
 	HT[16] room=void;
 	auto ts=types.length<=16?room[0..types.length]:new HT[types.length];
 	bool err=false;
-	size_t n=0;
-	foreach(j,t;types){ ts[j]=hvT(t); if(!items[j].err&&!items[j].t.eq(ts[j])) slqFail("mismatching quantum type"); n+=items[j].q.length; err|=items[j].err; }
-	if(err) return HQ(HT.tuple(ts),null,true);
-	auto q=hpArray(n);
-	size_t at=0;
-	foreach(ref x;items){ q[at..at+x.q.length]=x.q[]; at+=x.q.length; }
-	return HQ(HT.tuple(ts),q,false);
+	foreach(j,t;types){ ts[j]=hvT(t); if(!items[j].err&&!items[j].t.eq(ts[j])) slqFail("mismatching quantum type"); err|=items[j].err; }
+	auto t=HT.tuple(ts);
+	return err?HQ(t,null,true):hqOf(t,items);
 }
 HQ[] hqUnpack(HV[] types,HQ v){
 	HT[16] room=void;
 	auto ts=types.length<=16?room[0..types.length]:new HT[types.length];
 	foreach(j,t;types) ts[j]=hvT(t);
 	if(!v.err&&!HT.tuple(ts).eq(v.t)) slqFail("mismatching quantum type");
-	return hqItems(v,ts);
+	auto r=hqGives(ts.length);
+	if(v.err) foreach(j,t;ts) r[j]=HQ(t,null,true);
+	else hqApart(v,ts,r);
+	return r;
 }
 // The type of the items of two types, one after the other.
 HT hqCatType(HT a,size_t n,HT b,size_t m){
@@ -2967,25 +3390,26 @@ HQ hqCatQ(HV n0,HV t0,HV n1,HV t1,HQ a,HQ b){
 	auto t=hqCatType(hvT(t0),hvN(n0,"negative length"),hvT(t1),hvN(n1,"negative length"));
 	if(!a.err&&!a.t.eq(hvT(t0))||!b.err&&!b.t.eq(hvT(t1))) slqFail("mismatching quantum type");
 	if(a.err||b.err) return HQ(t,null,true);
-	auto q=hpArray(a.q.length+b.q.length);
-	q[0..a.q.length]=a.q[]; q[a.q.length..$]=b.q[];
-	return HQ(t,q,false);
+	return hqJoin(t,a,b);
 }
 HQ[] hqUncat(HV n0,HV t0,HV n1,HV t1,HQ v){
 	auto ta=hvT(t0), tb=hvT(t1);
 	auto t=hqCatType(ta,hvN(n0,"negative length"),tb,hvN(n1,"negative length"));
 	auto r=hqGives(2);
 	if(v.err){ r[0]=HQ(ta,null,true); r[1]=HQ(tb,null,true); return r; }
-	if(!t.eq(v.t)||ta.n+tb.n!=v.q.length) slqFail("mismatching quantum type");
-	r[0]=HQ(ta,v.q[0..ta.n],false); r[1]=HQ(tb,v.q[ta.n..$],false);
+	if(!t.eq(v.t)) slqFail("mismatching quantum type");
+	HQ a, b;
+	hqCut(v,ta,tb,a,b);
+	r[0]=a; r[1]=b;
 	return r;
 }
-// The qubits of the bits of a value of a type, where the condition holds.
-HQ hqAllocBits(HT t,bool[] bits,HC h){
-	if(bits.length!=t.n) slqFail("mismatching length");
-	auto r=hpArray(t.n);
-	foreach(j,b;bits){ r[j]=hpNew(); if(b) hpXWhere(r[j],h); }
-	return HQ(t,r,false);
+HB hbOfBitvec(HT t,HV v){
+	immutable n=t.n;
+	if(!n&&v.k==HK.null_) return hbSmall(t,0);
+	auto items=hvItems(v,hqBitvec,n);
+	auto w=hbRoom(n);
+	if(items.ptr !is hvMany!(HK.bool_)(n).ptr) foreach(j,x;items) if(hvB(x)) w[j>>6]|=1UL<<(j&63);
+	return hbOfWords(t,w);
 }
 bool[] hqBitsOf(HV v,size_t n){
 	auto items=v.k==HK.null_&&n==0?null:hvItems(v,hqBitvec,n);
@@ -3324,32 +3748,40 @@ void hpDo(HpOp op,const(uint)[] a_,const(uint)[] b_,bool[] k,uint to,HC h){
 	auto w=b.length?null:hqWOf(vb);
 	qaPutWide(c,(ref const QaWait x)=>cast(QaWide)new HpArith(op,a,b,w,to,x));
 }
-void hqAddConst(size_t n,Z v,HQ a,HC h,bool sub){
-	if(a.err) return;
-	if(n!=a.q.length) slqFail("mismatching quantum type");
-	if(n) hpDo(sub?HpOp.sub:HpOp.add,a.q,null,hqUintBits(n,v),0,h);
+HQ hqAddConst(size_t n,Z v,HQ a,HC h,bool sub){
+	if(a.err) return a;
+	if(n!=a.t.n) slqFail("mismatching quantum type");
+	if(!n) return a;
+	auto r=HQ(a.t,hqReal(a,h),false,a.lent);
+	hpDo(sub?HpOp.sub:HpOp.add,r.q,null,hqUintBits(n,v),0,h);
+	return r;
 }
-void hqAddQ(size_t n,HQ b,HQ a,HC h,bool sub){
-	if(a.err||b.err) return;
-	if(n!=a.q.length||n!=b.q.length) slqFail("mismatching quantum type");
-	if(n) hpDo(sub?HpOp.sub:HpOp.add,a.q,b.q,null,0,h);
+HQ hqAddQ(size_t n,HQ b,HQ a,HC h,bool sub){
+	if(a.err||b.err) return a;
+	if(n!=a.t.n||n!=b.t.n) slqFail("mismatching quantum type");
+	if(!n) return a;
+	auto r=HQ(a.t,hqReal(a,h),false,a.lent);
+	hpDo(sub?HpOp.sub:HpOp.add,r.q,hqSee(b),null,0,h);
+	return r;
 }
 // A qubit that says how two words of qubits compare (`lt`: whether the first is less), where the condition holds.
 HQ hqCompare(bool lt,size_t n,HQ a,const(uint)[] b,bool[] k,HC h){
 	if(a.err) return HQ(HT.qubit,null,true);
+	if(a.t.n<n) slqFail("mismatching quantum type");
 	immutable at=hpNew();
-	if(n) hpDo(lt?HpOp.lt:HpOp.eq,a.q[0..n],b.length?b[0..n]:null,k,at,h);
+	if(n) hpDo(lt?HpOp.lt:HpOp.eq,hqSee(a)[0..n],b.length?b[0..n]:null,k,at,h);
 	else if(!lt) hpXWhere(at,h);
 	return HQ(HT.qubit,hpOne(at),false);
 }
 // The qubit of a comparison, turned around: it is what the comparison says.
 void hqUncompare(bool lt,size_t n,HQ a,const(uint)[] b,bool bErr,bool[] k,HQ q,HC h){
 	if(a.err||bErr||q.err||h&&h.err){ hqDropAll(q,h); return; }
-	if(a.q.length!=n||b.length&&b.length!=n) slqFail("mismatching quantum type");
-	immutable to=hpOwn(q.q[0]);
-	if(n) hpDo(lt?HpOp.lt:HpOp.eq,a.q,b,k,to,h);
+	if(a.t.n!=n||b.length&&b.length!=n||q.t.n!=1) slqFail("mismatching quantum type");
+	auto r=hqReal(q,h);
+	immutable to=hpOwn(r[0]);
+	if(n) hpDo(lt?HpOp.lt:HpOp.eq,hqSee(a),b,k,to,h);
 	else if(!lt) hpXWhere(to,h);
-	hqGo(q,h);
+	hpGo(r[0],h);
 }
 // What an error asks for: that no row is where the condition holds.
 void hqNever(HC h){
@@ -3378,17 +3810,37 @@ void hpMove(uint id,uint to,uint side,HC h){
 // The halves of a value, told apart by a qubit. Both have its places. Of a copy without one, each half has a copy of its own:
 // so it is known in which rows each of them still is.
 void hqSplit(HQ qc,HQ x,HC h,ref HQ a,ref HQ b){
-	a=x; b=x;
-	bool lent=false;
-	foreach(id;x.q){ if(hpLent(id)) lent=true; else hpHolds(id)++; }
-	if(!lent) return;
-	if(!qc.err&&qc.q.length!=1) slqFail("Expected a qubit");
-	auto h0=qc.err?h:hcWith(h,qc.q[0],false), h1=qc.err?h:hcWith(h,qc.q[0],true);
+	if(!qc.err&&qc.t.n!=1) slqFail("Expected a qubit");
+	if(!x.lent||x.form==HQForm.known){ if(!x.err) hqHold(x); a=x; b=x; return; }
+	HC h0=h, h1=h;
+	bool v;
+	if(!qc.err){
+		if(hqSure(qc,v)){ if(v) h0=hcNone(); else h1=hcNone(); }
+		else{ h0=hcWith(h,qc.q[0],false); h1=hcWith(h,qc.q[0],true); }
+	}
+	hqHalves(x,h0,h1,qc.err,a,b);
+}
+private void hqHalves(HQ x,HC h0,HC h1,bool err,ref HQ a,ref HQ b){
+	if(x.form==HQForm.tree){
+		auto ps=hqOpen(x);
+		auto pa=new HQ[ps.length], pb=new HQ[ps.length];
+		foreach(j,ref p;ps) hqHalves(p,h0,h1,err,pa[j],pb[j]);
+		HQ of(HQ[] parts){
+			auto N=new HqParts;
+			N.parts=parts; N.ends=x.node.ends.dup;
+			HQ r; r.t=x.t; r.node=N; r.form=HQForm.tree; r.lent=true;
+			return r;
+		}
+		a=of(pa); b=of(pb);
+		return;
+	}
+	if(!x.lent||x.form==HQForm.known){ hqHold(x); a=x; b=x; return; }
 	auto w0=hcKept(h0), w1=hcKept(h1);
-	a.q=hpKept(x.q); b.q=hpKept(x.q);
-	foreach(j,id;x.q) if(hpLent(id)){
-		a.q[j]=hpCopyOf(id,w0,qc.err||hcNever(h0));
-		b.q[j]=hpCopyOf(id,w1,qc.err||hcNever(h1));
+	a=HQ(x.t,hpKept(x.q),false,true); b=HQ(x.t,hpKept(x.q),false,true);
+	foreach(j,id;x.q){
+		if(!hpLent(id)){ hpHolds(id)++; continue; }
+		a.q[j]=hpCopyOf(id,w0,err||hcNever(h0));
+		b.q[j]=hpCopyOf(id,w1,err||hcNever(h1));
 		hpReturn(id);
 	}
 }
@@ -3396,25 +3848,86 @@ void hqSplit(HQ qc,HQ x,HC h,ref HQ a,ref HQ b){
 // qubit is 0, the first, where it is 1, the second.
 HQ hqMerge(HQ qc,HQ a,HQ b,HC h){
 	if(qc.err||h&&h.err){ hqDropAll(a,h); hqDropAll(b,h); return HQ(a.t,null,true); }
-	if(qc.q.length!=1) slqFail("Expected a qubit");
-	return hqMerge(qc.q[0],a,b,h);
-}
-HQ hqMerge(uint qc,HQ a,HQ b,HC h){
+	if(qc.t.n!=1) slqFail("Expected a qubit");
 	if(a.err&&b.err) return HQ(a.t,null,true);
+	bool v;
+	immutable sure=hqSure(qc,v);
 	if(a.err||b.err){
 		// The half that failed is where no row may be: the first where qc is 0, the second where it is 1.
-		hqNever(hcWith(h,qc,b.err));
+		if(!sure) hqNever(hcWith(h,qc.q[0],b.err)); else if(v==b.err) hqNever(h);
 		return a.err?b:a;
 	}
 	if(!a.t.eq(b.t)) slqFail("merge type mismatch: lhs "~a.t.toString()~" != rhs "~b.t.toString());
-	if(a.q.length!=b.q.length) slqFail("mismatching quantum type");
+	if(sure){ hqGo(v?a:b,hcNone()); return v?b:a; }
+	uint not=uint.max;
+	return hqMergeParts(qc.q[0],a,b,h,not);
+}
+// (`not`: a place that is what the qubit is not, once there is one.)
+private HQ hqMergeParts(uint qc,HQ a,HQ b,HC h,ref uint not){
+	if(a.form==HQForm.tree&&b.form==HQForm.tree&&a.node is b.node){ a.node.refs--; return a; }
+	if(a.form==HQForm.known&&b.form==HQForm.known){
+		auto x=a.bits, y=b.bits;
+		if(hbSame(x,y)){ hbDrop(y); return a; }
+	}
+	immutable n=a.t.n;
+	if(a.form!=HQForm.tree&&b.form!=HQForm.tree&&n<=hqSmall){
+		bool lent=a.lent||b.lent;
+		auto r=hqMergeLists(qc,hqTake(a),hqTake(b),h,not,lent);
+		return HQ(a.t,r,false,lent);
+	}
+	// Part by part.
+	if(a.form==HQForm.known) a=hqPieces(a);
+	if(b.form==HQForm.known) b=hqPieces(b);
+	auto pa=a.form==HQForm.tree?hqOpen(a):[a], pb=b.form==HQForm.tree?hqOpen(b):[b];
+	HQ[] got;
+	size_t i=0, j=0;
+	HQ x=pa[0], y=pb[0];
+	for(;;){
+		immutable nx=x.t.n, ny=y.t.n;
+		if(nx==ny){
+			got~=hqMergeParts(qc,x,y,h,not);
+			if(++i>=pa.length) break;
+			x=pa[i]; y=pb[++j];
+		}else if(nx<ny){
+			HQ y0, y1;
+			hqCut(y,hqRoom(nx),hqRoom(ny-nx),y0,y1);
+			got~=hqMergeParts(qc,x,y0,h,not);
+			x=pa[++i]; y=y1;
+		}else{
+			HQ x0, x1;
+			hqCut(x,hqRoom(ny),hqRoom(nx-ny),x0,x1);
+			got~=hqMergeParts(qc,x0,y,h,not);
+			x=x1; y=pb[++j];
+		}
+	}
+	return hqOf(a.t,got);
+}
+private uint[] hqMergeLists(uint qc,uint[] a,uint[] b,HC h,ref uint not,ref bool lent){
 	// A qubit that both halves have is the whole one's, and so is a copy of the same one. Where they have two, one of them moves
 	// to the place of the other, if nothing else is there in other rows, or both to a new one.
-	auto r=hpArray(a.q.length);
-	foreach(j,x;a.q){
-		immutable y=b.q[j], lx=hpLent(x), ly=hpLent(y), ox=hpHolds(x)==1, oy=hpHolds(y)==1;
-		if(x==y){ r[j]=y; hpHolds(x)--; }
-		else if(lx&&ly&&ox&&hpAt(x)==hpAt(y)){ r[j]=x; auto c=&hpCopies[x^hpCopy]; c.where=hcKept(h); c.never=hcNever(h); hpReturn(y); }
+	auto r=hpArray(a.length);
+	foreach(j,x;a){
+		immutable y=b[j];
+		if(x==y){ r[j]=y; if(!hpIsAlways(x)) hpHolds(x)--; continue; }
+		immutable fx=hpIsAlways(x), fy=hpIsAlways(y);
+		if(fx&&fy){
+			// (0 in one half and 1 in the other: what the qubit is, or what it is not.)
+			lent=true;
+			if(fy&&y==hpYes) r[j]=hpCopyOf(qc,hcKept(h),hcNever(h));
+			else if(not!=uint.max) r[j]=hpCopyOf(not,hcKept(h),hcNever(h));
+			else{ r[j]=not=hpNew(); hpXWhere(not,h,qc|qaZero); }
+			continue;
+		}
+		if(fx||fy){
+			immutable z=fx?y:x, one=(fx?x:y)==hpYes, there=fx?qc:qc|qaZero, here=there^qaZero;
+			uint at=z;
+			if(hpLent(z)||hpHolds(z)>1){ at=hpNew(); hpMove(z,at,there,h); }
+			r[j]=at;
+			if(one) hpXWhere(hpOwn(at),h,here);
+			continue;
+		}
+		immutable lx=hpLent(x), ly=hpLent(y), ox=hpHolds(x)==1, oy=hpHolds(y)==1;
+		if(lx&&ly&&ox&&hpAt(x)==hpAt(y)){ r[j]=x; auto c=&hpCopies[x^hpCopy]; c.where=hcKept(h); c.never=hcNever(h); hpReturn(y); }
 		else if(!ly&&oy&&(lx||!ox||hpZero(hpAt(x)))){ r[j]=y; hpMove(x,hpOwn(y),qc|qaZero,h); }
 		else if(!lx&&ox){ r[j]=x; hpMove(y,hpOwn(x),qc,h); }
 		else{
@@ -3423,10 +3936,11 @@ HQ hqMerge(uint qc,HQ a,HQ b,HC h){
 			hpMove(x,at,qc|qaZero,h); hpMove(y,at,qc,h);
 		}
 	}
-	return HQ(a.t,r,false);
+	return r;
 }
 // A value goes without a word of what it was: no two rows may be the same then.
 void hqForget(HQ q,HC h){
+	if(q.form==HQForm.known){ if(q.x !is null) hbLeave(q.x); return; }
 	foreach(at;0..qaQubits) if(qaHas[at]==2) qaPendOut(at);
 	if(!hqDropAll(q,h)||q.err) return;
 	qaQueueOut();
@@ -3775,14 +4289,17 @@ noreturn hbNotClassical(string what){
 	slqFail("cannot apply "~what~" to classical values");
 }
 // A value that goes, where it has to be what another is (which stays), or that has from a bit on.
+// (On a state, that is asked for where a condition holds.)
+__gshared HC hbCondition; __gshared bool hbOnState;
+void hbBad(){ if(hbOnState) hqNever(hbCondition); else if(hqChecking) slqFail("bad forget"); }
 void hbGo(HB q,HB want){
-	if(hqChecking&&!hbSame(q,want)) slqFail("bad forget");
+	if((hqChecking||hbOnState)&&!hbSame(q,want)) hbBad();
 	hbDrop(q);
 }
 void hbGo(HB q,ref const HB from,size_t at){
-	if(hqChecking){
+	if(hqChecking||hbOnState){
 		auto want=hbPart(from,at,q.t);
-		if(!hbSame(q,want)) slqFail("bad forget");
+		if(!hbSame(q,want)) hbBad();
 		hbDrop(want);
 	}
 	hbDrop(q);
@@ -3802,7 +4319,9 @@ __gshared HbPromoted[256] hbPromoted;
 bool hbPromote(HV f,HV[] items,HT t,ref HB r){
 	immutable n=items.length;
 	// (Where a program has no call of a value in this way, as for an array that is always empty, no value has been lowered for it.)
-	if(f.k!=HK.func||n&&hqFnOf(f).v[5]==vmNone) return false;
+	if(f.k!=HK.func) return false;
+	immutable onState=hqFnOf(f).v[5]==vmNone;
+	if(onState&&n&&hqFnOf(f).v[1]==vmNone) return false;
 	immutable keep=n*t.n>=512;
 	HbPromoted* kept;
 	if(keep){
@@ -3816,7 +4335,12 @@ bool hbPromote(HV f,HV[] items,HT t,ref HB r){
 	auto bits=hbRoom(n*t.n);
 	foreach(j,ref x;items){
 		HV[] rc; HB[] rq;
-		hqCallAsCRev(f,[x],null,null,rc,rq,1);
+		if(!onState) hqCallAsCRev(f,[x],null,null,rc,rq,1);
+		else{
+			HQ[] made;
+			hqCallFull(f,[x],null,null,rc,made,null,1);
+			if(made.length==1&&!made[0].err&&made[0].form==HQForm.known) rq=[made[0].bits];
+		}
 		if(rq.length!=1||!rq[0].t.eq(t)) return false;
 		hbInto(rq[0],0,t.n,bits,j*t.n);
 		hbDrop(rq[0]);
@@ -3826,6 +4350,15 @@ bool hbPromote(HV f,HV[] items,HT t,ref HB r){
 	return true;
 }
 private bool hvSize(ref const HV v,out size_t n){ if(v.k!=HK.int_||!v.i.small||v.i.val<0) return false; n=cast(size_t)v.i.val; return true; }
+// A value many times. (It stays.)
+HB hbRepeat(size_t n,HT t,HB v){
+	auto rt=HT.vector(n,t);
+	if(rt.n<=64){ ulong w=0; if(t.n) foreach(j;0..n) w|=v.w<<(j*t.n); return hbSmall(rt,w); }
+	if(t.n>=1024){ auto parts=new HB[n]; parts[]=v; foreach(ref p;parts) hbShare(p); return hbNode(rt,hbParts(parts)); }
+	auto bits=hbRoom(rt.n);
+	foreach(j;0..n) hbInto(v,0,t.n,bits,j*t.n);
+	return hbOfWords(rt,bits);
+}
 bool hbNative(VFn* f,ref VS s,HV[] cv,HB[] qv){
 	size_t n, k;
 	HT t;
@@ -3877,14 +4410,10 @@ bool hbNative(VFn* f,ref VS s,HV[] cv,HB[] qv){
 			t=c(1).qt;
 			auto v=&qv[s.qca[0]];
 			if(!v.t.eq(t)) return false;
-			auto rt=HT.vector(n,t);
-			HB r;
-			if(rt.n<=64){ ulong w=0; if(t.n) foreach(j;0..n) w|=v.w<<(j*t.n); r=hbSmall(rt,w); }
-			else if(t.n>=1024){ auto parts=new HB[n]; parts[]=*v; foreach(ref p;parts) hbShare(p); r=hbNode(rt,hbParts(parts)); }
-			else{ auto bits=hbRoom(rt.n); foreach(j;0..n) hbInto(*v,0,t.n,bits,j*t.n); r=hbOfWords(rt,bits); }
+			auto r=hbRepeat(n,t,*v);
 			if(!f.rev){ qv[s.qrt[0]]=r; return true; }
 			auto q=qv[s.qia[0]];
-			if(!q.t.eq(rt)){ hbDrop(r); return false; }
+			if(!q.t.eq(r.t)){ hbDrop(r); return false; }
 			hbGo(q,r); hbDrop(r);
 			return true;
 		}
@@ -3894,6 +4423,84 @@ bool hbNative(VFn* f,ref VS s,HV[] cv,HB[] qv){
 			if(q.t is null||!q.t.eq(hqUintType(n))) return false;
 			cv[s.crt[0]]=hvInt(n<=62?Z(cast(long)q.w):hqWordsZ(hbWords(q)));
 			hbDrop(q);
+			return true;
+		}
+		default: return false;
+	}
+}
+// The number that a value is, if it is known and no more than a word.
+bool hqNumber(ref const HQ v,out ulong i){
+	if(v.form!=HQForm.known) return false;
+	if(v.x is null){ i=v.w; return true; }
+	auto b=v.bits;
+	i=hbAt(b,0,64);
+	for(size_t at=64;at<b.t.n;at+=64) if(hbAt(b,at,b.t.n-at<64?b.t.n-at:64)) return false;
+	return true;
+}
+// The same functions of Silq's library as `hbNative` does, on the state.
+bool hqNativeQ(VFn* f,ref VS s,HV[] cv,HQ[] qv,HC h){
+	size_t n, k;
+	HT t;
+	ref HV c(size_t j){ return cv[s.ca[j]]; }
+	static bool fine(ref const HQ v,HT t){ return v.t !is null&&!v.err&&(cast(HT)v.t).eq(t); }
+	switch(f.native){
+		case HqNative.qindex, HqNative.qswap:{
+			if(!hvSize(c(0),n)||c(1).k!=HK.qtype||!hvSize(c(2),k)) return false;
+			t=c(1).qt;
+			immutable swap=f.native==HqNative.qswap;
+			auto arr=swap?&qv[s.qia[0]]:&qv[s.qca[0]], ix=&qv[s.qca[swap?0:1]];
+			ulong i;
+			if(ix.t is null||ix.err||ix.t.n!=k||!fine(*arr,HT.vector(n,t))||!hqNumber(*ix,i)||i>=n) return false;
+			if(swap){
+				auto v=qv[s.qia[1]], a=*arr;
+				if(!fine(v,t)) return false;
+				v.t=t;
+				auto old=hqSwapAt(a,i*t.n,v);
+				qv[s.qrt[0]]=a; qv[s.qrt[1]]=old;
+			}else if(!f.rev) qv[s.qrt[0]]=hqCopy(*arr,i*t.n,t,h);
+			else{ auto q=qv[s.qia[0]]; if(!fine(q,t)) return false; hqUncopy(*arr,i*t.n,q,h); }
+			return true;
+		}
+		case HqNative.promote:{
+			if(!hvSize(c(1),n)||c(2).k!=HK.qtype||c(3).k!=HK.box||c(3).tag!=hqTuple||c(3).items.length!=n||!hvSize(c(4),k)||k>n) return false;
+			HB r;
+			if(f.rev&&!fine(qv[s.qia[0]],HT.vector(k,c(2).qt))||!hbPromote(c(0),c(3).items[0..k],c(2).qt,r)) return false;
+			if(!f.rev) qv[s.qrt[0]]=HQ(r);
+			else{ hqUncopy(HQ(r),0,qv[s.qia[0]],h); hbDrop(r); }
+			return true;
+		}
+		case HqNative.slice:{
+			size_t to;
+			if(!hvSize(c(0),n)||c(1).k!=HK.qtype||!hvSize(c(2),k)||!hvSize(c(3),to)||k>to||to>n) return false;
+			t=c(1).qt;
+			auto arr=&qv[s.qca[0]];
+			auto st=HT.vector(to-k,t);
+			if(!fine(*arr,HT.vector(n,t))) return false;
+			if(!f.rev){ qv[s.qrt[0]]=hqCopy(*arr,k*t.n,st,h); return true; }
+			auto q=qv[s.qia[0]];
+			if(!fine(q,st)) return false;
+			hqUncopy(*arr,k*t.n,q,h);
+			return true;
+		}
+		case HqNative.repeat:{
+			if(!hvSize(c(0),n)||c(1).k!=HK.qtype) return false;
+			t=c(1).qt;
+			auto v=&qv[s.qca[0]];
+			if(!fine(*v,t)||v.form!=HQForm.known) return false;
+			auto r=hbRepeat(n,t,v.bits);
+			if(!f.rev){ qv[s.qrt[0]]=HQ(r); return true; }
+			auto q=qv[s.qia[0]];
+			if(!fine(q,r.t)){ hbDrop(r); return false; }
+			hqUncopy(HQ(r),0,q,h); hbDrop(r);
+			return true;
+		}
+		case HqNative.measure:{
+			if(!hvSize(c(0),n)||s.crt.length!=1) return false;
+			auto q=qv[s.qia[0]];
+			if(!fine(q,hqUintType(n))) return false;
+			auto w=hbRoom(n);
+			hpMeasure(q,(size_t j,bool v){ if(v) w[j>>6]|=1UL<<(j&63); });
+			cv[s.crt[0]]=hvInt(n<=62?Z(n?cast(long)w[0]:0L):hqWordsZ(w));
 			return true;
 		}
 		default: return false;
@@ -4269,39 +4876,68 @@ immutable string[] hqBuiltinNames=[
 	"primitive.qfixed.inv", "silq_builtin.iaddq", "silq_builtin.iltc", "silq_builtin.ieqc", "silq_builtin.iltq",
 	"silq_builtin.ieqq"
 ];
+// Those that make of qubits that are known others that are.
+immutable bool[] hqPlain=(){
+	bool[] r;
+	foreach(s;hqBuiltinNames){
+		bool other=false;
+		foreach(x;["qbuiltin.H","qbuiltin.rX","qbuiltin.rY","qbuiltin.phase","qbuiltin.error","qbuiltin.abort","silq_builtin.print"]) other|=s==x;
+		r~=!other;
+	}
+	return r;
+}();
 uint hqBuiltinId(string name){ foreach(i,s;hqBuiltinNames) if(s==name) return cast(uint)i; return uint.max; }
 // A builtin on the state (`rev`: reversed), under the qubits of `ctl`.
 void hqBuiltinFull(uint id,string name,bool rev,HV[] c,HQ[] qc,HQ[] qi,ref HV[] rc,ref HQ[] rq,HC ctl){
 	rc=null; rq=null;
 	enum of(string name)=hqBuiltinId(name);
 	void a(size_t nc,size_t nqc,size_t nqi){ hqArity(name,c.length,qc.length,qi.length,nc,nqc,nqi); }
-	switch(id){
-		case of!"qbuiltin.alloc_unit": a(0,0,rev); if(!rev) rq=hqGives(hqUnit()); return;
-		case of!"qbuiltin.alloc_0", of!"qbuiltin.alloc_1":
-			a(0,0,rev);
-			if(!rev) rq=hqGives(hqNewQubit(id==of!"qbuiltin.alloc_1",ctl));
-			else{ if(!qi[0].err&&!qi[0].t.eq(HT.qubit)) slqFail("mismatching quantum type"); hqFreeBits(qi[0],[id==of!"qbuiltin.alloc_1"],ctl); }
-			return;
-		case of!"qbuiltin.alloc_bitvec":{
-			a(2,0,rev);
-			auto t=hvT(c[0]);
-			if(!rev) rq=hqGives(hqAllocBits(t,hqBitsOf(c[1],t.n),ctl));
-			else{ if(!qi[0].err&&!qi[0].t.eq(t)) slqFail("mismatching quantum type"); hqFreeBits(qi[0],hqBitsOf(c[1],t.n),ctl); }
+	if(id<hqPlain.length&&hqPlain[id]&&!(ctl&&ctl.err)&&!(rev&&hqIsFixed(name))){
+		// What is known is as on classical values, and so is what is made of it.
+		bool known=true;
+		foreach(ref x;qc) known&=x.form==HQForm.known;
+		foreach(ref x;qi) known&=x.form==HQForm.known;
+		if(known){
+			HB[8] room=void;
+			auto all=qc.length+qi.length<=8?room[0..qc.length+qi.length]:new HB[qc.length+qi.length];
+			foreach(j,ref x;qc) all[j]=x.bits;
+			foreach(j,ref x;qi) all[qc.length+j]=x.bits;
+			HB[] got;
+			auto before=hbCondition;
+			immutable was=hbOnState;
+			hbCondition=ctl; hbOnState=true;
+			scope(exit){ hbCondition=before; hbOnState=was; }
+			hqBuiltinAsCDir(id,name,rev,c,all[0..qc.length],all[qc.length..$],rc,got);
+			rq=hqGives(got.length);
+			foreach(j,ref x;got) rq[j]=HQ(x);
 			return;
 		}
+	}
+	// (A value that is freed has to be this.)
+	void is_(HB want){
+		if(qi[0].err){ hqDropAll(qi[0],ctl); return; }
+		if(!qi[0].t.eq(want.t)) slqFail("mismatching quantum type");
+		hqUncopy(HQ(want),0,qi[0],ctl);
+		hbDrop(want);
+	}
+	switch(id){
+		case of!"qbuiltin.alloc_unit": a(0,0,rev); if(!rev) rq=hqGives(hqUnit()); return;
+		case of!"qbuiltin.alloc_0", of!"qbuiltin.alloc_1": a(0,0,1); is_(hbQubit(id==of!"qbuiltin.alloc_1")); return;
+		case of!"qbuiltin.alloc_bitvec":{ a(2,0,1); auto t=hvT(c[0]); is_(hbOfBitvec(t,c[1])); return; }
 		case of!"qbuiltin.measure_qubit": if(rev) break; a(0,0,1); rc=[hvBool(hqMeasureQubit(qi[0]))]; return;
 		case of!"qbuiltin.measure_bitvec": if(rev) break; a(1,0,1); rc=[hqMeasureBits(qi[0])]; return;
 		case of!"qbuiltin.I": a(0,0,1); rq=hqGives(qi[0]); return;
-		case of!"qbuiltin.X": a(0,0,1); hqGate(qi[0],qX,ctl); rq=hqGives(qi[0]); return;
-		case of!"qbuiltin.Y": a(0,0,1); hqGate(qi[0],qY,ctl); rq=hqGives(qi[0]); return;
-		case of!"qbuiltin.H": a(0,0,1); hqGate(qi[0],qH,ctl); rq=hqGives(qi[0]); return;
-		case of!"qbuiltin.rX": a(1,0,1); hqGate(qi[0],qRotX(rev?-hvF(c[0]):hvF(c[0])),ctl); rq=hqGives(qi[0]); return;
-		case of!"qbuiltin.rY": a(1,0,1); hqGate(qi[0],qRotY(rev?-hvF(c[0]):hvF(c[0])),ctl); rq=hqGives(qi[0]); return;
+		case of!"qbuiltin.X": a(0,0,1); rq=hqGives(hqGate(qi[0],qX,ctl)); return;
+		case of!"qbuiltin.Y": a(0,0,1); rq=hqGives(hqGate(qi[0],qY,ctl)); return;
+		case of!"qbuiltin.H": a(0,0,1); rq=hqGives(hqGate(qi[0],qH,ctl)); return;
+		case of!"qbuiltin.rX": a(1,0,1); rq=hqGives(hqGate(qi[0],qRotX(rev?-hvF(c[0]):hvF(c[0])),ctl)); return;
+		case of!"qbuiltin.rY": a(1,0,1); rq=hqGives(hqGate(qi[0],qRotY(rev?-hvF(c[0]):hvF(c[0])),ctl)); return;
 		case of!"qbuiltin.phase": a(1,0,0); hqPhase(rev?-hvF(c[0]):hvF(c[0]),ctl); return;
 		case of!"qbuiltin.dup":
 			a(0,1,rev);
 			if(!rev) rq=hqGives(hqDup(qc[0],ctl));
-			else{ if(!qi[0].err&&!qi[0].t.eq(qc[0].t)) slqFail("mismatching quantum type"); hqUndup(qc[0].q,qc[0].err,qi[0],ctl); }
+			else if(qi[0].err||qc[0].err) hqDropAll(qi[0],ctl);
+			else{ if(!qi[0].t.eq(qc[0].t)) slqFail("mismatching quantum type"); hqUncopy(qc[0],0,qi[0],ctl); }
 			return;
 		case of!"qbuiltin.lifted_X":
 			a(0,1,rev);
@@ -4329,10 +4965,8 @@ void hqBuiltinFull(uint id,string name,bool rev,HV[] c,HQ[] qc,HQ[] qi,ref HV[] 
 		case of!"qbuiltin.abort": hqAbort("",0);
 		case of!"silq_builtin.print": a(1,0,0); hqPrint(c[0]); return;
 		case of!"silq_builtin.alloc_uint":{
-			a(2,0,rev);
-			immutable n=hvN(c[0],"negative width");
-			if(!rev) rq=hqGives(hqAllocBits(hqUintType(n),hqUintBits(n,hvZ(c[1])),ctl));
-			else{ if(!qi[0].err&&!qi[0].t.eq(hqUintType(n))) slqFail("mismatching quantum type"); hqFreeBits(qi[0],hqUintBits(n,hvZ(c[1])),ctl); }
+			a(2,0,1);
+			is_(hbUint(hvN(c[0],"negative width"),hvZ(c[1])));
 			return;
 		}
 		case of!"silq_builtin.cindex_i":{
@@ -4342,8 +4976,9 @@ void hqBuiltinFull(uint id,string name,bool rev,HV[] c,HQ[] qc,HQ[] qi,ref HV[] 
 			auto arr=qc[0];
 			if(!arr.err&&!arr.t.eq(HT.vector(n,t))) slqFail("mismatching quantum type");
 			if(i>=n) slqFail("index out of bounds");
-			if(!rev) rq=hqGives(arr.err?HQ(t,null,true):HQ(t,hqCopies(arr.q[i*t.n..(i+1)*t.n],ctl),false));
-			else hqUndup(arr.err?null:arr.q[i*t.n..(i+1)*t.n],arr.err,qi[0],ctl);
+			if(!rev) rq=hqGives(arr.err?HQ(t,null,true):hqCopy(arr,i*t.n,t,ctl));
+			else if(arr.err||qi[0].err) hqDropAll(qi[0],ctl);
+			else{ if(!qi[0].t.eq(t)) slqFail("mismatching quantum type"); hqUncopy(arr,i*t.n,qi[0],ctl); }
 			return;
 		}
 		case of!"silq_builtin.cswap_i":{
@@ -4353,21 +4988,18 @@ void hqBuiltinFull(uint id,string name,bool rev,HV[] c,HQ[] qc,HQ[] qi,ref HV[] 
 			if(i>=n) slqFail("cswap_i: index out of bounds");
 			auto arr=qi[0], item=qi[1];
 			if(!arr.err&&!arr.t.eq(HT.vector(n,t))||!item.err&&!item.t.eq(t)) slqFail("mismatching quantum type");
-			auto old=arr.err?HQ(t,null,true):HQ(t,arr.q[i*t.n..(i+1)*t.n],false);
-			uint[] q;
-			immutable err=item.err||arr.err&&n>1;
-			if(!err){
-				q=arr.err?item.q:hpKept(arr.q);
-				if(!arr.err) q[i*t.n..(i+1)*t.n]=item.q[];
-			}
+			auto old=HQ(t,null,true);
+			immutable whole=arr.err;
+			if(!arr.err) old=hqSwapAt(arr,i*t.n,item.err?HQ(hbOfWords(t,hbRoom(t.n))):item);
 			rq=hqGives(2);
-			rq[0]=HQ(HT.vector(n,t),q,err); rq[1]=old;
+			if(item.err||whole&&n>1) rq[0]=HQ(HT.vector(n,t),null,true);
+			else{ rq[0]=whole?item:arr; rq[0].t=HT.vector(n,t); }
+			rq[1]=old;
 			return;
 		}
 		case of!"silq_builtin.iaddc":
 			a(2,0,1);
-			hqAddConst(hvN(c[0],"negative width"),hvZ(c[1]),qi[0],ctl,rev);
-			rq=hqGives(qi[0]);
+			rq=hqGives(hqAddConst(hvN(c[0],"negative width"),hvZ(c[1]),qi[0],ctl,rev));
 			return;
 		case of!"primitive.qfixed.sin", of!"primitive.qfixed.cos", of!"primitive.qfixed.asin", of!"primitive.qfixed.acos", of!"primitive.qfixed.inv":
 			a(id==of!"primitive.qfixed.inv"?3:2,0,1);
@@ -4378,8 +5010,7 @@ void hqBuiltinFull(uint id,string name,bool rev,HV[] c,HQ[] qc,HQ[] qi,ref HV[] 
 			return;
 		case of!"silq_builtin.iaddq":
 			a(1,1,1);
-			hqAddQ(hvN(c[0],"negative width"),qc[0],qi[0],ctl,rev);
-			rq=hqGives(qi[0]);
+			rq=hqGives(hqAddQ(hvN(c[0],"negative width"),qc[0],qi[0],ctl,rev));
 			return;
 		case of!"silq_builtin.iltc", of!"silq_builtin.ieqc":{
 			a(2,1,rev);
@@ -4391,8 +5022,8 @@ void hqBuiltinFull(uint id,string name,bool rev,HV[] c,HQ[] qc,HQ[] qi,ref HV[] 
 		case of!"silq_builtin.iltq", of!"silq_builtin.ieqq":{
 			a(1,2,rev);
 			immutable n=hvN(c[0],"negative width");
-			if(!rev) rq=hqGives(qc[1].err?HQ(HT.qubit,null,true):hqCompare(id==of!"silq_builtin.iltq",n,qc[0],qc[1].q,null,ctl));
-			else hqUncompare(id==of!"silq_builtin.iltq",n,qc[0],qc[1].q,qc[1].err,null,qi[0],ctl);
+			if(!rev) rq=hqGives(qc[1].err?HQ(HT.qubit,null,true):hqCompare(id==of!"silq_builtin.iltq",n,qc[0],hqSee(qc[1]),null,ctl));
+			else hqUncompare(id==of!"silq_builtin.iltq",n,qc[0],qc[1].err?null:hqSee(qc[1]),qc[1].err,null,qi[0],ctl);
 			return;
 		}
 		default: break;
@@ -4444,10 +5075,11 @@ bool[] hqFixed(string name,HV[] c,const(bool)[] x){
 HQ hqFixedQ(string name,HV[] c,HQ x,HC ctl){
 	immutable n=hvN(c[1],"number of bits is too large");
 	if(x.err||ctl&&ctl.err){ hqDropAll(x,ctl); return HQ(hqUintType(n),null,true); }
-	if(x.q.length!=hvN(c[0],"number of bits is too large")) slqFail("mismatching quantum type");
-	auto r=new uint[n], from=new uint[x.q.length];
+	if(x.t.n!=hvN(c[0],"number of bits is too large")) slqFail("mismatching quantum type");
+	auto given_=hqSee(x);
+	auto r=new uint[n], from=new uint[given_.length];
 	foreach(ref at;r) at=hpNew();
-	foreach(j,id;x.q) from[j]=hpAt(id);
+	foreach(j,id;given_) from[j]=hpAt(id);
 	auto v=new bool[from.length];
 	uint[24] room=void;
 	auto conds=hcAnd(ctl,null,room[]);
@@ -4487,7 +5119,7 @@ void hqBuiltinAsCDir(uint id,string name,bool rev,HV[] c,HB[] qc,HB[] qi,ref HV[
 		case of!"qbuiltin.alloc_bitvec":{
 			a(2,0,rev);
 			auto t=hvT(c[0]);
-			auto v=hbOfBools(t,hqBitsOf(c[1],t.n));
+			auto v=hbOfBitvec(t,c[1]);
 			if(!rev) rq=hbGives(v); else{ is_(qi[0],t); hbGo(qi[0],v); }
 			return;
 		}
@@ -4495,7 +5127,7 @@ void hqBuiltinAsCDir(uint id,string name,bool rev,HV[] c,HB[] qc,HB[] qi,ref HV[
 		case of!"qbuiltin.measure_bitvec": if(rev) break; a(1,0,1); rc=[hbMeasureBits(qi[0])]; return;
 		case of!"qbuiltin.I": a(0,0,1); rq=hbGives(qi[0]); return;
 		case of!"qbuiltin.X": a(0,0,1); rq=hbGives(hbFlip(qi[0])); return;
-		case of!"qbuiltin.Y": a(0,0,1); if(hqOnlyBits) hqPhase(hbBit(qi[0])?-PI/2:PI/2,null); rq=hbGives(hbFlip(qi[0])); return;
+		case of!"qbuiltin.Y": a(0,0,1); if(hqOnlyBits||hbOnState) hqPhase(hbBit(qi[0])?-PI/2:PI/2,hbOnState?hbCondition:null); rq=hbGives(hbFlip(qi[0])); return;
 		case of!"qbuiltin.H", of!"qbuiltin.rX", of!"qbuiltin.rY": hbNotClassical(name);
 		case of!"qbuiltin.phase": a(1,0,0); if(hqOnlyBits) hqPhase(rev?-hvF(c[0]):hvF(c[0]),null); return;
 		case of!"qbuiltin.dup":
@@ -4799,17 +5431,17 @@ void hqAsCOnState(uint fi,HV[] c,ref HV[] cr){
 struct HpKept{
 	uint qubits; Col[] words; ulong[] not, reads, writes, maskOf, valueOf, fixed, fill, must, may, lose, free, left;
 	uint[] last; ulong[] askedAt; QaDef[] defs; ulong[] time; ushort[] counts, readBy; QaM[] pend; ubyte[] has; uint[] held; size_t low;
-	HpCopy[] copies; uint copied, spare; uint[] first;
+	HpCopy[] copies; uint copied, spare; uint[] first; uint no, yes;
 }
 HpKept hpStow(){
-	return HpKept(qaQubits,qaWords,qaNot,qaReads,qaWrites,qaMaskOf,qaValueOf,qaFixed,qaFill,qaMust,qaMay,qaLose,hpFree,hpLeft,qaLast,qaAskedAt,qaDefs,qaTime,qaCounts,qaReadBy,qaPend,qaHas,hpHeld,hpLow,hpCopies,hpCopied,hpSpare,hpFirst);
+	return HpKept(qaQubits,qaWords,qaNot,qaReads,qaWrites,qaMaskOf,qaValueOf,qaFixed,qaFill,qaMust,qaMay,qaLose,hpFree,hpLeft,qaLast,qaAskedAt,qaDefs,qaTime,qaCounts,qaReadBy,qaPend,qaHas,hpHeld,hpLow,hpCopies,hpCopied,hpSpare,hpFirst,hpNo,hpYes);
 }
 void hpInstall(ref HpKept k){
 	qaQueued=0; qaCondsUsed=0; qaChecks=0; qaLoses=qaEnds=false; qaGoneSteps=qaFactorsIn=0;
 	qaQubits=k.qubits; qaWords=k.words; qaNot=k.not; qaReads=k.reads; qaWrites=k.writes; qaMaskOf=k.maskOf; qaValueOf=k.valueOf; qaFixed=k.fixed; qaFill=k.fill;
 	qaMust=k.must; qaMay=k.may; qaLose=k.lose; hpFree=k.free; hpLeft=k.left;
 	qaLast=k.last; qaAskedAt=k.askedAt; qaDefs=k.defs; qaTime=k.time; qaCounts=k.counts; qaReadBy=k.readBy; qaPend=k.pend; qaHas=k.has; hpHeld=k.held; hpLow=k.low;
-	hpCopies=k.copies; hpCopied=k.copied; hpSpare=k.spare; hpFirst=k.first;
+	hpCopies=k.copies; hpCopied=k.copied; hpSpare=k.spare; hpFirst=k.first; hpNo=k.no; hpYes=k.yes;
 	if(qaConds.length<8*qaWords.length+8192) qaConds.length=16*qaWords.length+8192;
 	if(hqVWheres.length&&qaEndWhere.length<qaDefs.length) qaEndWhere.length=qaDefs.length;
 }
@@ -4821,9 +5453,9 @@ void hpRun(uint fi,HV[] c,ref HV[] cr,ref HQ[] qr){
 	if(qChecking){
 		qaQueueOut(); hpCheck();
 		size_t held=0, had=0;
-		foreach(n;hpHeld) held+=n;
+		foreach(at,n;hpHeld) if(!hpIsAlways(cast(uint)at)) held+=n;
 		foreach(ref x;hpCopies[0..hpCopied]) held+=x.held-(x.held&&x.own);
-		foreach(ref q;qr) had+=q.q.length;
+		foreach(ref q;qr) if(!q.err) foreach(id;hqSee(q)) had+=!hpIsAlways(id);
 		if(held!=had) slqFail("slq2d: qubits that no value has are not free; this is a bug in slq2d");
 	}
 }
@@ -4836,7 +5468,7 @@ void hpRunBits(uint fi,ref HV[] cr,ref HQ[] qr){
 	hqVmBits(fi,null,null,null,cr,got);
 	hqOnlyBits=false;
 	qr=new HQ[got.length];
-	foreach(j,ref x;got) qr[j]=hqAllocBits(x.t,hbBools(x),null);
+	foreach(j,ref x;got) qr[j]=HQ(x);
 }
 void hqVmBits(uint fi,HV[] c,HB[] qc,HB[] qi,ref HV[] cr,ref HB[] qr){
 	auto f=&hqVFns[fi];
@@ -5362,7 +5994,7 @@ private void hqVmFnAt(VMode mode,Q)(ref VS s,uint fi,HV[] cv,Q[] qv,HC k){
 	static if(mode==VMode.bits){ alias qs=hqBStack; alias ss=hqSBStack; }else{ alias qs=hqQStack; alias ss=hqSQStack; }
 	if(s.ca.length!=f.cargs.length) slqFail("wrong number of classical arguments for "~f.name);
 	if(s.qca.length!=f.qcargs.length||s.qia.length!=f.qins.length) slqFail("wrong number of quantum arguments for "~f.name);
-	static if(mode==VMode.bits) if(f.native&&s.qrt.length==f.qouts.length&&hbNative(f,s,cv,qv)) return;
+	if(f.native&&s.qrt.length==f.qouts.length){ static if(mode==VMode.bits){ if(hbNative(f,s,cv,qv)) return; } else if(hqNativeQ(f,s,cv,qv,k)) return; }
 	HV* m0; Q* m1; Q[]* m2;
 	auto c=hqCStack.take(f.ncregs,m0); scope(exit) hqCStack.give(c,m0);
 	auto q=qs.take(f.nqregs,m1); scope(exit) qs.give(q,m1);
