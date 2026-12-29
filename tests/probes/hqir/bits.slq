@@ -1,0 +1,91 @@
+// Programs without a superposition: slq2d runs them on the bits of their qubits.
+numbers:=[3,1,4,1,5,9,2,6,5,3,5,8,9,7,9,3,2,3,8,4,6,2,6,4,3,3,8,3,2,7,9,5]:!uint[16][];
+rows:=[[1,2,3],[4,5,6],[7,8,9],[10,11,12]]:(!uint[8]^3)[];
+pairs:=[(1:!uint[5],true),(2:!uint[5],false),(30:!uint[5],true)];
+def looks(){
+	x:=5:uint[8];
+	s:=0:uint[16];
+	for k in 0..12{ s+=numbers[x+k]; }
+	r:=rows[x%4];
+	p:=pairs[x%3];
+	long:=vector(700,9:!uint[70])~[2^69+1 as !uint[70],5:!uint[70]];
+	z:=700:uint[12];
+	l:=long[701:uint[12]]+long[z]+long[0:uint[1]];
+	return (s,r,p,l,x);
+}
+// Arrays of qubits: components at places that are in qubits as well, read, written and exchanged.
+def arrays(){
+	a:=vector(40,0:uint[33]);
+	for i in 0..40{ a[i]+=i*i; }
+	x:=7:uint[6];
+	y:=dup(a[x])+a[x+1];
+	(a[x],y):=(y,a[x]);
+	a[3]+=2^32;
+	(a[1],a[2]):=(a[2],a[1]);
+	b:=a[5..12]~a[30..40]~[2^33-1 as uint[33]];
+	c:=dup(b)~b;
+	c[x]+=1;
+	n:=c.length;
+	return (a[0..4],c[n-1],c[n-3..n],n,x,y);
+}
+// Many versions of a large array that are there at the same time, of which each has another component.
+def versions(const a:uint[31][],n:!ℕ)lifted:uint[31][]{
+	b:=dup(a);
+	for i in 0..n{
+		b[(i*331)%a.length]+=i+1;
+		if i%5=0{ (b[i],b[i+1]):=(b[i+1],b[i]); }
+	}
+	return b;
+}
+def large(){
+	a:=vector(1300,1:uint[31]);
+	b:=versions(a,12);
+	c:=versions(b,5);
+	d:=c[17..1200]; // (across the pieces)
+	(d[300],d[301]):=(d[301],d[300]);
+	d[255]+=77;
+	t:=0:uint[31];
+	for i in 0..b.length{ t+=b[i]*(i coerce !uint[31]); }
+	u:=0:uint[31];
+	for i in 0..d.length{ u+=d[i]*(i coerce !uint[31]); }
+	forget(c=versions(b,5));
+	forget(b=versions(a,12));
+	return measure(t,u,a[1299]);
+}
+// Numbers of all widths, measured, and with signs.
+def widths(){
+	r:=[]:!ℤ[];
+	for n in [1,2,31,61,62,63,64,65,100,128,130]{
+		x:=0:uint[n];
+		x-=1;
+		x-=n%2;
+		r~=[measure(x) as !ℤ];
+		y:=(-1):int[n];
+		y+=n%2;
+		r~=[measure(y) as !ℤ];
+	}
+	return r;
+}
+def power(b:!ℕ,e:!ℕ)lifted:!ℕ{ return if e=0 then 1 else b*power(b,e-1); }
+def twice[n:!ℕ](f:uint[n]!→mfree uint[n],x:uint[n]){ return f(f(x)); }
+def step(x:uint[9])mfree{ x+=57; x⊕=5; return x; }
+def blocks(){
+	x:=power(3,4) coerce uint[9];
+	w:=dup(x);
+	for i in 0..power(2,5){ if w[i%9]{ x:=twice(step,x); }else{ x:=reverse(step)(x); } }
+	c:=1:𝔹;
+	(y,z):=(3:uint[9],4:uint[9]);
+	if c{ (y,z):=(z,y); y+=x; phase(π); }else{ z+=x; }
+	c:=Y(c);
+	a:=(1:𝔹,0:𝔹);
+	if ¬c{ (a[0],a[1]):=(a[1],a[0]); }
+	b:=measure(a);
+	return (w,x,y,z,c,b);
+}
+def main(){
+	print(measure(looks()));
+	print(measure(arrays()));
+	print(large());
+	print(widths());
+	return (looks(),blocks(),arrays());
+}

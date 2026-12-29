@@ -6,7 +6,8 @@
 takes COUNT programs, numbered from FIRST, of random_conditions.py (KIND `conditions`: gates, calls and loops under
 quantum conditions), of random_rounds.py (KIND `rounds`: sums, products, divisions and residues on a register in
 superposition) and of its own (KIND `words`: registers of 2 to 130 qubits, added, compared, shifted and copied, under
-conditions on themselves), or of some of these, compiles each with `silq --compile` and with `hqir -O3 --dump`, and has
+conditions on themselves), or of some of these, or of any of them with `X` for every `H` (`conditions-x`, `rounds-x`, `words-x`:
+nothing is in superposition, and slq2d runs such a program on the bits of its qubits), compiles each with `silq --compile` and with `hqir -O3 --dump`, and has
 slq2d run both. They have to print what `silq --run` prints for the program, but for the rounding of phases, and fail where it fails.
 HQIR is the program of that name; `-` leaves its form out."""
 from __future__ import annotations
@@ -133,6 +134,7 @@ def mixed[n:!ℕ](const x:uint[n],const y:uint[n])lifted:uint[n]{ z:=dup(x); for
 
 
 KINDS = {"conditions": random_conditions.program, "rounds": random_rounds.program, "words": words}
+KINDS.update({f"{kind}-x": lambda number, program=program: program(number).replace("H(", "X(") for kind, program in list(KINDS.items())})
 # (Silq's library computes the bits that residues need as ceil(log₂(N)) with floating-point numbers: that is one bit too
 # few for numbers a little above a power of two, from 2⁴⁹+1 on. In HQIR the residue has only these.)
 MODULI = {str(2**70 + 1): str(10**21 + 117)}

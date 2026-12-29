@@ -108,12 +108,45 @@ class HqirTests(unittest.TestCase):
                 with self.subTest(name=name, form=form):
                     self.compare(PROBES / f"{name}.slq", form, settings=settings)
 
+    def test_programs_without_a_superposition(self):
+        # They run on the bits of their qubits, and Silq's functions for arrays are done by the machine itself: what they print
+        # and where they fail is the same without either, on a state.
+        whole = ({}, {"SLQ2D_HQ_NATIVE": "0"}, {"SLQ2D_HQ_SHORT": "0", "SLQ2D_HQ_MEMO": "0"}, {"SLQ2D_HQ_NATIVE": "0", "SLQ2D_HQ_MERGE": "0", "SLQ2D_HQ_PAIRS": "0"})
+        self.compare(PROBES / "bits.slq", "c", settings=whole)
+        if self.hqir:
+            self.compare(PROBES / "bits.slq", "o", settings=whole + ({"SLQ2D_HQ_BITS": "0"},))
+        folder = self.work / "without"
+        folder.mkdir()
+        # (Silq has no use for the gate `Y` of HQIR.)
+        (folder / "y.hqir").write_text("def main()\n    %0 := qfree_call[qbuiltin.alloc_0]\n    %1 := mfree_call[qbuiltin.Y] <- %0\n    return %1\n", encoding="utf-8")
+        for setting in ({}, {"SLQ2D_HQ_BITS": "0"}):
+            self.assertEqual(self.run_tool([self.tools.slq2d, "y.hqir"], folder, settings=setting), (0, " √1.0000000∠1.5707963 · |1⟩\n", ""))
+        source = """xs:=[1,2,3]:!uint[8][];
+def beyond(){ x:=3:uint[4]; return xs[x]; }
+def put(){ a:=[1:uint[4],2:uint[4]]; x:=2:uint[4]; a[x]+=1; return a; }
+def empty(){ a:=[]:uint[4][]; x:=0:uint[4]; return a[x]; }
+def many(){ a:=vector(3000,0:uint[20]); x:=3000:uint[12]; b:=dup(a); b[2]+=1; return (measure(a,b),dup(b[x])); }
+def wrong(){ x:=5:uint[70]; y:=dup(x); y+=1; forget(y=x); return x; }
+def apart(){ a:=vector(1000,0:uint[20]); b:=dup(a); b[17]+=1; forget(b=a); return a; }
+"""
+        for call, line, message in (("beyond", 2, "index out of bounds"), ("put", 3, "index out of bounds"), ("empty", 4, "Aborted"),
+                                    ("many", 5, "index out of bounds"), ("wrong", 6, "bad forget"), ("apart", 7, "bad forget")):
+            (folder / f"{call}.slq").write_text(source + f"def main(){{ return {call}(); }}\n", encoding="utf-8")
+            self.assertEqual(self.run_tool([self.tools.silq, "--run", f"{call}.slq"], folder)[0], 1, call)
+            lowered = str(self.lowered(folder / f"{call}.slq", "c"))
+            for setting in ({}, {"SLQ2D_HQ_NATIVE": "0"}, {"SLQ2D_HQ_BITS": "0"}):
+                with self.subTest(call=call, setting=setting):
+                    got = self.run_tool([self.tools.slq2d, lowered], folder, settings=setting)
+                    self.assertEqual(got[:2], (1, ""))
+                    self.assertRegex(got[2], rf"{call}\.slq:{line}:\d+: error: {message}")
+
     def test_random_programs(self):
         # (See random_hqir.py, which found the first two of the probes above.)
         folder = self.work / "random"
         folder.mkdir()
         moves = {"SLQ_QASM_MOVES": "1", "SLQ_FULL_ROWS": "1", "SLQ_HOLES": "64", "SLQ_CHECK": "1"}
-        for kind, first, settings in (("words", 0, {}), ("conditions", 0, {}), ("rounds", 0, {}), ("words", 100, moves)):
+        for kind, first, settings in (("words", 0, {}), ("conditions", 0, {}), ("rounds", 0, {}), ("words", 100, moves),
+                                      ("words-x", 0, {}), ("conditions-x", 0, {}), ("rounds-x", 0, {})):
             with mock.patch.dict(os.environ, {"SLQ2D_CACHE": str(self.work / "cache"), **settings}):
                 for number in range(first, first + 8):
                     with self.subTest(kind=kind, number=number):
