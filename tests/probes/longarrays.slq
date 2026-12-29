@@ -1,0 +1,61 @@
+// Arrays, and vectors of more than sixteen components, which are arrays here: what is changed in place afterwards, and in
+// which order the elements are computed.
+def lengths(n:!ℕ,b:!ℕ)⇒vector(let{ r:=0; a:=[i+(n%2) for i in [0..b%3)]; r+=a.length; } in r%7,0:𝔹);
+def a1(){ u:=measure(lengths(1,2)); v:=measure(lengths(3,3)); return [u.length,v.length,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]; }
+def say(k:!ℕ):!ℕ{ print(k); return k; }
+def a2(c:!𝔹)⇒[say(1),if c then say(2) else 0,say(3),if c then say(4) else 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+def a3()⇒a2(true);
+def a4(){ x:=1; return [x,let{ y:=x+1; print(y); } in y,x,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]; }
+// The type of `v` mentions a component that is changed later: it is what it was.
+def b1(){ t:=[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18]; v:=vector(t[0],0:𝔹); t[0]=5; w:=measure(v); return (w.length,w:!𝔹[],t[0]); }
+def b2(){ t:=vector(20,1); v:=vector(t[0],0:𝔹); t[0]=5; w:=measure(v); return (w.length,w:!𝔹[],t[0]); }
+def b3(){ t:=[1,2]:!ℕ[]; v:=vector(t[0],0:𝔹); t[0]=5; w:=measure(v); return (w.length,w:!𝔹[],t[0]); }
+def b4(){ t:=[1,2]:!ℕ[]; v:=vector(t.length,0:𝔹); t~=[5]; w:=measure(v); return (w.length,w:!𝔹[],t[0]); }
+def b5(){ t:=[1,2]:!ℕ[]; v:=vector(t[1],0:!𝔹); t[1]=0; return (v.length,v:!𝔹[],t[0]); }
+def b6(){ t:=[1,2]:!ℕ[]; y:=1:uint[t[1]]; t[1]=5; z:=measure(H(0:𝔹)); y+=2; return (measure(y),t); }
+def b7(){ t:=[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18]; y:=1:uint[t[1]]; t[1]=5; y+=3; return (measure(y),t[1]); }
+def b8(){ t:=[1,2]:!ℕ[]; for i in [0..2) { v:=vector(t[i],i:!ℕ); t[i]+=3; w:=v:!ℕ[]; t[1-i]=w.length+v.length; } return t; }
+// All components become quantum in one statement, one after the other: the variable is held in another way before the last.
+def c1(){
+	x:=H(0:𝔹);
+	t:=[[1,0],[0,1],[1,0],[0,1],[1,0],[0,1],[1,0],[0,1],[1,0],[0,1],[1,0],[0,1],[1,0],[0,1],[1,0],[0,1],[1,0],[0,1]];
+	(t[0][x],t[1][x],t[2][x],t[3][x],t[4][x],t[5][x],t[6][x],t[7][x],t[8][x],t[9][x],t[10][x],t[11][x],t[12][x],t[13][x],t[14][x],t[15][x],t[16][x],t[17][x]):=(t[1][x],t[2][x],t[3][x],t[4][x],t[5][x],t[6][x],t[7][x],t[8][x],t[9][x],t[10][x],t[11][x],t[12][x],t[13][x],t[14][x],t[15][x],t[16][x],t[17][x],t[0][x]);
+	return (t,x);
+}
+def c2(){
+	t:=[[1,0],[0,1],[1,0],[0,1],[1,0],[0,1],[1,0],[0,1],[1,0],[0,1],[1,0],[0,1],[1,0],[0,1],[1,0],[0,1],[1,0],[0,1]];
+	(t[0][0],t[1][0],t[2][0],t[3][0],t[4][0],t[5][0],t[6][0],t[7][0],t[8][0],t[9][0],t[10][0],t[11][0],t[12][0],t[13][0],t[14][0],t[15][0],t[16][0],t[17][0]):=(H(t[1][0]),H(t[2][0]),X(t[3][0]),X(t[4][0]),X(t[5][0]),X(t[6][0]),X(t[7][0]),X(t[8][0]),X(t[9][0]),X(t[10][0]),X(t[11][0]),X(t[12][0]),X(t[13][0]),X(t[14][0]),X(t[15][0]),X(t[16][0]),X(t[17][0]),X(t[0][0]));
+	return t;
+}
+// The elements of a literal are computed for its length.
+def fails()lifted:!ℕ{ assert(false); return 0; }
+def d1()⇒[1,fails(),0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0].length;
+def d2(){ x:=vector(18,0:𝔹) coerce 𝔹^([1,fails(),0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0].length); return x; }
+def d3()⇒[say(1),say(2),0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0].length;
+def d4()⇒(1,fails(),0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0).length;
+// Slices that change places are taken out before one is written over the other.
+def numbers(){ x:=vector(40,0:!ℕ); for i in 0..40{ x[i]=i; } return x; }
+def turned[τ:*,n:!ℕ](v:τ^n)mfree{ for i in 0..n div 2{ (v[i],v[n-1-i]):=(v[n-1-i],v[i]); } return v; }
+def hidden(n:!ℕ){ b:=measure(H(0:𝔹)); return (n+b) sub b; }
+def e1(){ x:=numbers(); (x[0..20],x[20..40]):=(x[20..40],x[0..20]); return x; }
+def e2(){ x:=numbers(); y:=numbers(); (x[0..20],y[20..40]):=(y[20..40],turned(x[0..20])); return (x,y); }
+def e3(){ x:=numbers(); (h:!ℕ^20)~(t:!ℕ^20):=x; (h[0..18],t[1..19]):=(t[1..19],h[0..18]); return (h,t); }
+def e4(){ x:=vector(140,0:𝔹); x[3]:=X(x[3]); x[75]:=H(x[75]); (x[0..70],x[70..140]):=(x[70..140],x[0..70]); return x; }
+def e5(){ x:=(1,2,3,4,5,6):uint[4]^6; k:=hidden(2); (x[0..k],x[k..2·k],x[2·k..3·k]):=(x[k..2·k],x[2·k..3·k],x[0..k]); return x; }
+def e6(){ x:=vector(3,numbers()); (x[0][0..20],x[2][20..40],x[1]):=(x[2][20..40],x[0][0..20],turned(x[1])); return x; }
+// Two long vectors whose components are laid out in ways of their own, put together and taken apart.
+def e7()⇒vector(20,(1:!ℕ,2:!ℕ))~vector(20,(1:!ℕ,0:!𝔹));
+def e8()⇒vector(20,[1,2]:!ℕ[])~vector(20,0:!ℕ);
+def e9(){ x:=vector(20,(1:!ℕ,1:𝔹))~vector(20,0:!ℕ); (a:(!ℕ×𝔹)^20)~(b:!ℕ^20):=x; a[3][1]:=H(a[3][1]); return (b,a); }
+// A block that runs as a ghost, or is not there, leaves alone what it does nothing to, also where the other block of its
+// condition has had a variable held in another way (here an array instead of a struct, as all of `y` is quantum then).
+def swapped(const q:𝔹){
+	x:=vector(20,3:!int[80]); y:=vector(20,1:!int[80]);
+	if q{ y[2..20]=vector(18,2:!int[80]); }
+	(x[0],y[0]):=(y[0],x[0]);
+	if q{ y[0..2]=turned(y[2..4]); }
+	return (x,y);
+}
+def e10(){ q:=1:𝔹; r:=swapped(q); return (q,r); }
+def e11(){ q:=H(0:𝔹); r:=swapped(q); return (q,r); }
+def main(){}

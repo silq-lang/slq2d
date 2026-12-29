@@ -3110,11 +3110,12 @@ final class Emitter{
 	// A tuple with many components (a long vector of which one component has been given another type, `x[3]=5` in a `!𝔹^1000`)
 	// is an array, as a long vector is, if there is a type for all of them: the same, or that of the integers for classical numbers.
 	// (How many components are many, also for a vector.)
-	static size_t longTuple(){
-		static size_t n=0;
+	static size_t longTuple(){ static size_t n=0; return n?n:(n=limit("SLQ2D_LONG_TUPLE",17)); } // (for tests: from so many on)
+	// How many bits an integer or a vector of bits can have to be a word.
+	static size_t wordBits(){ static size_t n=0; return n?n:(n=min(limit("SLQ2D_WORD_BITS",64),64)); } // (for tests: fewer)
+	private static size_t limit(string name,size_t otherwise){
 		import std.process : environment;
-		if(!n) try n=to!size_t(environment.get("SLQ2D_LONG_TUPLE","17")); catch(Exception) n=17; // (for tests: from so many on)
-		return n;
+		try return max(to!size_t(environment.get(name,otherwise.to!string)),1); catch(Exception) return otherwise;
 	}
 	bool joined(TupleTy tt,Expression at,ref CTy r){
 		if(tt.length<longTuple) return false;
@@ -3169,7 +3170,7 @@ final class Emitter{
 		if(isBoolTy(t)){ auto r=CTy(K.scalar,1,false); r.truth=true; return r; }
 		if(auto it=isFixedIntTy(t)){
 			BigInt n;
-			if(sizeValue(it.bits,n)&&n>=1&&n<=64) return CTy(K.scalar,cast(int)n.toLong(),it.isSigned);
+			if(sizeValue(it.bits,n)&&n>=1&&n<=wordBits) return CTy(K.scalar,cast(int)n.toLong(),it.isSigned);
 			auto r=CTy(K.wide);
 			r.signed=it.isSigned; r.param=it.bits;
 			return r;
@@ -3189,7 +3190,7 @@ final class Emitter{
 		if(auto vt=cast(VectorTy)t){
 			BigInt n;
 			bool lit=sizeValue(vt.num,n);
-			if(lit&&isBoolTy(vt.next)&&n>=1&&n<=64) return CTy(K.bits,cast(int)n.toLong(),false);
+			if(lit&&isBoolTy(vt.next)&&n>=1&&n<=wordBits) return CTy(K.bits,cast(int)n.toLong(),false);
 			// A long or unknown length is an array; a short one a struct, like a tuple.
 			if(!lit||n>=longTuple) return CTy(K.array,0,false,[cty(vt.next,at,place~-1)]);
 			// (`!ℕ^f(2)` for a function `f`: to the frontend that is no tuple.)
@@ -3198,7 +3199,7 @@ final class Emitter{
 		if(auto at_=cast(ArrayTy)t) return CTy(K.array,0,false,[cty(at_.next,at,place~-1)]);
 		if(auto tt=t.isTupleTy()){
 			// `𝔹 × !𝔹` is a subtype of `𝔹^2` with no conversion node: same layout.
-			if(tt.length>=1&&tt.length<=64&&iota(tt.length).all!(i=>isBoolTy(tt[i])))
+			if(tt.length>=1&&tt.length<=wordBits&&iota(tt.length).all!(i=>isBoolTy(tt[i])))
 				return CTy(K.bits,cast(int)tt.length,false);
 			if(auto lt=cast(TupleTy)t){ CTy el; if(joined(lt,at,el)) return CTy(K.array,0,false,[el]); }
 			auto r=CTy(K.tuple);
@@ -6040,7 +6041,9 @@ final class Emitter{
 	// computed is a vector from there on. The frontend records that with
 	// the read; the value moves to where a value of the new type is kept.
 	void promoteReads(Expression trans){
-		if(kernel !is null) return;
+		if(kernel is null) promotions(trans,(string name,Expression from,Expression to,CTy f,CTy t,Expression x){ convertVariable(name,from,to,f,t,x,false); });
+	}
+	void promotions(Expression trans,scope void delegate(string,Expression,Expression,CTy,CTy,Expression) dg){
 		walk(trans,(x){
 			AAssignExp.Replacement[] reps;
 			if(auto ie=cast(IndexExp)x) reps=ie.replacements;
@@ -6051,13 +6054,26 @@ final class Emitter{
 				auto from=vty(was), to=vty(now);
 				if(holdsFunctions(from)||holdsFunctions(to)) continue;
 				auto f=cty(from,x), t=cty(to,x);
-				if(slotClass(f)==slotClass(t)) continue;
-				convertVariable(was.getName,from,to,f,t,x,false);
+				if(slotClass(f)!=slotClass(t)) dg(was.getName,from,to,f,t,x);
 			}
 		});
 	}
+	// Whether one of these reads needs the variable where a later one no longer leaves it (`(t[0][x],t[1][x]):=(t[1][x],t[0][x])`
+	// for a long vector whose components are all quantum with the second read, which was a tuple of quantum and classical ones
+	// before): then each is done by itself, after the variable has moved for it.
+	bool promotesLate(CompoundExp trans){
+		if(kernel !is null||trans.s.length<2) return false;
+		bool[string] seen;
+		bool late=false;
+		foreach(s;trans.s){
+			promotions(s,(string name,Expression from,Expression to,CTy f,CTy t,Expression x){ if(name in seen) late=true; });
+			walk(s,(x){ if(auto id=cast(Identifier)x) if(id.meaning) seen[id.meaning.getName]=true; });
+		}
+		return late;
+	}
 	void notePrior(WithExp we){
 		Expression[string] cur;
+		immutable each=promotesLate(we.trans); // (the last read leaves it where the first write finds it)
 		static Identifier baseOf(Expression x){
 			if(!cast(IndexExp)x&&!cast(SliceExp)x) return null;
 			for(;;){
@@ -6070,7 +6086,7 @@ final class Emitter{
 		}
 		void taken(Expression x){
 			if(auto ce=cast(CompoundExp)x){ foreach(y;ce.s) taken(y); return; }
-			if(auto de=cast(DefineExp)x) if(auto b=baseOf(de.e2)) if(b.meaning.getName !in cur&&b.type) cur[b.meaning.getName]=ty(b);
+			if(auto de=cast(DefineExp)x) if(auto b=baseOf(de.e2)) if((each||b.meaning.getName !in cur)&&b.type) cur[b.meaning.getName]=ty(b);
 		}
 		void back(Expression x){
 			if(auto ce=cast(CompoundExp)x){ foreach(y;ce.s) back(y); return; }
@@ -7580,7 +7596,7 @@ final class Emitter{
 		}
 		if(auto we=cast(WithExp)e){
 			notePrior(we);
-			promoteReads(we.trans);
+			if(!promotesLate(we.trans)) promoteReads(we.trans); // (else see `withRest`)
 			if(!tracing&&gateOnComponent(we)) return;
 			withRest(we);
 			return;
@@ -7691,7 +7707,8 @@ final class Emitter{
 		Expression e=we;
 		// (Not where a component of a classical variable is written: the rows cannot write it. It is then
 		// taken out, changed and put back statement by statement.)
-		if(rowwise(e)&&mentionsQuantum(e)&&!writesClassicalComponent(e)){ perRow(e); return; }
+		immutable late=promotesLate(we.trans);
+		if(!late&&rowwise(e)&&mentionsQuantum(e)&&!writesClassicalComponent(e)){ perRow(e); return; }
 		foreach(part;[we.trans,we.bdy,we.itrans]) goesThrough(part);
 		traced(we.trans);
 		{
@@ -7700,7 +7717,8 @@ final class Emitter{
 			immutable savedTaking=takingOut;
 			scope(exit){ stillOut=savedOut; takingOut=savedTaking; }
 			takingOut=trace&&takenBy(we.trans).length!=0;
-			bstmt(we.trans);
+			if(late) foreach(x;we.trans.s){ promoteReads(x); if(!failed) bstmt(x); }
+			else bstmt(we.trans);
 		}
 		{
 			immutable mark=takenOut.length;
@@ -10723,7 +10741,8 @@ final class Emitter{
 				stderr.writeln("// witness of ",ut," for ",was," (",open,", ",stated,"): ",found,found?text(" : ",found.type,ids):"");
 			} }
 			if(found&&found.type&&found.freeIdentifiers.all!(id=>id.meaning!is null)){
-				try witness=exprAs(found,to.elems[1]);
+				// (A copy of an array: a variable that has it can be changed in place afterwards, and the type means what it was.)
+				try{ witness=exprAs(found,to.elems[1]); if(stored(to.elems[1])) witness="slqDup("~witness~")"; }
 				catch(Exception x){ // (it mentions what is no longer there)
 					witness=null;
 					{ import std.process: environment; if(environment.get("SLQ2D_SHOW","")=="witnesses") stderr.writeln("// … not computed: ",x.msg); }
@@ -10829,6 +10848,9 @@ final class Emitter{
 		}
 		return false;
 	}
+	// A variable that a ghost has no copy of, as it does nothing to it: it is the one of the block that the state takes, which
+	// has moved it already to where it goes on after both.
+	bool othersOwn(string name){ return ghosting&&name !in ghostNames; }
 	void closeScope(Scope sc,bool onlyWider=false){
 		if(!sc) return;
 		// Where the blocks of a condition leave a variable with types that
@@ -10838,11 +10860,11 @@ final class Emitter{
 		if(auto bs=cast(BlockScope)sc) foreach(w;bs.mergeWitnesses){
 			auto wt=cty(w[0].vtype,null);
 			auto v=exprAs(w[1],wt);
-			line(local(w[0].getName,wt,true)~" = "~v~";");
+			line(othersOwn(w[0].getName)?"cast(void)("~v~");":local(w[0].getName,wt,true)~" = "~v~";");
 		}
 		foreach(merged;sc.mergedVars) if(merged.mergedInto){
 			auto from=rt(typeForDecl(merged)),to=rt(typeForDecl(merged.mergedInto));
-			if(!from||!to) continue;
+			if(!from||!to||othersOwn(merged.getName)) continue;
 			if(holdsFunctions(to)){ convertFunctions(merged,merged.mergedInto,from,to,null); continue; }
 			if(onlyWider&&from==to) continue;
 			CTy f,t;
@@ -11164,7 +11186,13 @@ final class Emitter{
 		string item(Expression x,CTy it){ return lentPart(et&&kinded(it)?converted(x,expr(x),et,it,e):exprAs(x,it,explicit),it,x); }
 		if(t.kind==K.array){
 			string[] r;
-			foreach(x;items) r~=item(x,t.elems[0]);
+			size_t settled=0;
+			foreach(x;items){
+				immutable mark=lines.length;
+				auto code=item(x,t.elems[0]);
+				if(lines.length>mark){ settle(r[settled..$],mark); settled=r.length; }
+				r~=code;
+			}
 			return "cast("~t.cname()~")["~r.join(",")~"]";
 		}
 		auto tmp=freshLocal(t);
@@ -11947,16 +11975,17 @@ final class Emitter{
 		if(na==size_t.max&&nb==size_t.max){
 			// Two arrays: side by side they have to be as long as the type says.
 			if(ta.kind!=K.array||tb.kind!=K.array) unsupported(e,"concatenation");
-			if(ta.elems[0].key()!=tb.elems[0].key()){
-				// (Of components of two kinds, as a `0` beside complex numbers: each as the type's components are.)
-				CTy el;
-				if(t.kind==K.bits) el=CTy.bit();
-				else if(t.kind==K.tuple&&t.elems.length&&t.elems.all!(x=>x.key()==t.elems[0].key())) el=t.elems[0];
-				else unsupported(e,"concatenation");
-				auto at=CTy(K.array,0,false,[el]);
+			if(ta.elems[0].key()==tb.elems[0].key()) return coerce("("~ca~"~"~cb~")",ta,t,e);
+			// (Of components of two kinds, as a `0` beside complex numbers: each as the type's components are.)
+			if(t.kind==K.bits||t.kind==K.tuple&&t.elems.length&&t.elems.all!(x=>x.key()==t.elems[0].key())){
+				auto at=CTy(K.array,0,false,[t.kind==K.bits?CTy.bit():t.elems[0]]);
 				return coerce("("~coerce(ca,ta,at,e)~"~"~coerce(cb,tb,at,e)~")",at,t,e);
 			}
-			return coerce("("~ca~"~"~cb~")",ta,t,e);
+			// Of components that are laid out in ways of their own: one by one, as many of each as its type says.
+			auto ce=cast(CatExp)e;
+			auto l1=ce?ty(ce.e1).isTupleTy():null, l2=ce?ty(ce.e2).isTupleTy():null;
+			if(!l1||!l2) unsupported(e,"concatenation");
+			na=l1.length; nb=l2.length;
 		}
 		bool fits=true;
 		if(na==size_t.max){ if(ta.kind!=K.array) unsupported(e,"concatenation"); if(nb>n) fits=false; else na=n-nb; }
@@ -13851,7 +13880,9 @@ final class Emitter{
 			}
 			if(tb.kind==K.array){
 				string a,l,r; each(a,l,r,expr(se.e),exprAs(se.l,CTy(K.big,0,true)),exprAs(se.r,CTy(K.big,0,true)));
-				return coerce(format("slqSlice(%s,%s,%s)",a,l,r),tb,t,e,narrower(se.e,tb));
+				// (Components that are taken out make room for others, which can be written there before these are used.)
+				immutable taken=!(se.constLookup||se.implicitDup);
+				return coerce(format(taken?"slqDup(slqSlice(%s,%s,%s))":"slqSlice(%s,%s,%s)",a,l,r),tb,t,e,narrower(se.e,tb));
 			}
 			BigInt lc, rc;
 			immutable lk=placeValue(se.l,lc), rk=placeValue(se.r,rc);
@@ -14089,7 +14120,13 @@ final class Emitter{
 				line(local(oe.witnesses[0].getName,z,true)~" = "~tmp~";");
 				return tmp;
 			}
-			if(ft.kind==K.array) return tiny("cast(long)("~expr(fe.e)~").length");
+			if(ft.kind==K.array){
+				auto code=expr(fe.e);
+				// (D does not compute the elements of a literal to say how many there are.)
+				auto literal=bare(fe.e);
+				immutable n=cast(TupleExp)literal?(cast(TupleExp)literal).e.length:cast(VectorExp)literal?(cast(VectorExp)literal).e.length:0;
+				return n?format("slqCount(%s,%sL)",code,n):tiny("cast(long)("~code~").length");
+			}
 			// A tuple or a vector of bits has as many components as its
 			// type says, once the value is there (which can fail).
 			if(ft.kind!=K.tuple&&ft.kind!=K.bits) unsupported(e,"field access");
@@ -14891,6 +14928,9 @@ final class Emitter{
 				auto p1=cty(ty(ce.e1),ce.e1), p2=cty(ty(ce.e2),ce.e2);
 				static long count(CTy t){ return t.kind==K.bits?t.bits:t.kind==K.tuple?cast(long)t.elems.length:-1; }
 				long n=vt.elems.length, n1=count(p1), n2=count(p2);
+				// (Two arrays: as many as the types of the parts say.)
+				if(n1<0&&n2<0) if(auto l1=ty(ce.e1).isTupleTy()) n1=l1.length;
+				if(n1<0&&n2<0) if(auto l2=ty(ce.e2).isTupleTy()) n2=l2.length;
 				if(n1<0&&n2<0) unsupported(lhs,"split of a tuple without known lengths");
 				if((n1>=0&&n2>=0&&n1+n2!=n)||n1>n||n2>n){
 					// What cannot be split like this fails when it runs, as in the simulator.
@@ -20005,8 +20045,12 @@ void slqSetSlice(T)(T[] a,Z lo,Z hi,T[] v,uint at=0){
 	immutable l=slqIdx(lo), r=slqIdx(hi);
 	if(l<0||l>r||r>a.length) slqFail("slice out of bounds",at);
 	if(v.length!=r-l) slqFail("length mismatch in slice assignment",at);
-	auto src=v.dup;
-	foreach(k,ref x;a[cast(size_t)l..cast(size_t)r]) x=src[k];
+	slqSetEach(a[cast(size_t)l..cast(size_t)r],v);
+}
+// (`v` can have components of `a`, a few places on or back: so from the end that is written before it is read.)
+void slqSetEach(T)(T[] a,T[] v){
+	if(v.ptr<a.ptr) foreach_reverse(k,ref x;a) x=v[k];
+	else if(v.ptr>a.ptr) foreach(k,ref x;a) x=v[k];
 }
 // (Of a quantum value: in a ghost, the bounds are looked at, and nothing is written, see `slqGhost`.)
 void slqSetSliceQ(T)(T[] a,Z lo,Z hi,T[] v,uint at=0){
@@ -20014,8 +20058,7 @@ void slqSetSliceQ(T)(T[] a,Z lo,Z hi,T[] v,uint at=0){
 	if(l<0||l>r||r>a.length) slqFail("slice out of bounds",at);
 	if(v.length!=r-l) slqFail("length mismatch in slice assignment",at);
 	if(slqGhost) return;
-	auto src=v.dup;
-	foreach(k,ref x;a[cast(size_t)l..cast(size_t)r]) x=src[k];
+	slqSetEach(a[cast(size_t)l..cast(size_t)r],v);
 }
 long slqWidth(Z lo,Z hi){ return slqIdx(hi)-slqIdx(lo); }
 void slqSliceCheck(long l,long r,size_t n,uint at=0){

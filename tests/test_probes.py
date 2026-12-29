@@ -1032,6 +1032,25 @@ class ProbeTests(unittest.TestCase):
                                           [(f"a{k}()", "negative value not representable as a natural number") for k in (1, 7, 12, 20, 31)])
             self.superposed("longtuples.slq", ["b2()", "b12()", "c6()", "c10()", "c14()"], "longtuplesshortstates")
 
+    def test_what_an_array_was(self):
+        # A type that mentions a component of an array means what that was (`b3` had the length 5 after `t[0]=5`), elements
+        # of a literal are computed one after the other, and also for its length, and a variable that is held in another
+        # way with each component that becomes quantum in one statement has all of them (`c1`).
+        calls = [f"{of}{k}()" for of, those in (("a", (1, 3, 4)), ("b", range(1, 9)), ("c", (1, 2)), ("d", (3,))) for k in those]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["longarrays.slq"], calls, "longarrays")
+        differential.compare_failures(self, self.tools, PROBES, "longarrays.slq", [(f"d{k}()", "assertion failure") for k in (1, 2, 4)])
+        self.superposed("longarrays.slq", ["b1()", "b3()", "b6()", "c1()", "c2()"], "longarraystates")
+
+    def test_slices_that_change_places(self):
+        # A slice of an array is a view of it in D: `(x[0..20],x[20..40]):=(x[20..40],x[0..20])` wrote one half over the
+        # other. Also with short vectors and small numbers that are laid out as long ones are.
+        import random_slices
+        self.superposed("longarrays.slq", [f"e{k}()" for k in range(1, 12)], "longslices")
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number, small in ((1, "2"), (2, "2"), (3, "2"), (4, "17")):
+            with self.subTest(batch=number), mock.patch.dict(os.environ, {"SLQ2D_LONG_TUPLE": small, "SLQ2D_WORD_BITS": "1" if small == "2" else "64"}):
+                self.assertEqual(random_slices.compare(silq, slq2d, number)[0], [])
+
     def test_numbers_that_go_on_as_the_vector_of_their_bits(self):
         self.superposed("asbits.slq", [f"a{k}()" for k in range(1, 13)], "asbits")
 
