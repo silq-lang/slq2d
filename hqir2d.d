@@ -1967,6 +1967,32 @@ void slqEntry0(){
 	hpBegin();
 	HV[] cr; HQ[] qr;
 	if(hqVMainBits) hpRunBits(hqVMain,cr,qr); else hpRun(hqVMain,null,cr,qr);
+	hqShowAll(cr,qr,null);
+}
+EOD"~vmShow;
+// For a circuit that a program of HQIR became (`--match-silq` and `--match-hqir` of a program of OpenQASM): what comes after it,
+// where it would be printed. (`words`: both, see `matchedWords`.)
+string vmMatched(string words,bool json){
+	return format("enum hqJson=%s;\n",json)~vmShow
+		~"void qaShow_(const(QaShown)[] shown){ HV[] cr; HQ[] qr; auto places=hqFollow(cr,qr); hqShowAll(cr,qr,places); }\n"
+		~format("int main(string[] args){ hqLoadBoth(%s); %sreturn slqMain(args,[&slqEntry0]); }\n",words.length?format("cast(immutable(ubyte)[])import(%(%s%))",[words]):"slqWords()",json?"slqJsonStream=true; ":"");
+}
+// The words of a circuit and those of the program that it was made from, in one: how long the first ones are, and how many bits
+// tell no outcome of the program, before both.
+const(ubyte)[] matchedWords(const(ubyte)[] circuit,const(uint)[] untold,const(ubyte)[] program){
+	auto a=appender!(ubyte[])();
+	uint[] lengths=[cast(uint)circuit.length,cast(uint)untold.length];
+	a.put(cast(ubyte[])lengths);
+	a.put(cast(const(ubyte)[])untold);
+	a.put(circuit);
+	while(a[].length&15) a.put(cast(ubyte)0);
+	a.put(program);
+	return a[];
+}
+private immutable string vmShow=q"EOD
+// Prints what `main` gives. (`places`: where the qubits of its quantum results are in the rows, one after the other, if they are
+// not where these say.)
+void hqShowAll(HV[] cr,HQ[] qr,const(uint)[] places){
 	immutable view=hqVView, print=hqVPrint;
 	size_t qubits=0;
 	foreach(ref q;qr) qubits+=q.err?1:q.t.n;
@@ -1986,8 +2012,15 @@ void slqEntry0(){
 		// (Of a result, the bits that are the same in all rows, and the others: where they are in the rows, and in it.)
 		static struct Bit{ uint at; size_t to; }
 		auto same=new ulong[][qr.length]; auto other=new Bit[][qr.length];
+		size_t from=0;
 		foreach(j,ref q;qr){
 			if(q.err) slqFail("the result is an error");
+			if(places !is null){
+				same[j]=hbRoom(q.t.n);
+				foreach(k;0..q.t.n) other[j]~=Bit(places[from+k],k);
+				from+=q.t.n;
+				continue;
+			}
 			if(q.form==HQForm.known) continue;
 			same[j]=hbRoom(q.t.n);
 			foreach(k,id;hqSee(q)){
@@ -2004,7 +2037,7 @@ void slqEntry0(){
 		foreach(i;0..qN){
 			auto args=new HB[qr.length];
 			foreach(j,ref q;qr){
-				if(q.form==HQForm.known){ args[j]=q.bits; hbShare(args[j]); continue; }
+				if(q.form==HQForm.known&&places is null){ args[j]=q.bits; hbShare(args[j]); continue; }
 				auto w=same[j].dup;
 				foreach(x;other[j]) if((cast(ulong)words[x.at>>6][i]^qaNot[x.at>>6])>>(x.at&63)&1) w[x.to>>6]|=1UL<<(x.to&63);
 				args[j]=hbOfWords(q.t,w);
@@ -2158,6 +2191,7 @@ enum HK: ubyte{ null_, bool_, int_, float_, box, func, qtype }
 struct HV{
 	HK k;
 	bool b;
+	bool told;   // depends on what a circuit measured (see `hqFollow`)
 	uint tag;    // of a box; of a function value, its function
 	union{       // (what the kind says)
 		HV[] items; // of a box; what a function value has been given
@@ -2173,6 +2207,20 @@ pragma(inline,true) HV hvFloat(double f){ HV v; v.k=HK.float_; v.f=f; return v; 
 HV hvBox(uint tag,HV[] items){ HV v; v.k=HK.box; v.tag=tag; v.items=items; return v; }
 HV hvFunc(uint fn,HV[] args){ HV v; v.k=HK.func; v.tag=fn; v.items=args; return v; }
 HV hvQt(HT t){ HV v; v.k=HK.qtype; v.qt=t; return v; }
+// Whether something in a value depends on an outcome; and the same value, all of which does.
+bool hvTold(ref const HV v){
+	if(v.told) return true;
+	if(v.k==HK.box||v.k==HK.func) foreach(ref x;v.items) if(hvTold(x)) return true;
+	return false;
+}
+HV hvTell(HV v){
+	v.told=true;
+	if((v.k==HK.box||v.k==HK.func)&&v.items.length){
+		v.items=v.items.dup;
+		foreach(ref x;v.items) x=hvTell(x);
+	}
+	return v;
+}
 string hvKind(HV v){
 	final switch(v.k){
 		case HK.null_: return "builtin.null";
@@ -3155,6 +3203,7 @@ const(uint)[] hcAll(const(uint)[] c,const(uint)[] more,uint[] room){
 // `X` at a place where conditions, on places, hold.
 void hpX(uint at,const(uint)[] c){
 	static immutable QaM x=qaX;
+	if(qaStateless) return;
 	if(!qaHas[at]&&!qaDirect){
 		uint[24] room=void;
 		auto rest=c.length<=24?room[0..c.length]:new uint[c.length];
@@ -3187,6 +3236,10 @@ __gshared bool hqChecking=true;
 void hpSure(){ if(qaChecks||qaEnds) qaQueueOut(); }
 // One value has a qubit no more. Where the condition holds, it has to be 0.
 void hpGo(uint id,HC h){
+	if(qaStateless){
+		if(hpLent(id)) hpReturn(id); else if(hpHolds(id)>1) hpHolds(id)--; else hpAway(hpEnds(id));
+		return;
+	}
 	if(hpHolds(id)>1||hpLent(id)){
 		uint[24] room=void;
 		immutable uint[1] self=[id];
@@ -3302,6 +3355,21 @@ void hqPhase(double a,HC h){
 	qaDo(u&~qaZero,m,c[0..$-1]);
 }
 void hpMeasure(HQ given,scope void delegate(size_t,bool) to){
+	if(hqFollowing&&qaStateless){
+		// (What a circuit measured, see `hqFollow`.)
+		hqTold=false;
+		auto bits=given.form==HQForm.known?hbBools(given.bits):null;
+		auto q=bits is null?hqTake(given):null;
+		foreach(k;0..given.t.n){
+			if(bits !is null||hpIsAlways(q[k])){ to(k,hqKnownOne(bits !is null?bits[k]:q[k]==hpYes)); continue; }
+			hqTold=true;
+			to(k,hqOutcome());
+			immutable id=q[k];
+			if(hpLent(id)) hpReturn(id); else if(hpHolds(id)>1) hpHolds(id)--; else hpAway(hpEnds(id));
+		}
+		if(given.form==HQForm.known&&given.x !is null) hbLeave(given.x);
+		return;
+	}
 	if(given.form==HQForm.known){ foreach(k,b;hbBools(given.bits)) to(k,b); if(given.x !is null) hbLeave(given.x); return; }
 	auto q=hqTake(given);
 	hpSure();
@@ -3317,7 +3385,8 @@ void hpMeasure(HQ given,scope void delegate(size_t,bool) to){
 		which[k]=j;
 	}
 	auto r=new bool[places.length];
-	qaMeasureNow(places,(size_t k,bool v){ r[k]=v; });
+	if(hqFollowing){ hqTold=false; foreach(k;0..places.length) qaMeasureNow(places[k..k+1],(size_t,bool v){ r[k]=v; }); }
+	else qaMeasureNow(places,(size_t k,bool v){ r[k]=v; });
 	foreach(k,id;q){
 		if(hpIsAlways(id)){ to(k,id==hpYes); continue; }
 		immutable one=r[which[k]];
@@ -3331,15 +3400,15 @@ void hpMeasure(HQ given,scope void delegate(size_t,bool) to){
 		to(k,one);
 	}
 }
-bool hqMeasureQubit(HQ q){
+HV hqMeasureQubit(HQ q){
 	if(q.t.n!=1) slqFail("Expected a qubit");
-	bool r;
-	hpMeasure(q,(size_t k,bool v){ r=v; });
+	HV r;
+	hpMeasure(q,(size_t k,bool v){ r=hvBool(v); r.told=hqTold; });
 	return r;
 }
 HV hqMeasureBits(HQ q){
 	auto r=new HV[q.t.n];
-	hpMeasure(q,(size_t k,bool v){ r[k]=hvBool(v); });
+	hpMeasure(q,(size_t k,bool v){ r[k]=hvBool(v); r[k].told=hqTold; hqTold=false; });
 	return hvBox(hqBitvec,r);
 }
 // New qubits that are what others are, where the condition holds.
@@ -4499,8 +4568,10 @@ bool hqNativeQ(VFn* f,ref VS s,HV[] cv,HQ[] qv,HC h){
 			auto q=qv[s.qia[0]];
 			if(!fine(q,hqUintType(n))) return false;
 			auto w=hbRoom(n);
+			hqTold=false;
 			hpMeasure(q,(size_t j,bool v){ if(v) w[j>>6]|=1UL<<(j&63); });
 			cv[s.crt[0]]=hvInt(n<=62?Z(n?cast(long)w[0]:0L):hqWordsZ(w));
+			cv[s.crt[0]].told=hqTold;
 			return true;
 		}
 		default: return false;
@@ -4924,7 +4995,7 @@ void hqBuiltinFull(uint id,string name,bool rev,HV[] c,HQ[] qc,HQ[] qi,ref HV[] 
 		case of!"qbuiltin.alloc_unit": a(0,0,rev); if(!rev) rq=hqGives(hqUnit()); return;
 		case of!"qbuiltin.alloc_0", of!"qbuiltin.alloc_1": a(0,0,1); is_(hbQubit(id==of!"qbuiltin.alloc_1")); return;
 		case of!"qbuiltin.alloc_bitvec":{ a(2,0,1); auto t=hvT(c[0]); is_(hbOfBitvec(t,c[1])); return; }
-		case of!"qbuiltin.measure_qubit": if(rev) break; a(0,0,1); rc=[hvBool(hqMeasureQubit(qi[0]))]; return;
+		case of!"qbuiltin.measure_qubit": if(rev) break; a(0,0,1); rc=[hqMeasureQubit(qi[0])]; return;
 		case of!"qbuiltin.measure_bitvec": if(rev) break; a(1,0,1); rc=[hqMeasureBits(qi[0])]; return;
 		case of!"qbuiltin.I": a(0,0,1); rq=hqGives(qi[0]); return;
 		case of!"qbuiltin.X": a(0,0,1); rq=hqGives(hqGate(qi[0],qX,ctl)); return;
@@ -5123,8 +5194,8 @@ void hqBuiltinAsCDir(uint id,string name,bool rev,HV[] c,HB[] qc,HB[] qi,ref HV[
 			if(!rev) rq=hbGives(v); else{ is_(qi[0],t); hbGo(qi[0],v); }
 			return;
 		}
-		case of!"qbuiltin.measure_qubit": if(rev) break; a(0,0,1); rc=[hvBool(hbBit(qi[0]))]; return;
-		case of!"qbuiltin.measure_bitvec": if(rev) break; a(1,0,1); rc=[hbMeasureBits(qi[0])]; return;
+		case of!"qbuiltin.measure_qubit": if(rev) break; a(0,0,1); rc=[hvBool(hqFollowing?hqKnownOne(hbBit(qi[0])):hbBit(qi[0]))]; return;
+		case of!"qbuiltin.measure_bitvec": if(rev) break; a(1,0,1); if(hqFollowing) foreach(b;hbBools(qi[0])) hqKnownOne(b); rc=[hbMeasureBits(qi[0])]; return;
 		case of!"qbuiltin.I": a(0,0,1); rq=hbGives(qi[0]); return;
 		case of!"qbuiltin.X": a(0,0,1); rq=hbGives(hbFlip(qi[0])); return;
 		case of!"qbuiltin.Y": a(0,0,1); if(hqOnlyBits||hbOnState) hqPhase(hbBit(qi[0])?-PI/2:PI/2,hbOnState?hbCondition:null); rq=hbGives(hbFlip(qi[0])); return;
@@ -5445,6 +5516,105 @@ void hpInstall(ref HpKept k){
 	if(qaConds.length<8*qaWords.length+8192) qaConds.length=16*qaWords.length+8192;
 	if(hqVWheres.length&&qaEndWhere.length<qaDefs.length) qaEndWhere.length=qaDefs.length;
 }
+// ---- A circuit that a program became ----
+// `--match-silq` and `--match-hqir` for a program of OpenQASM that `hqir --qasm` made: its first qubits hold the quantum results of
+// `main`, one after the other. The classical ones are not in it, but only what it measured on the way. So `main` runs once more,
+// and what it measures is what the circuit found.
+//
+// Not all of it need be measured in the circuit: hqir leaves out a qubit where it knows what it is, from the program or from what
+// the gates do, as for `H(H(0))`. But one that can be either is open in both. So `main` runs on a state, where a qubit that is the
+// same in all rows is that, and one that is open is what the next one was that was open in the circuit. All of these have to be
+// used up then.
+//
+// Where the state is large, it is tried first without one (`qaStateless`): a gate leaves a qubit of which nothing is known then, and
+// one that is measured takes the next outcome of all of them, if it is not known what it is, or in any case (`hqEach`). hqir knows
+// what the program says before it runs: so what depends on an outcome is not known here (`HV.told`, `hqLoose`), though the machine
+// could tell what it is.
+__gshared bool hqFollowing, hqEach, hqLooseBits;
+__gshared bool hqTold; // of what is measured now, something is an outcome
+__gshared size_t hqToldAt;
+final class HqUnlike: SlqError{ this(){ super("the circuit is another one"); } }
+bool hqOutcome(){
+	if(hqToldAt==qaOutcomes.length) throw new HqUnlike;
+	return qaOutcomes[hqToldAt++];
+}
+bool hqNextOutcome(bool same,bool v,double one){
+	if(same) return v;
+	while(hqToldAt<qaOutcomes.length&&!qaOpens[hqToldAt]) hqToldAt++;
+	return hqOutcome();
+}
+bool hqKnownOne(bool v){
+	if(qaStateless&&(hqEach||hqLooseBits)){ if(hqOutcome()!=v) throw new HqUnlike; hqTold=true; }
+	return v;
+}
+// The same value, of which nothing is known.
+HQ hqLoose(HQ q,HC h){
+	if(q.err||!q.t.n) return q;
+	if(q.form==HQForm.tree){
+		auto parts=hqOpen(q);
+		auto r=new HQ[parts.length];
+		foreach(j,ref p;parts) r[j]=hqLoose(p,h);
+		return hqOf(q.t,r);
+	}
+	if(q.form==HQForm.known&&q.t.n>hqSmall) return hqLoose(hqPieces(q),h);
+	return HQ(q.t,hqReal(q,h),false,q.lent);
+}
+// Runs `main` along with the circuit that has run, and gives the places of its first qubits.
+uint[] hqFollow(ref HV[] cr,ref HQ[] qr){
+	qaSettle();
+	if(qOwed||qDense) qPay();
+	qReal();
+	auto at=qaAt.dup;
+	auto places=hpStow();
+	auto waiting=qStow();
+	immutable outer=slqGhost;
+	bool found=false;
+	// (What it prints is only seen of the run that is the one.)
+	immutable captured=slqCapture;
+	auto before=slqBuf;
+	scope(exit) slqCapture=captured;
+	SlqError failed=null;
+	immutable large=qN>1<<18||qaMostRows>1<<18;
+	foreach(way;large?[1,2,0]:[0,1,2]){
+		slqCapture=true; slqBuf=null;
+		qGrow(qBuf,qBytes,16);
+		qN=1; qN0=1; qA[0]=Amp(1.0,0.0); qPhantom=false; qPoisoned=false;
+		qScale=[Amp(1,0),Amp(1,0)]; qGhost=false; qLazy.on=false; qPaired=false; qFullLost();
+		hpBegin();
+		hqFollowing=true; qaStateless=way!=0; hqEach=way==2; hqLooseBits=false; hqToldAt=0;
+		if(!qaStateless) qaNext=&hqNextOutcome;
+		scope(exit){ qaStateless=hqFollowing=false; qaNext=null; auto t=qStow(); qGive(t.buf,t.bytes); }
+		try{
+			if(hqVMainBits) hpRunBits(hqVMain,cr,qr); else hpRun(hqVMain,null,cr,qr);
+			if(!qaStateless) while(hqToldAt<qaOutcomes.length&&!qaOpens[hqToldAt]) hqToldAt++;
+			found=hqToldAt==qaOutcomes.length;
+		}catch(HqUnlike e) slqGhost=outer;
+		catch(SlqError e){ slqGhost=outer; if(failed is null) failed=e; } // (with other outcomes than it had, or as the program does)
+		if(found) break;
+	}
+	qInstall(waiting); hpInstall(places);
+	auto printed=slqBuf;
+	slqBuf=before; slqCapture=captured;
+	import std.conv : text;
+	if(!found&&failed !is null) throw failed;
+	if(!found) slqFail(text("the classical results cannot be told from the ",qaOutcomes.length," outcomes of the circuit: the program has another number of them, or others"));
+	slqPut(cast(string)printed);
+	size_t n=0;
+	foreach(ref q;qr) n+=q.err?0:q.t.n;
+	if(n>at.length) slqFail(text("the circuit has ",at.length," qubits, and the program gives ",n));
+	return at[0..n];
+}
+// Two programs in one, see `matchedWords` in slq2d's hqir2d.d.
+void hqLoadBoth(const(ubyte)[] blob){
+	auto n=(cast(const(uint)*)blob.ptr)[0..2];
+	size_t at=8;
+	foreach(x;(cast(const(uint)*)(blob.ptr+at))[0..n[1]]) qaUntold[x]=true;
+	at+=4*n[1];
+	qaTelling=true;
+	qaLoad(blob[at..at+n[0]]);
+	at=(at+n[0]+15)&~size_t(15);
+	hqVmLoad(blob[at..$]);
+}
 // A function from its start to its end: what happened first is what fails, if both a forget and something after it do.
 void hpRun(uint fi,HV[] c,ref HV[] cr,ref HQ[] qr){
 	try hqVmFull(fi,c,null,null,cr,qr,null);
@@ -5502,6 +5672,7 @@ void hqVmCls(uint fi,HV[] c,ref HV[] cr){
 	size_t h=0;
 	if(f.memo){
 		h=hqMemoHash(fi,c.length,(size_t j)=>c[j]);
+		if(hqFollowing) foreach(ref x;c) if(hvTold(x)){ h=0; break; }
 		if(h) if(auto got=hqMemoFind(h,fi,c.length,(size_t j)=>c[j])){ cr=f.retC?got.at[got.args..got.args+got.rets]:null; return; }
 	}
 	HV* m0;
@@ -5610,6 +5781,7 @@ void hqVmClsAt(uint fi,const(uint)[] args,const(uint)[] rets,HV[] callerCv){
 	size_t h=0;
 	if(f.memo){
 		h=hqMemoHash(fi,args.length,(size_t j)=>callerCv[args[j]]);
+		if(hqFollowing) foreach(r;args) if(hvTold(callerCv[r])){ h=0; break; }
 		if(h) if(auto got=hqMemoFind(h,fi,args.length,(size_t j)=>callerCv[args[j]])){
 			if(rets.length>got.rets) slqFail("slq2d: a call that gives back fewer classical results than it has; this is a bug in slq2d");
 			foreach(j,r;rets) callerCv[r]=got.at[got.args+j];
@@ -5820,14 +5992,21 @@ private void hqVmStmt(VMode mode,Q)(ref VS s,HV[] cv,Q[] qv,Q[][] sv,HC ctl){
 	}
 	final switch(s.op){
 		case VOp.lit: cv[s.crt[0]]=hqVLits[s.more[0]]; return;
-		case VOp.cond: cv[s.crt[0]]=hvB(cv[s.ca[0]])?cv[s.ca[2]]:cv[s.ca[1]]; return;
+		case VOp.cond:
+			cv[s.crt[0]]=hvB(cv[s.ca[0]])?cv[s.ca[2]]:cv[s.ca[1]];
+			if(hqFollowing&&cv[s.ca[0]].told) cv[s.crt[0]]=hvTell(cv[s.crt[0]]);
+			return;
 		case VOp.abort: hqAbort(hqVStrs[s.more[0]],0);
-		case VOp.cb: cv[s.crt[0]]=hqVmBuiltin(cast(CB)s.aux,s.more,s.ca,cv); return;
+		case VOp.cb:
+			if(hqFollowing) hqVmTelling(s,cv);
+			else cv[s.crt[0]]=hqVmBuiltin(cast(CB)s.aux,s.more,s.ca,cv);
+			return;
 		case VOp.csplit:
 			static if(mode!=VMode.cls){ if(hvB(cv[s.ca[0]])) qv[s.qrt[1]]=qv[s.qia[0]]; else qv[s.qrt[0]]=qv[s.qia[0]]; }
 			return;
 		case VOp.cmerge:
 			static if(mode!=VMode.cls) qv[s.qrt[0]]=hvB(cv[s.ca[0]])?qv[s.qia[1]]:qv[s.qia[0]];
+			static if(mode==VMode.state) if(hqFollowing&&cv[s.ca[0]].told) qv[s.qrt[0]]=hqLoose(qv[s.qrt[0]],k);
 			return;
 		case VOp.qsplit:
 			static if(mode!=VMode.cls){
@@ -5847,6 +6026,25 @@ private void hqVmStmt(VMode mode,Q)(ref VS s,HV[] cv,Q[] qv,Q[][] sv,HC ctl){
 			hqVmCall!mode(s,cv,qv,sv,k);
 			return;
 	}
+}
+// A classical builtin whose arguments can depend on outcomes: its result does then, but for what it only hands on.
+private void hqVmTelling(ref VS s,HV[] cv){
+	immutable op=cast(CB)s.aux;
+	bool any=false;
+	foreach(x;s.ca) any|=hvTold(cv[x]);
+	auto r=hqVmBuiltin(op,s.more,s.ca,cv);
+	if(any) switch(op){
+		case CB.box, CB.boxCat, CB.func, CB.boxReverse: break;
+		// (Where or how much of it: then any of it could be there.)
+		case CB.boxIndex, CB.boxSlice, CB.boxReplace, CB.boxRepeat:{
+			bool where=false;
+			foreach(x;s.ca) if(cv[x].k==HK.int_&&cv[x].told) where=true;
+			if(where) r=hvTell(r);
+			break;
+		}
+		default: r=hvTell(r); break;
+	}
+	cv[s.crt[0]]=r;
 }
 // The classical part of a whole call (see `mergeCalls` in slq2d), for where its quantum part does not run.
 private void hqVmWholeCls(ref VS s,HV[] cv){
@@ -5897,19 +6095,23 @@ private void hqVmCall(VMode mode,Q)(ref VS s,HV[] cv,Q[] qv,Q[][] sv,HC k){
 		if(rq.length<s.qrt.length) slqFail("slq2d: a call that gives back fewer quantum results than it has; this is a bug in slq2d");
 		foreach(j,r;s.qrt) qv[r]=rq[j];
 	}
+	bool told=false;
+	if(hqFollowing) foreach(ref x;c) told|=hvTold(x);
 	final switch(s.op){
 		case VOp.callCls:
 			final switch(target){
 				case VTarget.indirect: hqCallCls(c[0],c[1..$],rc); break;
-				case VTarget.builtin: hqBuiltinCls(hqVStrs[what],c,rc); break;
+				case VTarget.builtin: hqBuiltinCls(hqVStrs[what],c,rc); if(told) foreach(ref x;rc) x=hvTell(x); break;
 				case VTarget.fn: hqVmCls(what,c,rc); break;
 			}
 			cres();
 			return;
 		case VOp.callAsC:{
-			immutable only=hqOnlyBits;
+			immutable only=hqOnlyBits, loose=hqLooseBits;
 			hqOnlyBits=false;
-			scope(exit) hqOnlyBits=only;
+			hqLooseBits|=told;
+			scope(exit){ hqOnlyBits=only; hqLooseBits=loose; }
+			scope(success) if(told) foreach(r;s.crt) cv[r]=hvTell(cv[r]);
 			HB[] qa, qi, rq;
 			static if(mode==VMode.bits){
 				qa=new HB[s.qca.length]; foreach(j,r;s.qca) qa[j]=qv[r];
@@ -5974,7 +6176,10 @@ private void hqVmCall(VMode mode,Q)(ref VS s,HV[] cv,Q[] qv,Q[][] sv,HC k){
 				}else{
 					final switch(target){
 						case VTarget.indirect: hqCallFull(c[0],c[1..$],qa,qi,rc,rq,k,how); break;
-						case VTarget.builtin: hqBuiltinFull(hqVIds[what],hqVStrs[what],rev,c,qa,qi,rc,rq,k); break;
+						case VTarget.builtin:
+							hqBuiltinFull(hqVIds[what],hqVStrs[what],rev,c,qa,qi,rc,rq,k);
+							if(told) foreach(ref q;rq) q=hqLoose(q,k);
+							break;
 						case VTarget.fn: hqVmFull(what,c,qa,qi,rc,rq,k); break;
 					}
 					qres(rq);
@@ -5994,7 +6199,17 @@ private void hqVmFnAt(VMode mode,Q)(ref VS s,uint fi,HV[] cv,Q[] qv,HC k){
 	static if(mode==VMode.bits){ alias qs=hqBStack; alias ss=hqSBStack; }else{ alias qs=hqQStack; alias ss=hqSQStack; }
 	if(s.ca.length!=f.cargs.length) slqFail("wrong number of classical arguments for "~f.name);
 	if(s.qca.length!=f.qcargs.length||s.qia.length!=f.qins.length) slqFail("wrong number of quantum arguments for "~f.name);
-	if(f.native&&s.qrt.length==f.qouts.length){ static if(mode==VMode.bits){ if(hbNative(f,s,cv,qv)) return; } else if(hqNativeQ(f,s,cv,qv,k)) return; }
+	if(f.native&&s.qrt.length==f.qouts.length){
+		static if(mode==VMode.bits){ if(hbNative(f,s,cv,qv)) return; }
+		else if(hqNativeQ(f,s,cv,qv,k)){
+			if(hqFollowing){
+				bool told=false;
+				foreach(r;s.ca) told|=hvTold(cv[r]);
+				if(told) foreach(r;s.qrt) qv[r]=hqLoose(qv[r],k);
+			}
+			return;
+		}
+	}
 	HV* m0; Q* m1; Q[]* m2;
 	auto c=hqCStack.take(f.ncregs,m0); scope(exit) hqCStack.give(c,m0);
 	auto q=qs.take(f.nqregs,m1); scope(exit) qs.give(q,m1);

@@ -1,0 +1,19 @@
+// Results of all kinds of a program that measures on the way: what the classical ones are is only said by what a circuit of it
+// measured. Some qubits are known when they are measured, as the program says or by what the gates do, and some depend on others.
+def flip(m:!𝔹,x:𝔹){ if m{ x:=X(x); } return x; }
+def main(){
+	x:=1:uint[4]; x[1]:=H(x[1]);
+	m:=measure(x);
+	y:=0:𝔹;
+	if m>1{ y:=H(y); }
+	n:=measure(y);
+	z:=0:uint[4];
+	if n{ z+=m; }else{ z+=1; }
+	k:=measure(flip(n,flip(n,0:𝔹)));
+	b:=measure(H(X(H(0:𝔹))));
+	q:=[H(0:𝔹),flip(n,1:𝔹)];
+	c:=measure(H(0:𝔹));
+	if c{ (q[0],q[1]):=(q[1],q[0]); }
+	print(m);
+	return (m,n,z,k,b,(q,c),[m,m],1/2);
+}

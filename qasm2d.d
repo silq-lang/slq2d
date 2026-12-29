@@ -1326,6 +1326,9 @@ struct Words{
 struct Compiled{
 	const(ubyte)[] words;  // the table of its gates (see `qaLoad`)
 	string code;           // the main module, for a program that is more than that: null if it is not
+	const(uint)[] untold;  // the bits that a measurement of hqir's own goes to
+	// (`after`: the module that `vmMatched` in hqir2d.d gives, for a circuit that a program of HQIR became.)
+	string matched(string after){ return (code.length?code:"void slqEntry0(){ qaBegin(); qaUntilEnd(&qaWhole); qaShow_(qaShownOf()); }\n")~after; }
 	// The module of the program. (`file`: that of the words, for `import`; null: slq2d hands them over, see `slqWords` in slq2d.d.)
 	string program(string file,bool json){
 		return format("void qaShow_(const(QaShown)[] shown){ qaPrint(shown,%s); }\n",json?"&slqJsonState":"null")
@@ -2136,10 +2139,18 @@ final class Translator{
 		auto q=quantum(e.a[0]);
 		if(inGate) fail(e.at,"a gate cannot measure");
 		dynamicNow();
-		if(q.single) return ofCode("qaMeasureOne("~qcode(q)~")",T(K.bit,1),e.at);
+		string own(string code){ return uncomputes(measuring)?"qaNotTold("~code~")":code; }
+		if(q.single) return ofCode(own("qaMeasureOne("~qcode(q)~")"),T(K.bit,1),e.at);
 		if(q.n<0) fail(e.a[0].at,"how many qubits are measured has to be known before the program runs");
-		return ofCode(format("qaMeasure%s(%s)",q.n<=64?"":"W",qcode(q)),T(K.bits,cast(int)q.n),e.at);
+		return ofCode(own(format("qaMeasure%s(%s)",q.n<=64?"":"W",qcode(q))),T(K.bits,cast(int)q.n),e.at);
 	}
+	// What hqir measures to uncompute a qubit goes into a variable of this name: that is no outcome of the program.
+	private static bool uncomputes(E target){
+		while(target&&target.k==EK.index&&target.a.length) target=target.a[0];
+		return target&&target.k==EK.name&&target.s.startsWith("mbu");
+	}
+	private E measuring;       // what the measurement is given to that is being translated
+	private uint[] untold;     // the bits that such outcomes go to
 	private void dynamicNow(){ dynamic=true; }
 
 	// ---- The table ----
@@ -2572,6 +2583,7 @@ final class Translator{
 					knownBits(s.e[0],at,single);
 					if(at.length!=q.list.length||single!=q.single&&!(at.length==1)) fail(s.at,format("%s %s measured into %s",q.list.length,q.list.length==1?"qubit is":"qubits are",at.length==1?"one bit":format("%s bits",at.length)));
 				}else at=new uint[q.list.length], at[]=none;
+				if(s.e.length&&uncomputes(s.e[0])) untold~=at;
 				main_~=QaT.measure|cast(uint)q.list.length<<8;
 				main_~=q.list;
 				main_~=at;
@@ -2939,7 +2951,11 @@ final class Translator{
 			}
 			case SK.constant: constant_(s); return;
 			case SK.alias_: alias_(s); return;
-			case SK.assign: assign(s); return;
+			case SK.assign:
+				if(s.e.length>1&&s.e[1].k==EK.measure) measuring=s.e[0];
+				scope(exit) measuring=null;
+				assign(s);
+				return;
 			case SK.expression:{
 				auto v=expr(s.e[0]);
 				if(v.known) return;
@@ -2950,7 +2966,12 @@ final class Translator{
 			}
 			case SK.measure:{
 				auto m=new E(EK.measure,s.at,null,[s.on[0]]);
-				if(s.e.length){ store(s.e[0],expr(m),s.at); return; }
+				if(s.e.length){
+					measuring=s.e[0];
+					scope(exit) measuring=null;
+					store(s.e[0],expr(m),s.at);
+					return;
+				}
 				auto v=expr(m);
 				flush();
 				line("cast(void)"~code(v)~";");
@@ -3353,6 +3374,7 @@ final class Translator{
 				else shows~=format("QaShown(2,false,null,0,0,qaText(%s),qaJson(%s))",x.code,x.code);
 			}
 		}
+		r.untold=untold;
 		if(!dynamic){ pieces=[0,cast(uint)main_.length]; r.words=blob(show,cast(uint)shown.length); return r; }
 		flush();
 		r.words=blob(show,cast(uint)shown.length);
@@ -3399,6 +3421,28 @@ __gshared ulong[] qaMem;  // the registers of bits, each from a word of its own 
 struct QaBits{ bool opIndex(size_t k){ return (qaMem[k]&1)!=0; } void opIndexAssign(bool v,size_t k){ qaMem[k]=v; } }
 __gshared QaBits qaBits;  // a bit that is not in a register
 __gshared bool qaOnlyBits; // the table is all of the program, and nothing but bits is printed
+__gshared bool qaStateless; // nothing is done to the state (see `hqFollow` in hqir2d.d)
+// What was measured, in the order of the program, where that is asked for, but not into these bits; and whether that was open.
+__gshared bool qaTelling, qaOpen;
+__gshared bool[] qaOutcomes, qaOpens;
+__gshared bool[uint] qaUntold;
+__gshared size_t qaMostRows;
+// Says what a qubit is found to be: `same`: it is `v` in all rows, or in all but some that the arithmetic leaves; else it is 1 with
+// this probability. (Null: chance says it.)
+__gshared bool function(bool same,bool v,double one) qaNext;
+bool qaChance(bool same,bool v,double one){
+	import std.random : uniform01;
+	qaOpen=!same;
+	return same?v:uniform01()<one;
+}
+bool qaToldOne(uint q,bool tell=true){
+	bool r;
+	qaNext=&qaChance;
+	scope(exit) qaNext=null;
+	qaMeasureTo((&q)[0..1],(size_t,bool v){ r=v; });
+	if(tell){ qaOutcomes~=r; qaOpens~=qaOpen; if(qN>qaMostRows) qaMostRows=qN; }
+	return r;
+}
 // The qubits are bits of columns, 64 to one. Which one a qubit is changes when two of them change places, and `X` on
 // a qubit, under no condition, only says that it is the other way round in there: neither touches the state.
 __gshared Col[] qaWords;
@@ -3423,6 +3467,7 @@ void qaLoad(const(ubyte)[] blob){
 	foreach(k,ref x;qaPieces) x=qaTable[pieces[2*k]..pieces[2*k+1]];
 }
 void qaBegin(){
+	qaOutcomes=qaOpens=null; qaMostRows=0;
 	qReset();
 	qProfile("reading the circuit");
 	qaFuse();
@@ -3490,7 +3535,7 @@ noreturn qaEnd(){ throw new QaEnd; }
 void qaUntilEnd(void function() f){ try f(); catch(QaEnd){} }
 void qaPart(size_t k){ qaRun(qaPieces[k]); }
 void qaWhole(){
-	if(slqRepeats>1&&qaOnlyBits&&!qaAsked&&qaShared()) return;
+	if(slqRepeats>1&&qaOnlyBits&&!qaAsked&&!qaTelling&&qaShared()) return;
 	qaPart(0);
 }
 // What stands in the table, one after the other. (`qubits`: in a gate that the program defines, which its own are.)
@@ -3520,6 +3565,11 @@ void qaRun(const(uint)[] c,const(uint)[] qubits=null){
 				}
 				if(qaSharing){ if(!qaDrawsFrom(c[p..$])) throw new QaTooLarge; return; }
 				immutable after=p+1+2*n;
+				if(qaTelling){
+					foreach(k;0..n){ immutable to=c[p+1+n+k]; store(to,qaToldOne(c[p+1+k],to!=uint.max&&to !in qaUntold)); }
+					p=after;
+					break;
+				}
 				if(!qaLateLeft||after==c.length||(c[after]&255)!=QaT.measure){
 					qaMeasureTo(c[p+1..p+1+n],(size_t k,bool v){ store(c[p+1+n+k],v); });
 					p=after;
@@ -3989,6 +4039,7 @@ ulong qaSince(const(QaCond)[] c){
 }
 // Something that is done to each row by itself: `X` at the place `flip`, or a factor, under conditions.
 void qaPut(uint flip,double re,double im,const(uint)[] c){
+	if(qaStateless) return;
 	void always(){
 		if(flip==uint.max){ immutable f=Amp(re,im); qScale[0]=qTimes(qScale[0],f); qScale[1]=qTimes(qScale[1],f); }
 		else{ immutable QaM was=qaHas[flip]?qaPend[flip]:qaOneM, x=qaX; qaWaits(flip,qaMul(was,x)); }
@@ -4033,6 +4084,7 @@ void qaPut(uint flip,double re,double im,const(uint)[] c){
 // A step of another kind, under conditions, after what waits for the qubits that it changes. (`make` gets the conditions, as they
 // are for the rows: see `qaMeans`.)
 void qaPutWide(const(uint)[] c,scope QaWide delegate(ref const QaWait) make){
+	if(qaStateless) return;
 	foreach(u;c) if(qaHas[u&~qaZero]==2) qaPendOut(u&~qaZero);
 	qaRoom();
 	QaWait x;
@@ -4097,6 +4149,7 @@ bool asksItself(ref const QaWait x){
 // No row may be where these conditions hold. Those that are go, and if that `counts`, what they weigh adds to the error of the
 // run, and more than 1e-8 of it is a bad forget.
 void qaNone(const(uint)[] c,bool counts){
+	if(qaStateless) return;
 	foreach(u;c) if(qaHas[u&~qaZero]==2) qaPendOut(u&~qaZero);
 	qaRoom();
 	QaWait x;
@@ -4933,6 +4986,7 @@ bool qaKnows(uint at,ref bool v){
 }
 // A gate is done now, without the conditions on qubits that are known.
 void qaDo(uint at,ref const QaM m,const(uint)[] c){
+	if(qaStateless) return;
 	if(!c.length){ qaOne(at,m); return; }
 	if(qaDirect){ qaUnder(m,at,c); return; }
 	uint[16] room=void;
@@ -5283,7 +5337,8 @@ bool qaMeasureSingle(uint at){
 	immutable m=qaPend[at];
 	immutable a=was?Amp(m[2],m[3]):Amp(m[0],m[1]), b=was?Amp(m[6],m[7]):Amp(m[4],m[5]);
 	immutable p=a.re*a.re+a.im*a.im, q=b.re*b.re+b.im*b.im;
-	immutable r=uniform01()*(p+q)>=p;
+	immutable turned=qaOther(at), often=(turned?p:q)/(p+q);
+	immutable r=qaNext is null?uniform01()*(p+q)>=p:qaNext(often<=1e-12||often>=1-1e-12,often>0.5,often)!=turned;
 	immutable s=1/sqrt(r?q:p), f=r?Amp(b.re*s,b.im*s):Amp(a.re*s,a.im*s);
 	qScale[0]=qTimes(qScale[0],f); qScale[1]=qTimes(qScale[1],f);
 	qaHas[at]=0;
@@ -5299,6 +5354,7 @@ void qaMeasureNow(const(uint)[] places,scope void delegate(size_t,bool) to){
 		foreach(at;places) if(at>>6==k) mask|=1UL<<(at&63);
 		if(!mask) continue;
 		all=k+1<qaWords.length||!(qaQubits&63)?ulong.max:(1UL<<(qaQubits&63))-1;
+		if(qaNext !is null&&places.length==1) qaTurnedNow=qaOther(places[0]);
 		immutable r=qaMeasureBits(k,mask,all);
 		foreach(j,at;places){
 			if(at>>6!=k) continue;
@@ -5322,6 +5378,31 @@ void qaLetGo(uint at){
 	qaMeasureNow([at],(size_t,bool){});
 }
 __gshared bool[] qaGone; // by places: let go, but something late is still to be done to it
+__gshared bool qaTurnedNow; // the qubit that is measured is the other way round in the rows
+// One qubit, which is what `qaNext` says, if it is not the same in all rows (or in all but some that the arithmetic leaves).
+ulong qaMeasuredAs(Col c,ulong mask){
+	qProfile("measurement");
+	scope(exit) qProfile(null);
+	if(qOwed||qDense) qPay();
+	qNarrowNow();
+	qReal();
+	auto v=c.v;
+	immutable n=qN, n0=qN0;
+	immutable double[2] w=[qNorm(qScale[0]),qNorm(qScale[1])];
+	double[2] sum=0, most=-1;
+	size_t[2] at;
+	foreach(i;0..n){
+		immutable one=(cast(ulong)v[i]&mask)!=0, p=qProb(i)*w[i>=n0?1:0];
+		sum[one]+=p;
+		if(p>most[one]){ most[one]=p; at[one]=i; }
+	}
+	immutable total=sum[0]+sum[1];
+	immutable bool raw=sum[1]>sum[0], same=sum[!raw]<=1e-12*total;
+	immutable bool want=qaNext(same,raw!=qaTurnedNow,sum[!qaTurnedNow]/total)!=qaTurnedNow;
+	if(most[want]<0) slqFail("an outcome that cannot be");
+	qPicked=at[want]+1;
+	return qMeasureBy!(ulong,i=>cast(ulong)v[i]&mask)();
+}
 ulong qaMeasureBits(size_t w,ulong mask,ulong all){
 	auto c=qaWords[w];
 	// (Where there is one outcome, no row is touched: a qubit that something was computed into and out of again, as a rule.)
@@ -5348,8 +5429,12 @@ ulong qaMeasureBits(size_t w,ulong mask,ulong all){
 			qProfile(null);
 		}
 	}
-	if(!qGhost&&!(mask&~qaFixed[w])) return cast(ulong)qFirstRow()[c.slot];
+	if(!qGhost&&!(mask&~qaFixed[w])){
+		if(qaNext !is null){ immutable v=((cast(ulong)qFirstRow()[c.slot]&mask)!=0)!=qaTurnedNow; cast(void)qaNext(true,v,v); }
+		return cast(ulong)qFirstRow()[c.slot];
+	}
 	scope(exit) qaFixed[w]|=mask;
+	if(qaNext !is null) return qaMeasuredAs(c,mask);
 	if(mask==all) return cast(ulong)qMeasureCol(c,true);
 	qProfile("measurement");
 	scope(exit) qProfile(null);
@@ -5369,9 +5454,26 @@ void qaReset(const(uint)[] list){
 	if(needed) qaRunLate(needed);
 	foreach(k,v;ones) if(v) qaNot[qaAt[list[k]]>>6]^=1UL<<(qaAt[list[k]]&63);
 }
-bool qaMeasureOne(const(uint)[] list){ bool r; qaMeasureTo(list[0..1],(size_t,bool v){ r=v; }); return r; }
-ulong qaMeasure(const(uint)[] list){ ulong r=0; qaMeasureTo(list,(size_t k,bool v){ if(v) r|=1UL<<k; }); return r; }
-ulong[] qaMeasureW(const(uint)[] list){ auto r=new ulong[(list.length+63)/64]; qaMeasureTo(list,(size_t k,bool v){ if(v) r[k/64]|=1UL<<(k%64); }); return r; }
+bool qaMeasureOne(const(uint)[] list){
+	if(qaTelling) return qaToldOne(list[0]);
+	bool r;
+	qaMeasureTo(list[0..1],(size_t,bool v){ r=v; });
+	return r;
+}
+ulong qaMeasure(const(uint)[] list){
+	ulong r=0;
+	if(qaTelling) foreach(k,q;list){ if(qaToldOne(q)) r|=1UL<<k; }
+	else qaMeasureTo(list,(size_t k,bool v){ if(v) r|=1UL<<k; });
+	return r;
+}
+ulong[] qaMeasureW(const(uint)[] list){
+	auto r=new ulong[(list.length+63)/64];
+	if(qaTelling) foreach(k,q;list){ if(qaToldOne(q)) r[k/64]|=1UL<<(k%64); }
+	else qaMeasureTo(list,(size_t k,bool v){ if(v) r[k/64]|=1UL<<(k%64); });
+	return r;
+}
+// A measurement that is none of the program's own (see `hqFollow` in hqir2d.d).
+T qaNotTold(T)(lazy T v){ immutable was=qaTelling; qaTelling=false; scope(exit) qaTelling=was; return v; }
 
 // ---- Gates that are one ----
 // Circuits are often written in few kinds of gates: a `ccx` as six `cx`, seven rotations and two `h`, which make a state

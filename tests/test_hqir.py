@@ -5,6 +5,7 @@ without it, those tests are skipped.)"""
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -389,6 +390,79 @@ def main(){ return CALL; }
                             self.assertTrue(error.startswith(expected) and error.endswith("with `--no-strip`\n"), error)
                         else:
                             self.assertEqual(error, expected)
+
+    def test_circuits_of_programs(self):
+        # `--match-silq` and `--match-hqir` for a circuit that `hqir --qasm` made: the result is that of the program, with the
+        # classical ones, which only follow from what the circuit measures.
+        source = PROBES / "outcomes.slq"
+        possible = set()
+        for _ in range(60):
+            possible.add(self.run_tool([self.tools.silq, "--run", source.name], source.parent)[:2])
+        circuits = [PROBES / "outcomes.qasm"]
+        if self.hqir:
+            for number, options in enumerate((["--qasm"], ["-O3", "--qasm"], ["-O3", "--qasm", "--use-mbu"])):
+                status, text, error = self.run_tool([self.hqir, "--silq-compiler", self.tools.silq, *options, str(source)], source.parent)
+                self.assertEqual(status, 0, error[-500:])
+                circuits.append(self.work / f"outcomes{number}.qasm")
+                circuits[-1].write_text(text)
+        lowered = str(self.lowered(source, "c"))
+        for circuit in circuits:
+            for match in (f"--match-silq={source}", f"--match-hqir={lowered}"):
+                with self.subTest(circuit=circuit.name, match=match):
+                    printed = set()
+                    for seed in range(8):
+                        got = self.run_tool([self.tools.slq2d, match, f"--seed={seed}", str(circuit)], source.parent)
+                        printed.add(got[:2] if match.startswith("--match-silq") else (got[0], got[1].replace("[", "(").replace("]", ")")))
+                    expected = possible if match.startswith("--match-silq") else {(s, t.replace("[", "(").replace("]", ")")) for s, t in possible}
+                    self.assertLessEqual(printed, expected)
+                    self.assertGreater(len(printed), 2)
+        # What a circuit measures to uncompute a qubit is no outcome of the program. (It can leave all of the state with the other sign.)
+        source = PROBES / "byproduct.slq"
+
+        def unsigned(text: str) -> str:
+            return re.sub(r"(?m)^[-+ ]", "", text)
+
+        possible = {unsigned(self.run_tool([self.tools.silq, "--run", source.name], source.parent)[1]) for _ in range(40)}
+        for seed in range(12):
+            status, text, error = self.run_tool([self.tools.slq2d, f"--seed={seed}", "--match-silq", "byproduct.qasm"], source.parent)
+            self.assertEqual(status, 0, error)
+            self.assertIn(unsigned(text), possible)
+        source = PROBES / "outcomes.slq"
+        # Several runs, each with outcomes of its own.
+        repeated = self.run_tool([self.tools.slq2d, "--repeat=6", "--seed=2", "--match-silq", "outcomes.qasm"], source.parent)
+        self.assertEqual((repeated[0], repeated[1].count("1/2)⟩")), (0, 12))
+        # The file of the program as a word of its own, or beside the circuit by its name, and the circuit from the standard input.
+        text = (PROBES / "outcomes.qasm").read_text()
+        one = self.run_tool([self.tools.slq2d, "--seed=3", "--match-silq=outcomes.slq", "outcomes.qasm"], source.parent)
+        for arguments in (["--match-silq", "outcomes.slq", "outcomes.qasm"], ["--match-silq", "outcomes.qasm"], ["--stdin", "qasm", "--run", "--match-silq", "outcomes.slq"]):
+            with self.subTest(arguments):
+                ran = subprocess.run([self.tools.slq2d, "--seed=3", *arguments], cwd=source.parent, input=text, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     timeout=300, check=False, env={**os.environ, "SLQ2D_CACHE": str(self.work / "cache")})
+                self.assertEqual((ran.returncode, ran.stdout), one[:2], ran.stderr)
+        # Of another program, the outcomes are used up differently, or there are not as many qubits.
+        for other, message in (("shifted.slq", "error: "), ("nowhere.slq", "there is no nowhere.slq")):
+            status, _, error = self.run_tool([self.tools.slq2d, f"--match-silq={other}", "outcomes.qasm"], source.parent)
+            self.assertEqual(status, 1)
+            self.assertIn(message, error)
+        self.assertEqual(self.run_tool([self.tools.slq2d, "--match-hqir=x.hqir", str(source)], source.parent)[0], 1)
+
+    def test_circuits_of_the_suite(self):
+        if self.hqir is None:
+            self.skipTest("hqir not found; put it on PATH or set HQIR")
+        for name in SUITE:
+            source = self.suite / (name + ".slq")
+            expected = self.run_tool([self.tools.silq, "--run", source.name], source.parent)[:2]
+            if expected[0]:
+                continue  # (a circuit has no checks that could fail)
+            for options in (["--qasm"], ["-O3", "--qasm"]):
+                with self.subTest(name=name, options=options):
+                    status, text, error = self.run_tool([self.hqir, "--silq-compiler", self.tools.silq, *options, str(source)], source.parent)
+                    if status:
+                        continue  # (hqir makes no circuit of it)
+                    circuit = self.work / f"{name}.qasm"
+                    circuit.write_text(text)
+                    got = self.run_tool([self.tools.slq2d, f"--match-silq={source}", str(circuit)], source.parent)
+                    self.assertEqual(got[:2], expected, got[2][-500:])
 
     def test_programs_from_the_standard_input(self):
         # `silq --compile test.slq | slq2d --stdin hqir --match-silq test.slq`: the Silq file that the result is printed by is named,

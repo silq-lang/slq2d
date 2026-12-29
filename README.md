@@ -59,7 +59,8 @@ and slq2d adds its own:
 | `--clear-cache` | remove every build from the cache first, see below; alone, that is all it does |
 | `--threads=n`, `--parallel-rows=n` | for large superpositions, see [Large states](#large-states) |
 | `--bits` | of a program of OpenQASM: print its classical variables only (see [Programs of OpenQASM](#programs-of-openqasm)) |
-| `--match-silq[=file]` | of a program of HQIR: print the result as `silq --run` prints it, by the type that it has in the Silq file, which slq2d reads and analyses for that (see [Programs of HQIR](#programs-of-hqir)) |
+| `--match-silq[=file]` | of a program of HQIR, or of OpenQASM that `hqir --qasm` made: print the result as `silq --run` prints it, by the type that it has in the Silq file, which slq2d reads and analyses for that (see [Programs of HQIR](#programs-of-hqir) and [Circuits of programs](#programs-of-openqasm)); the file can also follow after a space |
+| `--match-hqir[=file]` | of such a program of OpenQASM: print the result as that of the program of HQIR in the file |
 | `--library=dir` | Silq library directory (default: that of the checkout slq2d was built with) |
 
 Files of HQIR (`.hqir`) and of OpenQASM (`.qasm`) are run as well, see [Programs of HQIR](#programs-of-hqir) and [Programs of OpenQASM](#programs-of-openqasm).
@@ -415,6 +416,15 @@ A program is one file (`.qasm`, `.qasm2` or `.qasm3`), with what it includes. `q
 ```
 
 With `--bits` the qubits are not printed, and what the bits are is printed as a classical result: `--bits --repeat=1000` gives a line for each of a thousand runs. The state is not needed at the end then, and a qubit is let go after the last gate on it: it is measured without telling the outcome, which changes nothing about the other qubits. That makes the difference between what can be run and what cannot for a circuit that measures only some of its qubits: a swap test on 361 qubits takes less than a tenth of a second with `--bits`, while its final state has more terms than can be written down. And if a program measures only at its end, the state before that is the same in each run of `--repeat`: it is made once then, as long as it has no more than 2^22 terms, and each run draws from it, so that a thousand runs take hardly longer than one.
+
+**Circuits of programs.** `hqir --qasm` makes a circuit of a Silq program. Its first qubits hold the quantum results of `main` in the end, one after the other; what is classical in the result is not in it, only what it measured on the way. With `--match-silq` slq2d prints what `silq --run` prints for the program:
+
+```sh
+hqir test.slq --qasm > test.qasm && build/slq2d --match-silq=test.slq test.qasm
+hqir test.slq --qasm | build/slq2d --stdin qasm --run --match-silq test.slq
+```
+
+For that, once the circuit has run, `main` runs along with it, as the HQIR that `silq --compile` writes, and each qubit that it measures is what the circuit found. hqir leaves a measurement out where it knows the outcome, so these are not counted: a qubit that is the same in all basis states is that, and one that can be either is what the next one was that could be either in the circuit. (Where there are more than 2^18 basis states, `main` runs without a state first, and what is not known without one is the next outcome of all; only if they are not used up like that, it runs on a state.) What hqir measures only to uncompute a qubit (`--use-mbu`, bits whose names begin with `mbu`) is no outcome of the program. (Such a circuit can leave the whole state with the other sign.) If the outcomes are not used up, or `main` fails with them, the circuit is not that of the program, and slq2d says so. Without a file, `--match-silq` takes the one beside the circuit with its name (`x.slq` for `x.qasm` and `x.o3.qasm`). `--match-hqir=test.hqir` does the same with a program of HQIR, and prints the result as that is printed, with its print function, if it has one.
 
 **Gates are what their definitions say, with the factor on all rows** (the global phase), which shows in the amplitudes that are printed, and as a phase between qubits where such a gate gets a condition. For version 2 that is `qelib1.inc`: `U(θ,φ,λ)` is Rz(φ)·Ry(θ)·Rz(λ) with the factor e^{i(φ+λ)/2}, `rz` is `u1`, and `sx` is `sdg h sdg`. For version 3 it is the specification: `U` there has the factor e^{iθ/2} besides, and `u2` and `u3` of `stdgates.inc` are Rz(φ)·Ry(θ)·Rz(λ) without a factor. Qiskit's importer takes its own gate for `U`, `u2` and `u3` of either version, which has another factor on all rows, and for `pow` with a number that is not whole it takes another root at times: here it is the one whose eigenvalues have angles above −π and up to π. `negctrl(n) @` asks for n qubits that are 0.
 

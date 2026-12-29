@@ -27793,7 +27793,8 @@ void qPrintError(){
 	import std.algorithm : max;
 	printf("Pr[error] = %f\n",max(0.0,cast(double)(1.0L-(qDeep?0:qNormNow()))));
 }
-// A row, by its probability.
+// A row, by its probability. (`qPicked`: or this one, less one, the next time.)
+__gshared size_t qPicked;
 size_t qPickRow(out double total){
 	import std.random : uniform01;
 	qGatesHere=0;
@@ -27804,6 +27805,7 @@ size_t qPickRow(out double total){
 	qBlocks(n,(b,lo,hi){ double s=0; foreach(i;lo..hi) s+=qProb(i)*w[i>=n0?1:0]; sums[b]=s; });
 	total=0;
 	foreach(s;sums) total+=s;
+	if(qPicked){ immutable r=qPicked-1; qPicked=0; return r; }
 	// Where a random number in [0, total) falls among the rows.
 	double x=uniform01()*total;
 	size_t b=0;
@@ -32758,9 +32760,12 @@ of FILE is run. Programs of HQIR (.hqir) and OpenQASM (.qasm) are run as well.
 --root=name           also compile function name, without running it; may be repeated
 --run=a=1,b=pi/2      of a program of OpenQASM: the values of its inputs
 --bits                of a program of OpenQASM: print its classical variables only
---match-silq[=file]   of a program of HQIR: print the result as silq --run prints it,
-                      by the type that it has in the Silq file, which is read and
-                      analysed for that (default: by what the HQIR says)
+--match-silq[=file]   of a program of HQIR, or of OpenQASM that 'hqir --qasm' made:
+                      print the result as silq --run prints it, by the type
+                      that it has in the Silq file, which is read and analysed
+                      for that (default: by what the HQIR or the circuit says)
+--match-hqir[=file]   of such a program of OpenQASM: print the result as that of
+                      the program of HQIR in the file
 --repeat=n            repeat the run n times
 --trace               print the state and each statement before it runs
 --seed=n              use a fixed random seed (not the outcomes silq gives for it)
@@ -32920,7 +32925,8 @@ struct Cli{
 	bool projectForget; // --project-forget: `forget(x=v)` keeps the basis states where that is so
 	bool skipDead; // --skip-dead-branches: no ghosts, see `Emitter.skipDead`
 	bool onlyBits; // --bits: of a program of OpenQASM, the qubits are not printed
-	bool matchSilq; string silqFile; // --match-silq[=file]: the result of a program of HQIR is printed by its type in the Silq file
+	bool matchSilq; string silqFile; // --match-silq[=file]: the result of a program of HQIR or OpenQASM is printed by its type in the Silq file
+	bool matchHqir; string hqirFile; // --match-hqir[=file]: that of a program of OpenQASM as that of the program of HQIR that it was made from
 	bool noGhosts(){ import std.process: environment; return skipDead||environment.get("SLQ2D_GHOSTS","")=="0"; }
 	bool trace; // --trace: every statement prints the state and itself before it runs
 	bool json; // --print-format=json-stream: what is printed is an event a line
@@ -33511,6 +33517,43 @@ string fromStdin(){
 	validate(text);
 	return text;
 }
+// The file with another extension beside `path`: for `x.hqir`, or `x.o3.hqir` and so on, `x.slq`.
+string besideOf(string path,string extension_){
+	import std.file : exists;
+	import std.path : extension, stripExtension;
+	for(auto stem=path.stripExtension;;stem=stem.stripExtension){
+		auto r=stem~extension_;
+		if(exists(r)||stem.extension.length==0) return r;
+	}
+}
+// The function of a program of HQIR that prints what its `main` gives: its own, or one that Silq's writer makes for it from the
+// Silq file, or none (null).
+string printOf(hqir2d.Program prog,ref SourceInfo info,string source,ref Cli cli){
+	string print=hqir2d.entryName(prog,cli.mainFunction)=="silq_function.main"?"silq_main_print":null;
+	if(print !in prog.fns) print=null;
+	if(print||!info.fd) return print;
+	import std.process : environment, execute;
+	// (`SLQ2D_HQ_PRINT=0`: none; `=show`: what the writer made goes to standard error as well.)
+	immutable how=environment.get("SLQ2D_HQ_PRINT","");
+	if(how=="0") return null;
+	string made(bool whole){
+		auto text=printFunctionText(info.fd,whole);
+		if(how=="show") stderr.write(text);
+		return text;
+	}
+	try{
+		print=hqir2d.addPrint(prog,made(false),"slq2d.print.");
+		// (One that calls something of the program needs all of it, as `silq --compile` writes it: another
+		// slq2d reads the file for that.)
+		if(!print){
+			import std.file : thisExePath;
+			auto all=execute([thisExePath]~(cli.library.length?["--library="~cli.library]:null)~[source],["SLQ2D_HQ_WRITE":cli.mainFunction]);
+			if(how=="show") stderr.write(all.output);
+			if(all.status==0) print=hqir2d.addPrint(prog,all.output,"slq2d.print.all.");
+		}
+		return print;
+	}catch(Throwable e){ if(how=="show") stderr.writeln("slq2d: no print function: ",e.msg); return null; } // (a program that the writer cannot write)
+}
 int runHqir(string[] files,ref Cli cli){
 	import std.path : extension;
 	if(!files.all!(f=>f.extension==".hqir")||cli.useStdin&&cli.stdinLanguage!="hqir"){
@@ -33535,16 +33578,10 @@ int runHqir(string[] files,ref Cli cli){
 		string source;
 		if(cli.matchSilq){
 			import std.file : exists;
-			import std.path : extension, stripExtension;
+			import std.path : extension;
 			source=cli.silqFile.length?cli.silqFile:hqir2d.sourceOf(prog,cli.mainFunction);
 			if(source.startsWith("compiled_IR(")&&source.endsWith(")")) source=source["compiled_IR(".length..$-1];
-			if(!cli.silqFile.length&&(!source.length||source.extension!=".slq"||!exists(source))){
-				// (`x.hqir`, or `x.o3.hqir` and so on: `x.slq`.)
-				for(auto stem=first.stripExtension;;stem=stem.stripExtension){
-					source=stem~".slq";
-					if(exists(source)||stem.extension.length==0) break;
-				}
-			}
+			if(!cli.silqFile.length&&(!source.length||source.extension!=".slq"||!exists(source))) source=besideOf(first,".slq");
 			if(!exists(source)){
 				stderr.writeln("slq2d: `--match-silq` needs the Silq file that ",first=="stdin"?"the program":first," was compiled from: ",first=="stdin"?"give its name, `--match-silq=file.slq`":"there is no "~source);
 				return 1;
@@ -33558,31 +33595,7 @@ int runHqir(string[] files,ref Cli cli){
 		// (The print function that Silq writes for main; for another function, or where the program does not
 		// have it, as `hqir --dump` leaves it out, one that Silq's writer makes for it, with `--match-silq`: else what the
 		// function gives is printed as it is, see `hvJoined` in hqir2d.d.)
-		string print=hqir2d.entryName(prog,cli.mainFunction)=="silq_function.main"?"silq_main_print":null;
-		if(print !in prog.fns) print=null;
-		if(!print&&info.fd){
-			import std.process : environment, execute;
-			// (`SLQ2D_HQ_PRINT=0`: none; `=show`: what the writer made goes to standard error as well.)
-			immutable how=environment.get("SLQ2D_HQ_PRINT","");
-			if(how!="0"){
-				string made(bool whole){
-					auto text=printFunctionText(info.fd,whole);
-					if(how=="show") stderr.write(text);
-					return text;
-				}
-				try{
-					print=hqir2d.addPrint(prog,made(false),"slq2d.print.");
-					// (One that calls something of the program needs all of it, as `silq --compile` writes it: another
-					// slq2d reads the file for that.)
-					if(!print){
-						import std.file : thisExePath;
-						auto all=execute([thisExePath]~(cli.library.length?["--library="~cli.library]:null)~[source],["SLQ2D_HQ_WRITE":cli.mainFunction]);
-						if(how=="show") stderr.write(all.output);
-						if(all.status==0) print=hqir2d.addPrint(prog,all.output,"slq2d.print.all.");
-					}
-				}catch(Throwable e){ print=null; if(how=="show") stderr.writeln("slq2d: no print function: ",e.msg); } // (a program that the writer cannot write)
-			}
-		}
+		auto print=printOf(prog,info,source,cli);
 		words=hqir2d.lowerProgram(prog,cli.mainFunction,print,info.view,cli.json);
 	}catch(hqir2d.HqirError e){
 		stderr.writefln("%s:%s: error: %s",e.file,e.line,e.msg);
@@ -33655,7 +33668,45 @@ int runQasm(string[] files,ref Cli cli){
 	try c=qasm2d.compileFile(cli.useStdin?cli.stdinName:files[0],cli.runExp,cli.onlyBits,cli.useStdin?fromStdin():null);
 	catch(qasm2d.QasmError e){ import util.terminal : isATTy; stderr.write(e.rendered(isATTy(stderr))); return 1; }
 	catch(Exception e){ stderr.writeln(e.msg); return 1; }
-	return runWords((file)=>slqCollector~(cli.json?jsonRuntime:"")~c.program(file,cli.json),c.words,"OpenQASM",cli);
+	if(!cli.matchSilq&&!cli.matchHqir) return runWords((file)=>slqCollector~(cli.json?jsonRuntime:"")~c.program(file,cli.json),c.words,"OpenQASM",cli);
+	// `--match-silq`, `--match-hqir`: the result is that of the program of which hqir made the circuit. The HQIR of a Silq file
+	// is what `silq --compile` writes for it.
+	if(cli.onlyBits){ stderr.writeln("slq2d: `--bits` prints the classical variables of a program of OpenQASM, and not what `",cli.mainFunction,"` gives"); return 1; }
+	const(ubyte)[] words;
+	auto first=files.length?files[0]:cli.stdinName;
+	try{
+		import std.file : exists;
+		hqir2d.Program prog;
+		SourceInfo info;
+		string named(string given,string option,string extension){
+			auto r=given.length?given:besideOf(first,extension);
+			if(!exists(r)) throw new Exception("slq2d: `"~option~"` needs the file that "~(cli.useStdin?"the program":first)~" was compiled from: "~(cli.useStdin&&!given.length?"give its name, `"~option~"=file"~extension~"`":"there is no "~r));
+			return r;
+		}
+		if(cli.matchHqir) prog=hqir2d.readFiles([named(cli.hqirFile,"--match-hqir",".hqir")]);
+		string source;
+		if(cli.matchSilq){
+			source=named(cli.silqFile,"--match-silq",".slq");
+			info=sourceInfo(source,cli.mainFunction,true);
+			if(!info.fd) throw new Exception("slq2d: `--match-silq`: the frontend does not take "~source~", or it has no function "~cli.mainFunction);
+			if(!prog){
+				string text;
+				try text=printFunctionText(info.fd,true);
+				catch(Throwable e) throw new Exception("slq2d: `--match-silq`: there is no HQIR of "~source~": "~e.msg);
+				prog=new hqir2d.Program;
+				hqir2d.read(prog,text,source);
+			}
+		}
+		if(hqir2d.entryName(prog,cli.mainFunction) !in prog.fns) throw new Exception("slq2d: there is no function "~cli.mainFunction~" that the circuit could be made from");
+		words=hqir2d.lowerProgram(prog,cli.mainFunction,printOf(prog,info,source,cli),info.view,cli.json);
+	}catch(hqir2d.HqirError e){
+		stderr.writefln("%s:%s: error: %s",e.file,e.line,e.msg);
+		return 1;
+	}catch(Exception e){
+		stderr.writeln(e.msg);
+		return 1;
+	}
+	return runWords((file)=>slqCollector~(cli.json?jsonRuntime:"")~c.matched(hqir2d.vmMatched(file,cli.json)),hqir2d.matchedWords(c.words,c.untold,words),"OpenQASM",cli);
 }
 // (The runtime is half a megabyte, and this is asked for each time that a program is run: with SHA-1, that took as long as all
 // else for a small one.)
@@ -34404,6 +34455,7 @@ int main(string[] args){
 		.add!("skip-dead-branches")((){ cli.skipDead=true; return 0; })
 		.add!("bits")((){ cli.onlyBits=true; return 0; })
 		.addOptional!("match-silq")((string arg){ cli.matchSilq=true; cli.silqFile=arg; return 0; })
+		.addOptional!("match-hqir")((string arg){ cli.matchHqir=true; cli.hqirFile=arg; return 0; })
 		.add!("clear-cache")((){ cli.clearCache=true; return 0; })
 		.add!("library")((string arg){ cli.library=arg; return 0; })
 		.add!("inference-limit")((string v){ astopt.inferenceLimit=to!int(v); return 0; })
@@ -34456,6 +34508,8 @@ int main(string[] args){
 	// (`--match-silq file.slq` for a program that is none of Silq: the file is no program to run then.)
 	immutable machine=cli.useStdin&&cli.stdinLanguage!="silq"||files.any!(f=>f.extension==".hqir"||f.extension.startsWith(".qasm"));
 	if(cli.matchSilq&&!cli.silqFile.length&&machine) foreach(k,f;files) if(f.extension==".slq"){ cli.silqFile=f; files=files[0..k]~files[k+1..$]; break; }
+	immutable circuit=cli.useStdin&&cli.stdinLanguage=="qasm"||files.any!(f=>f.extension.startsWith(".qasm"));
+	if(cli.matchHqir&&!cli.hqirFile.length&&circuit) foreach(k,f;files) if(f.extension==".hqir"){ cli.hqirFile=f; files=files[0..k]~files[k+1..$]; break; }
 	if(cli.clearCache){
 		clearCache();
 		// That may be all that was asked for.
@@ -34474,8 +34528,8 @@ int main(string[] args){
 		return 1;
 	}
 	if(files.any!(f=>f.extension==".hqir")||cli.useStdin&&cli.stdinLanguage=="hqir") return runHqir(files,cli);
-	if(cli.matchSilq){
-		stderr.writeln("slq2d: `--match-silq` is for programs of HQIR");
+	if(!qasm&&(cli.matchSilq||cli.matchHqir)){
+		stderr.writeln(cli.matchHqir?"slq2d: `--match-hqir` is for programs of OpenQASM":"slq2d: `--match-silq` is for programs of HQIR and OpenQASM");
 		return 1;
 	}
 	// (Asked by another slq2d, which prints the result of a program of HQIR: see `runHqir`.)

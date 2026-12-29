@@ -1,0 +1,9 @@
+// A product that hqir uncomputes by measurements (`--use-mbu`): these outcomes are none of the program.
+def main(){
+	x:=0:uint[2]; for i in 0..2{ x[i]:=H(x[i]); }
+	y:=0:uint[2]; for i in 0..2{ y[i]:=H(y[i]); }
+	m:=measure(H(0:𝔹));
+	r:=x*y==2+m;
+	n:=measure(H(0:𝔹));
+	return (m,x,y,r,n);
+}
