@@ -3312,6 +3312,7 @@ final class Emitter{
 				return globalDone[name]=sym;
 			}
 		}
+		if(auto pinit=name in globalInit) if((t.kind==K.array||t.kind==K.tuple&&(!ofWords(t)||wordsIn(t)>16))&&!isQuantum(ty(at))) if(auto table=nestedTable(sym,*pinit,t,ty(at))) return globalDone[name]=table;
 		auto id=cast(Identifier)at;
 		auto init=id?id.getInitializer():null;
 		// (One of a pattern that the frontend takes nothing apart for, `a~(b:_^f(1)):=[1,2,3];`: the simulator has no such variable.)
@@ -3325,6 +3326,177 @@ final class Emitter{
 		globalBusy[name]=true;
 		scope(exit) globalBusy.remove(name);
 		return coerce(expr(init),cty(ty(init),init),t,at);
+	}
+
+	// A constant with components that have components, `ROWS := [[1,2],[3,4]]:!uint[16][][]`, is a table of the program as well, if
+	// nothing in it is computed. So is one with numbers that are no integers, `[0.5,1/3]`. It is laid out as D has it in memory: a
+	// number is a word (one of any size twice its value, see `Z`), a tuple the words of its components, and an array its length and
+	// the address of what is in it. What has no addresses in it is one long string of bits, whatever its type, and each level of
+	// what has some is a table of pointers, where a number is a pointer as well: the compiler makes constants of nothing else that
+	// has an address, and takes long for lists of structures.
+	private static bool isFraction(CTy t){ return t.kind==K.rat||t.kind==K.real_||t.kind==K.cplx; }
+	private static bool ofWords(CTy t){
+		if(t.word()||t.kind==K.big||t.kind==K.wide||isFraction(t)) return true;
+		return t.kind==K.tuple&&t.elems.length&&!t.pair&&!t.never&&!t.typeVal&&t.elems.all!(x=>ofWords(x));
+	}
+	// (A fraction is two numbers, see `Q`, a real number that, a float and which of them it is, see `R`, and `X` that and three words.)
+	private static size_t wordsIn(CTy t){
+		switch(t.kind){
+			case K.tuple: return t.elems.map!(x=>wordsIn(x)).sum;
+			case K.array,K.rat: return 2;
+			case K.real_: return 4;
+			case K.cplx: return 7;
+			default: return 1;
+		}
+	}
+	// The number that is written there, `-0.5`, `1/3` or `7`, as a fraction.
+	private bool fractionOf(Expression x,out BigInt num,out BigInt den){
+		if(auto um=cast(UMinusExp)x){
+			if(!fractionOf(um.e,num,den)) return false;
+			num=-num;
+			return true;
+		}
+		if(auto de=cast(DivExp)x){
+			BigInt a,b,c,d;
+			if(!fractionOf(de.e1,a,b)||!fractionOf(de.e2,c,d)||c==0) return false;
+			num=a*d; den=b*c;
+			if(den<0){ num=-num; den=-den; }
+		}else if(auto le=cast(LiteralExp)x){
+			if(le.asIntegerConstant()){ den=1; return constValue(le,num); }
+			auto v=le.asRationalConstant();
+			if(!v) return false;
+			auto q=v.get();
+			num=bigOf(q[0]); den=bigOf(q[1]);
+			if(q[3]<-40||q[3]>40||den<=0) return false; // (Too large or too small to be a word in any case.)
+			if(q[3]<0) den*=BigInt(q[2])^^(-q[3]); else num*=BigInt(q[2])^^q[3];
+		}else return false;
+		auto a=num<0?-num:num, b=den;
+		while(b!=0){ auto r=a%b; a=b; b=r; }
+		if(a>1){ num/=a; den/=a; }
+		return true;
+	}
+	private static struct Image{
+		static struct Word{ ulong number; int level=-1; bool there; } // (`level`: an address: `number` words into that level; -2: into the bits)
+		ulong[] bits;
+		Word[][] levels;
+	}
+	// What the components of `x` are, if they are written out.
+	private static bool writtenOut(Expression x,out Expression[] parts){
+		if(auto ve=cast(VectorExp)x) parts=ve.e;
+		else if(auto te=cast(TupleExp)x) parts=te.e;
+		else return false;
+		return true;
+	}
+	private static Expression componentType(Expression type,size_t i){
+		type=unclassical(type);
+		if(auto at=cast(ArrayTy)type) return at.next;
+		if(auto vt=cast(VectorTy)type) return vt.next;
+		auto tt=type.isTupleTy();
+		return tt&&i<tt.length?tt[i]:null;
+	}
+	// The words of `x`, a value of the type `type` that is laid out as `t`. False if something in it is computed, or is no such number.
+	private bool imageOf(Expression x,CTy t,Expression type,ref Image image,ref Image.Word[] into){
+		if(!type) return false;
+		if(t.kind==K.scalar||t.kind==K.big||t.kind==K.wide){
+			ulong w;
+			if(t.kind==K.scalar&&!t.truth&&t.bits<64&&wordOf(x,w)&&!(w>>(t.bits-t.signed))){ into~=Image.Word(w); return true; }
+			BigInt v;
+			if(!constValue(x,v)) return false;
+			if(t.kind!=K.scalar){
+				if(t.kind==K.wide){
+					bool isSigned;
+					immutable width=widthIn(type,isSigned);
+					if(width<1) return false;
+					v=wrapped(v,width,isSigned);
+				}
+				if(v<-(BigInt(1)<<62)||v>=(BigInt(1)<<62)||v<0&&isNumericTy(unclassical(type))==NumericType.ℕt) return false;
+				v*=2;
+			}else v=t.truth?BigInt(v!=0?1:0):wrapped(v,t.bits,t.signed);
+			into~=Image.Word(to!ulong(text(low64(v))));
+			return true;
+		}
+		if(isFraction(t)){
+			BigInt num,den;
+			if(t.kind==K.rat) while(auto ta=cast(TypeAnnotationExp)x) x=ta.e;
+			if(!fractionOf(x,num,den)||num<-(BigInt(1)<<62)||num>=(BigInt(1)<<62)||den>=(BigInt(1)<<62)) return false;
+			foreach(v;[num,den]) into~=Image.Word(to!ulong(text(low64(v*2))));
+			foreach(_;2..wordsIn(t)) into~=Image.Word(0);
+			return true;
+		}
+		while(auto ta=cast(TypeAnnotationExp)x) x=ta.e;
+		Expression[] parts;
+		if(!writtenOut(x,parts)) return false;
+		if(t.kind==K.bits){
+			if(parts.length!=t.bits) return false;
+			ulong w=0;
+			foreach(i,p;parts){ BigInt v; if(!constValue(p,v)) return false; if(v!=0) w|=1UL<<i; }
+			into~=Image.Word(w);
+			return true;
+		}
+		if(t.kind==K.tuple){
+			if(!ofWords(t)&&(!t.elems.length||t.pair||t.never||t.typeVal)||parts.length!=t.elems.length) return false;
+			foreach(i,p;parts) if(!imageOf(p,t.elems[i],componentType(type,i),image,into)) return false;
+			return true;
+		}
+		if(t.kind!=K.array) return false;
+		Image.Word[] inside;
+		foreach(i,p;parts) if(!imageOf(p,t.elems[0],componentType(type,i),image,inside)) return false;
+		into~=Image.Word(parts.length);
+		if(!inside.length){ into~=Image.Word(0); return true; }
+		if(ofWords(t.elems[0])){
+			into~=Image.Word(image.bits.length,-2,true);
+			foreach(w;inside) image.bits~=w.number;
+			return true;
+		}
+		// (The level after those of what is inside of it.)
+		size_t level=0;
+		foreach(w;inside) if(w.there) level=max(level,w.level+1);
+		if(image.levels.length<=level) image.levels.length=level+1;
+		into~=Image.Word(image.levels[level].length,cast(int)level,true);
+		image.levels[level]~=inside;
+		return true;
+	}
+	string nestedTable(string sym,Expression init,CTy t,Expression type){
+		Image image;
+		Image.Word[] top;
+		// (A number is exact until it is converted to a real one, as the 3 in `[[1:!ℝ,2],[3,4]]` is: then that is the type of the
+		// constant without the one that is written behind it.)
+		static bool hasReals(CTy t){ return t.kind==K.real_||t.kind==K.cplx||t.elems.any!(x=>hasReals(x)); }
+		auto given=init;
+		while(auto ta=cast(TypeAnnotationExp)given) given=ta.e;
+		if(hasReals(t)&&hasReals(cty(ty(given),given))||!imageOf(given,t,type,image,top)||!image.bits.length&&!top.length) return null;
+		if(t.kind==K.tuple&&ofWords(t)) foreach(w;top) image.bits~=w.number;
+		// (An array is given as the first component of the last table.)
+		auto d=appender!string;
+		d.put(format("immutable ulong[%s] %s_bits = cast(immutable(ulong)[%s])x\"",image.bits.length,sym,image.bits.length));
+		foreach(i,w;image.bits){
+			if(i%8==0) d.put("\n\t");
+			char[16] hex;
+			foreach(k,ref c;hex) c="0123456789ABCDEF"[(w>>(60-4*k))&15];
+			d.put(hex[]);
+		}
+		d.put("\";");
+		globalDecls~=d[];
+		string pointer(Image.Word w){
+			if(!w.there) return format("cast(immutable(void)*)%sUL",w.number);
+			return format("&%s_%s[%s]",sym,w.level==-2?"bits":text("level",w.level),w.number);
+		}
+		void table(string name,Image.Word[] words){
+			auto l=appender!string;
+			l.put(format("immutable(void)*[%s] %s = [",words.length,name));
+			foreach(i,w;words){ if(i) l.put(","); if(i%8==0) l.put("\n\t"); l.put(pointer(w)); }
+			l.put("\n];");
+			globalDecls~="immutable "~l[];
+		}
+		foreach(k,level;image.levels) table(format("%s_level%s",sym,k),level);
+		string start, of=t.kind==K.array?t.elems[0].cname():t.cname();
+		if(t.kind==K.array) start=pointer(top[1]);
+		else if(ofWords(t)) start=format("&%s_bits[%s]",sym,image.bits.length-top.length);
+		else{ table(sym~"_level",top); start=format("&%s_level[0]",sym); }
+		if(t.kind==K.array) globalDecls~=format("pragma(inline,true) immutable(%s)[] %s(){ static assert(%s.sizeof==%s); return (cast(immutable(%s)*)%s)[0..%s]; }",of,sym,of,8*wordsIn(t.elems[0]),of,start,top[0].number);
+		// (Something to be read, like all constants: nothing writes into what is not copied before.)
+		else globalDecls~=format("pragma(inline,true) %s %s(){ static assert(%s.sizeof==%s); return *cast(%s*)%s; }",of,sym,of,8*wordsIn(t),of,start);
+		return sym~"()";
 	}
 
 	// `place`: where in the value of `at` the value of the type is (see `fnPlaces`).

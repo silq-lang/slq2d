@@ -775,6 +775,20 @@ class ProbeTests(unittest.TestCase):
                 differential.compare_failures(self, self.tools, PROBES, "lengthsinside.slq", failures + [
                     (call, "negative value not representable as a natural number") for call in negative])
 
+    def test_constants_that_are_tables(self):
+        # Those with components that have components are tables of the program as well, and so are those of fractions and exact real numbers.
+        text = (PROBES / "constanttables.slq").read_text(encoding="utf-8")
+        calls = [f"{name}()" for name in re.findall(r"(?m)^def ([a-e]\d)\(\)", text) if name not in ("c3", "c4")]
+        for small in ({}, {"SLQ2D_LONG_TUPLE": "2", "SLQ2D_WORD_BITS": "1"}):
+            with self.subTest(**small), mock.patch.dict(os.environ, small):
+                differential.compare_expressions(self, self.tools, self.work, PROBES, ["constanttables.slq"], calls, f"constanttables{len(small)}")
+                differential.compare_failures(self, self.tools, PROBES, "constanttables.slq", [(f"{name}()", "index out of bounds") for name in ("c3", "c4")])
+        emitted = subprocess.run([self.tools.slq2d, "--emit-d", f"--run={calls[0]}", *(f"--and-run={call}" for call in calls[1:]), "constanttables.slq"],
+                                 cwd=PROBES, text=True, capture_output=True, check=True).stdout
+        tables = set(re.findall(r"immutable ulong\[\d+\] g_([A-Z]\w)\w*_bits = ", emitted))
+        # (What is computed each time: numbers of more than 62 bits, floats, residues, and vectors of a few numbers.)
+        self.assertEqual(set(re.findall(r"(?m)^([A-Z]\w):=", text)) - tables, {"NB", "WB", "WD", "WF", "WM", "MM", "WP"})
+
     def test_blocks_that_are_values_over_classical_components(self):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["lets.slq"], [f"l{k}()" for k in range(1, 15)], "lets")
 
