@@ -14016,7 +14016,7 @@ final class Emitter{
 		auto plainly=format("return %s!false(%s);",self,args);
 		put(1,"static if (slqW) {");
 		if(p.name in st.spared){
-			if(p.zeros.canFind("slqFill(")) put(2,"if (slqGhost) { %sstatic %s slqMv_; static bool slqMd_; if (!slqMd_) { slqMv_ = %s; slqMd_ = true; } return slqMv_; }",zero,p.ret,p.zeros);
+			if(p.zeros.canFind("slqFill(")) put(2,"if (slqGhost) { %sstatic %s* slqMv_; if (slqMv_ is null) slqMv_ = slqOwnOf!(%s)(%s); return *slqMv_; }",zero,p.ret,p.ret,p.zeros);
 			else put(2,"if (slqGhost) { %sreturn %s; }",zero,p.zeros);
 			put(2,"%s",plainly);
 			put(1,"} else {");
@@ -14032,23 +14032,23 @@ final class Emitter{
 		auto kept=p.quantumOnly?"*slqMp_":"slqDup(*slqMp_)", keep=p.quantumOnly?"slqZerosLike(slqMr_)":"slqDup(slqMr_)";
 		if(!p.keys.length){
 			// (A key with nothing in it: the call is made once, and what it gives is kept beside it.)
-			put(4,"static bool slqMd_, slqMb_; static %s slqMv_;",p.ret);
-			put(4,"if (slqMd_) { %sreturn %s; }",zero,p.quantumOnly?"slqMv_":"slqDup(slqMv_)");
+			put(4,"static bool slqMb_; static %s* slqMv_;",p.ret);
+			put(4,"if (slqMv_ !is null) { %sreturn %s; }",zero,p.quantumOnly?"*slqMv_":"slqDup(*slqMv_)");
 			put(4,"if (slqMb_) slqBusyAgain();");
 			put(4,"slqMb_ = true;");
 			put(4,"scope(exit) slqMb_ = false;");
 			put(4,"slqInner = true;");
 			put(4,"auto slqMr_ = %s!true(%s);",self,args);
-			put(4,"slqMv_ = %s; slqMd_ = true;",keep);
+			put(4,"slqMv_ = slqOwnOf!(%s)(%s);",p.ret,keep);
 			put(4,"return slqMr_;");
 		}else{
-			if(p.quantumOnly) put(4,"static SlqTable!(%s,slqAllZeros!(%s)) slqMemo_;",p.ret,p.ret);
-			else put(4,"static SlqTable!(%s) slqMemo_;",p.ret);
+			if(p.quantumOnly) put(4,"static SlqTable!(%s,slqAllZeros!(%s))* slqMemo_;",p.ret,p.ret);
+			else put(4,"static SlqTable!(%s)* slqMemo_;",p.ret);
 			put(4,"slqKeyStart();");
 			foreach(k;p.keys) put(4,"%s",k);
-			put(4,"if (auto slqMp_ = slqMemo_.find(slqKey)) { %sreturn %s; }",zero,kept);
+			put(4,"if (auto slqMp_ = slqOwn(slqMemo_).find(slqKey)) { %sreturn %s; }",zero,kept);
 			put(4,"auto slqMs_ = slqKey.view.idup; immutable slqMh_ = slqKey.h;");
-			put(4,"slqBusyEnter(&slqMemo_, slqMh_, slqMs_);");
+			put(4,"slqBusyEnter(slqMemo_, slqMh_, slqMs_);");
 			put(4,"scope(exit) slqBusyLeave();");
 			put(4,"slqInner = true;");
 			put(4,"auto slqMr_ = %s!true(%s);",self,args);
@@ -14070,8 +14070,8 @@ final class Emitter{
 					put(3,"slqGate_ = true;");
 					put(3,"return slqGr_;");
 				}else{
-					put(3,"static SlqGate slqGate_;");
-					put(3,"if (!slqGate_.off) {");
+					put(3,"static SlqGate* slqGate_;");
+					put(3,"if (!slqOwn(slqGate_).off) {");
 					put(4,"slqKeyStart(true);");
 					foreach(k;p.keys) put(4,"%s",k);
 					put(4,"if (slqGate_.has()) %s",plainly);
@@ -17990,10 +17990,10 @@ final class Emitter{
 			line(way.took.length?format("if (!slqGM || !slqSeen%s_ || !%s) {",id,way.took):format("if (!slqGM || !slqSeen%s_) {",id)); indent++;
 			line(format("bool slqGf%s_ = false;",id));
 		}else if(seen){
-			line(format("static SlqTable!bool slqSeen%s_;",id));
+			line(format("static SlqTable!bool* slqSeen%s_;",id));
 			line("slqKeyStart(true);");
 			foreach(k;keys) line(k);
-			line(format("auto slqGp%s_ = slqGM && !slqKey.big ? slqSeen%s_.find(slqKey) : null;",id,id));
+			line(format("auto slqGp%s_ = slqGM && !slqKey.big ? slqOwn(slqSeen%s_).find(slqKey) : null;",id,id));
 			if(fell.length) line(format("if (slqGp%s_ && *slqGp%s_) %s = true;",id,id,fell));
 			line(way.took.length?format("if (!slqGp%s_ || !%s) {",id,way.took):format("if (!slqGp%s_) {",id)); indent++;
 			line(format("auto slqGk%s_ = slqKey.big ? null : slqKey.view.idup; immutable slqGh%s_ = slqKey.h;",id,id));
@@ -22322,7 +22322,19 @@ struct SlqGate{
 	}
 	void put(string k,ulong h){ if(!off) seen.put(k,h,true); }
 }
-// (Of a call whose key has nothing in it: see `slqMd_`.)
+// What a function keeps from one call to the next belongs to the thread, as functions that another program calls can run in several.
+// The thread has a pointer to it, and it is made when the thread needs it first: what a thread has of its own takes a part of its stack, and
+// what the system starts one for (to play sound, say) can have a small one.
+pragma(inline,true) ref T* slqOwn(T)(ref T* kept){ if(kept is null) kept=slqNewOwn!T(); return kept; }
+pragma(inline,false) T* slqNewOwn(T)(){
+	immutable was=slqInRows; // (not in the midst of what a row leaves behind, see `SlqChunks`)
+	scope(exit) slqInRows=was;
+	if(was) slqInRows=2;
+	static struct Own{ T v; }
+	return &(new Own).v;
+}
+T* slqOwnOf(T)(T v){ auto p=slqNewOwn!T(); *p=v; return p; }
+// (Of a call whose key has nothing in it: see `slqMb_`.)
 noreturn slqBusyAgain(){
 	slqFail("slq2d: a function calls itself with the same classical values in a block that no basis state takes, which does not end (nor does it in the simulator)",0x8000_0000);
 }

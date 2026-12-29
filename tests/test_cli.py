@@ -16,6 +16,17 @@ import differential  # noqa: E402
 CLI = Path(__file__).resolve().parent / "probes" / "cli"
 
 
+def segment_bytes(binary: Path, kind: int) -> int | None:
+    """How much memory the segments of a kind of an ELF file for 64 bits take, or None if it is something else."""
+    import struct
+    data = binary.read_bytes()
+    if data[:6] != b"\x7fELF\x02\x01":
+        return None
+    offset, size, count = struct.unpack_from("<Q", data, 32)[0], *struct.unpack_from("<HH", data, 54)
+    headers = [struct.unpack_from("<IIQQQQQQ", data, offset + k * size) for k in range(count)]
+    return sum(header[6] for header in headers if header[0] == kind)
+
+
 def writable_bytes(path):
     """How many bytes of a 64-bit ELF program are data that can be written
     (the sections with contents that are loaded writable), or None for
@@ -282,6 +293,46 @@ void main(){
         code, _, error = self.run_tool(self.tools.slq2d, f"--object={self.work / 'none.o'}", "--run=second()", "other.slq")
         self.assertEqual(code, 1)
         self.assertIn("--exe is for that", error)
+
+    def test_functions_called_on_threads_with_small_stacks(self):
+        # What functions keep from one call to the next, such as the arguments for which nothing in a block that no basis state takes
+        # fails, belongs to the thread that calls them. It is a pointer for each: what a thread has of its own is a part of its stack,
+        # and once that of a large program was 60 KB, all of what some libraries give the threads that they start.
+        compiler = self.run_tool(self.tools.slq2d, "--help")[2].rsplit("the D compiler is ", 1)[1].strip()
+        folder = self.work / "threads"
+        folder.mkdir()
+        count = 60
+        (folder / "many.slq").write_text("".join(
+            f"def low{k}(const xs:!ℕ[],k:!ℕ):!uint[8]{{ return (xs[k]%{k + 2}) as !uint[8]; }}\n"
+            f"def step{k}(x:!𝔹,const xs:!ℕ[],k:!ℕ){{ y:=0:uint[8]; z:=x:𝔹; if z {{ y+=low{k}(xs,k); }} return measure(z,y)[1]; }}\n" for k in range(count)), encoding="utf-8")
+        roots = [f"--root=step{k}" for k in range(count)]
+        self.assertEqual(self.run_tool(self.tools.slq2d, f"--object={folder / 'functions.o'}", *roots, str(folder / "many.slq")), (0, "", ""))
+        calls = "".join(f"    sum+=slq_step{k}(1,xs,Z(turn%3));\n" for k in range(count))
+        (folder / "around.d").write_text(f"""import slqmain, std.stdio, core.thread;
+ulong work(){{
+    Z[] xs=[Z(100),Z(201),Z(302)];
+    ulong sum=0;
+    foreach(turn;0..200) {{
+{calls}    }}
+    return sum;
+}}
+void main(){{
+    ulong[4] sums;
+    Thread[] threads;
+    foreach(k;0..4) threads~=(size_t k)=>new Thread((){{ sums[k]=work(); }},65536);
+    foreach(t;threads) t.start();
+    foreach(t;threads) t.join();
+    immutable alone=work();
+    foreach(s;sums) assert(s==alone);
+    write(alone);
+}}
+""".replace("threads~=(size_t k)=>new Thread((){ sums[k]=work(); },65536);", "threads~=((size_t k)=>new Thread((){ sums[k]=work(); },65536))(k);"), encoding="utf-8")
+        subprocess.run([compiler, "-of=around", "around.d", "functions.o"], cwd=folder, check=True)
+        expected = sum((100 + 101 * (turn % 3)) % (k + 2) for turn in range(200) for k in range(count))
+        self.assertEqual(self.run_tool(str(folder / "around")), (0, str(expected), ""))
+        own = segment_bytes(folder / "around", 7)  # (PT_TLS)
+        if own is not None:
+            self.assertLess(own, 4500)
 
     def test_the_programs_are_for_windows_as_well(self):
         # What --emit-d writes compiles for Windows with nothing but D's own library, whose modules for POSIX are empty there:
