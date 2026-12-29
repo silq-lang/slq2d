@@ -32428,6 +32428,7 @@ string declareRoots(ref string source,string[] names,string[] structs){
 // A table of the program has its values in the first part; the others know how long it is. The rest (structs, functions that
 // convert one into another) is in every part, and the linker takes the first.
 size_t partSmall=1500; // the length of a function that has its body everywhere
+size_t partLoop=30_000; // how many letters without a loop take the compiler as long as one, which it unrolls and makes one of vectors
 enum partSize=250_000; // how long the functions of a part are together, at least: about as many seconds as a compiler needs to start
 size_t partsFor(string source,ref Cli cli,ref Toolchain t){
 	import std.process: environment;
@@ -32440,6 +32441,7 @@ size_t partsFor(string source,ref Cli cli,ref Toolchain t){
 	// (For tests: how many, also of a small program, and after a colon the length of a function that has its body everywhere.)
 	if(auto asked=environment.get("SLQ2D_PARTS","").split(':')) try{
 		if(asked.length>1) partSmall=to!size_t(asked[1]);
+		if(asked.length>2) partLoop=to!size_t(asked[2]);
 		return max(1,min(to!size_t(asked[0]),256));
 	}catch(Exception){}
 	size_t length=0;
@@ -32456,7 +32458,7 @@ size_t partsFor(string source,ref Cli cli,ref Toolchain t){
 void inParts(ref string source,ref string[] tables,size_t count){
 	import std.ascii: isAlphaNum;
 	auto lines=source.split('\n');
-	static struct Fn{ size_t first,last; string before,ret,name,args; bool versions,everywhere; size_t length,part; size_t[] calls; }
+	static struct Fn{ size_t first,last; string before,ret,name,args; bool versions,everywhere; size_t length,cost,part; size_t[] calls; }
 	Fn[] fns;
 	size_t[string] byName;
 	enum own="@slqOwnFrame ", inlined="pragma(inline,true) ";
@@ -32484,6 +32486,9 @@ void inParts(ref string source,ref string[] tables,size_t count){
 		if(f.versions) f.args=f.args[version_.length..$];
 		foreach(x;lines[i..last+1]) f.length+=x.length;
 		f.everywhere=put||f.length<partSmall;
+		static bool loop(string l){ l=l.stripLeft('\t'); return l.startsWith("for")&&(l.startsWith("for (")||l.startsWith("for(")||l.startsWith("foreach("))||l.startsWith("while("); }
+		f.cost=f.length;
+		foreach(x;lines[i..last+1]) if(loop(x)) f.cost+=partLoop;
 		byName[f.name]=fns.length;
 		fns~=f;
 		i=last;
@@ -32511,7 +32516,7 @@ void inParts(ref string source,ref string[] tables,size_t count){
 			todo.length-=1; todo.assumeSafeAppend();
 			if(k in seen) continue;
 			seen[k]=true;
-			if(!fns[k].everywhere){ order~=k; total+=fns[k].length; }
+			if(!fns[k].everywhere){ order~=k; total+=fns[k].cost; }
 			foreach_reverse(c;fns[k].calls) if(c !in seen) todo~=c;
 		}
 	}
@@ -32519,7 +32524,7 @@ void inParts(ref string source,ref string[] tables,size_t count){
 	foreach(l;lines) if(atTop(l)) foreach(k;mentioned([l])) reach(k);
 	foreach(k;0..fns.length) reach(k);
 	size_t so=0;
-	foreach(k;order){ fns[k].part=min(count-1,total?so*count/total:0); so+=fns[k].length; }
+	foreach(k;order){ fns[k].part=min(count-1,total?so*count/total:0); so+=fns[k].cost; }
 	// (`f(…)` for `f!true(…)` is another instance of the template for the D compiler than `f!true`, and only the part that has
 	// `f` could make it.)
 	string saying(string l){
@@ -32895,8 +32900,9 @@ bool writeProgram(string source,string[] tables,ref Cli cli,ref Program r,bool m
 }
 void discardFolder(string d){ import std.file; try{ if(exists(d)) rmdirRecurse(d); }catch(Exception){} }
 // The runtime that the program is built against, and where it is: it is compiled once per compiler and flags and kept
-// beside the programs. (Null after an error.)
-string runtimeFor(ref Program p,ref Toolchain t){
+// beside the programs. (Null after an error.) `meanwhile` is what can be done while it is compiled, with its D code in the
+// folder that it is given.
+string runtimeFor(ref Program p,ref Toolchain t,scope void delegate(string) meanwhile=null){
 	import std.file, std.path, std.process, std.digest.sha: sha1Of, toHexString;
 	auto rtSource=t.runtimeSource(p.machines);
 	auto rtDir=buildPath(t.cache,"rt-"~toHexString(sha1Of(rtSource~"\0"~t.dc~"\0"~t.built)).idup);
@@ -32907,12 +32913,16 @@ string runtimeFor(ref Program p,ref Toolchain t){
 		scope(exit) discardFolder(tmp);
 		std.file.write(buildPath(tmp,"slqrt.d"),rtSource);
 		// (Without its table of lines: the calls that an error is told with are calls in the program.)
-		auto r=execute([t.dc]~t.flags.filter!(f=>f!="-gline-tables-only").array~["-c","-of="~buildPath(tmp,"slqrt.o"),buildPath(tmp,"slqrt.d")]);
-		if(r.status!=0){
+		auto said=File(buildPath(tmp,"said"),"w");
+		auto running=spawnProcess([t.dc]~t.flags.filter!(f=>f!="-gline-tables-only").array~["-c","-of="~buildPath(tmp,"slqrt.o"),buildPath(tmp,"slqrt.d")],File("/dev/null","r"),said,said);
+		scope(exit) if(!tryWait(running).terminated){ kill(running); wait(running); }
+		if(meanwhile) meanwhile(tmp);
+		if(wait(running)!=0){
 			stderr.writeln("slq2d: the D compiler failed on the runtime of generated programs; this is a bug in slq2d.");
-			stderr.write(r.output);
+			stderr.write(readText(buildPath(tmp,"said")));
 			return null;
 		}
+		discard(buildPath(tmp,"said"));
 		// Another slq2d may have built it meanwhile: either copy will do.
 		try rename(tmp,rtDir); catch(Exception){}
 		if(!exists(buildPath(rtDir,"slqrt.o"))){ stderr.writeln("slq2d: cannot write to the cache directory ",t.cache); return null; }
@@ -32931,8 +32941,26 @@ bool buildProgram(Program p,ref Cli cli){
 		if(cli.object) discard(stem~".di");
 		discardFolder(stem~".j");
 	}
-	auto rtDir=runtimeFor(p,t);
+	string part(size_t k,string what){ return format("%s.p%s.%s",stem,k,what); }
+	scope(exit) if(p.parts>1) foreach(k;0..p.parts){ discard(part(k,"o")); discard(part(k,"txt")); }
+	// (In parts, if it is large, also while the runtime is compiled.)
+	bool tried=false, inParts=false;
+	void compileParts(string runtime){
+		tried=true;
+		Pid[] running;
+		bool good=true;
+		foreach(k;0..p.parts){
+			auto args=[t.dc]~t.flags~["-I"~runtime,"-J"~stem~".j","-c","-of="~part(k,"o")]~(k?[versionFlag(t.dc,format("SlqPart%s",k)),"--fno-moduleinfo"]:[])~[p.dFile];
+			try{ auto told=File(part(k,"txt"),"w"); running~=spawnProcess(args,File("/dev/null","r"),told,told); }
+			catch(Exception){ good=false; break; }
+		}
+		foreach(pid;running) if(wait(pid)!=0) good=false;
+		if(!good&&environment.get("SLQ2D_PARTS_SHOW","").length) foreach(k;0..p.parts) try stderr.writeln(readText(part(k,"txt"))); catch(Exception){}
+		inParts=good;
+	}
+	auto rtDir=p.parts>1?runtimeFor(p,t,&compileParts):runtimeFor(p,t);
 	if(!rtDir) return false;
+	if(p.parts>1&&!tried) compileParts(rtDir);
 	cleanCache(t.cache,cli.exePath.length?0:1);
 	bool there(){
 		rename(stem~".tmp",p.exe);
@@ -32945,7 +32973,14 @@ bool buildProgram(Program p,ref Cli cli){
 		return r.status==0;
 	}
 	if(p.parts>1){
-		if(buildInParts(p,t,rtDir,stem,cli.object)) return there();
+		auto objects=iota(p.parts).map!(k=>part(k,"o")).array~buildPath(rtDir,"slqrt.o");
+		if(inParts){
+			auto args=[t.dc]~t.flags~["-of="~stem~".tmp"]~objects~["-L--allow-multiple-definition"];
+			auto r=cli.object?together(objects,stem~".tmp"):execute(args~t.linker);
+			if(r.status!=0&&!cli.object&&t.linker.length) r=execute(args);
+			if(r.status==0) return there();
+			if(environment.get("SLQ2D_PARTS_SHOW","").length) stderr.writeln(r.output);
+		}
 		// (What one compiler cannot do in parts, for whatever reason, it does as a whole.)
 		t.flags~=versionFlag(t.dc,"SlqWhole");
 	}
@@ -32976,32 +33011,6 @@ string versionFlag(string dc,string name){ import std.path: baseName; return (ba
 auto together(string[] objects,string to){
 	import std.process: environment, execute;
 	return execute([environment.get("LD","ld"),"-r"]~(objects.length>2?["--allow-multiple-definition"]:[])~["-o",to]~objects);
-}
-bool buildInParts(Program p,ref Toolchain t,string rtDir,string stem,bool object=false){
-	import std.process, std.path: buildPath;
-	import std.file: readText;
-	string of(size_t k,string what){ return format("%s.p%s.%s",stem,k,what); }
-	scope(exit) foreach(k;0..p.parts){ discard(of(k,"o")); discard(of(k,"txt")); }
-	Pid[] running;
-	bool good=true;
-	foreach(k;0..p.parts){
-		auto args=[t.dc]~t.flags~["-I"~rtDir,"-J"~stem~".j","-c","-of="~of(k,"o")]~(k?[versionFlag(t.dc,format("SlqPart%s",k)),"--fno-moduleinfo"]:[])~[p.dFile];
-		try{ auto told=File(of(k,"txt"),"w"); running~=spawnProcess(args,File("/dev/null","r"),told,told); }
-		catch(Exception){ good=false; break; }
-	}
-	foreach(pid;running) if(wait(pid)!=0) good=false;
-	if(good&&object){
-		auto r=together(iota(p.parts).map!(k=>of(k,"o")).array~buildPath(rtDir,"slqrt.o"),stem~".tmp");
-		good=r.status==0;
-		if(!good&&environment.get("SLQ2D_PARTS_SHOW","").length) stderr.writeln(r.output);
-	}else if(good){
-		auto args=[t.dc]~t.flags~["-of="~stem~".tmp"]~iota(p.parts).map!(k=>of(k,"o")).array~[buildPath(rtDir,"slqrt.o"),"-L--allow-multiple-definition"];
-		auto r=execute(args~t.linker);
-		if(r.status!=0&&t.linker.length) r=execute(args);
-		good=r.status==0;
-		if(!good&&environment.get("SLQ2D_PARTS_SHOW","").length) stderr.writeln(r.output);
-	}else if(environment.get("SLQ2D_PARTS_SHOW","").length) foreach(k;0..p.parts) try stderr.writeln(readText(of(k,"txt"))); catch(Exception){}
-	return good;
 }
 // Where nothing is known of how much a program does, because of a loop or a function that calls itself, it is built with
 // and without optimization at the same time. What is there first runs until the other is: a program that does little is
