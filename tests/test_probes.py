@@ -934,6 +934,13 @@ class ProbeTests(unittest.TestCase):
         differential.compare_failures(self, self.tools, PROBES, "emptyarrays.slq", [(f"{name}()", others.get(name, none)) for name in failing])
         self.superposed("emptyarrays.slq", ["a9()", "a11()", "a16()", "b18()", "b20()", "b23()"], "emptyarrays")
 
+    def test_parts_of_split_patterns_with_annotations(self):
+        # Each converts the part. (A number that is negative does not become a natural one.)
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["splitannotations.slq"], [f"a{k}()" for k in (2, 3, 10, 13, 14, 15, 29, 30, 38)], "splitannotations")
+        self.superposed("splitannotations.slq", [f"a{k}()" for k in (16, 17, 19, 21, 22, 23, 25, 26, 35)], "splitannotationstates")
+        message = "negative value not representable as a natural number"
+        differential.compare_failures(self, self.tools, PROBES, "splitannotations.slq", [(f"a{k}()", message) for k in (1, 4, 5, 7, 11, 12, 18, 20, 27, 31, 37, 39)])
+
     def test_numbers_that_go_on_as_the_vector_of_their_bits(self):
         self.superposed("asbits.slq", [f"a{k}()" for k in range(1, 13)], "asbits")
 

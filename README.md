@@ -468,15 +468,15 @@ The tests compare slq2d with the simulator; they skip if one of the two is missi
 
 `tests/differential.py` is the harness and can be loaded by other projects. With `SLQ2D_STATES=1` in its environment, slq2d translates every function as one that works on the whole state, as if it had a gate in it, which makes any program a test of that translation as well.
 
-`tests/survey.py` runs a whole directory of `.slq` files through both tools, each file with the options its `// args:` line asks for (or only the files that are named after the directory, the records and the number of jobs). On Silq's own `test/` directory at the pinned commit (4,457 files, of which 3,134 run something):
+`tests/survey.py` runs a whole directory of `.slq` files through both tools, each file with the options its `// args:` line asks for (or only the files that are named after the directory, the records and the number of jobs). On Silq's own `test/` directory at the pinned commit (4,467 files, of which 3,141 run something):
 
 | outcome | files |
 |---|---:|
-| same output and exit status, and the same errors with their places and calls | 3,034 |
+| same output and exit status, and the same errors with their places and calls | 3,043 |
 | same output and exit status, another message or place of the error | 0 |
 | different output or exit status | 0 |
 | the generated D does not compile, or runs too long | 0 |
-| random, and some output of slq2d is one of the simulator's | 98 |
+| random, and some output of slq2d is one of the simulator's | 96 |
 | random, and no output of the one was seen from the other | 2 |
 | refused by slq2d | 0 |
 

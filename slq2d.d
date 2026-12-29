@@ -14645,6 +14645,31 @@ final class Emitter{
 	}
 	// The definition whose pattern is being given its value (see `assign`).
 	DefineExp definition;
+	// The type of the value that a pattern splits, where `assign` has made an array of the value.
+	Expression splitType;
+	// What becomes the part `pat` of a split pattern: `v`, the components from `lo` on of a value of the type `from`. Numbers
+	// that become natural ones cannot be negative.
+	string naturalPart(Expression pat,string v,CTy vt,Expression from,size_t lo){
+		auto f=from?partTypes(from):null, t=partTypes(ty(pat));
+		if(!f.length||!t.length||vt.kind!=K.array&&vt.kind!=K.tuple) return v;
+		if(f.length==1&&t.length==1&&vt.kind==K.array){
+			if(!canBeNegative(f[0],t[0])) return v;
+			auto tmp=format("t%s",tmpCounter++);
+			line("auto "~tmp~" = "~v~";");
+			naturals(tmp,arrayTy(f[0]),arrayTy(t[0]));
+			return tmp;
+		}
+		auto pt=ty(pat).isTupleTy();
+		if(!pt||f.length>1&&f.length<lo+pt.length||vt.kind==K.tuple&&vt.elems.length!=pt.length) return v;
+		string tmp;
+		foreach(i;0..pt.length){
+			auto x=f[f.length==1?0:lo+i];
+			if(!canBeNegative(x,pt[i])) continue;
+			if(!tmp){ tmp=format("t%s",tmpCounter++); line("auto "~tmp~" = "~v~";"); }
+			naturals(format(vt.kind==K.array?"%s[%s]":"%s.f%s",tmp,i),x,pt[i]);
+		}
+		return tmp?tmp:v;
+	}
 	// `value`, written into a component: the expression that gave it says with its type the witnesses
 	// of a union that the value becomes a value of there (`c[0]=c[0]` for a vector `c` of a union whose
 	// length is not known: the member goes back into the union, see `repack`).
@@ -14673,8 +14698,15 @@ final class Emitter{
 			return;
 		}
 		if(auto ta=cast(TypeAnnotationExp)lhs){
-			// The value is converted to the type of the pattern.
+			// The value is converted to the type of the pattern. (A part of a split pattern can have several annotations, which
+			// convert it one after the other, from the outside: `(l coerce !ℕ^1)~r:=x` for an `x` of integers.)
 			auto it=cty(ty(ta.e),ta.e);
+			if(canBeNegative(ty(lhs),ty(ta.e))){
+				auto tmp=format("t%s",tmpCounter++);
+				line("auto "~tmp~" = "~value~";");
+				naturals(tmp,ty(lhs),ty(ta.e));
+				value=tmp;
+			}
 			auto saved=givenBack;
 			scope(exit) givenBack=saved;
 			givenBack=lhs;
@@ -14710,6 +14742,8 @@ final class Emitter{
 			// A vector of bits is split as the array of its bits, and so is a
 			// tuple whose components have one type; any other tuple where
 			// the types of the parts say how many components each takes.
+			auto from=splitType?splitType:given?ty(given):ty(lhs);
+			splitType=null;
 			// (Bits into parts whose lengths are known add up to it: the bits of the first part are the lowest ones, as
 			// shifts and masks, which needs no array in each row.)
 			if(vt.kind==K.bits){
@@ -14721,14 +14755,17 @@ final class Emitter{
 					line(src~" = "~value~";");
 					static string mask(long n){ return n>=64?"0xFFFFFFFFFFFFFFFFUL":format("0x%XUL",(1UL<<n)-1); }
 					auto w1=format("cast(long)(cast(ulong)%s&%s)",src,mask(n1)), w2=format("cast(long)((cast(ulong)%s>>%s)&%s)",src,n1,mask(n2));
-					assign(unwrap(ce.e1),coerce(w1,CTy(K.bits,cast(int)n1,false),p1,lhs,true),p1,define);
-					assign(unwrap(ce.e2),coerce(w2,CTy(K.bits,cast(int)n2,false),p2,lhs,true),p2,define);
+					assign(ce.e1,coerce(w1,CTy(K.bits,cast(int)n1,false),p1,lhs,true),p1,define);
+					assign(ce.e2,coerce(w2,CTy(K.bits,cast(int)n2,false),p2,lhs,true),p2,define);
 					return;
 				}
 			}
 			if(vt.kind==K.bits||(vt.kind==K.tuple&&vt.elems.length&&vt.elems.all!(x=>x.key()==vt.elems[0].key()))){
 				auto at=CTy(K.array,0,false,[vt.kind==K.bits?CTy.bit():vt.elems[0]]);
-				assign(lhs,coerce(value,vt,at,lhs),at,define);
+				auto whole=coerce(value,vt,at,lhs);
+				splitType=from;
+				scope(exit) splitType=null;
+				assign(lhs,whole,at,define);
 				return;
 			}
 			if(vt.kind==K.tuple){
@@ -14769,8 +14806,8 @@ final class Emitter{
 				}
 				CTy t1,t2;
 				auto v1=part(0,cast(size_t)n1,t1), v2=part(cast(size_t)n1,cast(size_t)n,t2);
-				assign(unwrap(ce.e1),coerce(v1,t1,p1,lhs,true),p1,define);
-				assign(unwrap(ce.e2),coerce(v2,t2,p2,lhs,true),p2,define);
+				assign(ce.e1,coerce(naturalPart(ce.e1,v1,t1,from,0),t1,p1,lhs,true),p1,define);
+				assign(ce.e2,coerce(naturalPart(ce.e2,v2,t2,from,cast(size_t)n1),t2,p2,lhs,true),p2,define);
 				return;
 			}
 			if(vt.kind!=K.array) unsupported(lhs,"split of a value that is not an array");
@@ -14782,8 +14819,11 @@ final class Emitter{
 			locals[mid]="size_t "~mid~";";
 			line(format("%s = slqSplit(%s.length,%s,%s);",mid,src,l1?l1:"-1L",l2?l2:"-1L"));
 			auto t1=cty(ty(ce.e1),ce.e1),t2=cty(ty(ce.e2),ce.e2);
-			assign(unwrap(ce.e1),coerce(src~"[0.."~mid~"]",vt,t1,lhs,true),t1,define);
-			assign(unwrap(ce.e2),coerce(src~"["~mid~"..$]",vt,t2,lhs,true),t2,define);
+			// (Where the second part begins, if both have a known length or the value has.)
+			auto k1=ty(ce.e1).isTupleTy(), k2=ty(ce.e2).isTupleTy(), whole=from.isTupleTy();
+			immutable begins=k1?k1.length:k2&&whole&&whole.length>=k2.length?whole.length-k2.length:0;
+			assign(ce.e1,coerce(naturalPart(ce.e1,src~"[0.."~mid~"]",vt,from,0),vt,t1,lhs,true),t1,define);
+			assign(ce.e2,coerce(naturalPart(ce.e2,src~"["~mid~"..$]",vt,from,begins),vt,t2,lhs,true),t2,define);
 			return;
 		}
 		if(auto se=cast(SliceExp)lhs){
