@@ -31,4 +31,41 @@ def b12(){ x:=some(); y:=some(); z:=[x sub 1,y sub 1]; w:=[z[0] sub 1,y sub 2]; 
 def b13(){ x:=some(); y:=some(); r:=0:uint[3]; for i in 0..3 { if x[i] { r+=(y sub i); } else { r+=(x sub i); } } return (x,y,r); }
 def b14(){ x:=some(); y:=some(); z:=(x sub 1,if y[0] then y sub 1 else x sub 2); return (x,y,z); }
 def b15(){ x:=some(); y:=some(); z:=0:uint[3]; z+=(x sub 1)+(y sub 1); return (x,y,z); }
+// In one expression: arithmetic on quantum values waits until its result is needed (by the statement, a call, an index, a
+// block with a value), and what stands beside it, classical, a component at a quantum index, a call, is computed at once: so
+// that fails first, wherever it stands.
+table:=[3,1,4,1,5]:!uint[3]^5;
+def looked(const z:uint[3])lifted:uint[3]{ return table[z]; }
+def sum(const z:uint[3],const w:uint[3])lifted:uint[3]{ return z+w; }
+def less(const z:uint[3],const w:uint[3])lifted:uint[3]{ return table[z]+(w sub z); }
+def d1(){ x:=0:uint[3]; y:=0:uint[3]; z:=7:uint[3]; c:=1:𝔹; n:=0:!ℕ; m:=9:!ℕ; v:=(x sub 5)+table[z]; return (x,y,z,c,v); }
+def d2(){ x:=0:uint[3]; y:=0:uint[3]; z:=7:uint[3]; c:=1:𝔹; n:=0:!ℕ; m:=9:!ℕ; v:=(x div y)+(n sub 7); return (x,y,z,c,v); }
+def d3(){ x:=0:uint[3]; y:=0:uint[3]; z:=7:uint[3]; c:=1:𝔹; n:=0:!ℕ; m:=9:!ℕ; v:=(x%y,table[m]); return (x,y,z,c,v); }
+def d4(){ x:=0:uint[3]; y:=0:uint[3]; z:=7:uint[3]; c:=1:𝔹; n:=0:!ℕ; m:=9:!ℕ; v:=(x sub 5)+looked(z); return (x,y,z,c,v); }
+def d5(){ x:=0:uint[3]; y:=0:uint[3]; z:=7:uint[3]; c:=1:𝔹; n:=0:!ℕ; m:=9:!ℕ; v:=(x sub 5)+(if c then (x sub 7) else y); return (x,y,z,c,v); }
+def d6(){ x:=0:uint[3]; y:=0:uint[3]; z:=7:uint[3]; c:=1:𝔹; n:=0:!ℕ; m:=9:!ℕ; v:=x[m]+table[z]; return (x,y,z,c,v); }
+def d7(){ x:=0:uint[3]; y:=0:uint[3]; z:=7:uint[3]; c:=1:𝔹; n:=0:!ℕ; m:=9:!ℕ; v:=(x sub 5)+x[z]; return (x,y,z,c,v); }
+def d8(){ x:=0:uint[3]; y:=0:uint[3]; z:=7:uint[3]; c:=1:𝔹; n:=0:!ℕ; m:=9:!ℕ; v:=(table[z]+(x sub 4))+(x div y); return (x,y,z,c,v); }
+def d9(){ x:=0:uint[3]; y:=0:uint[3]; z:=7:uint[3]; c:=1:𝔹; n:=0:!ℕ; m:=9:!ℕ; v:=sum((x sub 5),table[z]); return (x,y,z,c,v); }
+def d10(){ x:=0:uint[3]; y:=0:uint[3]; z:=7:uint[3]; c:=1:𝔹; n:=0:!ℕ; m:=9:!ℕ; v:=table[(x div y)+table[z]]; return (x,y,z,c,v); }
+def d11(){ x:=0:uint[3]; y:=0:uint[3]; z:=7:uint[3]; c:=1:𝔹; n:=0:!ℕ; m:=9:!ℕ; v:=0; if (x sub 5)+table[z]=1 { phase(π/4); } return (x,y,z,c,v); }
+def d12(){ x:=0:uint[3]; y:=0:uint[3]; z:=7:uint[3]; c:=1:𝔹; n:=0:!ℕ; m:=9:!ℕ; return (x,y,z,c,(x div y)+table[m]); }
+def d13(){ x:=0:uint[3]; y:=0:uint[3]; z:=7:uint[3]; c:=1:𝔹; n:=0:!ℕ; m:=9:!ℕ; v:=0:uint[3]; v+=(x sub 5)+table[z]; return (x,y,z,c,v); }
+def d14(){ x:=0:uint[3]; y:=0:uint[3]; z:=7:uint[3]; c:=1:𝔹; n:=0:!ℕ; m:=9:!ℕ; v:=0:uint[3]; v⊕=((x sub 5)+(n sub 7)) as uint[3]; return (x,y,z,c,v); }
+def d15(){ x:=0:uint[3]; y:=0:uint[3]; z:=7:uint[3]; c:=1:𝔹; n:=0:!ℕ; m:=9:!ℕ; v:=0:uint[3]; forget(v=(x div y)+table[z]); v:=0; return (x,y,z,c,v); }
+def d16(){ x:=0:uint[3]; y:=0:uint[3]; z:=7:uint[3]; c:=1:𝔹; n:=0:!ℕ; m:=9:!ℕ; v:=(let t:=x sub 9 in t); return (x,y,z,c,v); }
+def d17(){ x:=0:uint[3]; y:=0:uint[3]; z:=7:uint[3]; c:=1:𝔹; n:=0:!ℕ; m:=9:!ℕ; v:=((let t:=x sub 9 in t),table[z]); return (x,y,z,c,v); }
+def d18(){ x:=0:uint[3]; y:=0:uint[3]; z:=7:uint[3]; c:=1:𝔹; n:=0:!ℕ; m:=9:!ℕ; v:=(let t:=1:uint[3] in t+(x sub 9))+x; return (x,y,z,c,v); }
+def d19(){ x:=5:uint[3]; z:=7:uint[3]; c:=H(0:𝔹); v:=x+(if c then (x sub z) else table[x]); return (x,z,c,v); }
+def d20(){ x:=5:uint[3]; z:=7:uint[3]; c:=H(0:𝔹); v:=x+(if c then table[x] else (x sub z)); return (x,z,c,v); }
+def d21(){ x:=5:uint[3]; z:=7:uint[3]; c:=H(0:𝔹); v:=x+(if (x sub z)+c=0 then table[x] else x); return (x,z,c,v); }
+def d22(){ x:=5:uint[3]; z:=7:uint[3]; c:=H(0:𝔹); v:=x+(if c then (x sub z) else (if x=5 then (z div (x sub x)) else z)); return (x,z,c,v); }
+def d23(){ x:=5:uint[3]; z:=4:uint[3]; z[0]:=H(z[0]); v:=x+less(z,(z sub 5)+x); return (x,z,v); }
+def d24(){ x:=5:uint[3]; z:=5:uint[3]; z[0]:=H(z[0]); v:=x+less(z,(z sub 5)+x); return (x,z,v); }
+def d25(){ x:=0:uint[3]; x[0]:=H(x[0]); z:=5:uint[3]; z[1]:=H(z[1]); v:=(x sub 5)+table[z]; return (x,z,v); }
+// (Not ahead of what reads a variable that it uses up, and may write into: these do not fail.)
+def keep(v:uint[3]^20)qfree:uint[3]^20{ v[0]+=1; return v; }
+def e1(){ x:=vector(20,6:uint[3]); v:=((x[0] sub 5)+keep(x)[1]); return v; }
+def e2(){ x:=vector(20,6:uint[3]); z:=7:uint[3]; v:=((x[0] sub 5)+table[z sub 3]+keep(x)[1]); return (z,v); }
+def e3(){ x:=vector(20,6:uint[3]); v:=(x[0] sub 5,keep(x)); return v; }
 def main()⇒0;

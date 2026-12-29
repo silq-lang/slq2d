@@ -999,6 +999,15 @@ class ProbeTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2"}):
             differential.compare_failures(self, self.tools, PROBES, "whichfirst.slq", calls[:len(makes)])
 
+    def test_which_part_of_an_expression_fails_first(self):
+        # Arithmetic on quantum values waits, in the simulator, until its result is needed: what is computed at once fails
+        # first, also where it stands behind it.
+        ranges = {"index out of bounds": (1, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15, 20, 25), "division by zero": (3,)}
+        said = {k: message for message, those in ranges.items() for k in those}
+        differential.compare_failures(self, self.tools, PROBES, "whichfirst.slq", [
+            (f"d{k}()", said.get(k, "result of sub is negative")) for k in range(1, 26)])
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["whichfirst.slq"], ["e1()", "e2()", "e3()"], "whichfirst")
+
     def test_indices_of_tuples_that_the_frontend_finds_out(self):
         calls = [f"a{k}()" for k in (1, 2, 3, 4, 5, 6, 16)] + [f"b{k}()" for k in (1, 3, 6, 15, 16)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["tupleplaces.slq"], calls, "tupleplaces")
