@@ -13109,6 +13109,7 @@ final class Emitter{
 		}
 		auto m=meet(ta,tb,e);
 		if(m.word()) m=CTy(K.big,0,true);
+		if(op=="slqFmod"&&(m.kind==K.big||m.kind==K.rat)&&tb.integral()) if(auto pe=cast(PowExp)bare(a)) if(auto code=powerModulo(e,pe,b,m)) return coerce(code,m,t,e);
 		if(m.kind==K.big&&integerSpan(a).known&&integerSpan(b).lo>0){
 			auto word=CTy(K.scalar,64,true);
 			string x,y; both(x,y,wordOfOperand(a),wordOfOperand(b));
@@ -13163,6 +13164,26 @@ final class Emitter{
 			return wrap(t,format("(cast(long)(cast(%s)(%s)%scast(%s)(%s)))",w,x,op=="slqFmod"?"%":"/",w,y));
 		}
 		return wrap(t,format("%s%s(%s,%s)",op,unsigned?"U":"",x,y));
+	}
+	// `a^b%n` of integers: the power is taken modulo `n` step by step, as it can have as many digits as `b` says, `a^c%N` for a
+	// `c` of 24 bits in an order finding 200 million of them. (Null for a power that is short, or not of integers. What fails,
+	// for an exponent below 0 or a modulus of 0, does so in the power or the remainder.)
+	string powerModulo(Expression e,PowExp pe,Expression n,CTy m){
+		if(!cty(ty(pe.e1),pe.e1).integral()||!cty(ty(pe.e2),pe.e2).integral()) return null;
+		auto t=cty(ty(pe),pe);
+		if(t.kind!=K.big&&t.kind!=K.rat) return null;
+		BigInt k;
+		if(constValue(pe.e2,k)&&k<16) return null;
+		auto z=CTy(K.big,0,true);
+		string x,y,w; each(x,y,w,exprAs(pe.e1,z),exprAs(pe.e2,z),exprAs(n,z));
+		string kept(string code){ if(steady(code)) return code; auto tmp=format("t%s",tmpCounter++); line("auto "~tmp~" = "~code~";"); return tmp; }
+		x=kept(x); y=kept(y); w=kept(w);
+		string as(CTy c,string code){ return c.kind==K.rat?"Q("~code~")":code; }
+		translating~=pe;
+		auto power=placed(format("slqPow(%s,%s)",as(t,x),y));
+		translating.length--;
+		if(t.kind!=m.kind) power=coerce(power,t,m,e);
+		return format("(slqStepwise(%s,%s) ? %s : slqFmod(%s,%s))",y,w,as(m,format("slqPowMod(%s,%s,%s)",x,y,w)),power,as(m,w));
 	}
 	string power(Expression e,Expression a,Expression b){
 		auto t=cty(ty(e),e),tb=cty(ty(b),b);
@@ -23457,6 +23478,9 @@ Mod slqUnit(Mod a,uint at=0){
 	if(slqGcd(a.v,a.n)!=Z(1)&&!slqDrops(at)) slqFail("`"~a.v.toString()~"` is not a unit modulo `"~a.n.toString()~"`",at);
 	return a;
 }
+// `a^b%n` for integers, with no number larger than `n^2` on the way: for a `b` that is not negative, nor too large for the power.
+bool slqStepwise(Z b,Z n){ return b.small&&b.val>=0&&n>Z(0); }
+Z slqPowMod(Z a,Z b,Z n){ return Mod(n,a).pow(b).v; }
 pragma(inline,true){
 	Mod slqAdd(Mod a,Mod b){ return Mod(a.n,a.v+b.v); }
 	Mod slqSub(Mod a,Mod b){ return Mod(a.n,a.v-b.v); }

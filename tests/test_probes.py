@@ -1027,6 +1027,16 @@ class ProbeTests(unittest.TestCase):
         calls = [f"a{k}()" for k in range(1, 10)] + [f"b{k}()" for k in range(1, 8)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["startsempty.slq"], calls, "startsempty")
 
+    def test_powers_modulo_a_number(self):
+        # `a^b%n` is computed without the power: with the same results, of any signs, and failures. (The last of them is a number of
+        # 3.6·10^18 bits, which the simulator does not get to.)
+        text = (PROBES / "powmod.slq").read_text(encoding="utf-8")
+        calls = [f"{name}()" for name in re.findall(r"(?m)^def ([a-d]\d)\(\)", text)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["powmod.slq"], [call for call in calls if call != "d2()"], "powmod")
+        differential.compare_failures(self, self.tools, PROBES, "powmod.slq", [(f"z{k}()", "division by zero") for k in range(1, 7)])
+        ran = subprocess.run([self.tools.slq2d, "--run=d2()", str(PROBES / "powmod.slq")], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=False)
+        self.assertEqual((ran.returncode, ran.stdout), (0, f"{pow(3, 2**61, 1000003)}\n"), ran.stderr)
+
     def test_numbers_that_get_too_large(self):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["overflow.slq"], ["v31()", "v38()"], "overflow")
         positive = [(f"v{k}()", "positive floating point overflow") for k in (1, 5, 7, 20, 21, 26, 30, 33, 40, 41, 44)]

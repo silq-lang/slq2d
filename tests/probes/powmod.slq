@@ -1,0 +1,36 @@
+// `a^b%n`, which is computed step by step.
+def id(x:!ℤ):!ℤ{ return x; }
+def nat(x:!ℕ):!ℕ{ return x; }
+def a1(){ return [nat(3)^nat(k)%nat(7) for k in 0..20]; }
+def a2(){ return [id(-3)^nat(k)%nat(7) for k in 0..20]; }
+def a3(){ return [id(-3)^nat(k)%id(-7) for k in 0..20]; }
+def a4(){ return [nat(5)^id(k)%nat(12) for k in 0..20]; }
+def a5(){ return nat(2)^id(-1)%nat(3); }
+def a6(){ return nat(2)^id(-3)%nat(1); }
+def a7(){ return nat(12345)^nat(1000)%nat(1000007); }
+def a8(){ return nat(12345)^id(1000)%nat(1000007); }
+def a9(){ return nat(7)^nat(300)%(2^100+277); }
+def b1(){ return id(-7)^nat(301)%(2^100+277); }
+def b2(){ return id(-7)^nat(301)%(-2^100-277); }
+def b3(){ return (nat(3)^nat(5))%nat(1); }
+def b4(){ return nat(0)^nat(0)%nat(5); }
+def b5(){ return nat(0)^id(0)%nat(1); }
+def b6(){ return (nat(3)^nat(40)%nat(100),(nat(3)^nat(40)) div nat(100)); }
+def b7(){ x:=nat(3); x=x^nat(33)%nat(1000); return x; }
+def b8(){ x:=nat(3); x^=nat(33); x%=nat(1000); return x; }
+def b9(){ return nat(3)^nat(20)%(3/2); }
+def c1(){ return (1/2)^nat(20)%nat(3); }
+def c2(){ return nat(3)^nat(33)%2.5; }
+def c3(){ return true && nat(3)^nat(33)%nat(1000)=523; }
+def c4(){ return false && nat(3)^nat(33)%nat(0)=523; }
+def c5(){ s:=0; for i in 0..50{ if i%2=0 && 3^i%7=1{ s+=i; } } return s; }
+def c7(){ x:=5:!uint[8]; y:=9:!uint[8]; return ((x as !ℕ)^(y as !ℕ)%nat(11),(x as !ℕ)^3%nat(11),(x as !ℕ)^nat(20)%(y as !ℕ)); }
+def c8(){ b:=0:!ℤ; while nat(7)^b%nat(15)≠1||b=0{ b+=1; } return b; }
+def d1(){ return (nat(2)^nat(64)-1)^nat(17)%nat(2^64-59); }
+def d2(){ return nat(3)^(nat(2)^nat(61))%nat(1000003); }
+def z1(){ return nat(3)^nat(5)%nat(0); }
+def z2(){ return nat(3)^id(5)%nat(0); }
+def z3(){ return nat(0)^id(-1)%nat(5); }
+def z4(){ return nat(3)^id(-5)%nat(0); }
+def z5(){ return id(0)^id(-2)%nat(0); }
+def z6(){ return [nat(3)^nat(5)%nat(5 sub k) for k in 0..6]; }
