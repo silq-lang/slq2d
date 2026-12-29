@@ -221,6 +221,59 @@ class HqirTests(unittest.TestCase):
         source.unlink()
         self.assertEqual(self.run_tool([self.tools.slq2d, "fails.hqir"], folder), (1, "", "fails.slq:3: error: Aborted\n"))
 
+    def test_the_calls_that_a_failure_happened_in(self):
+        # As the HQIR has the places: those of `silq --compile`, and those of `hqir --no-strip`, which has put the functions into
+        # one another. A loop, which is a function there, is no call. What fails in Silq's library is told in the simulator's words.
+        folder = self.work / "calls"
+        folder.mkdir()
+        source = """def deep(n:!ℕ){
+	if n=0 { return 3 sub 4; }
+	return deep(n sub 1);
+}
+def half(n:!ℕ){
+	return 5 div n;
+}
+def halves(){
+	r:=0:!ℕ;
+	for i in 0..3 {
+		for j in 0..2 {
+			r+=half(2 sub i);
+		}
+	}
+	return r;
+}
+def power(){
+	n:=measure(3:uint[3]) as !ℕ;
+	k:=pow_mod(2,n sub 5,4);
+	return k;
+}
+def main(){ return CALL; }
+"""
+        lines = source.split("\n")
+
+        def told(message: str, *places: int) -> str:
+            r = ""
+            for k, number in enumerate(places):
+                line = lines[number - 1]
+                rest = line.lstrip("\t")
+                lead = line[: len(line) - len(rest)]
+                r += f"calls.slq:{number}:{len(lead) + 1}: {'note: called from here' if k else 'error: ' + message}\n{line}\n{lead}^{'─' * (len(rest) - 1)}\n"
+            return r
+
+        for call, message, places in (("deep(2)", "result of sub is negative", (2, 3, 3, 22)), ("halves()", "division by zero", (6, 12, 22)),
+                                      ("power()", "result of sub is negative", (19, 22))):
+            lines[21] = f"def main(){{ return {call}; }}"
+            (folder / "calls.slq").write_text("\n".join(lines), encoding="utf-8")
+            commands = [[self.tools.silq, "--compile", "calls.slq"]]
+            if self.hqir:
+                commands.append([self.hqir, "-O3", "--no-strip", "calls.slq", "--dump"])
+            for command in commands:
+                with self.subTest(call=call, command=Path(command[0]).name):
+                    status, text, error = self.run_tool(command, folder)
+                    self.assertEqual(status, 0, error)
+                    (folder / "calls.hqir").write_text(text, encoding="utf-8")
+                    self.assertEqual(self.run_tool([self.tools.slq2d, "calls.hqir"], folder), (1, "", told(message, *places)))
+
     def test_options(self):
         # Of a program of HQIR, only a function without arguments runs; a Silq file and one of HQIR do not go together.
         source = self.suite / "boolNSub.slq"

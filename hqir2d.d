@@ -430,7 +430,10 @@ struct Stmt{
 	bool qfreeWhole; // of those, one whose quantum call was `qfree`
 	string file;
 	int line;
+	Where[] calls;   // of what hqir has put into the function: the calls that it was in, the innermost first
 }
+// A place where the function `fn` of HQIR was called, which is there no more.
+struct Where{ string file; int line; string fn; bool loop; }
 final class Fn{
 	string name, display;
 	Reg[] cargs, qcargs, qiargs, cret, qret;
@@ -472,28 +475,51 @@ void read(Program prog,string text,string file,const string[string] rename=null)
 	auto toks=tokenize(text,file);
 	if(rename.length) renameIdents(toks,rename);
 	auto lx=Lex(toks,0,0,file);
-	string[2][long] places; // the location records: file and line
+	// The records that `!loc N` refers to: a place, in a function that was put there by the call of `inlined`, and the functions.
+	static struct Place{ string file; int line; long inlined=-1; bool known; Where[] calls; }
+	Place[long] places;
+	long[2][long] inlines; // the function, and the place of the call
+	Where[long] scopes;
+	Where[] callsOf(long at){
+		auto q=at in places;
+		if(!q) return null;
+		if(q.known) return q.calls;
+		q.known=true; // (also if they name each other in a circle)
+		if(auto i=q.inlined in inlines) if(auto o=(*i)[1] in places){
+			auto w=(*i)[0] in scopes;
+			auto here=Where(o.file,o.line,w?w.fn:null,w?w.loop:false);
+			auto more=callsOf((*i)[1]);
+			q=at in places;
+			q.calls=[here]~more;
+		}
+		return q.calls;
+	}
 	Fn[] read;
-	scope(success) foreach(f;read) foreach(ref s;f.body) if(s.place>=0) if(auto q=s.place in places){ s.file=(*q)[0]; s.line=(*q)[1].to!int; }
+	scope(success) foreach(f;read) foreach(ref s;f.body) if(s.place>=0) if(auto q=s.place in places){ s.file=q.file; s.line=q.line; s.calls=callsOf(s.place); }
 	while(lx.any()){
 		if(lx.tryOp("\n")) continue;
 		if(lx.tryOp("!")){
-			// A `!debug` record: what the text says of scopes and places, of which slq2d takes the places
-			// (`!debug location N {"file":…,"line":…}`, which statements refer to as `!loc N`).
+			// A `!debug` record: what the text says of scopes and places (`!debug location N {"file":…,"line":…}`,
+			// which statements refer to as `!loc N`).
 			if(!lx.tryIdent("debug")) lx.fail("expected `!debug`");
-			if(lx.tryIdent("location")){
-				long n;
+			auto what=lx.tryIdent("location")?0:lx.tryIdent("inline_scope")?1:lx.tryIdent("function_scope")?2:-1;
+			if(what>=0){
 				BigInt v;
 				if(lx.tryInt(v)){
-					n=v.toLong();
+					immutable n=v.toLong();
 					if(auto t=lx.peek()) if(t.k==TK.json){
 						try{
 							import std.json : parseJSON, JSONType;
 							auto j=parseJSON(t.s);
-							string f; long l;
-							if(auto x="file" in j) if(x.type==JSONType.string) f=x.str;
-							if(auto x="line" in j) if(x.type==JSONType.integer) l=x.integer;
-							places[n]=[f,l.to!string];
+							string word(string k){ if(auto x=k in j) if(x.type==JSONType.string) return x.str; return null; }
+							long number(string k){ if(auto x=k in j) if(x.type==JSONType.integer) return x.integer; return -1; }
+							if(what==0){ immutable l=number("line"); places[n]=Place(word("file"),l>0&&l<=int.max?cast(int)l:0,number("inlined")); }
+							else if(what==1) inlines[n]=[number("origin"),number("location")];
+							else{
+								bool loop=false;
+								if(auto x="attributes" in j) if(x.type==JSONType.array) foreach(a;x.array) if(a.type==JSONType.string&&a.str=="silq-loop") loop=true;
+								scopes[n]=Where(null,0,word("function"),loop);
+							}
 						}catch(Exception){}
 					}
 				}
@@ -1102,6 +1128,41 @@ final class Lowering{
 		places~=format("%s:%s:%s\t%s\t%s",file,line,lead+1,lineOf[t],marks);
 		return siteOf[key]=cast(uint)places.length;
 	}
+	// What a failure in a statement says of where it is, by the runtime's `hqWhere`: the place of the statement in the Silq
+	// file, and those of the calls that hqir has replaced by what they do, the innermost first; and for a place in Silq's
+	// library, which has no such place, what the simulator says where that function fails. (By number: from where on in this
+	// list, 0 for none.)
+	uint[] wheres; uint[string] whereIds;
+	uint where(Fn f,ref const Stmt s){
+		static string says(string fn){
+			import std.string : indexOf;
+			if(!fn.startsWith("silq_function.")&&!fn.startsWith("primitive.")&&!fn.startsWith("silq_builtin.")) return "";
+			auto name=fn[fn.indexOf('.')+1..$];
+			if(name.startsWith("__nsub_")) return "result of sub is negative";
+			foreach(d;["__div_","__idiv_","__mod_","__fdiv_","__pow_","rational.qfromnd","rational.powi","rational.div","int.div","int.fdiv","int.mod"]) if(name.startsWith(d)) return "division by zero";
+			if(name=="qindex"||name=="qswap") return "array index out of bounds";
+			return "";
+		}
+		uint[] w;
+		bool any=false;
+		string within(size_t k){ return k<s.calls.length?s.calls[k].fn:f.name; }
+		void add(string file,int line,string fn){
+			immutable at=line>0?site(file,cast(uint)line):0;
+			auto said=at?"":says(fn);
+			w~=[str(said),at];
+			any|=at||said.length;
+		}
+		add(s.file,s.line,within(0));
+		// (A loop is a function in HQIR. That it is called is not told.)
+		foreach(k,ref c;s.calls) if(!c.loop) add(c.file,c.line,within(k+1));
+		if(!any) return 0;
+		w=cast(uint)(w.length/2)~w;
+		auto key=cast(string)(cast(ubyte[])w).idup;
+		if(auto q=key in whereIds) return *q;
+		immutable id=cast(uint)wheres.length+1;
+		wheres~=w;
+		return whereIds[key]=id;
+	}
 	noreturn fail(Fn f,ref const Stmt s,string msg){ throw new HqirError(s.file,s.line,msg~(f?" (in "~f.name~")":"")); }
 	uint fnId(string name){
 		if(auto p=name in fnIds) return *p;
@@ -1451,6 +1512,7 @@ final class Lowering{
 		void list(const(uint)[] xs){ w~=cast(uint)xs.length; w~=xs; }
 		immutable placesId=str(places.join("\n")), linesId=str(lines.join("\n")), viewId=str(view);
 		w~=[mainFn,printFn,mf.qret.length?1:0,viewId,json?1:0,placesId,linesId];
+		list(wheres);
 		w~=zCount; list(zs);
 		list(tags);
 		w~=litCount; list(lits);
@@ -1464,7 +1526,7 @@ final class Lowering{
 		}
 		w~=cast(uint)bodies.length;
 		foreach(b;bodies) w~=b;
-		uint[] sw=[vmMagic,1,cast(uint)strs.length];
+		uint[] sw=[vmMagic,2,cast(uint)strs.length];
 		foreach(s;strs){
 			sw~=cast(uint)s.length;
 			auto padded=cast(ubyte[])s.dup~new ubyte[(4-s.length%4)%4];
@@ -1526,6 +1588,7 @@ final class Lowering{
 			knowEffects();
 			if(!prints.get(f.name,true)&&stmts.any!(x=>x.kind==Kind.call)) flags|=2;
 		}
+		if("silq-loop" in f.attrs) flags|=4;
 		uint[] w=[str(f.name),VKind.code,mode,flags,str(""),f.ncregs,mode==VMode.cls?0:f.nqregs,cast(uint)slots.length];
 		static uint[] ids(Reg[] rs){ return rs.map!(r=>r.id).array; }
 		void list(const(uint)[] xs){ w~=cast(uint)xs.length; w~=xs; }
@@ -1559,7 +1622,7 @@ final class Lowering{
 		final switch(s.kind){
 			case Kind.literal: op=VOp.lit; arity(f,s,0,1); more=[literal(s.lit)]; break;
 			case Kind.cond: op=VOp.cond; arity(f,s,3,1); break;
-			case Kind.abort: op=VOp.abort; more=[str(s.why),site(s.file,s.line)]; break;
+			case Kind.abort: op=VOp.abort; more=[str(s.why)]; break;
 			case Kind.builtin: op=VOp.cb; if(!s.cret.length) fail(f,s,"missing classical result"); builtin(f,s,aux,more); break;
 			case Kind.csplit:
 				if(mode==VMode.cls) return;
@@ -1582,7 +1645,7 @@ final class Lowering{
 		// would take goes as an error, and what it would make is one. (A split by a classical value takes what it is.)
 		if(mode==VMode.state&&s.kind!=Kind.csplit&&!classicalOp&&(qc.length||s.qcargs.length)) fl|=VFl.errPath;
 		static uint[] ids(Reg[] rs){ return rs.map!(r=>r.id).array; }
-		uint[] w=[op|fl<<8|aux<<16,0];
+		uint[] w=[op|fl<<8|aux<<16,0,where(f,s)];
 		void list(const(uint)[] xs){ w~=cast(uint)xs.length; w~=xs; }
 		list(cc); list(qc);
 		list(ids(s.cargs));
@@ -2068,7 +2131,7 @@ bool hvEq(HV a,HV b){
 // ---- Classical builtins ----
 Z hqFloorDiv(Z a,Z b){
 	import std.bigint : BigInt;
-	if(b==Z(0)) slqFail("int division by zero");
+	if(b==Z(0)) slqFail("division by zero");
 	if(a.small&&b.small){ long x=a.val, y=b.val, q=x/y; if(x%y!=0&&((x<0)!=(y<0))) q--; return Z(q); }
 	BigInt x=a.big, y=b.big, q=x/y, r=x%y;
 	if(r!=0&&((r<0)!=(y<0))) q-=1;
@@ -2076,7 +2139,7 @@ Z hqFloorDiv(Z a,Z b){
 }
 Z hqFloorMod(Z a,Z b){
 	import std.bigint : BigInt;
-	if(b==Z(0)) slqFail("int division by zero");
+	if(b==Z(0)) slqFail("division by zero");
 	if(a.small&&b.small){ long x=a.val, y=b.val, r=x%y; if(r!=0&&((r<0)!=(y<0))) r+=y; return Z(r); }
 	BigInt x=a.big, y=b.big, r=x%y;
 	if(r!=0&&((r<0)!=(y<0))) r+=y;
@@ -4030,6 +4093,7 @@ struct VFn{
 	VMode mode;
 	bool rev;            // of a builtin: called reversed
 	bool memo;           // of a classical part that does not print: what it gives for the same arguments is remembered
+	bool loop;           // it is a loop of the Silq program
 	string msg;          // of a builtin: which; of one that fails: what it says
 	uint ncregs, nqregs, nsaves;
 	const(uint)[] cargs, qcargs, qins, qouts, crets;
@@ -4069,7 +4133,7 @@ void hqVmLoad(const(ubyte)[] blob){
 	size_t at=0;
 	uint next(){ if(at>=w.length) slqFail("slq2d: a lowered program of HQIR that is not whole"); return w[at++]; }
 	const(uint)[] list(){ immutable n=next(); if(at+n>w.length) slqFail("slq2d: a lowered program of HQIR that is not whole"); auto r=w[at..at+n]; at+=n; return r; }
-	if(next()!=vmMagic||next()!=1) slqFail("slq2d: not a lowered program of HQIR of this version");
+	if(next()!=vmMagic||next()!=2) slqFail("slq2d: not a lowered program of HQIR of this version");
 	hqVStrs=new string[next()];
 	foreach(ref s;hqVStrs){
 		immutable n=next();
@@ -4080,7 +4144,7 @@ void hqVmLoad(const(ubyte)[] blob){
 	hqVIds=new uint[hqVStrs.length];
 	foreach(j,s;hqVStrs) hqVIds[j]=hqBuiltinId(s);
 	hqVMain=next(); hqVPrint=next(); hqVMainQ=next()!=0; hqVView=hqVStrs[next()]; hqVJson=next()!=0;
-	slqPlaces=hqVStrs[next()]; slqLines=hqVStrs[next()];
+	slqPlaces=hqVStrs[next()]; slqLines=hqVStrs[next()]; hqVWheres=list(); slqWhereNow=&hqWhere;
 	// (Numbers, each a small one in two words or the digits of a large one.)
 	hqVZs=new Z[next()];
 	{
@@ -4109,7 +4173,7 @@ void hqVmLoad(const(ubyte)[] blob){
 	foreach(ref f;hqVFns){
 		f.name=hqVStrs[next()];
 		f.kind=cast(VKind)next(); f.mode=cast(VMode)next();
-		{ immutable fl=next(); f.rev=(fl&1)!=0; f.memo=(fl&2)!=0; }
+		{ immutable fl=next(); f.rev=(fl&1)!=0; f.memo=(fl&2)!=0; f.loop=(fl&4)!=0; }
 		f.msg=hqVStrs[next()];
 		f.ncregs=next(); f.nqregs=next(); f.nsaves=next();
 		f.cargs=list(); f.qcargs=list(); f.qins=list(); f.qouts=list(); f.crets=list();
@@ -4477,17 +4541,45 @@ void hqVmRun(VMode mode,Q)(VFn* f,HV[] cv,Q[] qv,Q[][] sv,HC ctl,uint fi=uint.ma
 		if(hqVmVisits>=hqVmNextDump){ hqVmNextDump*=2; hqVmDump(); }
 		hqVmCur=fi;
 	}
-	scope(exit){ if(hqVmProfiling&&fi!=uint.max){ hqVmStack=hqVmStack[0..$-1]; hqVmStack.assumeSafeAppend(); } hqVmCur=outer; }
-	foreach(ref s;f.stated) hqVmStmt!mode(s,cv,qv,sv,ctl);
+	HqFrame here=HqFrame(hqFrame,f,0);
+	hqFrame=&here;
+	scope(exit){ if(hqVmProfiling&&fi!=uint.max){ hqVmStack=hqVmStack[0..$-1]; hqVmStack.assumeSafeAppend(); } hqVmCur=outer; hqFrame=here.up; }
+	foreach(k,ref s;f.stated){ here.at=k; hqVmStmt!mode(s,cv,qv,sv,ctl); }
+}
+// The functions that are running, each at one of its statements, the innermost first.
+struct HqFrame{ HqFrame* up; VFn* f; size_t at; }
+__gshared HqFrame* hqFrame;
+__gshared const(uint)[] hqVWheres;
+// Where something fails: in the Silq file, as far as the HQIR has the places, with the calls that it happened in, and in the
+// words of the simulator, if it is a function of Silq's library that says so.
+void hqWhere(SlqError e){
+	uint[] places;
+	uint says;
+	bool loop=false;
+	for(auto h=hqFrame;h;h=h.up){
+		if(immutable at=h.f.stated[h.at].where){
+			immutable n=hqVWheres[at-1];
+			foreach(k;0..n){
+				if(!k&&loop) continue;
+				immutable said=hqVWheres[at+2*k], place=hqVWheres[at+2*k+1];
+				if(place) places~=place;
+				else if(!places.length&&hqVStrs[said].length) says=said;
+			}
+		}
+		loop=h.f.loop;
+	}
+	if(says&&e.msg=="Aborted") e.msg=hqVStrs[says];
+	if(places.length){ e.at=places[0]; e.calls=places[1..$]; }
+	e.traced=true;
 }
 private struct VS{
-	VOp op; uint fl, aux;
+	VOp op; uint fl, aux, where;
 	const(uint)[] cc, qc, ca, qca, qia, crt, qrt, more;
 }
 private VS hqVmParse(const(uint)[] s){
 	VS r;
-	r.op=cast(VOp)(s[0]&0xff); r.fl=(s[0]>>8)&0xff; r.aux=s[0]>>16;
-	size_t at=2;
+	r.op=cast(VOp)(s[0]&0xff); r.fl=(s[0]>>8)&0xff; r.aux=s[0]>>16; r.where=s[2];
+	size_t at=3;
 	const(uint)[] list(){ immutable n=s[at]; auto x=s[at+1..at+1+n]; at+=1+n; return x; }
 	r.cc=list(); r.qc=list(); r.ca=list(); r.qca=list(); r.qia=list(); r.crt=list(); r.qrt=list();
 	r.more=s[at..$];
@@ -4524,7 +4616,7 @@ private void hqVmStmt(VMode mode,Q)(ref VS s,HV[] cv,Q[] qv,Q[][] sv,HC ctl){
 	final switch(s.op){
 		case VOp.lit: cv[s.crt[0]]=hqVLits[s.more[0]]; return;
 		case VOp.cond: cv[s.crt[0]]=hvB(cv[s.ca[0]])?cv[s.ca[2]]:cv[s.ca[1]]; return;
-		case VOp.abort: hqAbort(hqVStrs[s.more[0]],s.more[1]);
+		case VOp.abort: hqAbort(hqVStrs[s.more[0]],0);
 		case VOp.cb: cv[s.crt[0]]=hqVmBuiltin(cast(CB)s.aux,s.more,s.ca,cv); return;
 		case VOp.csplit:
 			static if(mode!=VMode.cls){ if(hvB(cv[s.ca[0]])) qv[s.qrt[1]]=qv[s.qia[0]]; else qv[s.qrt[0]]=qv[s.qia[0]]; }
