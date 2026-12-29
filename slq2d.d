@@ -2902,6 +2902,8 @@ final class Emitter{
 		auto r=v%m;
 		return r<0?r+m:r;
 	}
+	// A number of the frontend's (which has BigInt under a name of its own).
+	static BigInt bigOf(T)(T x){ static if(is(T==BigInt)) return x; else return BigInt(text(x)); }
 	bool constValue(Expression e,ref BigInt v){
 		// (A parameter that the function is emitted for a constant of, and how many types it was given: see `picks`.)
 		if(auto id=cast(Identifier)e){
@@ -2926,7 +2928,7 @@ final class Emitter{
 			return false;
 		}
 		if(auto ta=cast(TypeAnnotationExp)e) return constValue(ta.e,v)&&(!ta.type||constAs(ta.type,v));
-		if(auto le=cast(LiteralExp)e){ auto c=le.asIntegerConstant(); if(!c) return false; v=BigInt(text(c.get())); return true; }
+		if(auto le=cast(LiteralExp)e){ auto c=le.asIntegerConstant(); if(!c) return false; v=bigOf(c.get()); return true; }
 		if(auto um=cast(UMinusExp)e){ if(!constValue(um.e,v)) return false; v=-v; return true; }
 		return false;
 	}
@@ -2937,7 +2939,7 @@ final class Emitter{
 		if(!e||!e.type||cast(Identifier)e||cast(LiteralExp)e||!e.isSemCompleted()) return false;
 		auto c=e.asIntegerConstant(true);
 		if(!c) return false;
-		v=BigInt(text(c.get()));
+		v=bigOf(c.get());
 		return true;
 	}
 	// The same of what stands in a type, which can be what a function gives for numbers that are known (`uint[log₂(n)]`).
@@ -11707,7 +11709,7 @@ final class Emitter{
 		if(!le) return 0;
 		auto c=le.asIntegerConstant();
 		if(!c) return 0;
-		auto v=BigInt(text(c.get()));
+		auto v=bigOf(c.get());
 		if(v<=0||v>1<<20) return 0;
 		return minus?-v.toLong():v.toLong();
 	}
@@ -13561,10 +13563,10 @@ final class Emitter{
 		}
 		if(auto le=cast(LiteralExp)e){
 			auto lt=cty(ty(e),e);
-			if(auto v=le.asIntegerConstant()) return literal(BigInt(text(v.get())),lt,e);
+			if(auto v=le.asIntegerConstant()) return literal(bigOf(v.get()),lt,e);
 			if(auto v=le.asRationalConstant()){
 				auto q=v.get();
-				auto num=BigInt(text(q[0])),den=BigInt(text(q[1]));
+				auto num=bigOf(q[0]),den=bigOf(q[1]);
 				if(q[3]<0) den*=BigInt(q[2])^^(-q[3]); else num*=BigInt(q[2])^^q[3];
 				if(lt.kind==K.rat) return format("Q(%s,%s)",bigLiteral(num),bigLiteral(den));
 				if(lt.kind==K.real_) return format("slqFloat(Q(%s,%s))",bigLiteral(num),bigLiteral(den));
@@ -13573,7 +13575,7 @@ final class Emitter{
 			}
 			if(auto v=le.asImaginaryRationalConstant()){
 				auto q=v.get();
-				if(lt.kind==K.cplx) return format("slqImaginary(%s,%s,%s,%s)",bigLiteral(BigInt(text(q[0]))),bigLiteral(BigInt(text(q[1]))),q[2],q[3]);
+				if(lt.kind==K.cplx) return format("slqImaginary(%s,%s,%s,%s)",bigLiteral(bigOf(q[0])),bigLiteral(bigOf(q[1])),q[2],q[3]);
 			}
 			unsupported(e,"literal");
 		}
@@ -30678,6 +30680,180 @@ version(linux){
 // 32 MB instead of 3, as it looks for a pointer in all of the pieces.
 enum slqCollector="extern(C) __gshared string[] rt_options=[\"gcopt=parallel:0 cleanup:none incPoolSize:32\"];\n";
 extern(C) __gshared string[] rt_options=["gcopt=parallel:0 cleanup:none"]; // (the same for slq2d itself)
+// While slq2d itself collects nothing (see CollectLate), small blocks come one after the other from a stretch of memory, in a
+// tenth of the instructions that the collector takes for one, with its lists of free blocks and its bits for each: a large
+// program is translated in three quarters of the time. A chunk of the stretch has blocks of one size and one kind, so that the
+// block that a pointer points into is known, as it has to be where arrays are appended to. Nothing of it is ever taken back:
+// when the collector begins to collect, it looks through what has pointers, as it does with global variables, and allocates
+// everything from then on. (A template, as another version of druntime may have another interface: that does without.)
+version(linux) static import core.gc.gcinterface;
+version(linux) final class StretchOf(): core.gc.gcinterface.GC{
+	import core.gc.gcinterface: GC, BlkInfo, BlkAttr, RootIterator, RangeIterator;
+	import core.thread.threadbase: ThreadBase;
+	import core.internal.gc.blockmeta: __allocPad, __setArrayAllocLengthImpl, __arrayAllocLength, __arrayAllocLengthAtomic, __arrayAllocCapacity;
+	import core.internal.spinlock: SpinLock;
+	private enum size_t chunk=64<<10, huge=2<<20, largest=2048;
+	private static immutable ushort[14] sizes=[16,32,48,64,96,128,176,256,368,512,816,1024,1360,largest];
+	private static immutable ubyte[largest/16+1] sizeFor=(){ // for how many times 16 bytes
+		ubyte[largest/16+1] r;
+		foreach(i,ref k;r) while(sizes[k]<i*16) k++;
+		return r;
+	}();
+	private enum{ plain=1, appended=2 } // (what a chunk is for: plain: without pointers)
+	private struct Rest{ ubyte* at; size_t left; }
+	private static Rest[4][sizes.length] rests; // (of each thread) what is left of its chunks
+	private GC gc;
+	private ubyte* start; private size_t length;
+	private ubyte* kinds; // size and kind of each chunk
+	private size_t low,high; // the chunks before `low` are taken, and those from `high` on, which are plain
+	private bool closed;
+	private SpinLock lock;
+	private bool more(ref Rest r,size_t size,size_t kind) nothrow @nogc{
+		lock.lock(); scope(exit) lock.unlock();
+		if(closed||low==high) return false;
+		immutable c=kind&plain?--high:low++;
+		kinds[c]=cast(ubyte)(size*4+kind);
+		r=Rest(start+c*chunk,chunk);
+		return true;
+	}
+	private void* take(size_t need,uint bits,out size_t got) nothrow @nogc{ // null: the collector's
+		if(need-1>=largest||bits&~(BlkAttr.NO_SCAN|BlkAttr.APPENDABLE|BlkAttr.NO_INTERIOR)) return null;
+		immutable size=sizeFor[(need+15)/16], kind=(bits&BlkAttr.NO_SCAN?plain:0)|(bits&BlkAttr.APPENDABLE?appended:0);
+		auto r=&rests[size][kind];
+		got=sizes[size];
+		if(r.left<got&&!more(*r,size,kind)) return null;
+		auto p=r.at;
+		r.at+=got; r.left-=got;
+		return p;
+	}
+	private bool find(const void* p,out BlkInfo info) nothrow @nogc @trusted{ // the block that `p` points into
+		immutable offset=cast(size_t)p-cast(size_t)start;
+		if(offset>=length) return false;
+		immutable c=offset/chunk, n=sizes[kinds[c]>>2];
+		info.base=start+c*chunk+min(offset%chunk/n,chunk/n-1)*n;
+		info.size=n;
+		info.attr=(kinds[c]&plain?BlkAttr.NO_SCAN:0)|(kinds[c]&appended?BlkAttr.APPENDABLE:0);
+		return true;
+	}
+	private void close() nothrow{
+		{
+			lock.lock(); scope(exit) lock.unlock();
+			if(closed) return;
+			closed=true;
+		}
+		if(low) gc.addRange(start,low*chunk,null);
+		gc.reserve(length/2); // (It collects when that is full, and not at once, and again and again while it has little.)
+	}
+	// Puts it before the collector, with room for `most` bytes.
+	static void use(size_t most){
+		import core.internal.gc.proxy: gc_getProxy, gc_setProxy;
+		import core.sys.linux.sys.mman: mmap, MAP_ANON, MAP_FAILED, MAP_NORESERVE, MAP_PRIVATE, PROT_READ, PROT_WRITE;
+		import core.stdc.stdlib: calloc;
+		immutable length=min(most,size_t(16)<<30)/huge*huge;
+		auto p=mmap(null,length+huge,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON|MAP_NORESERVE,-1,0);
+		if(p is MAP_FAILED) return;
+		auto s=new StretchOf();
+		s.start=cast(ubyte*)((cast(size_t)p+huge-1)/huge*huge);
+		s.high=length/chunk;
+		s.kinds=cast(ubyte*)calloc(s.high,1);
+		if(!s.kinds) return;
+		auto collector=gc_getProxy();
+		gc_setProxy(s); // (which tells `s` of the roots that the collector has: not again)
+		s.gc=collector;
+		s.length=length;
+		used=s;
+	}
+	private static __gshared StretchOf used;
+	// Has the system hand out what is still to come in huge pages: half a million pages less, for a large program.
+	static void hugePages() nothrow @nogc{
+		import core.sys.linux.sys.mman: madvise, MADV_HUGEPAGE;
+		if(used) madvise(used.start,used.length,MADV_HUGEPAGE);
+	}
+	void enable(){ close(); gc.enable(); }
+	void disable(){ gc.disable(); }
+	void collect() nothrow{ close(); gc.collect(); }
+	void minimize() nothrow{ gc.minimize(); }
+	uint getAttr(void* p) nothrow{ BlkInfo i; return find(p,i)?i.base is p?i.attr:0:gc.getAttr(p); }
+	uint setAttr(void* p,uint mask) nothrow{ BlkInfo i; return find(p,i)?i.attr:gc.setAttr(p,mask); }
+	uint clrAttr(void* p,uint mask) nothrow{ BlkInfo i; return find(p,i)?i.attr:gc.clrAttr(p,mask); }
+	void* malloc(size_t size,uint bits,const TypeInfo ti) nothrow{
+		size_t got;
+		auto p=take(size?size+__allocPad(size,bits):0,bits,got);
+		if(!p) return gc.malloc(size,bits,ti);
+		if(bits&BlkAttr.APPENDABLE){
+			auto i=BlkInfo(p,got,bits);
+			__setArrayAllocLengthImpl(i,size,false,size_t.max,0);
+		}
+		return p;
+	}
+	BlkInfo qalloc(size_t size,uint bits,const scope TypeInfo ti) nothrow{
+		size_t got;
+		auto p=take(size,bits,got);
+		return p?BlkInfo(p,got,bits):gc.qalloc(size,bits,ti);
+	}
+	void* calloc(size_t size,uint bits,const TypeInfo ti) nothrow{
+		size_t got;
+		return size&&size<=largest?malloc(size,bits,ti):gc.calloc(size,bits,ti);
+	}
+	void* realloc(void* p,size_t size,uint bits,const TypeInfo ti) nothrow{
+		import core.stdc.string: memcpy;
+		BlkInfo i;
+		if(!find(p,i)) return gc.realloc(p,size,bits,ti);
+		if(!size) return null;
+		if(size<=i.size) return p;
+		auto r=malloc(size,bits?bits:i.attr,ti);
+		if(r) memcpy(r,p,i.size);
+		return r;
+	}
+	size_t extend(void* p,size_t least,size_t most,const TypeInfo ti) nothrow{ BlkInfo i; return find(p,i)?0:gc.extend(p,least,most,ti); }
+	size_t reserve(size_t size) nothrow{ return gc.reserve(size); }
+	void free(void* p) nothrow @nogc{ BlkInfo i; if(!find(p,i)) gc.free(p); }
+	void* addrOf(void* p) nothrow @nogc{ BlkInfo i; return find(p,i)?i.base:gc.addrOf(p); }
+	size_t sizeOf(void* p) nothrow @nogc{ BlkInfo i; return find(p,i)?i.base is p?i.size:0:gc.sizeOf(p); }
+	BlkInfo query(void* p) nothrow{ BlkInfo i; return find(p,i)?i:gc.query(p); }
+	core.memory.GC.Stats stats() @safe nothrow @nogc{ return gc.stats(); }
+	core.memory.GC.ProfileStats profileStats() @safe nothrow @nogc{ return gc.profileStats(); }
+	void addRoot(void* p) nothrow @nogc{ if(gc) gc.addRoot(p); }
+	void removeRoot(void* p) nothrow @nogc{ if(gc) gc.removeRoot(p); }
+	RootIterator rootIter() @property @nogc{ return gc.rootIter; }
+	void addRange(void* p,size_t size,const TypeInfo ti) nothrow @nogc{ if(gc) gc.addRange(p,size,ti); }
+	void removeRange(void* p) nothrow @nogc{ if(gc) gc.removeRange(p); }
+	RangeIterator rangeIter() @property @nogc{ return gc.rangeIter; }
+	void runFinalizers(const scope void[] segment) nothrow{ gc.runFinalizers(segment); }
+	bool inFinalizer() nothrow @nogc @safe{ return gc.inFinalizer(); }
+	ulong allocatedInCurrentThread() nothrow{ return gc.allocatedInCurrentThread(); }
+	void[] getArrayUsed(void* p,bool atomic) nothrow{
+		BlkInfo i;
+		if(!find(p,i)) return gc.getArrayUsed(p,atomic);
+		return i.attr&BlkAttr.APPENDABLE?i.base[0..atomic?__arrayAllocLengthAtomic(i):__arrayAllocLength(i)]:null;
+	}
+	bool expandArrayUsed(void[] slice,size_t used,bool atomic) nothrow @trusted{
+		BlkInfo i;
+		if(!find(slice.ptr,i)) return gc.expandArrayUsed(slice,used,atomic);
+		immutable offset=slice.ptr-i.base;
+		return used>=slice.length&&i.attr&BlkAttr.APPENDABLE&&__setArrayAllocLengthImpl(i,used+offset,atomic,slice.length+offset,0);
+	}
+	size_t reserveArrayCapacity(void[] slice,size_t request,bool atomic) nothrow @trusted{
+		BlkInfo i;
+		if(!find(slice.ptr,i)) return gc.reserveArrayCapacity(slice,request,atomic);
+		immutable offset=slice.ptr-i.base;
+		if(!(i.attr&BlkAttr.APPENDABLE)||slice.length+offset!=(atomic?__arrayAllocLengthAtomic(i):__arrayAllocLength(i))) return 0;
+		immutable capacity=__arrayAllocCapacity(i);
+		return capacity<request+offset?0:capacity-offset;
+	}
+	bool shrinkArrayUsed(void[] slice,size_t used,bool atomic) nothrow{
+		BlkInfo i;
+		if(!find(slice.ptr,i)) return gc.shrinkArrayUsed(slice,used,atomic);
+		immutable offset=slice.ptr-i.base;
+		return used>=slice.length&&i.attr&BlkAttr.APPENDABLE&&__setArrayAllocLengthImpl(i,slice.length+offset,atomic,used+offset,0);
+	}
+	void initThread(ThreadBase t) nothrow @nogc{ gc.initThread(t); }
+	void cleanupThread(ThreadBase t) nothrow @nogc{ gc.cleanupThread(t); }
+}
+version(linux){
+	enum hasStretch=__traits(compiles,StretchOf!().use(0));
+	static if(!hasStretch) pragma(msg,"slq2d: the collector of this compiler's runtime has another interface than slq2d knows, so that large programs take longer to translate");
+}
 // Most of what the frontend and the translation make stays, so that collecting finds little, in a tenth of the time that
 // the translation of a large program takes. So nothing is collected while there is memory: not before the process has
 // taken a third of what there was for it when it began. A thread looks at that every 20 ms. (One without the collector's
@@ -30706,11 +30882,13 @@ version(linux) struct CollectLate{
 	private static extern(C) void* watch(void*) nothrow{
 		import core.sys.posix.poll: poll, pollfd, POLLIN;
 		import core.stdc.errno: errno, EINTR;
-		for(;;){
+		for(bool huge=false;;){
 			auto end=pollfd(ends[0],POLLIN);
 			immutable r=poll(&end,1,20);
 			if(r>0||r<0&&errno!=EINTR) return null;
-			if(residentMemory()>=most){ GC.enable(); return null; }
+			immutable now=residentMemory();
+			if(now>=most){ GC.enable(); return null; }
+			static if(hasStretch) if(now>=64<<20&&!huge){ huge=true; StretchOf!().hugePages(); }
 		}
 	}
 	void start(){
@@ -30724,6 +30902,7 @@ version(linux) struct CollectLate{
 		if(getrlimit(RLIMIT_AS,&r)==0&&r.rlim_cur!=RLIM_INFINITY) most=min(most,cast(size_t)r.rlim_cur/3);
 		if(most<256<<20||pipe(ends)!=0) return;
 		foreach(f;ends) fcntl(f,F_SETFD,FD_CLOEXEC);
+		static if(hasStretch) if(most>=3<<29) StretchOf!().use(most); // (With less, a large program soon has the collector anyway.)
 		GC.disable();
 		if(pthread_create(&thread,null,&watch,null)!=0){ GC.enable(); thread=pthread_t.init; }
 	}
