@@ -1,0 +1,46 @@
+// Values that become components of a union type: which `k` and `n` a value of `!ℕ^7` has as a `⋃[k:!ℕ][n:!ℕ]. !ℕ^(k·n+1)`, its type says.
+def what[k:!ℕ,n:!ℕ](const y:!ℕ^(k·n+1))⇒(k,n);
+def quantumWhat[k:!ℕ,n:!ℕ](y:𝔹^(k·n+1)){ measure(y); return (k,n); }
+def replaceFirst(xs:(⋃[k:!ℕ][n:!ℕ]. !ℕ^(k·n+1))[],a:!ℕ,b:!ℕ){ xs[0]=vector(a·b+1,1:!ℕ); return xs; }
+def ys0(a:!ℕ,b:!ℕ){ ys:=vector(2,vector(b·a+1,1:!ℕ)):(⋃[k:!ℕ][n:!ℕ]. !ℕ^(k·n+1))[]; return ys; }
+def a2(){ a:=2:!ℕ; b:=3:!ℕ; ys:=ys0(a,b); ys[0..1]=[vector(b·(b+1)+1,1:!ℕ)]; return [what(y) for y in ys]; }
+def a3(){ a:=2:!ℕ; b:=3:!ℕ; ys:=ys0(a,b); v:=vector(a·a+1,1:!ℕ); (ys[0],v):=(v,ys[0]); return ([what(y) for y in ys],what(v)); }
+def a4(){ a:=2:!ℕ; b:=3:!ℕ; ys:=ys0(a,b); for i in 0..2{ ys[i]=vector((i+1)·(b+i)+1,1:!ℕ); } return [what(y) for y in ys]; }
+def a5(){ a:=2:!ℕ; b:=3:!ℕ; ys:=ys0(a,b); if a=2{ ys[0]=vector(b·a+1,2:!ℕ); } return [what(y) for y in ys]; }
+def a6(){ a:=2:!ℕ; b:=3:!ℕ; ys:=ys0(a,b); zs:=replaceFirst(ys,b,a+3); ys[1]=zs[0]; return ([what(y) for y in ys],[what(z) for z in zs]); }
+def a7(){ a:=2:!ℕ; b:=3:!ℕ; ys:=ys0(a,b); def f(){ ys[0]=vector(a·b+1,1:!ℕ); return ys; } return ([what(y) for y in f()],[what(y) for y in f()]); }
+def a8(){ a:=2:!ℕ; b:=3:!ℕ; t:=((vector(a·a+1,2:!ℕ),3:!ℕ),1:!ℕ):((⋃[k:!ℕ][n:!ℕ]. !ℕ^(k·n+1))×!ℕ)×!ℕ;
+	for i in 0..2{ t[0]=(vector(b·(i+1)+1,3:!ℕ),i); }
+	return (what(t[0][0]),t[0][1]); }
+def a9(){ a:=2:!ℕ; b:=3:!ℕ; qs:=vector(2,vector(b·a+1,1:𝔹)):(⋃[k:!ℕ][n:!ℕ]. 𝔹^(k·n+1))^2;
+	qs[1]:=reverse(λ(x:𝔹^(a·b+1))mfree⇒x:⋃[k:!ℕ][n:!ℕ]. 𝔹^(k·n+1))(qs[1]);
+	(q,r):=qs;
+	return (quantumWhat(q),quantumWhat(r)); }
+def b1(){ a:=2:!ℕ; b:=3:!ℕ; ys:=ys0(a,b); v:=vector(a·a+1,1:!ℕ); (ys[0],v):=(v,ys[0]); for i in 0..2{ ys[i]=vector((i+1)·(b+i)+1,1:!ℕ); } return [what(y) for y in ys]; }
+def b2(){ a:=2:!ℕ; b:=3:!ℕ; ys:=ys0(a,b); for i in 0..2{ ys[i]=vector((i+1)·(b+i)+1,1:!ℕ); } if a=2{ ys[0]=vector(b·a+1,2:!ℕ); } return [what(y) for y in ys]; }
+def b3(){ a:=2:!ℕ; b:=3:!ℕ; ys:=ys0(a,b); for i in 0..2{ ys[i]=vector((i+1)·(b+i)+1,1:!ℕ); } zs:=replaceFirst(ys,b,a+3); return ([what(y) for y in ys],[what(z) for z in zs]); }
+def b4(){ a:=2:!ℕ; b:=3:!ℕ; ys:=ys0(a,b); for i in 0..2{ ys[i]=vector((i+1)·(b+i)+1,1:!ℕ); } def f(){ ys[0]=vector(a·b+1,1:!ℕ); return ys; } return ([what(y) for y in f()],[what(y) for y in f()]); }
+def b5(){ a:=2:!ℕ; b:=3:!ℕ; ys:=ys0(a,b); for i in 0..2{ ys[i]=vector((i+1)·(b+i)+1,1:!ℕ); } assert([what(y) for y in ys]==[(1,3),(2,4)]); return [what(y) for y in ys]; }
+// In functions that work on a superposition.
+def c1(){ a:=2:!ℕ; b:=3:!ℕ; ys:=vector(2,vector(b·a+1,1:!ℕ)):(⋃[k:!ℕ][n:!ℕ]. !ℕ^(k·n+1))[]; for i in 0..2{ ys[i]=vector((i+1)·(b+i)+1,1:!ℕ); } measure(H(0:𝔹)); return [what(y) for y in ys]; }
+def c2(){ a:=2:!ℕ; b:=3:!ℕ; ys:=vector(2,vector(b·a+1,1:!ℕ)):(⋃[k:!ℕ][n:!ℕ]. !ℕ^(k·n+1))[]; ys[1]=vector(a·a+1,1:!ℕ); measure(H(0:𝔹)); return [what(y) for y in ys]; }
+def c3(){ a:=2:!ℕ; b:=3:!ℕ; ys:=vector(2,vector(b·a+1,1:!ℕ)):(⋃[k:!ℕ][n:!ℕ]. !ℕ^(k·n+1))[]; if a=2{ ys[0]=vector(a·a+1,2:!ℕ); } measure(H(0:𝔹)); return [what(y) for y in ys]; }
+def c4(){ a:=2:!ℕ; b:=3:!ℕ; ys:=vector(2,vector(b·a+1,1:!ℕ)):(⋃[k:!ℕ][n:!ℕ]. !ℕ^(k·n+1))[]; def f(){ ys[0]=vector(a·a+1,1:!ℕ); return ys; } measure(H(0:𝔹)); return [what(y) for y in f()]; }
+def c5(){ a:=2:!ℕ; b:=3:!ℕ; ys:=vector(2,vector(b·a+1,1:!ℕ)):(⋃[k:!ℕ][n:!ℕ]. !ℕ^(k·n+1))[]; v:=vector(a·a+1,1:!ℕ); (ys[0],v):=(v,ys[0]); measure(H(0:𝔹)); return ([what(y) for y in ys],what(v)); }
+def d1(){ a:=2:!ℕ; b:=3:!ℕ; t:=((vector(a·a+1,2:!ℕ),3:!ℕ),1:!ℕ):((⋃[k:!ℕ][n:!ℕ]. !ℕ^(k·n+1))×!ℕ)×!ℕ;
+	for i in 0..2{ t[0]=(vector(b·(i+1)+1,3:!ℕ),i); }
+	measure(H(0:𝔹)); return (what(t[0][0]),t[0][1]); }
+def d2(){ a:=2:!ℕ; b:=3:!ℕ; t:=((vector(a·a+1,2:!ℕ),3:!ℕ),1:!ℕ):((⋃[k:!ℕ][n:!ℕ]. !ℕ^(k·n+1))×!ℕ)×!ℕ;
+	t[0]=(vector(b·a+1,3:!ℕ),7);
+	measure(H(0:𝔹)); return (what(t[0][0]),t[0][1]); }
+def d3(){ a:=2:!ℕ; b:=3:!ℕ; t:=((vector(a·a+1,2:!ℕ),3:!ℕ),1:!ℕ):((⋃[k:!ℕ][n:!ℕ]. !ℕ^(k·n+1))×!ℕ)×!ℕ;
+	t[0]=(vector(b·a+1,3:!ℕ),7);
+	return (what(t[0][0]),t[0][1]); }
+// Where a loop puts it back, with numbers that the types know.
+def e1(){
+	a:=2:!ℕ;
+	b:=3:!ℕ;
+	t:=((vector(a·a+1,2:!ℕ),3:!ℕ),1:!ℕ):((⋃[k:!ℕ][n:!ℕ]. !ℕ^(k·n+1))×!ℕ)×!ℕ;
+	for i in 0..2{ t[0]=(vector(b·(i+1)+1,3:!ℕ),i); }
+	qs:=vector(2,vector(b·a+1,1:𝔹)):(⋃[k:!ℕ][n:!ℕ]. 𝔹^(k·n+1))^2;
+}

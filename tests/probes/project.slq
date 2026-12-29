@@ -15,3 +15,31 @@ def g(const x:𝔹){ return dup(x); }
 def b4(){ x:=H(0:𝔹); y:=H(0:𝔹); g(x):=y; return x; }
 def b5(){ x:=H(0:𝔹); if x { a:=1:𝔹; forget(a=0); } else { a:=1:𝔹; forget(a=0); } return x; }
 def b6(){ x:=0:int[4]; h:=H(0:𝔹); if h { x+=3; } forget(x=3); h:=H(h); return h; }
+// What is classical is projected as well; where nothing is left, there is no result; and a measurement keeps what is missing.
+def c1(){ 0:𝔹:=1:𝔹; }
+def c2(){ x:=1:𝔹; y:=H(0:𝔹); forget(x=0); return y; }
+def c3(){ x:=H(0:𝔹); y:=H(0:𝔹); forget(x=0); return measure(y)||true; }
+def c4(){ x:=H(0:𝔹); y:=dup(x); if x{ forget(y=0); }else{ forget(y=0); } return x; }
+def c5(){ n:=1:!ℕ; forget(n=2); return 3; }
+def c6(){ n:=1:!ℕ; forget(n=1); return 3; }
+def c7(){ x:=H(0:𝔹); if x{ n:=1:!ℕ; forget(n=2); } return x; }
+def c8(){ x:=H(0:𝔹); if x{ n:=1:!ℕ; forget(n=2); } return measure(x); }
+def d1(){ x:=H(0:𝔹); y:=H(0:𝔹); z:=measure(y); forget(x=0); return z=z; }
+def d2(){ x:=1:𝔹; forget(x=0); return (); }
+def d3(){ x:=H(0:𝔹); y:=H(0:𝔹); forget(x=0); z:=measure(y); w:=measure(H(0:𝔹)); return z&&w||true; }
+def h(a:𝔹,n:!𝔹){ forget(a=0); return n; }
+def d4(){ x:=H(0:𝔹); n:=if x then h(1,1):𝔹 else h(0,0):𝔹; return (x,n); }
+// Then the program goes on, as in a block that no basis state takes: it can fail, and prints.
+def e1(){ 0:𝔹:=1:𝔹; assert(0); }
+def e2(){ x:=1:𝔹; forget(x=0); print(3); return 4; }
+def e3(){ x:=H(0:𝔹); if x{ y:=1:𝔹; forget(y=0); n:=0:!ℕ; assert(n=1); } return x; }
+// `__qabort(τ)` gives up the basis states that get to it.
+def ab(const x:𝔹)⇒if x then __qabort(𝔹) else 1:𝔹;
+def aw(const x:𝔹)⇒if x then __qabort(uint[2]) else 3:uint[2];
+def ap(const x:𝔹)⇒if x then (0:𝔹,1:uint[3]) else __qabort(𝔹×uint[3]);
+def f1(){ x:=H(0:𝔹); y:=ab(x); return (x,y); }
+def f2(){ x:=1:𝔹; y:=ab(x); print(4); return (x,y); }
+def f3(){ x:=H(0:𝔹); z:=H(0:𝔹); y:=aw(x); if z{ y+=1; } return (x,y,z); }
+def f4(){ x:=H(0:𝔹); y:=ap(x); return (x,y); }
+def f5(){ x:=H(0:𝔹); y:=H(0:𝔹); if x{ __qabort(𝔹):=y; y:=0:𝔹; } return (x,y); }
+def f6(){ x:=H(0:𝔹); z:=H(0:𝔹); y:=if x&&z then __qabort(𝔹) else dup(z); return (x,y,z); }

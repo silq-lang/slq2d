@@ -1384,7 +1384,13 @@ final class Emitter{
 		}
 		bool fits(Expression part,Expression type){ return alike(rtIn(s.env,part.type),type); }
 		auto tt=parts.length==1?null:expected.isTupleTy();
-		auto given=parts.length==1?fits(parts[0],expected):tt&&tt.length==parts.length&&parts.length.iota.all!(i=>fits(parts[i],tt[i]));
+		// (It is one that the function gives if it is the one that is written there: the call has the place of that one, and a copy of
+		// it, as the reverse has, keeps its text, without the name.)
+		static string written(Location loc){
+			immutable i=loc.rep.indexOf('(');
+			return stripRight(i<0?loc.rep:loc.rep[i..$],";");
+		}
+		auto given=written(fd.loc)==written(ce.loc)&&(parts.length==1?fits(parts[0],expected):tt&&tt.length==parts.length&&parts.length.iota.all!(i=>fits(parts[i],tt[i])));
 		auto key=given?format("%s|apart",cast(void*)fd):format("%s|%s|%s",cast(void*)fd,cast(void*)ce,cast(void*)env);
 		if(key !in takenApart){
 			auto value=!given?null:parts.length==1?parts[0]:tupleOf(parts,fd.loc);
@@ -4172,8 +4178,8 @@ final class Emitter{
 		foreach(k,sh;inst.retParts) if(matches(k)) r=join(r,sh);
 		if(r) return known(r);
 		// (A function that calls itself, while what it returns is being found: nothing yet.
-		// The rounds go on until nothing is added.)
-		if(inst.state==1) return Env.none;
+		// The rounds go on until nothing is added. And one that never returns, see `retShape`.)
+		if(inst.state==1||inst.fd.body_&&!returns(inst.fd)) return Env.none;
 		return null;
 	}
 	// A struct without fields has one value, but a byte that nothing writes, which an array of them is compared by if nothing
@@ -5117,25 +5123,64 @@ final class Emitter{
 		return format("slqTypePart(%s,%s)",number,at);
 	}
 	// A component that is made of numbers itself is written: if it was not made with the type that the components have, the
-	// variable has no type any more that a conversion would leave alone.
-	void componentHas(Expression lhs,Expression given){
-		if(kernel!is null) return;
-		Expression[] path;
-		auto root=lhs;
-		for(;;){
-			if(auto ie=cast(IndexExp)root){ path~=ie.a; root=ie.e; }
-			else if(auto ta=cast(TypeAnnotationExp)root) root=ta.e;
-			else break;
+	// value has the type of the variable from here on, and so do the components that are in it, without a conversion. (If the
+	// value had that type before, they are left as they are, and it has no type any more that a conversion would leave alone.)
+	void componentHas(Expression lhs,Expression given,ToldNumber told){
+		if(kernel!is null||swapping) return; // (see `swapStmt`)
+		string from;
+		string numberGiven(){
+			if(given) return valueNumber(given,from);
+			from=told.from;
+			return told.number.length?told.number:"0";
 		}
-		auto id=cast(Identifier)root;
-		if(!id||!id.meaning||!id.type||!path.length||isQuantum(ty(id))||holdsFunctions(ty(id))||typeLike(ty(id))) return;
-		if(!kinded(cty(ty(id),id))||!kinded(cty(ty(lhs),lhs))) return;
-		auto name=id.meaning.getName;
-		string from, part=numberName(name);
-		auto number=given?valueNumber(given,from):"0";
+		if(auto se=cast(SliceExp)lhs){
+			// (Each component that is written counts, by its own type.)
+			auto t=cty(ty(se.e),se.e);
+			if(!t.elems.any!(x=>kinded(x))) return;
+			string of, same;
+			auto part=componentNumber(se.e,of);
+			if(!part.length) return;
+			auto number=numberGiven(), there=partNumber(part,null);
+			immutable n=knownNumber(number)?number.to!int:0;
+			auto parts=n>0&&n<=typeParts.length?typeParts[n-1]:null;
+			foreach(k,x;parts.length>1?parts:[int.max]) same~=(k?" && ":"")~format("%s == %s",x==int.max?partNumber(number,null):text(max(0,x)),there);
+			return componentIs(se.e,same,from);
+		}
+		if(!kinded(cty(ty(lhs),lhs))) return;
+		string of;
+		auto part=componentNumber(lhs,of);
+		if(!part.length) return;
+		auto number=numberGiven();
+		componentIs(lhs,format("%s && %s == %s",number,part,number),from);
+	}
+	// The variable that a component is of, and the number of the type that its components there have in the one of its value.
+	static Identifier componentOf(Expression e,ref Expression[] path){
+		for(;;){
+			if(auto ie=cast(IndexExp)e){ path~=ie.a; e=ie.e; }
+			else if(auto ta=cast(TypeAnnotationExp)e) e=ta.e;
+			else return cast(Identifier)e;
+		}
+	}
+	bool hasNumber(Identifier id){
+		return id&&id.meaning&&id.type&&!isQuantum(ty(id))&&!holdsFunctions(ty(id))&&!typeLike(ty(id))&&kinded(cty(ty(id),id));
+	}
+	string componentNumber(Expression e,out string of){
+		Expression[] path;
+		auto id=componentOf(e,path);
+		if(!hasNumber(id)) return null;
+		of=id.meaning.getName;
+		auto part=numberName(of);
 		foreach_reverse(a;path) part=partNumber(part,a);
-		auto has=numberName(name);
-		valueHas(name,format("%s && %s == %s || %s < 0 ? %s : -%s",number,part,number,has,has,has),from);
+		return part;
+	}
+	// A component of the variable has been written: `same` says whether it had the type before that is there now.
+	void componentIs(Expression lhs,string same,string from){
+		Expression[] path;
+		auto id=componentOf(lhs,path);
+		if(!hasNumber(id)) return;
+		auto name=id.meaning.getName, has=numberName(name);
+		immutable now=typeNumber(ty(id));
+		valueHas(name,format("%s ? %s : %s == %s || %s == %s ? %s : %s",same,has,has,now,has,-now,-now,now),from);
 	}
 	// So where such a conversion asks for it, there is a number beside a
 	// variable that says which type its value has, by the numbers of
@@ -6028,7 +6073,8 @@ final class Emitter{
 			if(auto dd=cast(DatDecl)id.meaning) if(dd.hasParams&&id.type&&isFunTy(id.type)) id.meaning=dd.toFunctionDef();
 		}
 		if(auto ls=loweredReverse(e)){ foreach(x;ls) scan(x,inst); return; }
-		if(projectForget) if(auto fe=cast(ForgetExp)e) if(fe.val&&fe.var.type&&isQuantum(ty(fe.var))) effectMemo[inst]|=16;
+		if(projectForget) if(auto fe=cast(ForgetExp)e) if(fe.val&&fe.var.type) effectMemo[inst]|=16;
+		if(projectForget) if(auto ce=cast(CallExp)e) if(isBuiltInCall(ce)==BuiltIn.qabort) effectMemo[inst]|=16;
 		if(cast(SameExp)e) effectMemo[inst]|=64; // (That is nothing that one basis state could tell by itself.)
 		if(auto ta=cast(TypeAnnotationExp)e) if(ta.annotationType==TypeAnnotationType.punning&&ta.type&&isFunTy(ta.type)) puns=true;
 		if(auto de=cast(DefineExp)e){
@@ -7121,6 +7167,7 @@ final class Emitter{
 		if(auto vfe=cast(VectorForExp)x) return vfe.fd&&needsBranch(instanceOf(vfe.fd))?4:0;
 		auto ce=cast(CallExp)x;
 		if(!ce) return 0;
+		if(projectForget&&isBuiltInCall(ce)==BuiltIn.qabort&&cast(void*)ce !in projected) return 6;
 		// (A gate, a measurement or a call that is handed what cannot be never happens.)
 		if(ce.arg&&ce.arg.type&&cast(BottomTy)unclassical(ty(ce.arg))) return 0;
 		// (One of several functions: a conditional value, not an effect of its own.)
@@ -7133,6 +7180,14 @@ final class Emitter{
 		return t.inst&&needsBranch(t.inst)?3:0;
 	}
 	bool hasEffect(Expression e){ return any(e,x=>effectOf(x)!=0||steps(x)); }
+	// A call that prints something, or ends the program, by itself or in what it calls.
+	bool prints(Expression x){
+		auto ce=cast(CallExp)x;
+		if(!ce||cast(void*)ce in lifted) return false;
+		if(auto d=dispatch(ce)) return any(d,y=>prints(y));
+		auto t=target(ce);
+		return t.inst?(effect(t.inst)&(4|8))!=0:t.fd&&(says(t.fd)||dumps(t.fd));
+	}
 	// Statements inside it, each of which prints the state (see `trace`).
 	bool steps(Expression x){
 		if(!tracing||cast(void*)x in lifted) return false;
@@ -7461,9 +7516,18 @@ final class Emitter{
 		line(format("foreach (uint k; 0..%s) qGateBit(%s,k,qFlipOf(k,%s,%s),qH,null);",t.bits,dst,t.bits,signed));
 		return true;
 	}
+	bool[void*] projected; // the `__qabort(τ)` whose basis states have gone
 	void liftEffect(Expression e,int kind){
 		auto t=cty(ty(e),e);
 		auto key=cast(void*)e;
+		if(kind==6){
+			// `__qabort(τ)` with `--project-forget`: the basis states that get here go. (What follows has a value of the type.)
+			line(format("qProjectAll(%s);",mask));
+			projected[key]=true;
+			scope(exit) projected.remove(key);
+			if(isQuantum(ty(e))) materialise(e); else lifted[key]=Lifted(dummyOf(ty(e),e),false,t);
+			return;
+		}
 		if(kind==4){
 			auto vfe=cast(VectorForExp)e;
 			auto inst=instanceOf(vfe.fd);
@@ -7501,8 +7565,10 @@ final class Emitter{
 		if(kind==2){
 			if(mask!="null"||apart) unsupported(e,"measurement under a quantum condition");
 			typeArguments(ce.e);
-			// (What a projection left out of the norm is forgotten by a measurement, as in the simulator.)
-			scope(success) if(projectForget) line("qNormalise();");
+			// (What projections left out of the norm stays out of it, as in the simulator.)
+			auto norm=format("t%s",projectForget?tmpCounter++:0);
+			if(projectForget){ locals[norm]="double "~norm~";"; line(norm~" = qNormNow();"); }
+			scope(success) if(projectForget) line("qNormalise("~norm~");");
 			auto tmp=freshLocal(t);
 			// A gate whose result is measured at once: the state does not grow in between.
 			auto gce=cast(CallExp)ce.arg;
@@ -8383,13 +8449,13 @@ final class Emitter{
 			// (Nothing is computed again where it is known that it is the value.)
 			immutable known=fe.val&&isWhatWasMade(fe,madeOf);
 			if(fe.val&&!known) lift(fe.val);
-			if(!mentionsQuantum(fe.var)&&!(fe.val&&mentionsQuantum(fe.val))){ sstmt(e); return; }
+			if(!mentionsQuantum(fe.var)&&!(fe.val&&mentionsQuantum(fe.val))&&!(projectForget&&fe.val&&!known)){ sstmt(e); return; }
 			if(!rowwise(fe.var)||(fe.val&&!rowwise(fe.val))) unsupported(e,"this form of forget on a superposition");
 			if(fe.val&&!known){
 				auto t=cty(ty(fe.var),fe.var);
 				hoistClassical(fe.val);
 				auto bad=siteCode(fe.loc,ty(fe.var).isClassical());
-				if(projectForget&&isQuantum(ty(fe.var))){
+				if(projectForget){
 					// The rows where it is not so go, and their part of the norm with them.
 					auto gone=format("t%s",tmpCounter++);
 					locals[gone]="bool[] "~gone~";";
@@ -8475,7 +8541,8 @@ final class Emitter{
 			}
 		}
 		// `__qabort(τ)` for itself (see `lowerReverse`): the basis states that get here fail, each for itself.
-		if(auto ce=cast(CallExp)e) if(isBuiltInCall(ce)==BuiltIn.qabort){ kernelBlock((){ sstmt(e); }); return; }
+		// (With `--project-forget` they go, as those for which a `forget` is not right.)
+		if(auto ce=cast(CallExp)e) if(isBuiltInCall(ce)==BuiltIn.qabort){ if(projectForget) line(format("qProjectAll(%s);",mask)); else kernelBlock((){ sstmt(e); }); return; }
 		if(auto ce=cast(CallExp)e){
 			if(neverCall(ce)) return;
 			if(effectOf(ce)){
@@ -9492,7 +9559,8 @@ final class Emitter{
 			}
 			auto id=cast(Identifier)x;
 			auto was=id&&id.meaning?made.get(cast(void*)original(id.meaning),Made.init):Made.init;
-			return was.e&&was.in_==cast(void*)cur&&!hasEffect(v)&&sameValue(was.e,v);
+			// (Of what prints something, it is said that it is computed again.)
+			return was.e&&was.in_==cast(void*)cur&&!hasEffect(v)&&!any(v,y=>prints(y))&&sameValue(was.e,v);
 		}
 		auto v=fe.val;
 		// (Which the frontend converts to what the variable is.)
@@ -11860,7 +11928,7 @@ final class Emitter{
 			if(onlyWider&&from==to) continue;
 			CTy f,t;
 			try{ f=cty(from,null); t=cty(to,null); }catch(Exception){ continue; }
-			convertVariable(merged.getName,from,to,f,t,null,true);
+			convertVariable(merged.getName,from,to,f,t,null,true,typeForDecl(merged));
 		}
 	}
 	// A variable from outside whose type a loop widens at its start.
@@ -11874,7 +11942,7 @@ final class Emitter{
 			try{ f=cty(from,bdy); t=cty(to,bdy); }catch(Exception){ continue; }
 			// The simulator leaves the value as it is here; it only moves to
 			// the slot of the wider type.
-			convertVariable(c[0].getName,from,to,f,t,bdy,false);
+			convertVariable(c[0].getName,from,to,f,t,bdy,false,c[1]);
 		}
 		// A variable that holds functions and that the body changes is, in
 		// the body, what it was before or what the body leaves (see `backEdges`).
@@ -11899,12 +11967,15 @@ final class Emitter{
 		}
 		return true;
 	}
-	void convertVariable(string name,Expression from,Expression to,CTy f,CTy t,Expression at,bool explicit){
+	// (`written`: the type that it has in the program, where that has constants, see `asWritten`.)
+	void convertVariable(string name,Expression from,Expression to,CTy f,CTy t,Expression at,bool explicit,Expression written=null){
 		// (A function is a quantum variable if it holds one.)
 		bool fq=branch&&isQuantum(from)&&(f.kind!=K.fn||fnQ(f)), tq=branch&&isQuantum(to)&&(t.kind!=K.fn||fnQ(t));
 		auto savedPacking=packing;
-		scope(exit) packing=savedPacking;
+		auto savedPacked=packed;
+		scope(exit){ packing=savedPacking; packed=savedPacked; }
 		packing=from;
+		packed=AsWritten(from,written&&(pairs(t)||t.outer)?beforeConstants(written):null);
 		if(tq&&!fq){
 			// A classical value becomes a quantum variable: the same in every row.
 			// (A type with one value: nothing was stored for it.)
@@ -15987,7 +16058,7 @@ final class Emitter{
 			case BuiltIn.dummy: return dummyOf(ty(ce),ce);
 			// `__qabort(τ)`: a value for where no basis state gets. One that gets there fails, as in the simulator.
 			case BuiltIn.qabort:
-				line(format("slqFailQ\x02(\"bad forget\",%s);",site(ce.loc)));
+				if(cast(void*)ce !in projected) line(format("slqFailQ\x02(\"bad forget\",%s);",site(ce.loc)));
 				return dummyOf(ty(ce),ce);
 			case BuiltIn.show,BuiltIn.query: return cty(ty(ce),ce).cname()~"()";
 			default: break;
@@ -16312,14 +16383,42 @@ final class Emitter{
 	string coerceGiven(string value,CTy vt,CTy to,Expression lhs,Expression given){
 		auto saved=packing;
 		scope(exit) packing=saved;
-		auto savedSays=valueSays;
-		scope(exit) valueSays=savedSays;
-		if(!cast(CatExp)lhs&&!cast(CatAssignExp)lhs) valueSays=true; // (a component is written as it is, and read as a value of the union)
 		if(!packing&&given&&(pairs(to)||to.outer)) packFrom(given,vt,to);
 		return coerce(value,vt,to,lhs);
 	}
 	// (`given`: the expression that gives the value, if there is one and it is given as it is.)
+	static struct ToldNumber{ string number, from; }
+	ToldNumber partTold; // for `assign`: the number of the type of the value, where it is a component of another one, and the variable that says it
+	// Those of the components of a value that a pattern takes apart: found out before any of its variables gets its component.
+	ToldNumber[] toldNumbers(TupleExp pattern,Expression given){
+		if(kernel!is null||swapping||!given||!given.type||isQuantum(ty(given))||holdsFunctions(ty(given))||typeLike(ty(given))) return null;
+		bool asks(Expression x){ return x.type&&!isQuantum(ty(x))&&!holdsFunctions(ty(x))&&!typeLike(ty(x))&&kinded(cty(ty(x),x)); }
+		if(!pattern.e.any!(x=>asks(x))) return null;
+		auto g=given;
+		while(auto ta=cast(TypeAnnotationExp)g){ if(!ta.type||!ta.e.type||ta.type!=ta.e.type) break; g=ta.e; }
+		auto written=cast(TupleExp)g;
+		if(written&&written.e.length!=pattern.e.length) return null;
+		string whole, by;
+		justCalled=true; // (the value has just been computed)
+		scope(exit) justCalled=false;
+		if(!written) whole=valueNumber(g,by);
+		auto r=new ToldNumber[pattern.e.length];
+		foreach(i,x;pattern.e) if(asks(x)){
+			string from=by;
+			auto number=written?valueNumber(written.e[i],from):partNumber(whole,LiteralExp.makeInteger(i));
+			// (Where it is not known, the type that the variable has.)
+			immutable stated=typeNumber(ty(x));
+			if(knownNumber(number)&&number.to!int<=0) number=text(stated);
+			if(!from.length){ r[i]=ToldNumber(number,null); continue; }
+			auto kept="~"~text(tmpCounter++); // (as of a variable, which no program has by that name)
+			valueHas(kept,knownNumber(number)?number:format("%s > 0 ? %s : %s",number,number,stated),from);
+			r[i]=ToldNumber(numberName(kept),kept);
+		}
+		return r;
+	}
 	void assign(Expression lhs,string value,CTy vt,bool define,Expression given=null){
+		auto told=partTold;
+		partTold=ToldNumber.init;
 		if(vt.never&&(cast(TupleExp)lhs||cast(CatExp)lhs)){
 			// A pattern that is given what cannot be: nothing is taken apart.
 			// (What follows does not run; its variables are there for it.)
@@ -16470,6 +16569,7 @@ final class Emitter{
 		}
 		if(auto se=cast(SliceExp)lhs){
 			relaid(lhs);
+			componentHas(lhs,given,told);
 			// Components side by side get the components of the value.
 			auto tb=cty(ty(se.e),se.e);
 			auto z=CTy(K.big,0,true);
@@ -16484,7 +16584,7 @@ final class Emitter{
 						arr.elems=[bt.elems[0]];
 						string l,r; both(l,r,exprAs(se.l,z),exprAs(se.r,z));
 						auto view=bt.kind==K.array?"*"~p:format("(&(*%s).f0)[0..%s]",p,bt.elems.length);
-						line(format("%s(%s,%s,%s,%s);",quantumWrite(se.e)?"slqSetSliceQ":"slqSetSlice",view,l,r,coerce(value,vt,arr,lhs)));
+						line(format("%s(%s,%s,%s,%s);",quantumWrite(se.e)?"slqSetSliceQ":"slqSetSlice",view,l,r,coerceGiven(value,vt,arr,lhs,given)));
 						return;
 					}
 					BigInt lc, rc;
@@ -16494,7 +16594,7 @@ final class Emitter{
 					pt.elems=bt.elems[lo..hi].dup;
 					declareStruct(pt);
 					auto src=freshLocal(pt);
-					line(src~" = "~coerce(value,vt,pt,lhs)~";");
+					line(src~" = "~coerceGiven(value,vt,pt,lhs,given)~";");
 					foreach(k;lo..hi) line(format("(*%s).f%s = %s.f%s;",p,k,src,k-lo));
 					return;
 				}
@@ -16552,7 +16652,7 @@ final class Emitter{
 		}
 		if(auto ie=cast(IndexExp)lhs){
 			relaid(lhs);
-			componentHas(lhs,given);
+			componentHas(lhs,given,told);
 			// Write-back of one component: the base keeps its name across versions.
 			auto bid=cast(Identifier)ie.e;
 			auto tb=cty(ty(ie.e),ie.e);
@@ -16677,7 +16777,8 @@ final class Emitter{
 			if(!(q&&branch)&&(t.kind==K.array||t.kind==K.tuple||t.kind==K.sum||t.kind==K.bits)&&!holdsFunctions(type)&&!typeLike(type)){
 				string from=null;
 				justCalled=true;
-				auto number=given?valueNumber(given,from):same?text(typeNumber(type)):"0";
+				auto number=given?valueNumber(given,from):told.number.length?told.number:same?text(typeNumber(type)):"0";
+				if(!given) from=told.from;
 				justCalled=false;
 				valueHas(name,number,from);
 			}
@@ -16694,12 +16795,23 @@ final class Emitter{
 			}
 			if(vt.kind==K.array){
 				line(format("slqCheckPattern(%s.length,%s);",tmp,tpl.e.length));
-				foreach(i,x;tpl.e) assign(x,format("%s[%s]",tmp,i),vt.elems[0],define);
+				auto numbers=toldNumbers(tpl,given);
+				foreach(i,x;tpl.e){ if(numbers.length) partTold=numbers[i]; assign(x,format("%s[%s]",tmp,i),vt.elems[0],define); }
 				return;
 			}
 			enforce(vt.kind==K.tuple&&(vt.elems.length==tpl.e.length||vt.vec||!vt.elems.length),"tuple pattern mismatch");
 			if(vt.elems.length!=tpl.e.length) line(format("slqCheckPattern(%s,%s);",vt.elems.length,tpl.e.length));
+			// (What the type of each component is, for one that becomes a component of a union type: see `repack`.)
+			auto whole=packing, wrote=packedAsWritten();
+			if(!whole&&given&&given.type){ whole=ty(given); wrote=beforeConstants(given.type); }
+			auto savedPacking=packing;
+			auto savedPacked=packed;
+			scope(exit){ packing=savedPacking; packed=savedPacked; }
+			auto numbers=toldNumbers(tpl,given);
 			foreach(i,x;tpl.e){
+				packing=whole?typeAt(whole,[cast(long)i]):null;
+				packed=AsWritten(packing,packing&&wrote?typeAt(wrote,[cast(long)i]):null);
+				if(numbers.length) partTold=numbers[i];
 				if(i<vt.elems.length){ assign(x,format("%s.f%s",tmp,i),vt.elems[i],define); continue; }
 				auto t=cty(ty(x),x);
 				assign(x,freshLocal(t),t,define);
@@ -18569,15 +18681,27 @@ final class Emitter{
 			line(message~" = "~unequal(t,a,tv,b,!isQuantum(ty(fe.var)),fe)~";");
 			return message~" !is null";
 		}
-		// (A number that is compared with a truth value is one by not being zero: `vector(2,2):=x` for `x := vector(2,true)`.)
+		// (A number that is compared with a truth value is one by not being zero, except where both are classical and compared
+		// component by component: then two numbers are compared as numbers, `vector(2,2):=x` is wrong for `x:=vector(2,true)`.)
 		static bool truths(CTy t){ return t.kind==K.bits||t.kind==K.scalar&&t.truth||(t.kind==K.array||t.kind==K.tuple)&&t.elems.any!(x=>truths(x)); }
+		// (A `const` parameter that is an array is a view of one that cannot be written; these are only looked at.)
+		static string viewed(CTy t,string v){ return t.kind==K.array?"cast("~t.cname()~")("~v~")":v; }
+		auto given=cty(ty(fe.val),fe.val);
+		if(cast(void*)fe in byComponent&&truths(t)&&t.key()!=given.key()&&ty(fe.var).isClassical()&&ty(fe.val).isClassical()&&!pairs(t)&&!pairs(given)){
+			string l,r; both(l,r,expr(fe.var),expr(fe.val));
+			auto x=freshLocal(t), y=freshLocal(given);
+			line(x~" = "~viewed(t,l)~"; "~y~" = "~viewed(given,r)~";");
+			if(t.kind==K.array&&given.kind==K.array) line(format("slqSameLengths(%s,%s,%s);",x,y,siteCode(fe.loc,true)));
+			auto was=lifted.dup;
+			scope(exit) lifted=was;
+			lifted[cast(void*)fe.var]=Lifted(x,false,t); lifted[cast(void*)fe.val]=Lifted(y,false,given);
+			return "("~equality("==",fe.var,fe.val)~"==0)";
+		}
 		string a,b; both(a,b,expr(fe.var),exprAs(fe.val,t,truths(t)&&!hasReals(t)));
 		// (The simulator goes through what is quantum component by component, and looks at the lengths of arrays first.)
 		if((isQuantum(ty(fe.var))||cast(void*)fe in byComponent)&&(t.kind==K.array||t.kind==K.tuple&&!t.typeVal&&t.elems.any!(x=>x.kind==K.array))){
 			auto x=freshLocal(t), y=freshLocal(t);
-			// (A `const` parameter that is an array is a view of one that cannot be written; these are only looked at.)
-			string held(string v){ return t.kind==K.array?"cast("~t.cname()~")("~v~")":v; }
-			line(x~" = "~held(a)~"; "~y~" = "~held(b)~";");
+			line(x~" = "~viewed(t,a)~"; "~y~" = "~viewed(t,b)~";");
 			line(format("slqSameLengths(%s,%s,%s);",x,y,siteCode(fe.loc,true)));
 			a=x; b=y;
 		}
@@ -18585,12 +18709,13 @@ final class Emitter{
 	}
 	// What is wrong with a value that is forgotten as another one of the same kind: a string that is null if they are the same.
 	// (`plain`: everything is classical, and the simulator compares the two as any two values: then only that something is wrong is said.)
-	string unequal(CTy a,string ca,CTy b,string cb,bool plain,Expression at){
+	// (`numbers`: both are classical. Then two numbers are compared as numbers, whatever types they have.)
+	string unequal(CTy a,string ca,CTy b,string cb,bool plain,Expression at,bool numbers=false){
 		if(a.kind==K.fn&&b.kind==K.fn) return format("%s(%s,%s)",differs(shapeList[a.fn],shapeList[b.fn],plain,at),ca,cb);
 		if(hasFn(a)||hasFn(b)){
-			if(a.kind==K.array&&b.kind==K.array) return format("slqEachDiffers!((x,y)=>%s,%s)(%s,%s)",unequal(a.elems[0],"x",b.elems[0],"y",plain,at),plain,ca,cb);
+			if(a.kind==K.array&&b.kind==K.array) return format("slqEachDiffers!((x,y)=>%s,%s)(%s,%s)",unequal(a.elems[0],"x",b.elems[0],"y",plain,at,numbers),plain,ca,cb);
 			if(a.kind==K.tuple&&b.kind==K.tuple&&a.elems.length==b.elems.length&&!a.pair&&!b.pair)
-				return format("slqFirstOf(%-(%s,%))",iota(a.elems.length).map!(i=>unequal(a.elems[i],format("%s.f%s",ca,i),b.elems[i],format("%s.f%s",cb,i),plain,at)));
+				return format("slqFirstOf(%-(%s,%))",iota(a.elems.length).map!(i=>unequal(a.elems[i],format("%s.f%s",ca,i),b.elems[i],format("%s.f%s",cb,i),plain,at,numbers)));
 			unsupported(at,"forget of functions that hold values that are laid out differently");
 		}
 		// (Two aggregates of different lengths are not converted to each other.)
@@ -18599,8 +18724,8 @@ final class Emitter{
 		if(lengthOf(a)>=0&&b.kind==K.array) return format("slqPartsDiffer!%s(%s,%s)",plain,coerce(ca,a,b,at),cb);
 		static bool number(CTy t){ return t.kind==K.scalar||t.kind==K.wide||t.kind==K.big||t.kind==K.rat||t.kind==K.real_||t.kind==K.cplx; }
 		if(a.key()!=b.key()&&number(a)&&number(b)){
-			// (Two numbers of different types are compared as numbers; to forget one as the other converts that to its type: for a truth value, whether it is not 0.)
-			if(plain){ auto m=meet(a,b,at); if(m.kind==K.scalar) m=CTy(K.big,0,true); return format("slqPartsDiffer!true(%s,%s)",coerce(ca,a,m,at),coerce(cb,b,m,at)); }
+			// (Two numbers of different types are compared as numbers; to forget a quantum one as another converts that to its type: for a truth value, whether it is not 0.)
+			if(plain||numbers){ auto m=meet(a,b,at); if(m.kind==K.scalar) m=CTy(K.big,0,true); return format("slqPartsDiffer!%s(%s,%s)",plain,coerce(ca,a,m,at),coerce(cb,b,m,at)); }
 			if(a.kind==K.scalar&&a.bits==1&&!a.signed) return format("slqPartsDiffer!false(%s!=0,%s!=%s)",ca,cb,coerce("Z(0L)",CTy(K.big,0,true),b,at));
 		}
 		return format("slqPartsDiffer!%s(%s,%s)",plain,ca,coerce(cb,b,a,at));
@@ -18704,7 +18829,8 @@ final class Emitter{
 						what=format("%s(%s,%s)",differs(x.fn,y.fn,plain,at),held("a",x),held("b",y));
 					}else{
 						if(x.k<0||y.k<0) continue; // (types)
-						what=unequal(fa[cast(size_t)x.k].t,format("a.f%s",x.k),fb[cast(size_t)y.k].t,format("b.f%s",y.k),plain,at);
+						auto l=fa[cast(size_t)x.k], r=fb[cast(size_t)y.k];
+						what=unequal(l.t,format("a.f%s",x.k),r.t,format("b.f%s",y.k),plain,at,!l.q&&!r.q);
 					}
 					code~=format("%-(%s %)%-(%s %)",locals.byKey.array.sort.map!(k=>locals[k]),lines);
 					code~=format("if(auto r=%s) return %s; ",what,bad=="bad forget"?"r":format("r==\"bad forget\"?%s:r",dString(bad)));
@@ -18779,6 +18905,20 @@ final class Emitter{
 			return;
 		}
 		auto t0=cty(ty(x[0]),x[0]), t1=cty(ty(x[1]),x[1]);
+		// (Whether the two were made with one type, if both can have been made with others: see `componentHas`.)
+		string of0, of1, alike;
+		if(kernel is null&&(kinded(t0)||kinded(t1))){
+			auto n0=componentNumber(x[0],of0), n1=componentNumber(x[1],of1);
+			if(n0.length&&n1.length&&n0!=n1){
+				alike="~"~text(tmpCounter++);
+				valueHas(alike,format("%s == %s ? 1 : 0",n0,n1),of0);
+				numberFrom[alike]~=of1;
+			}
+		}
+		scope(success) if(alike.length){
+			componentIs(unwrap(l.e[0]),numberName(alike)~" == 1",alike);
+			if(!lb||!rb||!lb.meaning||baseOf(unwrap(l.e[1])).meaning.getName!=lb.meaning.getName) componentIs(unwrap(l.e[1]),numberName(alike)~" == 1",alike);
+		}
 		if(stays&&t0.key()==t1.key()&&ta.kind!=K.bits&&tb.kind!=K.bits&&!ta.word()&&!tb.word()&&ta.kind!=K.wide&&tb.kind!=K.wide){
 			// (Each index is one of its own component.)
 			auto pa=place(a);
@@ -19426,8 +19566,12 @@ final class Emitter{
 			foreach(f;fieldsOf(inst.shape)) lentNames[f.d.getName]=true;
 			ps~=(held?qrep(fnTy(inst.shape)):format("C%s",inst.shape.id))~" ctx";
 			memoKeys~="slqKeyPut(slqKey, ctx);"; memoArgs~="ctx";
+			auto defs=definitions(inst);
 			foreach(i,f;fieldsOf(inst.shape)){
 				auto name=f.d.getName;
+				// (Of a classical value into which the function writes, it has a copy: the closure keeps its own for the next call.)
+				// (One that comes in the layout of a quantum value is made anew below.)
+				if(!f.q&&stored(f.t)&&f.t.kind!=K.fn&&name in defs.written&&!(held&&qrep(f.t)!=f.t.cname())){ line(format("%s = slqDup(ctx.f%s);",local(name,f.t,true),i)); continue; }
 				if(!held){ line(format("%s = ctx.f%s;",local(name,f.t,true),i)); continue; }
 				// (A function that it holds counts by what that one holds, not by its type.)
 				immutable q=f.t.kind==K.fn?fnQ(f.t):f.q;
@@ -22583,11 +22727,11 @@ size_t slqSplit(size_t n,long first,long second,uint at=0){
 	return cast(size_t)(first>=0?first:n-second);
 }
 void slqCheckLength(T)(const(T)[] a,long n,bool vector=false,uint at=0){ if(a.length!=n) slqFail(vector?"length mismatch for conversion to vector":"length mismatch for conversion to tuple",at); }
-void slqSameLengths(T)(ref T a,ref T b,uint at){
-	static if(is(T==E[],E)){
+void slqSameLengths(T,U)(ref T a,ref U b,uint at){
+	static if(is(T==E[],E)&&is(U==G[],G)){
 		if(a.length!=b.length) slqFail("inconsistent array lengths for forget",at);
 		static if(is(E==F[],F)||is(E==struct)) foreach(i,ref x;a) slqSameLengths(x,b[i],at);
-	}else static if(is(T==struct)&&__traits(hasMember,T,"f0")) foreach(i,ref x;a.tupleof) slqSameLengths(x,b.tupleof[i],at);
+	}else static if(is(T==struct)&&is(U==struct)&&__traits(hasMember,T,"f0")&&T.tupleof.length==U.tupleof.length) foreach(i,ref x;a.tupleof) slqSameLengths(x,b.tupleof[i],at);
 }
 Z slqBitsOfWidth(Z v,long have,long want,uint at=0){ if(have!=want) slqFail("length mismatch for conversion to fixed-size integer",at); return v; }
 T[] slqCheckTuple(T)(T[] a,long n,uint at=0){ if(a.length!=n) slqFail("length mismatch for conversion to tuple",at); return a; }
@@ -27263,12 +27407,22 @@ void qCompact(){
 	qFlip(k0,k1);
 }
 // `--project-forget`: `forget(x=v)` keeps the rows where that is so, and the
-// norm that is missing at the end is the probability of an error. As in the
-// simulator, a state of which nothing would be left goes on as it was, for
-// nothing but that the program can go on, and counts for nothing where it is
-// joined with another.
+// norm that is missing at the end is the probability of an error. A state of
+// which nothing would be left goes on as it was, as one that no basis state
+// has (see `slqGhost`): what is classical in the program can still fail, and
+// it need not end. It counts for nothing where it is joined with another, and
+// the program has no result if that is all there is at its end.
 __gshared bool qProjecting;
-void qProject(const(bool)[] gone){ qLeave(gone); }
+void qProject(const(bool)[] gone){ if(!qDeep) qLeave(gone); }
+// What gets to an `__qabort(τ)`: all rows, or those of a mask.
+void qProjectAll(Col mask){
+	qReal();
+	auto gone=new bool[qN+1];
+	if(mask is null) gone[]=true;
+	else{ auto m=qRead(mask); foreach(i;0..qN) gone[i]=m[i]!=0; }
+	qProject(gone);
+}
+bool qNothingLeft(){ return qProjecting&&qDeep!=0; }
 void qLeave(const(bool)[] gone){
 	immutable n=qN, n0=qN0, st=qStride;
 	size_t k0=0, k1=0;
@@ -27301,20 +27455,21 @@ void qKeepLargest(){
 	}
 	qProject(gone);
 }
-void qNormalise(){
+double qNormNow(){
 	qPlain();
 	double total=0;
 	foreach(i;0..qN) total+=qProb(i);
-	immutable f=1/sqrt(total);
+	return total;
+}
+void qNormalise(double norm){
+	immutable f=sqrt(norm/qNormNow());
 	foreach(i;0..qN){ qA[i].re*=f; qA[i].im*=f; }
 }
 // What is missing of the norm, after the result.
 void qPrintError(){
 	import core.stdc.stdio : printf;
-	qPlain();
-	double total=0;
-	foreach(i;0..qN) total+=qProb(i);
-	if(total>1e-15) printf("Pr[error] = %f\n",cast(double)(1.0L-total));
+	import std.algorithm : max;
+	printf("Pr[error] = %f\n",max(0.0,cast(double)(1.0L-(qDeep?0:qNormNow()))));
 }
 // Measures a value that each row has: picks a row by probability and keeps
 // the rows with the same value, in their order and in their runs. Three
@@ -31943,10 +32098,11 @@ void qDumpEnd(){
 	auto order=new size_t[n];
 	foreach(i,ref o;order) o=i;
 	order.sort!((a,b)=>cmp(a,b)<0);
-	// (Rows that nothing tells apart any more are one basis state.)
+	// (Rows that nothing tells apart any more are one basis state. Where no basis state gets, they are copies of the same one, which
+	// counts once.)
 	size_t[] rows; Amp[] amps;
 	foreach(i;order){
-		if(rows.length&&cmp(rows[$-1],i)==0){ amps[$-1].re+=qA[i].re; amps[$-1].im+=qA[i].im; }
+		if(rows.length&&cmp(rows[$-1],i)==0){ if(!qDeep){ amps[$-1].re+=qA[i].re; amps[$-1].im+=qA[i].im; } }
 		else{ rows~=i; amps~=Amp(0.0+qA[i].re,0.0+qA[i].im); }
 	}
 	size_t kept=0;
@@ -32157,7 +32313,7 @@ void slqJsonState(size_t values,scope void delegate(size_t) show,scope bool dele
 	real total=0;
 	qPlain();
 	// (A classical value is the same in every row.)
-	foreach(k,i;values<qN?[size_t(0)]:qInOrder(less)){
+	if(!qNothingLeft()) foreach(k,i;values<qN?[size_t(0)]:qInOrder(less)){
 		immutable double re=0.0+qA[i].re, im=0.0+qA[i].im;
 		total+=re*re+im*im;
 		slqPut(k?`,{"amplitude":[`:`{"amplitude":[`); slqJson(re); slqPut(","); slqJson(im); slqPut(`],"basis_state":`);
@@ -34120,6 +34276,7 @@ int main(string[] args){
 			names~="&"~name;
 			em.heldRoots~=inst;
 			auto begin=em.printsState?format("qReset(); slqFirstWay=%s;",em.heldRoots.length-1):"qReset();";
+			auto unlessNone=em.projectForget?"if(qNothingLeft()) return; ":"";
 			// The value in every row, what prints one of them, and which of two comes first;
 			// or, of a result that is classical, the value and what prints it.
 			string rows, show, less="false", plain="false", plainShow;
@@ -34160,10 +34317,10 @@ int main(string[] args){
 			auto order=less=="false"?"(size_t ia,size_t ib)=>false":format("(size_t ia,size_t ib){ auto a=r[ia], b=r[ib]; return %s; }",less);
 			if(cli.json) program~=format("void %s(){ %s %s[] r = %s; slqJsonState(r.length,(size_t i){ auto v=r[i]; %s },%s); putchar('\\n'); }\n",
 				name,begin,n,rows?rows:"["~call~"]",em.jsonPrinter(fd.ftype.cod,"v"),order);
-			else if(!rows) program~=format("void %s(){ %s %s r = %s; %s putchar('\\n'); }\n",name,begin,n,call,show);
+			else if(!rows) program~=format("void %s(){ %s %s r = %s; %s%s putchar('\\n'); }\n",name,begin,n,call,unlessNone,show);
 			else{
 				auto state=format("qPrintState((size_t i){ auto v=r[i]; %s },%s);",show,order);
-				program~=format("void %s(){ %s %s[] r = %s; %s putchar('\\n'); }\n",name,begin,n,rows,plain=="false"?state:"if("~plain~"){ "~plainShow~" }else "~state);
+				program~=format("void %s(){ %s %s[] r = %s; %s%s putchar('\\n'); }\n",name,begin,n,rows,unlessNone,plain=="false"?state:"if("~plain~"){ "~plainShow~" }else "~state);
 			}
 		}
 		emitPending();

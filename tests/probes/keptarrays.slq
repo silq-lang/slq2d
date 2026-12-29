@@ -1,0 +1,17 @@
+// A function that changes components of a classical array that it holds: each call starts with the array as it was when the function
+// was made.
+def a1(){ xs:=[0,0]:!ℕ[]; f:=()qfree{ return xs; }; a:=f(); a[0]=5; b:=f(); return (a,b,xs); }
+def a2(){ xs:=[0,0]:!ℕ[]; f:=()qfree{ xs[0]+=1; return xs; }; a:=f(); a[0]=5; b:=f(); return (a,b); }
+def a3(){ xs:=[0,0]:!ℕ[]; f:=()qfree{ xs~=[3]; return xs; }; a:=f(); a[0]=5; b:=f(); return (a,b); }
+def write(xs:!ℕ[],k:!ℕ){ xs[1]=k; return xs; }
+def a4(){ xs:=[0,0]:!ℕ[]; f:=(k:!ℕ)qfree{ ys:=write(xs,k); return ys; }; a:=f(3); b:=f(4); return (a,b,f(5)); }
+def a5(){ xs:=[[0,0],[1]]:!ℕ[][]; f:=(k:!ℕ)qfree{ (xs[0],xs[1])=(xs[1],xs[0]); xs[k][0]+=1; return xs; }; a:=f(0); b:=f(1); return (a,b,f(0)); }
+def a6(){ xs:=[0,0]:!ℕ[]; x:=H(0:𝔹); f:=(const y:𝔹)qfree{ xs[0]+=1; return if y then xs[0]=1 else xs[1]=0; }; a:=f(x); b:=f(x); r:=(measure(a),measure(b)); measure(x); return r; }
+def a7(){ xs:=[0,0]:!ℕ[]; x:=[H(0:𝔹)]:𝔹[]; f:=(k:!ℕ)mfree{ xs[k]+=1; x[0]:=H(x[0]); return (x,xs); }; return f(1); }
+def a8(){ xs:=[0,0]:!ℕ[]; f:=(k:!ℕ)qfree{ g:=()qfree{ xs[k]+=1; return xs; }; return (g(),g()); }; return (f(0),f(1)); }
+def a9(){ t:=([0,0]:!ℕ[],[1]:!ℕ[]); f:=(k:!ℕ)qfree{ t[0][k]+=1; t[1][0]+=1; return t; }; return (f(0),f(1)); }
+def a10(){ xs:=[0,0]:!ℕ[]; f:=(k:!ℕ){ for i in 0..k{ xs[i]+=1; } return xs; }; return [f(j) for j in 0..3]; }
+// In a function that works on a superposition, what a closure holds is laid out as a quantum value, a classical array too.
+def b1(){ ps:=[]:(!ℕ×!ℕ)[]; q:=1:𝔹; def go(i:!ℕ){ if i==0{ return (ps,q); } q:=H(q); ps~=[(i,i+1)]; (ps,q):=go(i sub 1); ps=ps~[(1,1)]; return (ps,q); }; return go(2); }
+def b2(){ xs:=[1,2]:!ℕ[]; q:=0:𝔹; def go(i:!ℕ){ if i==0{ return (xs,q); } q:=H(q); xs[0]+=i; (xs,q):=go(i sub 1); xs[1]+=1; return (xs,q); }; return go(3); }
+def b3(){ xs:=[0,1]:!𝔹[]; q:=H(0:𝔹); f:=()qfree{ xs[0]=1; return xs; }; a:=f(); r:=(a,f()); return (r,q); }

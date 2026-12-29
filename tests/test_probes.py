@@ -624,12 +624,13 @@ class ProbeTests(unittest.TestCase):
         # shows; functions that hold nothing are the same unless they are different gates. Also in arrays, and where either is
         # one of several.
         good = [f"t{k}()" for k in (1, 2, 6, 7, 8, 11, 12, 13, 14, 15)] + ["t16(0)", "t16(1)", "t17(0)", "t17(1)"]
-        good += [f"f{k}()" for k in (1, 3, 6, 9, 12, 13, 15, 19, 20)]
+        good += [f"f{k}()" for k in (1, 3, 9, 12, 13, 15, 19, 20)] + ["i1()", "i2()", "i3()", "i4()"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["samefunctions.slq"], good, "samefunctions")
         holds = "bad forget: the function captures {}, but the value captures {}".format
         differential.compare_failures(self, self.tools, PROBES, "samefunctions.slq", [
             (f"t{k}()", "bad forget") for k in (3, 4, 5, 9, 10)] + [
-            ("f2()", holds("`q,r`", "`r,q`")), ("f4()", holds("`q,n`", "`q`")), ("f5()", holds("`q,n`", "`q,m`")), ("f7()", "bad forget"),
+            ("f2()", holds("`q,r`", "`r,q`")), ("f4()", holds("`q,n`", "`q`")), ("f5()", holds("`q,n`", "`q,m`")), ("f6()", holds("`q,n`", "`q,m`")), ("f7()", "bad forget"),
+            ("i5()", holds("`q,n`", "`q,m`")), ("i6()", holds("`q,xs`", "`q,ys`")), ("i7()", holds("`q,xs`", "`q,ys`")), ("i8()", holds("`q,n`", "`q,m`")),
             ("f8()", "inconsistent array lengths for forget"), ("f10()", "inconsistent array lengths for forget"),
             ("f11()", holds("`h,q`", "`k,q`")), ("f14()", "bad forget"), ("f16()", holds("`q`", "`r`")), ("f17()", holds("`q`", "`r`")),
             ("f18()", holds("`q`", "`r`")), ("f21()", "bad forget"), ("f22()", "bad forget"), ("f23()", holds("`g`", "`q`"))])
@@ -707,9 +708,20 @@ class ProbeTests(unittest.TestCase):
         differential.compare_dumps(self, self.tools, self.work, PROBES, ["deepdumps.slq"], [f"d{k}()" for k in range(1, 17)], "deepdumps")
 
     def test_functions_that_give_functions_run_backwards(self):
-        differential.compare_expressions(self, self.tools, self.work, PROBES, ["takenapart.slq"], [f"t{k}()" for k in range(1, 8)], "takenapart")
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["takenapart.slq"], [f"t{k}()" for k in (1, 2, 3, 4, 5, 7, 9, 10)], "takenapart")
         differential.compare_failures(self, self.tools, PROBES, "takenapart.slq", [
-            (call, "the function is not a result of the reversed function") for call in ("t8()", "e1()")])
+            (call, "the function is not a result of the reversed function") for call in ("t6()", "t8()", "e1()", "e2()", "e3()")])
+
+    def test_closures_keep_their_arrays(self):
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["keptarrays.slq"], [f"a{k}()" for k in range(1, 11)] + ["b1()", "b2()", "b3()"], "keptarrays")
+
+    def test_components_that_were_made_with_another_type(self):
+        text = (PROBES / "componentkinds.slq").read_text(encoding="utf-8")
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["componentkinds.slq"], [f"{name}()" for name in re.findall(r"(?m)^def ([a-c]\d)\(\)", text)], "componentkinds")
+
+    def test_types_say_the_witnesses_of_components(self):
+        text = (PROBES / "componentunions.slq").read_text(encoding="utf-8")
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["componentunions.slq"], [f"{name}()" for name in re.findall(r"(?m)^def ([a-e]\d)\(\)", text)], "componentunions")
 
     def test_bits_that_an_integer_does_not_have(self):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["integerbits.slq"], [f"a{k}()" for k in range(1, 47)], "integerbits")
@@ -757,8 +769,9 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual(random_unions.compare(silq, slq2d, number)[0], [])
 
     def test_values_in_patterns(self):
-        differential.compare_expressions(self, self.tools, self.work, PROBES, ["patterns.slq"], ["p6()", "p7()", "p8()", "l1()"], "patterns")
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["patterns.slq"], ["p6()", "p7()", "p8()", "l1()", "n4(2)", "n5(1)"], "patterns")
         differential.compare_failures(self, self.tools, PROBES, "patterns.slq", [(f"p{k}()", "bad forget") for k in range(1, 6)] + [
+            ("n1()", "bad forget"), ("n2()", "bad forget"), ("n3(2)", "bad forget"), ("n4(3)", "inconsistent array lengths for forget"), ("n5(2)", "bad forget"),
             ("r1()", "argument of `ℤstar` cannot be `0`"), ("r2()", "cannot convert to ℤmod[0]"),
             ("r3()", "`2` is not a canonical representative modulo `0`"), ("r4()", "argument of `ℤstar` cannot be `0`"),
             ("r5()", "`0` is not a canonical representative modulo `0`")])
@@ -1363,6 +1376,7 @@ class ProbeTests(unittest.TestCase):
         calls = [f"r{i}()" for i in range(1, 12)] + [f"e{i}()" for i in range(1, 10)] + ["e10(1)", "e10(0)", "e11()"]
         calls += ["o1(0)", "o1(1)", "o2(0)", "o2(1)", "o3(0,0)", "o3(0,1)", "o3(1,0)", "o3(1,1)", "o4(0)", "o4(1)"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["prints.slq"], calls, "prints")
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["printsagain.slq"], [f"a{k}()" for k in range(1, 7)], "printsagain")
         differential.compare_failures(self, self.tools, PROBES, "prints.slq",
                                       [("x1()", "terminated by exit call"), ("x2()", "terminated by exit call")])
 
@@ -1415,12 +1429,18 @@ class ProbeTests(unittest.TestCase):
 
     def test_forget_as_a_projection(self):
         import subprocess
-        for call in [f"a{i}()" for i in range(1, 9)] + [f"b{i}()" for i in range(1, 7)]:
-            with self.subTest(call=call):
-                reference, ours = [subprocess.run([tool, "--project-forget", f"--run={call}", "project.slq"], cwd=PROBES, text=True, stdout=subprocess.PIPE,
-                                                  stderr=subprocess.PIPE, timeout=300, check=False) for tool in (self.tools.silq, self.tools.slq2d)]
-                self.assertIn("Pr[error]", reference.stdout)
-                self.assertEqual((ours.returncode, ours.stdout, ours.stderr), (reference.returncode, reference.stdout, reference.stderr))
+
+        def ran(tool: str, call: str, *options: str):
+            return subprocess.run([tool, "--project-forget", *options, f"--run={call}", "project.slq"], cwd=PROBES, text=True, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, timeout=300, check=False)
+
+        for call in [f"{name}()" for name in re.findall(r"(?m)^def ([a-f]\d)\(\)", (PROBES / "project.slq").read_text(encoding="utf-8"))]:
+            for options in ((), ("--print-format=json-stream",)):
+                with self.subTest(call=call, options=options):
+                    reference, ours = [ran(tool, call, *options) for tool in (self.tools.silq, self.tools.slq2d)]
+                    # (Where nothing is left the program goes on, as in a block that no basis state takes, and can fail.)
+                    self.assertIn("assertion failure" if call in ("e1()", "e3()") else "error_probability" if options else "Pr[error]", reference.stdout + reference.stderr)
+                    self.assertEqual((ours.returncode, ours.stdout, ours.stderr), (reference.returncode, reference.stdout, reference.stderr))
 
     def test_functions_inside_what_generic_functions_return(self):
         # The functions inside a tuple or an array that a generic function

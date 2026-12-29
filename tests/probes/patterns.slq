@@ -5,7 +5,7 @@ def p2(){ x:=vector(9,0:!𝔹); vector(9,4):=x; }
 def p3(){ x:=vector(70,0:!𝔹); vector(70,4):=x; }
 def p4(){ xs:=vector(9,0); vector(2,2)~(xs:_^7):=xs; vector(7,0):=xs; }
 def p5(){ c:=H(0:𝔹); if c { p4(); } return c; }
-def p6(){ x:=(0,1); (0,3):=x; y:=vector(2,true); vector(2,2):=y; z:=vector(70,1:!𝔹); vector(70,6):=z; return 1; }
+def p6(){ x:=(0,1); (0,3):=x; y:=vector(2,true); vector(2,1):=y; z:=vector(70,1:!𝔹); vector(70,1):=z; return 1; }
 def p7(){ xs:=[1,2,3]:!ℕ[]; vector(1,1)~(ys:!ℕ[]):=xs; zs:=(1,2)~vector(20,3); (us:_^2)~vector(20,3):=zs; return (ys,us); }
 def p8(){ x:=H(0:𝔹); xs:=[1:𝔹,0:𝔹,dup(x)]; (ys:_^2)~vector(1,x):=xs; return (x,ys); }
 // Residues modulo 0.
@@ -18,3 +18,9 @@ def r5(){ x:=0:uint[2]; x[0]:=H(x[0]); return x pun ℤmod[0]; }
 // A length with a function in it, which is computed again for what a function gives back.
 def l1f(n:!ℕ){ x:=vector(n+1,0:𝔹); return x coerce 𝔹^(let { k:=n+1; def h()⇒vector(k,0:!𝔹); } in h().length); }
 def l1(){ c:=H(0:!𝔹); m:=measure(c); r:=[]; for i in [0..3){ r~=[(measure(l1f(2)),measure(l1f(3)))]; } return (r,m-m); }
+// What a call gives is compared component by component, numbers as numbers: 2 is not `true`.
+def n1(){ y:=vector(2,true); vector(2,2):=y; return 1; }
+def n2(){ z:=vector(70,1:!𝔹); vector(70,6):=z; return 1; }
+def n3(n:!ℕ){ y:=[1,1]:!𝔹[]; vector(n,2):=y; return 1; }
+def n4(n:!ℕ){ y:=[1,1]:!𝔹[]; vector(n,1):=y; return 1; }
+def n5(k:!ℕ){ y:=vector(2,(true,true)); vector(2,(1,k)):=y; return 1; }

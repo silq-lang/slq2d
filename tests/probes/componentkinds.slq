@@ -1,0 +1,23 @@
+// Components that were made with another type than those that a variable has: the variable has its new type after that, and so do
+// the other components, but no number is converted for it. Which of them are printed as exact numbers says what was converted.
+def a1(){ w:=(([1,2],[[3],[4]]):!ℝ[]×!ℕ[][]); a:=w[0]; w[1][0]=a; return w; }
+def a2(){ w:=[(1.5,1),(2.5,2)]:(!ℝ×!ℕ)[]; x:=(3,2):(!ℕ×!ℕ); w[0]=x; return w; }
+def a3(){ w:=[(1.5,1),(2.5,2)]:(!ℝ×!ℕ)[]; x:=(3,2):(!ℕ×!ℕ); w[0]=x; return (w,1); }
+def a4(){ w:=[(1.5,1),(2.5,2)]:(!ℝ×!ℕ)[]; x:=(3,2):(!ℕ×!ℕ); w[0]=x; return w[0]; }
+// Of a slice, each component counts.
+def b1(){ w:=[(1.5,1),(2.5,2)]:(!ℝ×!ℕ)[]; x:=[(3,2):(!ℕ×!ℕ)]; w[0..1]=x; v:=w; return v; }
+def b2(){ w:=[(1.5,1),(2.5,2)]:(!ℝ×!ℕ)[]; x:=[(3,2):(!ℕ×!ℕ)]; w[0..1]=x; return w[0]; }
+def b3(){ w:=[(1.5,1),(2.5,2)]:(!ℝ×!ℕ)[]; w[0..1]=[(3,2):(!ℕ×!ℕ)]; return (w,1); }
+def b4(){ w:=[(1.5,1),(2.5,2),(3,3)]:(!ℝ×!ℕ)[]; w[0..2]=[(3,2),(4,1)]; return w; }
+def b5(){ w:=[1.5,2.5,3]:!ℝ[]; w[0..2]=[3,2]; return w; }
+def b6(){ w:=[1.5,2.5,3]:!ℝ[]; w[0..2]=[3,2]; return (w,1); }
+def b7(){ w:=[[1.5],[2.5]]:!ℝ[][]; w[0..1]=[[5]:!ℕ[]]; return w; }
+def b8(){ w:=[(3,2),(3,4)]:(!ℝ×!ℕ)[]; w[0..1]=[(3,2):(!ℕ×!ℚ)]; return w; }
+def b9(){ w:=[(0.5,-1),(1.5,2),(0.5,2)]:(!ℝ×!ℤ)[]; w[0..1]=[(2,1.5):(!ℤ×!ℝ)]; w[0][0]=2:!ℤ; return w[1]; }
+// Components that change places: what they were made with goes with them.
+def c1(){ w:=[(5,4),(2,3),(3,2)]:(!ℕ×!ℕ)[]; w[0][1]=1.5:!ℝ; (w[0],w[1]):=(w[1],w[0]); return w; }
+def c2(){ w:=[(5,4),(2,3),(3,2)]:(!ℕ×!ℕ)[]; w[0][1]=1.5:!ℝ; (w[0],w[1]):=(w[1],w[0]); v:=w; return v; }
+def c3(){ w:=([1,2]:!ℝ[],[3,4]:!ℕ[]); (w[0],w[1]):=(w[1],w[0]); return w; }
+def c4(){ w:=([1,2]:!ℝ[],[3,4]:!ℕ[]); (w[0],w[1]):=(w[1],w[0]); return (w,1); }
+def c5(){ w:=([1,2]:!ℝ[],[3,4]:!ℕ[]); a:=w[0]; b:=w[1]; (a,b):=(b,a); return (a,b); }
+def c6(){ w:=[([1,2]:!ℝ[],[3,4]:!ℕ[])]; x:=w[0]; (x[0],x[1]):=(x[1],x[0]); return x; }

@@ -1,0 +1,10 @@
+// What prints something is computed again where its value is taken back, also in a program without a superposition.
+def k(const x:𝔹){ print(5); return X(x); }
+def g(const x:𝔹)lifted{ print(6); return ¬x; }
+def l(const x:𝔹)lifted ⇒ g(x);
+def a1(){ x:=X(0:𝔹); y:=k(x); k(x):=y; return x; }
+def a2(){ x:=0:𝔹; y:=g(x); forget(y=g(x)); return x; }
+def a3(){ x:=1:𝔹; y:=(l(x),x); forget(y=(l(x),x)); return x; }
+def a4(){ x:=1:!𝔹; y:=g(x); forget(y=g(x)); return x; }
+def a5(){ x:=0:𝔹; with { y:=g(x); } do { z:=X(y); } return (x,z); }
+def a6(){ x:=0:uint[3]; for i in 0..2{ y:=g(x[i]); x[2]⊕=y; forget(y=g(x[i])); } return x; }
