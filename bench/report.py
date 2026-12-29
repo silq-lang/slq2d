@@ -6,21 +6,22 @@
 The programs are of different kinds: gates on a state with a row for every number, quantum walks, sums, sorting
 (order finding), a circuit in OpenQASM; states that fit in a cache and such that do not; and loops so short that
 threads can only get in each other's way. Each is built once with slq2d's default flags and run with 1, 2, 4, …
-threads up to the number of cores, with as many as there are CPUs, with one per core that stays on its core
-(`tied`), and as slq2d does it by itself (`auto`), some times each; the fastest run counts, as the time that the
-program's own profile gives for all it did. What the report has: what the processor and its caches are, the
-versions, how busy the machine was, the table of seconds, and the profiles with one thread and with one per core.
-There are no names of the machine, of users or of directories in it.
+threads up to the number of cores, with as many as there are CPUs, with one per core that is given a core (`tied`)
+or stays on the one that it is on when it begins (`stay`), and as slq2d does it by itself (`auto`), some times
+each; the fastest run counts, as the time that the program's own profile gives for all it did. What the report has:
+what the processor and its caches are, the versions, how busy the machine was, the table of seconds, and the
+profiles with one thread and with one per core. There are no names of the machine, of users or of directories in it.
 
 It takes about half an hour on a machine with 64 cores and 10 GiB of free memory (programs that need more than there
 is are left out), and says on the terminal how far it is. `--quick` takes smaller states, for a minute or two; names
 of programs (see `--list`) run only these.
 """
-import argparse, math, os, random, re, shutil, subprocess, sys, tempfile, time
+import argparse, math, os, random, re, resource, subprocess, sys, tempfile, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-# Name, file, the expression to run, about how much memory it takes (GiB); then the smaller expression for --quick.
+# Name, file, the expression to run, about how much memory it takes (GiB); then the smaller expression for --quick, and
+# settings. (`sorted`: without the shortcut for states that have all rows, so that the rows are sorted after each sum.)
 PROGRAMS = [
     ("search 20", "circuits/grover.slq", "main(20,4)", 0.1, "main(16,4)"),
     ("search 26", "circuits/grover.slq", "main(26,1)", 2.5, "main(20,1)"),
@@ -34,6 +35,8 @@ PROGRAMS = [
     ("cycle 22", "walks.slq", "cycle(22,20)", 0.4, "cycle(16,20)"),
     ("sums 22", "walks.slq", "sums(11,20)", 0.4, "sums(8,20)"),
     ("sums 26", "walks.slq", "sums(13,3)", 5, "sums(9,3)"),
+    ("sorted 22", "walks.slq", "sums(11,20)", 0.4, "sums(8,20)", {"SLQ_FULL_ROWS": "0"}),
+    ("sorted 26", "walks.slq", "sums(13,3)", 5, "sums(9,3)", {"SLQ_FULL_ROWS": "0"}),
     ("torus", "walks.slq", "torus(200,300)", 0.1, "torus(40,60)"),
     ("order 24", "order.slq", "main(8037221,38)", 0.3, "main(355207,28)"),
     ("order 26", "order.slq", "main(24324623,39)", 1.5, "main(355207,28)"),
@@ -113,7 +116,7 @@ def times(command, settings, runs, limit):
     """The fastest of some runs, as many as there is time for: its seconds, how busy its threads were, its profile."""
     best, spent = None, 0.0
     for k in range(runs):
-        begun = time.monotonic()
+        begun, before = time.monotonic(), resource.getrusage(resource.RUSAGE_CHILDREN)
         try:
             ran = subprocess.run(command, capture_output=True, text=True, env={**os.environ, "SLQ_PROFILE": "1", **settings}, timeout=limit)
         except subprocess.TimeoutExpired:
@@ -124,7 +127,10 @@ def times(command, settings, runs, limit):
             return None, "fails: " + (ran.stderr.strip().splitlines() or ["?"])[-1][:200], ""
         busy = re.search(r"threads at work (\d+)%", ran.stderr)
         if best is None or float(found[1]) < best[0]:
-            best = (float(found[1]), busy[1] if busy else "", "\n".join(l for l in ran.stderr.splitlines() if l.startswith("slq2d:")))
+            after = resource.getrusage(resource.RUSAGE_CHILDREN)
+            system = (f"slq2d: {after.ru_utime - before.ru_utime:.3f} s of all threads in the program, {after.ru_stime - before.ru_stime:.3f} s in the system, "
+                      f"{after.ru_minflt - before.ru_minflt} pages asked for; {time.monotonic() - begun:.3f} s from its start to its end")
+            best = (float(found[1]), busy[1] if busy else "", "\n".join([*(l for l in ran.stderr.splitlines() if l.startswith("slq2d:")), system]))
         if k and spent > limit / 10:
             break
     return best
@@ -142,11 +148,14 @@ def main():
     parser.add_argument("programs", nargs="*")
     args = parser.parse_args()
     if args.list:
-        for name, _, what, memory, _ in PROGRAMS:
+        for name, _, what, memory, *_ in PROGRAMS:
             print(f"{name:<15}{memory:>5} GiB  {what if isinstance(what, str) else 'layers of rotations and cx, %d qubits, %d layers' % what}")
         return
     if not Path(args.slq2d).exists():
         sys.exit(f"there is no {args.slq2d}: run `make` first")
+    # (Whether what is measured is what is there: patches that were applied since are not in it.)
+    if args.slq2d == parser.get_default("slq2d") and subprocess.run(["make", "-q", "build/slq2d"], cwd=HERE.parent, capture_output=True).returncode == 1:
+        sys.exit("build/slq2d is older than its sources: run `make` first (or name it with --slq2d, to measure it all the same)")
     unknown = [p for p in args.programs if p not in [q[0] for q in PROGRAMS]]
     if unknown:
         sys.exit(f"there is no program `{unknown[0]}` (see --list)")
@@ -158,6 +167,7 @@ def main():
         columns.append((str(len(allowed)), {"SLQ_THREADS": str(len(allowed))}))
     if not args.threads and count > 1:
         columns.append((f"{count} tied", {"SLQ_THREADS": str(count), "SLQ_PIN": "1"}))
+        columns.append((f"{count} stay", {"SLQ_THREADS": str(count), "SLQ_PIN": "2"}))
     columns.append(("auto", {}))
     for name in ("SLQ_THREADS", "SLQ_PIN"):
         os.environ.pop(name, None)
@@ -175,7 +185,7 @@ def main():
     chosen = [p for p in PROGRAMS if not args.programs or p[0] in args.programs]
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="slq2d-report-") as work:
-        for number, (name, file, what, memory, small) in enumerate(chosen):
+        for number, (name, file, what, memory, small, *more) in enumerate(chosen):
             if args.quick:
                 what, memory = small, 0.1
             say = f"[{number + 1}/{len(chosen)}, {time.monotonic() - started:.0f} s] {name}"
@@ -196,7 +206,7 @@ def main():
                     continue
             line, work_line, found = f"{name:<15}", f"{name:<15}", {}
             for label, settings in columns:
-                seconds, note, profile = times(command, settings, args.runs, args.limit)
+                seconds, note, profile = times(command, {**settings, **(more[0] if more else {})}, args.runs, args.limit)
                 found[label] = profile
                 line += f"{'-' if seconds is None else format(seconds, '.4f' if seconds < 1 else '.3f'):>9}"
                 work_line += f"{note + '%' if seconds is not None and note else '-':>9}"
