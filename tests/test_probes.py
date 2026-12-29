@@ -420,6 +420,19 @@ class ProbeTests(unittest.TestCase):
             with self.subTest(settings=settings):
                 differential.compare_expressions(self, self.tools, self.work, PROBES, [source], calls, tag, settings)
 
+    def test_results_that_stay_classical(self):
+        # What a function that measures gives has a quantum type, but is printed as a value if it is made of what was
+        # given and classical: the simulator's values are quantum only where something made them so.
+        source = (PROBES / "staysclassical.slq").read_text(encoding="utf-8")
+        calls = [f"{name}()" for name in re.findall(r"(?m)^def ([a-ehkl]\d+)\(\)", source)]
+        self.assertGreater(len(calls), 120)
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["staysclassical.slq"], calls, "staysclassical")
+        # (Where that depends on which way a run takes, it is printed as a state.)
+        value = differential.interpret_expression(self.tools, PROBES, ["staysclassical.slq"], "u1()")
+        self.assertEqual(value, "(1,0)\n")
+        ran = subprocess.run([self.tools.slq2d, "--run=u1()", "staysclassical.slq"], cwd=PROBES, text=True, capture_output=True, timeout=300)
+        self.assertEqual((ran.returncode, ran.stdout), (0, " √1.0000000 · |(1,0)⟩\n"))
+
     def test_gates_on_components(self):
         # The gate acts on the component where it is, and rows meet without having been dealt out for it.
         fails = [10, 11, 12]

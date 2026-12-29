@@ -18073,7 +18073,200 @@ final class Emitter{
 		if(auto vt=cast(VectorTy)t) return "V"~vt.num.toString()~"("~pkey(vt.next,false,depth)~")";
 		if(auto tt=t.isTupleTy()) return "T("~iota(tt.length).map!(i=>pkey(tt[i],false,depth)).join(",")~")";
 		return t.toString();
+	}	// ---- Results that are classical though their type is not ----
+	// In the simulator, what an expression gives is quantum only where something made it so, whatever its type says, and a
+	// result that is classical is printed as a value. A function that measures can have such a one: with `t:=measure(H(0))`,
+	// `return (a,t)` gives back an `a:𝔹` as it came, and that was 1 in `f(1)`. (That of one that measures nothing has a classical
+	// type then.) Here is found out whether that is so for the result of `main`, by the rules that the simulator has for what is
+	// written in most programs: a value keeps being what it is unless it is converted to another type that is quantum, a tuple is
+	// of the type that it was written with, and what changes under a quantum condition or in a loop, or comes from a function of
+	// the library, is quantum. What is not known here is printed as a state.
+	static final class Held{ // a classical value
+		Expression type;       // that it was made with, if that is known
+		bool known; BigInt number; // which one it is, for the way that a condition takes
+		this(Expression type){ this.type=type; }
 	}
+	private bool heldOver; // the function has given back something: what follows does not run
+	private Held[string] heldVars; // what variables of a quantum type have, in the function that is looked at
+	private Held[] heldReturns;
+	private Expression heldRet;
+	private Held[string] heldMemo;
+	private bool[string] heldAssumed; // that a function which calls itself gives something classical
+	private int heldSteps;
+	bool givesClassical(Inst inst){ heldMemo=null; heldAssumed=null; heldSteps=0; return heldOfCall(inst,null) !is null; }
+	private Held heldOfCall(Inst inst,Held[string] given){
+		auto fd=inst.merged?templateBody(inst.fd):inst.fd;
+		if(!fd||!fd.body_||++heldSteps>1000) return null;
+		auto key=text(cast(void*)inst);
+		foreach(p;given.keys.sort) key~=" "~p~(given[p].type?":"~pkey(given[p].type):"")~(given[p].known?"="~given[p].number.to!string:"");
+		if(auto known=key in heldMemo){ heldAssumed[key]=true; return *known; }
+		auto savedEnv=env, savedCur=cur; auto savedVars=heldVars; auto savedReturns=heldReturns; auto savedRet=heldRet; immutable savedDone=heldOver;
+		scope(exit){ env=savedEnv; cur=savedCur; heldVars=savedVars; heldReturns=savedReturns; heldRet=savedRet; heldOver=savedDone; }
+		heldOver=false;
+		env=inst.env; cur=inst;
+		heldRet=rt(fd.ret); heldVars=given.dup; heldReturns=null;
+		heldAssumed.remove(key);
+		heldMemo[key]=new Held(heldRet); // (if a function that calls itself gives something classical where it does not, it does)
+		heldRun(fd.body_);
+		auto got=heldReturns.length&&heldReturns.all!(h=>h !is null)?heldReturns[0]:null;
+		if(!got&&key in heldAssumed) heldMemo=null; // (what was said of others because of that may be wrong)
+		return heldMemo[key]=got;
+	}
+	private static bool severalIn(Expression type){ return cast(ArrayTy)type||cast(VectorTy)type||type.isTupleTy()||isUnit(type); }
+	private Held heldAs(Held h,Expression type){ // `h` converted to `type`
+		if(!h) return null;
+		if(!isQuantum(type)) return new Held(type);
+		return severalIn(type)&&h.type&&h.type==type?h:null;
+	}
+	// The number that a classical expression has, where that follows from what is written and what was given.
+	private bool heldNumber(Expression e,ref BigInt v){
+		if(!e) return false;
+		if(constValue(e,v)) return true;
+		if(auto id=cast(Identifier)e){
+			auto h=heldVars.get(id.meaning?id.meaning.getName:id.name,null);
+			if(!h||!h.known) return false;
+			v=h.number;
+			return true;
+		}
+		if(auto ta=cast(TypeAnnotationExp)e) return isBoolTy(ty(ta))==isBoolTy(ty(ta.e))&&!isFixedIntTy(ty(ta))&&heldNumber(ta.e,v);
+		if(auto n=cast(UNotExp)e){ if(!heldNumber(n.e,v)) return false; v=(v==0)?1:0; return true; }
+		BigInt a,b;
+		bool both(ABinaryExp x){ return heldNumber(x.e1,a)&&heldNumber(x.e2,b); }
+		if(auto x=cast(EqExp)e){ if(!both(x)) return false; v=(a==b)?1:0; return true; }
+		if(auto x=cast(NeqExp)e){ if(!both(x)) return false; v=(a!=b)?1:0; return true; }
+		if(auto x=cast(LtExp)e){ if(!both(x)) return false; v=(a<b)?1:0; return true; }
+		if(auto x=cast(LeExp)e){ if(!both(x)) return false; v=(a<=b)?1:0; return true; }
+		if(auto x=cast(GtExp)e){ if(!both(x)) return false; v=(a>b)?1:0; return true; }
+		if(auto x=cast(GeExp)e){ if(!both(x)) return false; v=(a>=b)?1:0; return true; }
+		return false;
+	}
+	private Held heldIn(Expression e){
+		if(!e||!e.type) return null;
+		auto type=rt(e.type);
+		if(!isQuantum(type)){ auto h=new Held(type); h.known=isNumericTy(unclassical(type))!=NumericType.none&&heldNumber(e,h.number); return h; }
+		bool all(Expression[] of...){ foreach(x;of) if(!heldIn(x)) return false; return true; }
+		if(auto id=cast(Identifier)e) return heldVars.get(id.meaning?id.meaning.getName:id.name,null);
+		if(auto tpl=cast(TupleExp)e) return all(tpl.e)?new Held(type):null;
+		if(auto ve=cast(VectorExp)e) return all(ve.e)?new Held(type):null;
+		if(auto ta=cast(TypeAnnotationExp)e) return ty(ta.e)==type?heldIn(ta.e):heldAs(heldIn(ta.e),type);
+		auto made=severalIn(type)?null:type; // (of a component, that is not known here)
+		if(auto ie=cast(IndexExp)e) return !isQuantum(ty(ie.a))&&all(ie.e)?new Held(made):null;
+		if(auto se=cast(SliceExp)e) return !isQuantum(ty(se.l))&&!isQuantum(ty(se.r))&&all(se.e)?new Held(type):null;
+		if(auto ce=cast(CatExp)e){
+			auto a=heldIn(ce.e1), b=heldIn(ce.e2);
+			return a&&b?new Held(a.type&&a.type==ty(ce.e1)&&b.type&&b.type==ty(ce.e2)?type:null):null;
+		}
+		if(auto le=cast(LetExp)e){ heldRun(le.s); return ty(le.e)==type?heldIn(le.e):null; } // (what is forgotten after the value was made)
+		if(auto ite=cast(IteExp)e){
+			if(isQuantum(ty(ite.cond))||ite.then.s.length!=1||!ite.othw||ite.othw.s.length!=1) return null;
+			BigInt way;
+			if(heldNumber(ite.cond,way)) return heldAs(heldIn((way!=0?ite.then:ite.othw).s[0]),type);
+			auto a=heldAs(heldIn(ite.then.s[0]),type), b=heldAs(heldIn(ite.othw.s[0]),type);
+			return a&&b?a:null;
+		}
+		if(auto ce=cast(CallExp)e){
+			if(dispatch(ce)) return null;
+			auto tg=target(ce);
+			if(!tg.fd) return null;
+			if(preludeBuiltin(tg.fd)=="X") return all(ce.arg)?new Held(type):null;
+			if(!tg.inst||inPrelude(tg.fd)) return null;
+			Held[string] given;
+			if(tg.packed){ if(all(tg.packed)) foreach(p;tg.params) given[p.getName]=heldPart(rt(vty(p))); }
+			else if(tg.args.length==tg.params.length) foreach(i,p;tg.params) if(!typeLike(ty(tg.args[i]))) if(auto h=heldIn(tg.args[i])) given[p.getName]=h;
+			return heldOfCall(tg.inst,given);
+		}
+		if(auto b=cast(ABinaryExp)e) return all(b.e1,b.e2)?new Held(made):null;
+		if(auto u=cast(AUnaryExp)e) return all(u.e)?new Held(made):null;
+		return null;
+	}
+	private Held heldPart(Expression type){ return new Held(severalIn(type)?null:type); } // of something with components: how they were made is not kept
+	// Gives what `e` names the value `h`.
+	private void heldPut(Expression e,Held h){
+		void forget(Expression x){ walk(x,(y){ if(auto id=cast(Identifier)y) heldVars.remove(id.meaning?id.meaning.getName:id.name); }); }
+		if(auto id=cast(Identifier)e){
+			auto name=id.meaning?id.meaning.getName:id.name;
+			if(h) heldVars[name]=h; else heldVars.remove(name);
+		}else if(auto tpl=cast(TupleExp)e) foreach(x;tpl.e) heldPut(x,h&&x.type?heldPart(ty(x)):null);
+		else if(auto ve=cast(VectorExp)e) foreach(x;ve.e) heldPut(x,h&&x.type?heldPart(ty(x)):null);
+		else if(auto ta=cast(TypeAnnotationExp)e) heldPut(ta.e,ta.type?heldAs(h,rt(ta.type)):null);
+		else if(h&&(cast(IndexExp)e||cast(SliceExp)e)){
+			// (The others are classical if all of them were: their types say what they are after this.)
+			auto root=rootOf(e);
+			auto was=root&&root.type?heldVars.get(root.meaning?root.meaning.getName:root.name,null):null;
+			forget(root?root:e);
+			if(was) heldPut(root,was.type&&was.type==ty(root)?new Held(was.type):heldPart(ty(root)));
+		}else forget(e);
+	}
+	private void heldForget(Expression s){ // what `s` changes
+		walk(s,(x){
+			if(auto de=cast(DefineExp)x) heldPut(de.e1,null);
+			else if(auto ae=cast(AAssignExp)x) heldPut(ae.e1,null);
+		});
+	}
+	private void heldRun(Expression s){
+		if(!s||heldOver||cast(FunctionDef)s) return;
+		if(auto ce=cast(CompoundExp)s){ foreach(x;ce.s) heldRun(x); return; }
+		if(auto ce=cast(CommaExp)s){ heldRun(ce.e1); heldRun(ce.e2); return; }
+		if(auto re=cast(ReturnExp)s){ heldReturns~=heldAs(heldIn(re.e),heldRet); heldOver=true; return; }
+		if(auto de=cast(DefineExp)s){
+			auto to=cast(TupleExp)de.e1, from=cast(TupleExp)de.e2;
+			if(to&&from&&to.e.length==from.e.length){
+				auto all=from.e.map!(x=>heldIn(x)).array;
+				foreach(i,x;to.e) heldPut(x,all[i]);
+			}else heldPut(de.e1,heldIn(de.e2));
+			return;
+		}
+		if(auto ae=cast(AAssignExp)s){ heldPut(ae.e1,heldIn(ae.e1)&&heldIn(ae.e2)?heldPart(ty(ae.e1)):null); return; }
+		if(auto ie=cast(IteExp)s){
+			auto returns=heldReturns.length;
+			if(!ie.cond.type||isQuantum(ty(ie.cond))){
+				heldRun(ie.then); heldOver=false; heldRun(ie.othw); heldOver=false;
+				heldReturns[returns..$]=null; // (what comes back is in a superposition)
+				heldForget(ie);
+				return;
+			}
+			// At the end of a block, a variable that it or the other one defines, uses up or changes is converted to the type
+			// that it goes on with: a number of a quantum type is quantum then, and so is something with components unless it
+			// has that type already, which is known here if both blocks make it with the same one.
+			bool[string] used;
+			walk(ie,(x){ if(auto id=cast(Identifier)x) if(!id.constLookup&&!id.implicitDup) used[id.meaning?id.meaning.getName:id.name]=true; });
+			auto before=heldVars;
+			BigInt way;
+			immutable known=heldNumber(ie.cond,way);
+			heldVars=before.dup; heldRun(ie.then);
+			auto then=heldVars, given=heldReturns[returns..$].dup;
+			immutable over=heldOver;
+			heldReturns=heldReturns[0..returns].dup; heldOver=false;
+			heldVars=before.dup; heldRun(ie.othw);
+			auto othw=heldVars;
+			// (Of a block that does not run, nothing is given back.)
+			if(!known) heldReturns~=given;
+			else if(way!=0) heldReturns=heldReturns[0..returns]~given;
+			heldOver=known?way!=0?over:heldOver:over&&heldOver;
+			heldVars=null;
+			foreach(name,h;then) if(auto o=name in othw){
+				immutable same=(h is *o)&&name !in used;
+				if(same||h.type&&(*o).type&&h.type==(*o).type&&severalIn(h.type)) heldVars[name]=h;
+			}
+			return;
+		}
+		if(auto body_=loopBody(s)){
+			BigInt a,b;
+			// (One that does not run changes nothing: `[a..b)` and `(a..b]` have b-a numbers.)
+			if(auto fe=cast(ForExp)s) if(auto range=fe.aggr.isRange()) if(range.leftExclusive!=range.rightExclusive&&!range.step&&heldNumber(range.left,a)&&heldNumber(range.right,b)&&a>=b) return;
+			heldForget(s); heldRun(body_); heldOver=false; heldForget(s);
+			return;
+		}
+		if(auto we=cast(WithExp)s){
+			heldRun(we.trans); heldRun(we.bdy);
+			if(we.itrans) heldRun(we.itrans); else heldForget(we);
+			return;
+		}
+		if(auto fe=cast(ForgetExp)s){ heldPut(fe.var,null); return; }
+		if(cast(CallExp)s||cast(AssertExp)s||cast(ObserveExp)s||cast(Declaration)s) return;
+		heldForget(s);
+	}
+
 	// Whether a value of a quantum type happens to have no quantum component:
 	// the simulator prints such a value plainly.
 	string componentless(Expression type,string v,long[] place=null){
@@ -19842,6 +20035,7 @@ int slqProgram(string[] args,const(void function())[] entries){
 	return errors?1:0;
 }
 Z slqCount(T)(T v,long n){ return Z(n); }
+bool slqAlike(T)(T[] r,scope bool delegate(T,T) less){ foreach(i;1..r.length) if(less(r[0],r[i])||less(r[i],r[0])) return false; return r.length!=0; }
 // Where a loop from `lo` to `hi` ends: the numbers of the rounds are taken to
 // be small, which they are for 2^56 rounds, or longer than anything runs.
 enum slqMostRounds=1L<<56;
@@ -31456,6 +31650,8 @@ int main(string[] args){
 					auto by=cast(UnionTy)fd.ftype.cod?fd.ftype.cod:printTypes[fd];
 					try{ if(em.cty(by,fd).cname()!=n) by=fd.ftype.cod; }catch(Exception) by=fd.ftype.cod;
 					show=em.printer(by,"v",true);
+					// (Then it is the same in all rows, if there are several.)
+					if(plain!="true"&&em.givesClassical(inst)){ plain=format("slqAlike(r,(%s a,%s b)=>%s)",n,n,less); plainShow=em.printer(by,"r[0]",true); }
 				}
 			}else if(!cli.json){
 				// (A result that cannot be printed only stops the program if it gets that far: a call before can fail.)
