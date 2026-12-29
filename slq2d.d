@@ -866,8 +866,10 @@ final class Emitter{
 		if(!ce||cast(AltExp)ce.e) return null;
 		auto key=PairKey(cast(void*)env,cast(void*)ce);
 		if(auto p=key in dispatchMemo) return *p;
+		immutable apart=takesApart(ce); // (which asks about the function that it is given, see `capturesTarget`)
+		if(apart&&cast(AltExp)ce.arg) return null;
 		Shape sh=null;
-		try sh=shapeOf(ce.e); catch(Unsupported){ return null; }
+		try sh=shapeOf(apart?ce.arg:ce.e); catch(Unsupported){ return null; }
 		if(!sh||!sh.isSet) return null;
 		if(sh is Env.none){
 			// No function at all (a component of an array of functions that is always empty): the call never happens.
@@ -903,9 +905,10 @@ final class Emitter{
 			holds~=ho;
 			return h;
 		}
-		Expression fun=ce.e, arg=ce.arg;
+		Expression fun=apart?ce.arg:ce.e, arg=ce.arg;
+		immutable funLookup=fun.constLookup;
 		if(!cast(Identifier)bare(fun)) fun=once(fun);
-		if(defines(arg)){
+		if(!apart&&defines(arg)){
 			if(!arg.type) unsupported(ce,"call of one of several functions with an argument without a type");
 			arg=once(arg);
 		}
@@ -913,9 +916,9 @@ final class Emitter{
 		foreach_reverse(k;0..sh.alts.length){
 			immutable last=k+1==sh.alts.length;
 			auto alt=new AltExp(last?fun:fun.copy(cargs),k);
-			alt.type=ce.e.type; alt.loc=ce.e.loc; alt.constLookup=ce.e.constLookup;
+			alt.type=fun.type; alt.loc=apart?ce.arg.loc:ce.e.loc; alt.constLookup=funLookup;
 			alt.setSemCompleted();
-			auto call=new CallExp(alt,last?arg:arg.copy(cargs),ce.isSquare,ce.isClassical_);
+			auto call=apart?new CallExp(ce.e,alt,false,ce.isClassical_):new CallExp(alt,last?arg:arg.copy(cargs),ce.isSquare,ce.isClassical_);
 			call.type=ce.type; call.loc=ce.loc; call.constLookup=ce.constLookup; call.byRef=ce.byRef; call.implicitDup=ce.implicitDup;
 			call.checkReverse=ce.checkReverse; call.argumentsFirst=ce.argumentsFirst;
 			call.setSemCompleted();
@@ -1330,6 +1333,74 @@ final class Emitter{
 		Expression packed;    // one value that holds all arguments, instead of `args`
 		Expression[] given;   // the values that the types among the arguments mention, see `closedType`
 		size_t square;        // how many of `args` are in square brackets (a template that is one function)
+	}
+	// `x := __captures[ρ,φ](f)`: the frontend takes a closure apart where it turns a function around that gives one. That is a
+	// call of a function that has captured what the closure's own has, and returns it.
+	static bool takesApart(CallExp ce){
+		auto sq=ce.isSquare?null:cast(CallExp)unwrap(ce.e);
+		auto id=sq&&sq.isSquare?cast(Identifier)unwrap(sq.e):null;
+		auto fd=id?cast(FunctionDef)id.meaning:null;
+		return fd&&fd.name&&fd.name.name=="__captures"&&inPrelude(fd);
+	}
+	FunctionDef[string] takenApart;
+	Target capturesTarget(CallExp ce){
+		import ast.semantic_: contextDecls, typeForDecl;
+		Target t;
+		auto s=shapeOf(ce.arg);
+		if(!s) return t;
+		if(s.isSet||!s.fd) unsupported(ce,"one of several functions that is taken apart");
+		auto fd=s.fd;
+		Expression[] parts;
+		foreach(d;contextDecls(fd)){
+			auto type=typeForDecl(d);
+			if(!type) unsupported(ce,"function that is taken apart, with a variable without a type");
+			auto id=new Identifier(d.getName);
+			id.meaning=d; id.type=type; id.loc=fd.loc;
+			id.implicitDup=type.isClassical()||!fd.isConsumedCapture(d);
+			id.setSemCompleted();
+			parts~=id;
+		}
+		// (Another function than one that the function which is turned around can give: that shows when the program gets there. The
+		// types that the frontend writes can mention lengths that nothing defines there.)
+		auto expected=ty(ce);
+		bool alike(Expression a,Expression b){
+			if(isFunTy(a)||isFunTy(b)) return isFunTy(a)&&isFunTy(b);
+			a=unclassical(a); b=unclassical(b);
+			if(isSubtype(a,b)||isSubtype(b,a)) return true;
+			auto x=a.isTupleTy(), y=b.isTupleTy();
+			if(x&&y) return x.length==y.length&&x.length.iota.all!(i=>alike(x[i],y[i]));
+			return arrayLike(a)&&arrayLike(b)&&(x&&!x.length||y&&!y.length||alike(x?x[0]:elementType(a),y?y[0]:elementType(b)));
+		}
+		bool fits(Expression part,Expression type){ return alike(rtIn(s.env,part.type),type); }
+		auto tt=parts.length==1?null:expected.isTupleTy();
+		auto given=parts.length==1?fits(parts[0],expected):tt&&tt.length==parts.length&&parts.length.iota.all!(i=>fits(parts[i],tt[i]));
+		auto key=given?format("%s|apart",cast(void*)fd):format("%s|%s|%s",cast(void*)fd,cast(void*)ce,cast(void*)env);
+		if(key !in takenApart){
+			auto value=!given?null:parts.length==1?parts[0]:tupleOf(parts,fd.loc);
+			Expression last;
+			if(given){ last=new ReturnExp(value); last.type=bottom; last.loc=fd.loc; }
+			else{ last=new FailExp("the function is not a result of the reversed function"); last.type=unit; last.loc=ce.loc; }
+			last.setSemCompleted();
+			auto body_=new CompoundExp([last]);
+			body_.type=last.type; body_.loc=fd.loc;
+			body_.setSemCompleted();
+			auto name=new Identifier((fd.name?fd.name.name:"lambda")~"_parts");
+			name.loc=fd.name?fd.name.loc:fd.loc;
+			auto r=new FunctionDef(name,[],true,null,body_);
+			r.copyAnalyzedFieldsFrom(fd);
+			r.attributes=typeof(r.attributes).init;
+			r.attributes[Id.s!"artificial"]=numberExp(BigInt(1),ce); // (no call of the program)
+			r.ret=given?value.type:expected; r.loc=fd.loc;
+			r.ftype=funTy(new bool[](0),unit,r.ret,false,true,Annotation.mfree,true);
+			r.scope_=fd.scope_; r.fscope_=fd.fscope_;
+			r.captures=fd.captures; r.capturedDecls=fd.capturedDecls; r.componentCaptures=fd.componentCaptures;
+			r.setSemCompleted();
+			takenApart[key]=r;
+		}
+		fieldsOf(s);
+		t.fd=takenApart[key]; t.fun=ce.arg;
+		t.inst=intern(format("%s|%s",s.id,key),new Shape(t.fd,s.env,s.id),false,()=>new Env(s.env,t.fd));
+		return t;
 	}
 	Target[PairKey] targetMemo;
 	Target target(CallExp ce){
@@ -1983,6 +2054,7 @@ final class Emitter{
 		if(auto sq=cast(CallExp)f) if(sq.isSquare&&!ce.isSquare){
 			auto sid=cast(Identifier)unwrap(sq.e);
 			auto sfd=sid?cast(FunctionDef)sid.meaning:null;
+			if(takesApart(ce)) return capturesTarget(ce);
 			if(sfd&&preludeBuiltin(sfd)){ t.fd=sfd; return t; }
 			auto inner=sfd?templateBody(sfd):null;
 			// (`def impl[m:!ℕ](n:!ℕ,x:int[m]) @[extern="primitive.…"]: uint[n];`: the primitive is what is inside.)
@@ -2513,6 +2585,10 @@ final class Emitter{
 		auto fc=constForReversedCall(ft,oft);
 		auto rs=reversedShape(s,fc);
 		auto rf=rs.fd,rft=rf.ftype;
+		// (A function of one parameter that is a tuple, called as one of its components, `h((q,1))` for an `h:𝔹×!ℕ!→mfree 𝔹`:
+		// then the reversal is that of a version of it that takes the components as parameters.)
+		if(fc.length!=ft.nargs) if(auto version_=fd.componentParameters) if(version_ !is fd) ft=version_.ftype;
+		if(fc.length!=ft.nargs) fail();
 		auto r=reverseCallRewriter(ft,ce.loc,fc);
 		// An argument that the function leaves alone though its type here does
 		// not say so can only be of a type with one value: it is defined as
@@ -2594,7 +2670,7 @@ final class Emitter{
 				moved=ms[0];
 			}
 		}
-		auto rev=new ReversedExp(f,equal(fc,ft.isConstForReverse)?null:fc);
+		auto rev=new ReversedExp(f,equal(fc,fd.ftype.isConstForReverse)?null:fc);
 		rev.type=rft; rev.loc=f.loc;
 		auto call=new CallExp(rev,arg,false,false);
 		call.loc=ce.loc;
@@ -4330,6 +4406,16 @@ final class Emitter{
 		}
 		return a;
 	}
+	// A bit of an integer that is quantum. To read or write it is arithmetic on the integer, which fails for the basis states
+	// that there are, wherever the index comes from. (A component of a vector is a value of its own in the simulator, and
+	// whether there is one is as classical as the index.)
+	bool bitOfInteger(Expression x){
+		auto ie=cast(IndexExp)bare(x);
+		if(!ie||!ie.e.type) return false;
+		auto t=ty(ie.e);
+		return isFixedIntTy(unclassical(t))&&!t.isClassical();
+	}
+	Expression bitTarget; // the bit of a variable that is being written, see `assign`
 	// Whether what `helper` can fail on in `e`, not counting what is inside
 	// its operands, is classical.
 	bool failsClassically(Expression e,string helper){
@@ -4358,7 +4444,10 @@ final class Emitter{
 			// it is, which the simulator says where it gets, also where no basis state does.
 			case "slqFailLengths", "slqCheckVector", "slqCheckTuple", "slqCheckPattern", "slqSplit", "slqSameModulus", "slqSameLengths", "slqBitWidth", "slqResidue", "slqNoValue", "slqSome", "slqSomeMoved", "slqAtAny", "slqAtMoved": return true;
 			// What is written, by a statement or by what takes a component out.
-			case "slqSet", "slqRef", "slqSetQ", "slqRefQ", "slqSetBit", "slqSetBitZ", "slqSetBits", "slqSetSlice", "slqSetSliceQ":
+			case "slqSetBit", "slqSetBitZ":
+				if(bitTarget&&bitOfInteger(bitTarget)) return false;
+				goto case;
+			case "slqSet", "slqRef", "slqSetQ", "slqRefQ", "slqSetBits", "slqSetSlice", "slqSetSliceQ":
 				if(cast(DefineExp)e||cast(AssignExp)e||cast(AAssignExp)e) return indices((cast(ABinaryExp)e).e1);
 				break;
 			// (An array as a vector or a number: of a length that is not known, or that is another one.)
@@ -4383,7 +4472,7 @@ final class Emitter{
 			default: break;
 		}
 		if(cast(IndexExp)e||cast(SliceExp)e){
-			if(auto ie=cast(IndexExp)e) return classical(ie.a)&&!inRange(ie);
+			if(auto ie=cast(IndexExp)e) return classical(ie.a)&&!bitOfInteger(ie)&&!inRange(ie);
 			auto se=cast(SliceExp)e;
 			return classical(se.l)&&classical(se.r)&&!inRange(se);
 		}
@@ -8320,7 +8409,7 @@ final class Emitter{
 			line(format("if(%s<=62){",width)); indent++;
 			auto shift=format("t%s",tmpCounter++);
 			locals[shift]="uint "~shift~";";
-			line(format("%s = qBitOf(%s,%s,%s);",shift,index,width,site(ie.loc)));
+			line(format("%s = qBitOf(%s,%s,%s,%s);",shift,index,width,siteCode(ie.loc,failsClassically(ie,"slqBit")),mask));
 			line(format("qGateBit(%s,%s,qFlipOf(%s,%s,%s),%s,%s);",where,shift,shift,width,t.signed,matrix,mask));
 			indent--; line("}else{"); indent++;
 			withRest(we);
@@ -8330,9 +8419,9 @@ final class Emitter{
 		if(n.length){
 			auto shift=format("t%s",tmpCounter++);
 			locals[shift]="uint "~shift~";";
-			line(format("%s = qBitOf(%s,%s,%s);",shift,index,n,site(ie.loc)));
+			line(format("%s = qBitOf(%s,%s,%s,%s);",shift,index,n,siteCode(ie.loc,failsClassically(ie,"slqBit")),mask));
 			line(format("qGateBit(%s,%s,qFlipOf(%s,%s,%s),%s,%s);",where,shift,shift,n,t.kind==K.scalar&&t.signed,matrix,mask));
-		}else line(format("qGate(slqRef\x02(%s,%s,%s),1,%s,%s);",where,index,site(ie.loc),matrix,mask));
+		}else line(format("qGate(slqRef\x02(%s,%s,%s),1,%s,%s);",where,index,siteCode(ie.loc,failsClassically(ie,"slqRef")),matrix,mask));
 		return true;
 	}
 	// ---- Gates that may wait ----
@@ -16295,6 +16384,8 @@ final class Emitter{
 				// (An integer that was classical until now: its other bits are in every row what they were.)
 				if(q&&branch&&!turnsQuantum(name,tb)) unsupported(lhs,"classical integer that a write of a bit turns quantum");
 				auto bit=vt.word()?value:coerce(value,vt,CTy.bit(),lhs);
+				bitTarget=ie;
+				scope(exit) bitTarget=null;
 				writeLocal(name,tb,q,format("slqSetBitZ(%s,%s,%s,%s,%s)",readLocal(name,tb,q),expr(ie.a),bit,widthCode(tb,lhs),tb.signed));
 				return;
 			}
@@ -16307,8 +16398,10 @@ final class Emitter{
 			auto base=local(bid.meaning.getName,tb,false,isQuantum(ty(ie.e)));
 			if(outer(base)&&!ownWrite(bid.meaning.getName,tb)) unsupported(lhs,"classical value written by a statement that runs once per branch");
 			writes(ie.e);
-			auto i=indexCode(ie.a);
-			line(format("%s = %s;",base,withBit(base,tb,ie.a,i,vt.word()?value:coerce(value,vt,CTy.bit(),lhs))));
+			auto i=indexCode(ie.a), bit=vt.word()?value:coerce(value,vt,CTy.bit(),lhs);
+			bitTarget=ie;
+			scope(exit) bitTarget=null;
+			line(format("%s = %s;",base,withBit(base,tb,ie.a,i,bit)));
 			return;
 		}
 		if(auto id=cast(Identifier)lhs){
@@ -22921,7 +23014,7 @@ pragma(inline,true) Z slqSetBitZ(I)(Z a,I index,long b,long n,bool signed,uint a
 	return slqSetBitZLong(a,i,b,n,signed,at);
 }
 Z slqSetBitZLong(Z a,long i,long b,long n,bool signed,uint at){
-	if(i<0||i>=n) slqIndexFail(i,cast(size_t)n,at);
+	if(i<0||i>=n){ if(slqDrops(at)) return a; slqIndexFail(i,cast(size_t)n,at); }
 	immutable has=slqBitZ(a,i,n,at);
 	if(has==(b&1)) return a;
 	auto p=Z(2).pow(Z(i),at);
@@ -22939,7 +23032,7 @@ pragma(inline,true) long slqBitZ(I)(Z a,I index,long n,uint at=0){
 	return slqBitZLong(a,i,n,at);
 }
 long slqBitZLong(Z a,long i,long n,uint at){
-	if(i<0||i>=n) slqIndexFail(i,cast(size_t)n,at);
+	if(i<0||i>=n){ if(slqDrops(at)) return 0; slqIndexFail(i,cast(size_t)n,at); }
 	return (a.fdiv(Z(2).pow(Z(i),at),at).fmod(Z(2),at)).val;
 }
 // A number of type ℝ. As in the simulator, a value keeps the kind it was made
@@ -23553,7 +23646,7 @@ void qReset(){
 	qNarrowWanted=false; qNarrowed=false; qPatience=0; qWaited=0;
 	// States that a failure left waiting.
 	foreach(ref f;qForks) qGive(f.other.buf,f.other.bytes);
-	qForks=null; qWaits=0; qPhantom=false; qPoisoned=false;
+	qForks=null; qWaits=0; qPhantom=false; qPoisoned=false; qDeep=0;
 	qProfile(null);
 }
 // A second run that is not written yet may also be owed a product: its rows
@@ -25597,6 +25690,7 @@ struct QTab{
 	QOrder[2] dirty;
 	bool loose;
 	bool phantom, poisoned;
+	uint deep;
 }
 struct QFork{
 	QTab other;             // the state that waits
@@ -25605,9 +25699,15 @@ struct QFork{
 	bool made;              // the condition was made a live column for this
 	bool swapped;           // the state that waits is the one of the rows where the condition holds
 	bool phantom, poisoned; // what the state was before it was taken apart
+	uint deep;
+	bool copied; // one of the two is a copy of the other's rows
 }
 __gshared QFork[] qForks;
 __gshared bool qPhantom;  // the rows are there for nothing but that a block can run
+// How many blocks around have rows only for that. In a program that prints its state, or where a `forget` projects, what comes
+// out of two blocks is that of fewer, and of both if they are equal, as in the simulator (see `opOpAssign` in qsim.d). Such rows
+// go to the one block or the other as others do; a block that gets none has a copy of all.
+__gshared uint qDeep;
 __gshared bool qPoisoned; // and a statement has failed on them: what they hold says nothing
 // In a program that prints its state: such a block runs on a copy of all rows
 // of the state that was taken apart, and those that a statement fails on go.
@@ -25636,7 +25736,7 @@ QTab qStow(){
 	QTab t;
 	t.buf=qBuf; t.bytes=qBytes; t.slots=qSlots; t.stride=qStride; t.n=qN; t.n0=qN0;
 	t.owner=qOwner; t.key=qKey; t.part=qPart; t.fix=qFix; t.same=qConst; t.sameValue=qConstValue; t.dirty=qDirty; t.loose=qLoose;
-	t.phantom=qPhantom; t.poisoned=qPoisoned;
+	t.phantom=qPhantom; t.poisoned=qPoisoned; t.deep=qDeep;
 	foreach(c;qOwner) if(c !is null) c.slot=size_t.max;
 	foreach(c;qKey) c.isLive=false;
 	qBuf=null; qBytes=0; qOwner=null; qFree=0; qKey=null; qPart=null; qFix=null; qConst=null;
@@ -25647,7 +25747,7 @@ QTab qStow(){
 void qInstall(ref QTab t){
 	qBuf=t.buf; qBytes=t.bytes; qSlots=t.slots; qStride=t.stride; qN=t.n; qN0=t.n0;
 	qOwner=t.owner; qFree=0; qKey=t.key; qPart=t.part; qFix=t.fix; qConst=t.same; qConstValue=t.sameValue; qDirty=t.dirty; qLoose=t.loose;
-	qPhantom=t.phantom; qPoisoned=t.poisoned;
+	qPhantom=t.phantom; qPoisoned=t.poisoned; qDeep=t.deep;
 	foreach(s,c;qOwner) if(c !is null) c.slot=s;
 	foreach(c;qKey) c.isLive=true;
 	qScale=[Amp(1,0),Amp(1,0)]; qGhost=false; qLazy.on=false; qPaired=false; qFullLost();
@@ -25662,9 +25762,9 @@ void qFork(Col c,int where){
 	qPlain();
 	qFullLost();
 	QFork f;
-	f.cond=c; f.one=where!=0; f.phantom=qPhantom; f.poisoned=qPoisoned;
+	f.cond=c; f.one=where!=0; f.phantom=qPhantom; f.poisoned=qPoisoned; f.deep=qDeep;
 	if(!c.isLive){ qSetLive(c,true); f.made=true; }
-	if(c is qPart&&qN0&&qN0<qN&&!(qWhole&&qPhantom)){
+	if(c is qPart&&qN0&&qN0<qN){
 		// The two runs are the two states. The one that waits keeps its
 		// place, or the state does, if it is the first run; the second is
 		// copied out.
@@ -25678,7 +25778,7 @@ void qFork(Col c,int where){
 		QTab e;
 		e.slots=qSlots; e.stride=st;
 		e.owner=qOwner.dup; e.key=qKey.dup; e.part=qPart; e.fix=qFix; e.same=qConst; e.sameValue=qConstValue; e.dirty=qDirty; e.loose=qLoose;
-		e.phantom=qPhantom; e.poisoned=qPoisoned;
+		e.phantom=qPhantom; e.poisoned=qPoisoned; e.deep=qDeep;
 		if(f.one){ e.buf=qBuf; e.bytes=qBytes; e.n=e.n0=n0; qBuf=nb; qBytes=nbytes; qN=n1; qN0=0; }
 		else{ e.buf=nb; e.bytes=nbytes; e.n=n1; e.n0=0; qN=qN0=n0; }
 		f.other=e;
@@ -25701,17 +25801,17 @@ void qFork(Col c,int where){
 	immutable t0=at[4*blocks], t1=at[4*blocks+1], e0=at[4*blocks+2], e1=at[4*blocks+3];
 	long* tb, eb;
 	size_t tbytes, ebytes;
-	if(qWhole&&n&&(qPhantom||!(t0+t1)||!(e0+e1))){
-		// The one that has no row gets a copy of them all, and of rows that stand for nothing both do.
+	if(qWhole&&n&&(!(t0+t1)||!(e0+e1))){
+		// The one that has no row gets a copy of them all.
 		qTake(eb,ebytes,n*st*8);
 		import core.stdc.string : memcpy;
 		memcpy(eb,qBuf,n*st*8);
 		QTab e;
 		e.buf=eb; e.bytes=ebytes; e.slots=qSlots; e.stride=st; e.n=n; e.n0=n0;
 		e.owner=qOwner.dup; e.key=qKey.dup; e.part=qPart; e.fix=qFix; e.same=qConst; e.sameValue=qConstValue; e.dirty=qDirty; e.loose=qLoose;
-		e.phantom=qPhantom||!(e0+e1); e.poisoned=qPoisoned;
-		qPhantom=qPhantom||!(t0+t1);
-		f.other=e;
+		e.phantom=qPhantom||!(e0+e1); e.poisoned=qPoisoned; e.deep=qDeep+!(e0+e1);
+		qPhantom=qPhantom||!(t0+t1); qDeep+=!(t0+t1);
+		f.other=e; f.copied=true;
 		qForks~=f;
 		qProfile(outer);
 		return;
@@ -25762,12 +25862,12 @@ void qFork(Col c,int where){
 	QTab e;
 	e.buf=eb; e.bytes=ebytes; e.slots=qSlots; e.stride=qStride; e.n=e0+e1; e.n0=e0;
 	e.owner=qOwner.dup; e.key=qKey.dup; e.part=qPart; e.fix=qFix; e.same=qConst; e.sameValue=qConstValue; e.dirty=qDirty; e.loose=qLoose;
-	e.phantom=qPhantom; e.poisoned=qPoisoned;
+	e.phantom=qPhantom; e.poisoned=qPoisoned; e.deep=qDeep;
 	size_t tn=t0+t1, tn0=t0;
 	bool phantom=qPhantom;
 	// A state without a row gets one that stands for nothing.
-	if(n&&!e.n){ put(eb,src); e.n=1; e.n0=n0?1:0; e.phantom=true; }
-	if(n&&!tn){ put(tb,src); tn=1; tn0=n0?1:0; phantom=true; }
+	if(n&&!e.n){ put(eb,src); e.n=1; e.n0=n0?1:0; e.phantom=true; e.deep++; f.copied=true; }
+	if(n&&!tn){ put(tb,src); tn=1; tn0=n0?1:0; phantom=true; qDeep++; f.copied=true; }
 	qGive(src,qBytes);
 	qBuf=tb; qBytes=tbytes; qN=tn; qN0=tn0; qPhantom=phantom;
 	f.other=e;
@@ -25817,15 +25917,35 @@ bool qUnfork(){
 	auto a=qStow();
 	auto t=f.swapped?f.other:a, e=f.swapped?a:f.other;
 	auto c=f.cond;
-	if(f.phantom||t.phantom||e.phantom){
-		// What ran on rows that stood for nothing is not kept; of two such
-		// states the first stays, as in the simulator.
-		immutable second=t.phantom&&!e.phantom;
+	immutable exactly=qWhole||qProjecting;
+	Col also=null;
+	bool one=f.phantom||t.phantom||e.phantom, second=t.phantom&&!e.phantom;
+	if(exactly){
+		second=e.deep<t.deep;
+		one=e.deep!=t.deep;
+		// (Where both have rows for nothing, one of them can have lost them all to failures.)
+		if(!one&&t.deep){
+			if(t.poisoned||!t.n) one=second=true;
+			else if(e.poisoned||!e.n) one=true;
+			else if(f.copied){
+				// (A copy of the rows of the other block is on the same side of the condition. The simulator adds the two, so
+				// that the amplitudes of what is the same in both are twice what they were.)
+				auto m=qNew();
+				qInstall(e); qFill(m,0,null); m.live=true; e=qStow();
+				qInstall(t); qFill(m,1,null); m.live=true; t=qStow();
+				if(f.made) also=c;
+				c=m; f.one=f.made=true;
+			}
+		}
+	}
+	if(one){
+		// What ran on rows that stood for nothing is not kept.
 		if(second){ qGive(t.buf,t.bytes); qInstall(e); }
 		else{ qGive(e.buf,e.bytes); qInstall(t); }
-		// (Both can be: a `forget` that projects can leave nothing of either.)
-		qPhantom=f.phantom||t.phantom&&e.phantom;
-		qPoisoned=qPhantom&&(f.poisoned||t.poisoned||e.poisoned);
+		if(!exactly){
+			qPhantom=f.phantom||t.phantom&&e.phantom;
+			qPoisoned=qPhantom&&(f.poisoned||t.poisoned||e.poisoned);
+		}
 		if(f.made&&c.isLive) qSetLive(c,false);
 		qVerify("the state that stays",true,true);
 		qProfile(outer);
@@ -25944,9 +26064,10 @@ bool qUnfork(){
 	qN=ne+nt; qN0=before;
 	qPart=c; qFix=null; qConst=null; qDirty=[QOrder.init,QOrder.init]; if(!ordered) qDirty[first?0:1]=qLost;
 	qLoose=qLoose||e.loose;
-	qPhantom=false; qPoisoned=false;
+	qPhantom=exactly&&t.deep!=0; qPoisoned=false;
 	qVerify("states joined");
 	if(f.made) qSetLive(c,false);
+	if(also !is null) qSetLive(also,false);
 	qVerify("states joined, without the column of the condition",true,true);
 	qProfile(outer);
 	return false;
@@ -26694,15 +26815,13 @@ void qCompact(){
 // nothing but that the program can go on, and counts for nothing where it is
 // joined with another.
 __gshared bool qProjecting;
-void qProject(const(bool)[] gone){
-	if(!qPhantom) qLeave(gone);
-}
+void qProject(const(bool)[] gone){ qLeave(gone); }
 void qLeave(const(bool)[] gone){
 	immutable n=qN, n0=qN0, st=qStride;
 	size_t k0=0, k1=0;
 	foreach(i;0..n) if(!gone[i]){ if(i<n0) k0++; else k1++; }
 	if(k0+k1==n) return;
-	if(k0+k1==0){ qPhantom=true; return; }
+	if(k0+k1==0){ qPhantom=true; if(!qDeep) qDeep=1; return; }
 	qRoom(k0+k1);
 	auto src=qBuf, x0=qOld, x1=qOld+k0*st;
 	foreach(i;0..n) if(!gone[i]){
@@ -30896,11 +31015,14 @@ void qGateRewrite(bool single)(ref QBlocks!single w,QCut[] cuts,size_t[] steps,r
 	qShare(pieces,n,(a,b){ foreach(k;a..b) piece!true(k,dst); });
 	qFlip(pos,0);
 }
-// Which bit of a word of `n` bits a component is.
-uint qBitOf(I)(I index,long n,uint at=0){
+// Which bit of a word of `n` bits a component is, for the rows of `mask`. (That there is none is no failure where no row
+// asks, if the word is an integer: see `Emitter.bitOfInteger`.)
+uint qBitOf(I)(I index,long n,uint at,Col mask){
 	immutable i=slqIdx(index);
-	if(i<0||i>=n) slqIndexFail(i,n,at);
-	return cast(uint)i;
+	if(i>=0&&i<n) return cast(uint)i;
+	if(!(at>>31)&&(slqDrops(at)||!qTaken(mask))) return 0;
+	slqIndexFail(i,n,at);
+	assert(0);
 }
 pragma(inline,true) ulong qFlipOf(uint shift,long n,bool signed){ return signed&&shift+1==n?~((1UL<<shift)-1):1UL<<shift; }
 // A gate on a column that has the value v in every row of `mask`: each of

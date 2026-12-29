@@ -1,0 +1,62 @@
+// Bits of a quantum integer that it does not have. To read or write one is arithmetic on the integer, which fails for the
+// basis states that there are: none, in a block that no basis state takes. (The `b`s: a vector has no such component,
+// whichever basis states there are.)
+def z()⇒H(H(0:𝔹));
+def id(x:𝔹)⇒x;
+def look(const x:𝔹)mfree{ y:=dup(x); forget(y=x); }
+def h(x:uint[2],i:!ℕ){ x[i]:=H(x[i]); return x; }
+def a1(){ c:=z(); y:=0:𝔹; x:=1:uint[2]; if c { for i in 0..4 { x[i]:=Y(x[i]); } } return (c,y,x); }
+def a2(){ c:=0:𝔹; y:=0:𝔹; x:=1:uint[2]; i:=2; if c { x[i]⊕=1; } return (c,y,x); }
+def a3(){ c:=H(0:𝔹); y:=0:𝔹; x:=1:uint[2]; i:=2; if c { if !c { x[0]⊕=x[i]; } } return (c,y,x); }
+def a4(){ c:=z(); y:=0:𝔹; x:=1:uint[2]; if c { for i in 0..4 { if x[i]≠x[0] { phase(1/2); } } } return (c,y,x); }
+def a5(){ c:=z(); y:=0:𝔹; x:=1:uint[2]; i:=2; if !c { } else { if x[i]≠x[0] { phase(1/2); } } return (c,y,x); }
+def a6(){ c:=z(); y:=0:𝔹; x:=1:uint[2]; if c { for i in 0..4 { if x[i] { y:=X(y); } } } return (c,y,x); }
+def a7(){ c:=H(0:𝔹); y:=0:𝔹; x:=1:uint[2]; i:=2; if c { if !c { y⊕=x[i]; } } return (c,y,x); }
+def a8(){ c:=z(); y:=0:𝔹; x:=1:uint[2]; i:=2; if c { y⊕=x[i]||x[i+1]; } return (c,y,x); }
+def a9(){ c:=z(); y:=0:𝔹; x:=1:uint[2]; i:=2; if !c { } else { x[i]:=id(x[i]); } return (c,y,x); }
+def a10(){ c:=z(); y:=0:𝔹; x:=1:uint[2]; i:=2; if c { look(x[i]); } return (c,y,x); }
+def a11(){ c:=H(0:𝔹); y:=0:𝔹; x:=1:uint[2]; i:=2; if c { if !c { look(x[i]); } } return (c,y,x); }
+def a12(){ c:=z(); y:=0:𝔹; x:=1:uint[2]; i:=2; if !c { } else { y⊕=(x[i]=1); } return (c,y,x); }
+def a13(){ c:=z(); y:=0:𝔹; x:=1:int[2]; if c { for i in 0..4 { b:=dup(x[i]); forget(b=x[i]); } } return (c,y,x); }
+def a14(){ c:=z(); y:=0:𝔹; x:=1:int[2]; if c { for i in 0..4 { x[i]:=Y(x[i]); } } return (c,y,x); }
+def a15(){ c:=H(0:𝔹); y:=0:𝔹; x:=1:int[2]; i:=2; if c { if !c { x[i]⊕=1; } } return (c,y,x); }
+def a16(){ c:=z(); y:=0:𝔹; x:=1:int[2]; i:=2; if c { x[0]⊕=x[i]; } return (c,y,x); }
+def a17(){ c:=z(); y:=0:𝔹; x:=1:int[2]; i:=2; if c { if x[i] { phase(1/2); } } return (c,y,x); }
+def a18(){ c:=z(); y:=0:𝔹; x:=1:int[2]; i:=2; if !c { } else { if x[i] { phase(1/2); } } return (c,y,x); }
+def a19(){ c:=H(0:𝔹); y:=0:𝔹; x:=1:int[2]; i:=2; if c { if !c { y⊕=x[i]&&x[0]; } } return (c,y,x); }
+def a20(){ c:=H(0:𝔹); y:=0:𝔹; x:=1:int[2]; i:=2; if c { if !c { y⊕=x[i]||x[i+1]; } } return (c,y,x); }
+def a21(){ c:=z(); y:=0:𝔹; x:=1:int[2]; if c { for i in 0..4 { y⊕=(if x[i] then 1 else 0); } } return (c,y,x); }
+def a22(){ c:=0:𝔹; y:=0:𝔹; x:=1:int[2]; i:=2; if c { forget(dup(x[i])=x[i]); } return (c,y,x); }
+def a23(){ c:=z(); y:=0:𝔹; x:=(1:!ℕ) as uint[70]; if c { for i in 68..72 { b:=dup(x[i]); forget(b=x[i]); } } return (c,y,x); }
+def a24(){ c:=z(); y:=0:𝔹; x:=(1:!ℕ) as uint[70]; if c { for i in 68..72 { x[i]:=H(x[i]); } } return (c,y,x); }
+def a25(){ c:=H(0:𝔹); y:=0:𝔹; x:=(1:!ℕ) as uint[70]; i:=70; if c { if !c { x[i]:=X(x[i]); } } return (c,y,x); }
+def a26(){ c:=z(); y:=0:𝔹; x:=(1:!ℕ) as uint[70]; i:=70; if c { x[i]⊕=x[0]; } return (c,y,x); }
+def a27(){ c:=H(0:𝔹); y:=0:𝔹; x:=(1:!ℕ) as uint[70]; i:=70; if c { if !c { x[i]⊕=x[0]; } } return (c,y,x); }
+def a28(){ c:=0:𝔹; y:=0:𝔹; x:=(1:!ℕ) as uint[70]; i:=70; if c { (x[i],x[0]):=(x[0],x[i]); } return (c,y,x); }
+def a29(){ c:=z(); y:=0:𝔹; x:=(1:!ℕ) as uint[70]; if c { for i in 68..72 { (x[i],x[0]):=(x[0],x[i]); } } return (c,y,x); }
+def a30(){ c:=z(); y:=0:𝔹; x:=(1:!ℕ) as uint[70]; i:=70; if c { x[i]:=rotX(1/2,x[i]); } return (c,y,x); }
+def a31(){ c:=z(); y:=0:𝔹; x:=(1:!ℕ) as uint[70]; i:=70; if !c { } else { x[i]:=rotX(1/2,x[i]); } return (c,y,x); }
+def a32(){ c:=H(0:𝔹); y:=0:𝔹; x:=(1:!ℕ) as uint[70]; i:=70; if c { if !c { y⊕=x[i]; } } return (c,y,x); }
+def a33(){ c:=z(); y:=0:𝔹; x:=(1:!ℕ) as uint[70]; i:=70; if !c { } else { y⊕=x[i]&&x[0]; } return (c,y,x); }
+def a34(){ c:=z(); y:=0:𝔹; x:=(1:!ℕ) as uint[70]; i:=70; if !c { } else { y⊕=(x[i]=1); } return (c,y,x); }
+def a35(){ n:=vector(3,0:!ℕ).length; c:=z(); y:=0:𝔹; x:=(1:!ℕ) as uint[n]; i:=n+1; if c { x[i]:=H(x[i]); } return (c,y,x); }
+def a36(){ n:=vector(3,0:!ℕ).length; c:=H(0:𝔹); y:=0:𝔹; x:=(1:!ℕ) as uint[n]; i:=n+1; if c { if !c { x[i]:=X(x[i]); } } return (c,y,x); }
+def a37(){ n:=vector(3,0:!ℕ).length; c:=z(); y:=0:𝔹; x:=(1:!ℕ) as uint[n]; i:=n+1; if !c { } else { if x[i] { y:=X(y); } } return (c,y,x); }
+def a38(){ n:=vector(3,0:!ℕ).length; c:=0:𝔹; y:=0:𝔹; x:=(1:!ℕ) as uint[n]; i:=n+1; if c { (y,x[i]):=(x[i],y); } return (c,y,x); }
+def a39(){ n:=vector(3,0:!ℕ).length; c:=H(0:𝔹); y:=0:𝔹; x:=(1:!ℕ) as uint[n]; i:=n+1; if c { if !c { (y,x[i]):=(x[i],y); } } return (c,y,x); }
+def a40(){ n:=vector(3,0:!ℕ).length; c:=0:𝔹; y:=0:𝔹; x:=(1:!ℕ) as uint[n]; i:=n+1; if c { x[i]:=rotY(1/2,x[i]); } return (c,y,x); }
+def a41(){ n:=vector(3,0:!ℕ).length; c:=z(); y:=0:𝔹; x:=(1:!ℕ) as uint[n]; i:=n+1; if !c { } else { x[i]:=rotY(1/2,x[i]); } return (c,y,x); }
+def a42(){ n:=vector(3,0:!ℕ).length; c:=H(0:𝔹); y:=0:𝔹; x:=(1:!ℕ) as uint[n]; i:=n+1; if c { if !c { y⊕=x[i]=x[0]; } } return (c,y,x); }
+def a43(){ n:=vector(3,0:!ℕ).length; c:=z(); y:=0:𝔹; x:=(1:!ℕ) as uint[n]; if c { for i in 0..4 { y⊕=x[i]=x[0]; } } return (c,y,x); }
+def a44(){ n:=vector(3,0:!ℕ).length; c:=z(); y:=0:𝔹; x:=(1:!ℕ) as uint[n]; if c { for i in 0..4 { x[i]:=id(x[i]); } } return (c,y,x); }
+def a45(){ n:=vector(3,0:!ℕ).length; c:=z(); y:=0:𝔹; x:=(1:!ℕ) as uint[n]; if c { for i in 0..4 { y⊕=(if x[i] then 1 else 0); } } return (c,y,x); }
+def a46(){ n:=vector(3,0:!ℕ).length; c:=z(); y:=0:𝔹; x:=(1:!ℕ) as uint[n]; i:=n+1; if !c { } else { forget(dup(x[i])=x[i]); } return (c,y,x); }
+def b1(){ c:=H(0:𝔹); y:=0:𝔹; x:=(1:uint[2]) as 𝔹^2; i:=2; if c { x[i]⊕=1; } return (c,y,x); }
+def b2(){ c:=z(); y:=0:𝔹; x:=(1:uint[2]) as 𝔹^2; i:=2; if !c { } else { x[i]:=id(x[i]); } return (c,y,x); }
+def b3(){ n:=vector(3,0:!ℕ).length; c:=z(); y:=0:𝔹; x:=vector(n,1:𝔹); if c { for i in 0..4 { x[i]⊕=x[0]; } } return (c,y,x); }
+def b4(){ n:=vector(3,0:!ℕ).length; c:=z(); y:=0:𝔹; x:=vector(n,1:𝔹); i:=n+1; if !c { } else { x[i]⊕=x[0]; } return (c,y,x); }
+def b5(){ c:=H(0:𝔹); x:=1:uint[2]; i:=2; if c { x[i]:=H(x[i]); } return (c,x); }
+def b6(){ c:=H(0:𝔹); x:=1:uint[2]; i:=2; if c { b:=dup(x[i]); forget(b=x[i]); } return (c,x); }
+def b7(){ c:=H(0:𝔹); x:=1:int[70]; if c { for i in 68..72 { x[i]⊕=1; } } return (c,x); }
+def b8(){ c:=H(0:𝔹); xs:=vector(2,1:uint[2]); if c { if !c { xs[2][1]:=H(xs[2][1]); } } return (c,xs); }
+def main(){}

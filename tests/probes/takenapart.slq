@@ -1,0 +1,43 @@
+// Functions that return functions, run backwards: the frontend takes the function that they gave apart, into what it holds.
+def one(x:𝔹,k:!ℕ)mfree{
+	if k==2 { return λ(const z:𝔹)qfree⇒(x,dup(z)); }
+	return λ(const z:𝔹)qfree⇒(X(x),dup(z));
+}
+def two(x:𝔹,k:!ℕ)mfree{
+	f:=if k==2 then (λ(const z:𝔹)qfree⇒(x,dup(z))) else (λ(const z:𝔹)qfree⇒(X(x),dup(z)));
+	return f;
+}
+def loop(x:𝔹,k:!ℕ)mfree{
+	g:=λ()mfree⇒x;
+	for i in 0..k { g:=(λ()mfree { y:=g(); return H(y); }); }
+	return g;
+}
+def held(x:𝔹,k:!ℕ)mfree{
+	ks:=[k,k+1]:!ℕ[];
+	return λ()mfree⇒rotX(ks[0]+ks[1],x);
+}
+def several(x:𝔹,k:!ℕ)mfree{
+	y:=H(dup(x)); xs:=[k,2]:!ℕ[];
+	return λ(z:𝔹)mfree⇒(x,y,z,xs[0],k);
+}
+def number(x:uint[3],k:!ℕ)mfree{
+	n:=k+1;
+	return λ()mfree{ x+=n; return (x,n); };
+}
+def undo[τ:*](const f:𝔹×!ℕ!→mfree τ,x:𝔹,n:!ℕ){ r:=f(x,n); f(y,dup(n)):=r; return y; }
+def inverts[τ:*](const f:𝔹×!ℕ!→mfree τ,n:!ℕ){ x:=H(0:𝔹); y:=undo(f,dup(x),n); forget(y=x); return measure(H(x))==0; }
+def t1()⇒(inverts(one,2),inverts(one,3),inverts(two,2),inverts(two,3));
+def t2()⇒[inverts(loop,k) for k in 0..4];
+def t3()⇒(inverts(held,3),inverts(several,3));
+def t4(){ x:=vector(3,0:𝔹); x[0]:=H(x[0]); f:=number(x as uint[3],2); number(y,2):=f; return y; }
+def t5()⇒undo(several,H(0:𝔹),2);
+def t6(){ x:=H(0:𝔹); f:=one(x,2); one(y,3):=f; return y; } // (made in another way than it is run backwards)
+def t7(){ x:=H(0:𝔹); g:=λ()mfree⇒x; loop(y,0):=g; return y; }
+def t8(){ g:=λ(const z:𝔹)qfree⇒(1:𝔹,dup(z)); one(y,3):=g; return y; }
+def e1(){ // (another function than the one that is run backwards can give)
+	x:=H(0:𝔹); u:=H(1:𝔹);
+	g:=λ()mfree { u:=X(u); if u { x:=X(x); } forget(u=1:𝔹); return x; };
+	loop(y,0):=g;
+	return y;
+}
+def main(){}

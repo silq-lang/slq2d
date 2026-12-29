@@ -690,6 +690,18 @@ class ProbeTests(unittest.TestCase):
                 ("calls", 0, 4, index), ("calls", 0, 2, zero), ("whiles", 0, 2, zero), ("repeats", 1, 1, zero), ("list", 0, 2, zero), ("over", 0, 4, index))),
             ("stated(0,4)", index), ("stated(0,2)", zero)])
 
+    def test_dumps_where_no_basis_state_gets(self):
+        differential.compare_dumps(self, self.tools, self.work, PROBES, ["deepdumps.slq"], [f"d{k}()" for k in range(1, 17)], "deepdumps")
+
+    def test_functions_that_give_functions_run_backwards(self):
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["takenapart.slq"], [f"t{k}()" for k in range(1, 8)], "takenapart")
+        differential.compare_failures(self, self.tools, PROBES, "takenapart.slq", [
+            (call, "the function is not a result of the reversed function") for call in ("t8()", "e1()")])
+
+    def test_bits_that_an_integer_does_not_have(self):
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["integerbits.slq"], [f"a{k}()" for k in range(1, 47)], "integerbits")
+        differential.compare_failures(self, self.tools, PROBES, "integerbits.slq", [(f"b{k}()", "index out of bounds") for k in range(1, 9)])
+
     def test_values_of_lifted_functions_in_superpositions(self):
         good = [1, 2, 3, 5, 7, 9, 10, 12, 14, 17, 19]
         self.superposed("byvalue.slq", [f"g{k}()" for k in good], "byvalue")

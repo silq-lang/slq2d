@@ -383,7 +383,7 @@ What is classical in a block under a quantum condition runs, as in the simulator
 | `sums`: sums of two registers of 9 qubits | 262,144 | 18,686 | 0.064 | 2.06 |
 | `walk`: a quantum walk, 200 steps | 360 | 3,437 | 0.010 | 0.010 |
 
-`tests/test_hqir.py` compares both kinds of HQIR with the simulator on tests of Silq's suite. Of the 2,862 files of that suite at the pinned commit that run something, through `hqir -O3 --dump`: 2,589 print what the simulator prints; 84 are random with outputs in common and 11 without (they have many outcomes); 59 Silq does not compile, and hqir refuses 12 (7 without a main function, 4 with the fixed-point functions, and 1 where it stops in one of its passes); the 107 others are the differences above. Through `silq --compile` (every fourth file from the second, 716 files): 656 and 18, 13 that Silq does not compile, and 29 with these differences.
+`tests/test_hqir.py` compares both kinds of HQIR with the simulator on tests of Silq's suite. Of the 3,001 files of that suite at the pinned commit that run something, through `hqir -O3 --dump`: 2,729 print what the simulator prints; 83 are random with outputs in common and 11 without (they have many outcomes); 59 Silq does not compile, and hqir refuses 13 (7 without a main function, 4 with the fixed-point functions, and 2 where it stops in one of its passes); the 106 others are the differences above. Through `silq --compile` (every fourth file from the second, 750 files): 675 and 21, 3 random without outputs in common, 21 that Silq does not compile, and 30 with these differences.
 
 For tests, the environment can turn parts off: `SLQ2D_HQ_MERGE=0` (no calls made one; `=why` says which stay apart, and why), `SLQ2D_HQ_MEMO=0` (nothing kept), `SLQ2D_HQ_PAIRS=0` (uncomputations made), `SLQ2D_HQ_FORGETS=0` (forgets left as they are), `SLQ2D_HQ_PRINT=0` (no print function made; `=show` writes what Silq's writer made to standard error). `SLQ2D_HQ_DUMP=f` writes the function `f` as slq2d has it, after the forgets, and `SLQ2D_HQ_DUMPV='f|v'` its variant `v` (`f`, `q`, `r`, `c`, `a`, `g`, `b`), to standard error; `SLQ2D_HQ_EFFECTS=1` how many functions can fail or print. With `SLQ_HQ_PROFILE=1` the program counts the statements that each lowered function runs, and writes the forty that ran most to standard error, with the calls from where into classical parts, the functions that are running and the calls made most: at the end, at an abort, and as it runs, at 2^28 statements and at each doubling.
 
@@ -485,15 +485,15 @@ The tests compare slq2d with the simulator; they skip if one of the two is missi
 
 `tests/differential.py` is the harness and can be loaded by other projects. With `SLQ2D_STATES=1` in its environment, slq2d translates every function as one that works on the whole state, as if it had a gate in it, which makes any program a test of that translation as well.
 
-`tests/survey.py` runs a whole directory of `.slq` files through both tools, each file with the options its `// args:` line asks for (or only the files that are named after the directory, the records and the number of jobs). On Silq's own `test/` directory at the pinned commit (4,467 files, of which 3,141 run something):
+`tests/survey.py` runs a whole directory of `.slq` files through both tools, each file with the options its `// args:` line asks for (or only the files that are named after the directory, the records and the number of jobs). On Silq's own `test/` directory at the pinned commit (4,612 files, of which 3,274 run something):
 
 | outcome | files |
 |---|---:|
-| same output and exit status, and the same errors with their places and calls | 3,043 |
+| same output and exit status, and the same errors with their places and calls | 3,170 |
 | same output and exit status, another message or place of the error | 0 |
 | different output or exit status | 0 |
 | the generated D does not compile, or runs too long | 0 |
-| random, and some output of slq2d is one of the simulator's | 96 |
+| random, and some output of slq2d is one of the simulator's | 102 |
 | random, and no output of the one was seen from the other | 2 |
 | refused by slq2d | 0 |
 

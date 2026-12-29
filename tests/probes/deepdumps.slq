@@ -1,0 +1,22 @@
+// The state is printed where no basis state gets: in blocks of quantum conditions that none takes, and after a `return` that
+// all have taken. The simulator has copies of the basis states there.
+def d1(){ x:=H(0:𝔹); c:=H(H(0:𝔹)); if c { dump(); } return (x,c); }
+def d2(){ x:=H(0:𝔹); c:=H(H(0:𝔹)); if c { if x { dump(); } } return (x,c); }
+def d3(){ x:=H(0:𝔹); y:=H(0:𝔹); if x { if !x { dump(); } } return (x,y); }
+def d4(){ x:=H(0:𝔹); y:=H(0:𝔹); if x { if !x { y:=X(y); dump(); } } return (x,y); }
+def d5(){ x:=H(0:𝔹); y:=H(0:𝔹); if x { if !x { y:=H(y); dump(); } } return (x,y); }
+def d6(){ x:=H(0:𝔹); y:=H(0:𝔹); if x { if !x { y:=H(y); dump(); } else { dump(); } } return (x,y); }
+def d7(){ x:=H(0:𝔹); y:=0:𝔹; if x { if !x { y:=H(y); if y { dump(); } dump(); } dump(); } return (x,y); }
+def r2(const x:𝔹,const y:𝔹){ if x { if y { return 1:uint[2]; } } dump(); return 2:uint[2]; }
+def d8(){ x:=1:𝔹; y:=1:𝔹; z:=r2(x,y); return (x,y,z); }
+def d9(){ x:=1:𝔹; y:=H(0:𝔹); z:=r2(x,y); return (x,y,z); }
+def d10(){ x:=H(0:𝔹); y:=1:𝔹; z:=r2(x,y); return (x,y,z); }
+def r3(const x:𝔹,const y:𝔹){ if x { return 1:uint[2]; } dump(); return 2:uint[2]; }
+def d11(){ x:=1:𝔹; y:=H(0:𝔹); z:=r3(x,y); return (x,y,z); }
+def d12(){ x:=1:𝔹; y:=H(0:𝔹); if x { if x { dump(); } else { dump(); } } else { if x { dump(); } else { dump(); } } return (x,y); }
+def main(){}
+def r5(const x:𝔹,const y:𝔹,const z:𝔹){ w:=dup(z); if x { w:=X(w); if y { forget(w=¬z); return 1:uint[2]; } } dump(); w:=X(w); dump(); forget(w); return 2:uint[2]; }
+def d13(){ x:=1:𝔹; y:=1:𝔹; z:=H(0:𝔹); r:=r5(x,y,z); return (x,y,z,r); }
+def d14(){ x:=1:𝔹; y:=H(0:𝔹); z:=H(0:𝔹); r:=r5(x,y,z); return (x,y,z,r); }
+def d15(){ x:=1:𝔹; y:=H(0:𝔹); z:=0:𝔹; if x { if y { dump(); } else { dump(); } } else { if y { z:=H(z); dump(); } else { dump(); } dump(); } dump(); return (x,y,z); }
+def d16(){ x:=1:𝔹; y:=H(0:𝔹); if x { } else { if x { y:=X(y); } dump(); if x { y:=H(y); } else { y:=X(y); } dump(); } dump(); return (x,y); }
