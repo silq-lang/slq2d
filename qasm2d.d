@@ -6194,9 +6194,10 @@ private string readFile(string path,Pos at){
 	}
 }
 // `inputs`: `a=1,b=pi/2`.
-Compiled compileFile(string path,string inputs,bool onlyBits=false){
+// (`text`: what is in the file, if that is known.)
+Compiled compileFile(string path,string inputs,bool onlyBits=false,string text=null){
 	import std.path : dirName, buildNormalizedPath, isAbsolute;
-	auto p=new Parser(new Source(path,readFile(path,Pos.init)),buildNormalizedPath(path));
+	auto p=new Parser(new Source(path,text is null?readFile(path,Pos.init):text),buildNormalizedPath(path));
 	p.read=(string name,Pos at,out string found){
 		found=buildNormalizedPath(isAbsolute(name)?name:buildNormalizedPath(dirName(p.reading[$-1]),name));
 		return readFile(found,at);

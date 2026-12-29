@@ -32423,8 +32423,10 @@ of FILE is run. Programs of HQIR (.hqir) and OpenQASM (.qasm) are run as well.
                       choose, as the simulator does; slq2d computes the operators
                       the same way with all three)
 --error-json[=file]   print diagnostics in json format
---stdin               read the file from the standard input
---stdin-as=name       the same, with the name that messages give it
+--stdin[=language]    read the file from the standard input: a program of silq
+                      (default), hqir or qasm; also '--stdin hqir'
+--stdin-as=name       the same, with the name that messages give it, whose
+                      extension says the language
 --summarize=[key,...] print these of each function and run nothing (name,
                       arg-arity, ret-arity)
 --compile[=name]      print Silq's HQIR of the functions, or of one, and run nothing
@@ -32534,7 +32536,8 @@ struct Cli{
 	bool noGhosts(){ import std.process: environment; return skipDead||environment.get("SLQ2D_GHOSTS","")=="0"; }
 	bool trace; // --trace: every statement prints the state and itself before it runs
 	bool json; // --print-format=json-stream: what is printed is an event a line
-	bool useStdin; string stdinName="stdin"; // --stdin, --stdin-as=name: the file comes from the standard input
+	bool useStdin; string stdinName="stdin"; // --stdin, --stdin-as=name: the file comes from the standard input,
+	string stdinLanguage="silq"; // and is a program of this: "silq", "hqir" or "qasm" (--stdin=language, or by the extension of the name)
 	string[] summary; // --summarize=[…]: what to say of each function instead of running anything
 	bool compile; string compileFunction, output; // --compile[=name], --output=file: the frontend's HQIR instead of running anything
 	bool languageServer; // --lsp
@@ -33111,19 +33114,30 @@ string printView(Expression t,Id[] bound=null){
 	if(auto at=cast(ArrayTy)t) return (mentionsBound(t)?"F":"")~"A"~printView(at.next,bound);
 	return ".";
 }
+// What comes from the standard input.
+string fromStdin(){
+	import std.utf : validate;
+	ubyte[] data;
+	foreach(chunk;stdin.byChunk(1<<16)) data~=chunk;
+	auto text=cast(string)data;
+	validate(text);
+	return text;
+}
 int runHqir(string[] files,ref Cli cli){
 	import std.path : extension;
-	if(!files.all!(f=>f.extension==".hqir")){
+	if(!files.all!(f=>f.extension==".hqir")||cli.useStdin&&cli.stdinLanguage!="hqir"){
 		stderr.writeln("slq2d: files of HQIR and of Silq cannot be run together");
 		return 1;
 	}
-	if(cli.runExp.length||cli.runOn.length||cli.runOnEach.length||cli.andRun.length||cli.roots.length||cli.summary.length||cli.compile||cli.useStdin){
+	if(cli.runExp.length||cli.runOn.length||cli.runOnEach.length||cli.andRun.length||cli.roots.length||cli.summary.length||cli.compile){
 		stderr.writeln("slq2d: of files of HQIR, only a function without arguments is run (`main`, or the one `--main-function` names)");
 		return 1;
 	}
 	const(ubyte)[] words;
 	try{
 		auto prog=hqir2d.readFiles(files);
+		if(cli.useStdin) hqir2d.read(prog,fromStdin(),cli.stdinName);
+		immutable first=files.length?files[0]:cli.stdinName;
 		if(hqir2d.entryName(prog,cli.mainFunction) !in prog.fns) return 0; // (as the simulator: nothing to run)
 		// `--match-silq`: the type of the result is that of the Silq file that the program was compiled from. That is the one
 		// that is given, or that its locations say, which hqir keeps with `--no-strip`, as `compiled_IR(file)`; else one of
@@ -33138,13 +33152,13 @@ int runHqir(string[] files,ref Cli cli){
 			if(source.startsWith("compiled_IR(")&&source.endsWith(")")) source=source["compiled_IR(".length..$-1];
 			if(!cli.silqFile.length&&(!source.length||source.extension!=".slq"||!exists(source))){
 				// (`x.hqir`, or `x.o3.hqir` and so on: `x.slq`.)
-				for(auto stem=files[0].stripExtension;;stem=stem.stripExtension){
+				for(auto stem=first.stripExtension;;stem=stem.stripExtension){
 					source=stem~".slq";
 					if(exists(source)||stem.extension.length==0) break;
 				}
 			}
 			if(!exists(source)){
-				stderr.writeln("slq2d: `--match-silq` needs the Silq file that ",files[0]," was compiled from: there is no ",source);
+				stderr.writeln("slq2d: `--match-silq` needs the Silq file that ",first=="stdin"?"the program":first," was compiled from: ",first=="stdin"?"give its name, `--match-silq=file.slq`":"there is no "~source);
 				return 1;
 			}
 			info=sourceInfo(source,cli.mainFunction);
@@ -33241,7 +33255,7 @@ int runWords(string delegate(string) code,const(ubyte)[] words,string what,ref C
 }
 // A program of OpenQASM (see qasm2d.d): a table of gates and what is done to bits, or that and D code.
 int runQasm(string[] files,ref Cli cli){
-	if(files.length!=1||cli.useStdin){
+	if(files.length+cli.useStdin!=1){
 		stderr.writeln("slq2d: a program of OpenQASM is one file (which can include others)");
 		return 1;
 	}
@@ -33250,7 +33264,7 @@ int runQasm(string[] files,ref Cli cli){
 		return 1;
 	}
 	qasm2d.Compiled c;
-	try c=qasm2d.compileFile(files[0],cli.runExp,cli.onlyBits);
+	try c=qasm2d.compileFile(cli.useStdin?cli.stdinName:files[0],cli.runExp,cli.onlyBits,cli.useStdin?fromStdin():null);
 	catch(qasm2d.QasmError e){ import util.terminal : isATTy; stderr.write(e.rendered(isATTy(stderr))); return 1; }
 	catch(Exception e){ stderr.writeln(e.msg); return 1; }
 	return runWords((file)=>slqCollector~(cli.json?jsonRuntime:"")~c.program(file,cli.json),c.words,"OpenQASM",cli);
@@ -33915,6 +33929,16 @@ int main(string[] args){
 	import std.path: extension;
 	import std.process: spawnProcess, wait, environment;
 	Cli cli;
+	// (`--stdin hqir` as well as `--stdin=hqir`. No file that slq2d takes is called one of these.)
+	static string languageOf(string v){
+		switch(v){
+			case "silq", "slq": return "silq";
+			case "hqir": return "hqir";
+			case "qasm", "qasm2", "qasm3", "openqasm": return "qasm";
+			default: return null;
+		}
+	}
+	for(size_t k=1;k+1<args.length&&args[k]!="--";k++) if(args[k]=="--stdin"&&languageOf(args[k+1]).length) args=args[0..k]~("--stdin="~args[k+1])~args[k+2..$];
 	auto asked=args.dup;
 	static immutable styles=["compact","pretty"], coordinates=["cartesian","polar"];
 	bool unsupportedOption=false;
@@ -34023,14 +34047,27 @@ int main(string[] args){
 		})
 		.add!("lsp")((bool v){ cli.languageServer=v; return 0; })
 		.add!("stdio")((bool v){ return 0; }) // (editors add it to what they call a language server with)
-		.add!("stdin")((bool v){ cli.useStdin=true; return 0; })
-		.add!("stdin-as")((string v){ cli.useStdin=true; cli.stdinName=v; return 0; })
+		.addOptional!("stdin")((string v){
+			cli.useStdin=true;
+			if(!v.length) return 0;
+			if(auto l=languageOf(v)){ cli.stdinLanguage=l; return 0; }
+			stderr.writeln("error: unknown language `",v,"` for `--stdin` (valid options are: silq | hqir | qasm)");
+			return 1;
+		})
+		.add!("stdin-as")((string v){
+			cli.useStdin=true; cli.stdinName=v;
+			if(v.extension.length) if(auto l=languageOf(v.extension[1..$])) cli.stdinLanguage=l;
+			return 0;
+		})
 		.addOptional!("compile")((string v){ cli.compile=true; cli.compileFunction=v; astopt.removeLoops=true; return 0; })
 		.add!("output",'o')((string v){ cli.output=v; return 0; })
 		.add!("check")((bool v){ cli.check=v; return 0; })
 		.parse(args);
 	if(r) return r<0?0:unsupportedOption?3:1;
 	auto files=args[1..$];
+	// (`--match-silq file.slq` for a program that is none of Silq: the file is no program to run then.)
+	immutable machine=cli.useStdin&&cli.stdinLanguage!="silq"||files.any!(f=>f.extension==".hqir"||f.extension.startsWith(".qasm"));
+	if(cli.matchSilq&&!cli.silqFile.length&&machine) foreach(k,f;files) if(f.extension==".slq"){ cli.silqFile=f; files=files[0..k]~files[k+1..$]; break; }
 	if(cli.clearCache){
 		clearCache();
 		// That may be all that was asked for.
@@ -34043,12 +34080,12 @@ int main(string[] args){
 	}
 	// A program of HQIR (see hqir2d.d): its functions, translated, run as a
 	// program of Silq runs, its `main` printed as `silq_main_print` has it.
-	immutable qasm=files.any!(f=>f.extension==".qasm"||f.extension==".qasm2"||f.extension==".qasm3");
+	immutable qasm=files.any!(f=>f.extension==".qasm"||f.extension==".qasm2"||f.extension==".qasm3")||cli.useStdin&&cli.stdinLanguage=="qasm";
 	if(cli.onlyBits&&!qasm){
 		stderr.writeln("slq2d: `--bits` is for programs of OpenQASM");
 		return 1;
 	}
-	if(files.any!(f=>f.extension==".hqir")) return runHqir(files,cli);
+	if(files.any!(f=>f.extension==".hqir")||cli.useStdin&&cli.stdinLanguage=="hqir") return runHqir(files,cli);
 	if(cli.matchSilq){
 		stderr.writeln("slq2d: `--match-silq` is for programs of HQIR");
 		return 1;

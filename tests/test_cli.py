@@ -139,6 +139,15 @@ class CommandLineTests(unittest.TestCase):
             with self.subTest(arguments=arguments, failing=text is failing):
                 self.assertEqual(self.run_tool(self.tools.slq2d, *arguments, stdin=text), self.run_tool(self.tools.silq, *arguments, stdin=text))
         self.assertEqual(self.run_tool(self.tools.slq2d, "--stdin", stdin=source)[:2], (0, "3\n([1,2],1,1)\n"))
+        # With the language, which is another word or behind `=`: also of a program that is none of Silq.
+        for arguments in (("--stdin", "silq", "--run"), ("--stdin", "slq"), ("--stdin=silq",), ("--stdin-as=x.slq",)):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.run_tool(self.tools.slq2d, *arguments, stdin=source)[:2], (0, "3\n([1,2],1,1)\n"))
+        circuit = "OPENQASM 3;\ninclude \"stdgates.inc\";\nqubit[2] q; bit[2] b;\nx q[0]; cx q[0],q[1]; b=measure q;\n"
+        for arguments in (("--stdin", "qasm", "--run"), ("--stdin=qasm3",), ("--stdin-as=bell.qasm",)):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.run_tool(self.tools.slq2d, *arguments, "--bits", stdin=circuit), (0, "[1,1]\n", ""))
+        self.assertEqual(self.run_tool(self.tools.slq2d, "--stdin-as=bell.qasm", stdin="qubit[2] q;\nfoo q[0];\n")[2].splitlines()[0][:14], "bell.qasm:2:0:")
 
     def test_what_is_said_without_a_run(self):
         # Nothing runs: the frontend, which is Silq's, says it.

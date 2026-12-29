@@ -390,6 +390,19 @@ def main(){ return CALL; }
                         else:
                             self.assertEqual(error, expected)
 
+    def test_programs_from_the_standard_input(self):
+        # `silq --compile test.slq | slq2d --stdin hqir --match-silq test.slq`: the Silq file that the result is printed by is named,
+        # or the places in the HQIR say it.
+        source = self.suite / "wildcardVec1.slq"
+        text = self.run_tool([self.tools.silq, "--compile", "--", source.name], source.parent)[1]
+        expected = self.run_tool([self.tools.silq, "--run", source.name], source.parent)[:2]
+        for arguments in (["--stdin", "hqir", "--run", "--match-silq", source.name], ["--match-silq", source.name, "--stdin=hqir"], ["--stdin-as=x.hqir", f"--match-silq={source.name}"],
+                          ["--stdin", "hqir", "--match-silq"]):
+            with self.subTest(arguments):
+                ran = subprocess.run([self.tools.slq2d, *arguments], cwd=source.parent, input=text, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300,
+                                     check=False, env={**os.environ, "SLQ2D_CACHE": str(self.work / "cache")})
+                self.assertEqual((ran.returncode, ran.stdout), expected, ran.stderr)
+
     def test_options(self):
         # Of a program of HQIR, only a function without arguments runs; a Silq file and one of HQIR do not go together.
         source = self.suite / "boolNSub.slq"

@@ -35,7 +35,7 @@ Only Silq source files are given without a leading `--`. The options of the simu
 | `--seed=n` | fix the random generator (see [Where it differs](#where-it-differs)) |
 | `--fmt=style-coords`, `--style`, `--coords`, `--top[=k]` | how a state is printed: `pretty` (a term per line) or `compact`, amplitudes `polar` or `cartesian`, the largest amplitudes first (only `k` of them) |
 | `--print-format=json-stream` | what a run prints is JSON, an event per line: `print`, `finished` with the state, `error` |
-| `--stdin`, `--stdin-as=name` | the file comes from the standard input |
+| `--stdin[=language]`, `--stdin-as=name` | the file comes from the standard input: a program of `silq` (or `slq`, the default), `hqir` or `qasm`, as in `hqir test.slq --dump --all \| slq2d --stdin hqir`; with a name for the messages, whose extension says the language |
 | `--summarize=[…]`, `--compile[=name]`, `--output=file`, `--lsp` | what Silq's own driver does without running anything: it is the same code |
 | `--inference-limit`, `--remove-loops`, `--split-components`, `--arithmetic-*`, `--unsafe-capture-const`, `--dump-reverse`, `--dump-loops`, `--error-json` | passed to the frontend |
 | `--check` | the frontend checks what it made of each function of the file, as in the simulator |
