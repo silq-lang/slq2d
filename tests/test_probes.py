@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import differential  # noqa: E402
@@ -975,6 +976,39 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual((ran.returncode, ran.stdout), (0, "1\n"), ran.stderr)
                 self.assertRegex(ran.stderr, r"the rows of a full state changed places 80 times, \d\d times with gates that waited")
 
+    def test_which_of_several_failures_comes_first(self):
+        # Rows that fail in different places, in one block of a condition and in the other, in a function, and where a component
+        # or a register is changed: the first one in the program, whichever row comes first.
+        others = {"b6": "index out of bounds", "b9": "bad forget", "b10": "bad forget"}
+        makes = [f"a{k}" for k in (1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 14, 16, 17, 18, 19)] + ["b3", "b6", "b9", "b10", "b12", "b14"]
+        calls = [(f"{name}()", others.get(name, "result of sub is negative")) for name in makes + ["b1", "b2", "b5", "b7", "b13", "b15"]]
+        differential.compare_failures(self, self.tools, PROBES, "whichfirst.slq", calls)
+        with mock.patch.dict(os.environ, {"SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2"}):
+            differential.compare_failures(self, self.tools, PROBES, "whichfirst.slq", calls[:len(makes)])
+
+    def test_indices_of_tuples_that_the_frontend_finds_out(self):
+        calls = [f"a{k}()" for k in (1, 2, 3, 4, 5, 6, 16)] + [f"b{k}()" for k in (1, 3, 6, 15, 16)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["tupleplaces.slq"], calls, "tupleplaces")
+        self.superposed("tupleplaces.slq", ["b8()", "b18()"], "tupleplacesstates")
+
+    def test_variables_at_the_top_that_there_are_none_of(self):
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["topnames.slq"], ["s4()", "s5()", "s7()", "s9()"], "topnames")
+        differential.compare_failures(self, self.tools, PROBES, "topnames.slq",
+                                      [(f"s{k}()", f"variable `{'b' if k in (3, 13) else 'a'}` not found") for k in (1, 2, 3, 10, 11, 12, 13)])
+
+    def test_main_with_results_of_different_types(self):
+        # What is returned becomes a value of the type of `main`, `𝔹^2` for a `(!𝔹,𝔹)` and a `(𝔹,!𝔹)`, which is printed in brackets.
+        for number, body in enumerate(("x:=1:𝔹; y:=0:!𝔹; return (y,x);", "x:=1:𝔹; y:=0:!𝔹; if y { return (x,y); } return (y,x);",
+                                       "x:=1:𝔹; y:=0:!𝔹; for i in 0..2 { if y { return (x,y); } } return (y,x);",
+                                       "x:=1:uint[3]; y:=0:!uint[3]; if y=1 { return ((x,y),2); } return ((y,x),1);",
+                                       "x:=1:uint[3]; y:=0:!uint[3]; f:=(a:𝔹){ return (a,1); }; return ((y,x),f(0:𝔹));")):
+            source = self.work / f"results{number}.slq"
+            source.write_text(f"def main(){{ {body} }}\n", encoding="utf-8")
+            with self.subTest(body=body):
+                said, ours = [subprocess.run([tool, "--run", source.name], cwd=self.work, capture_output=True, text=True, timeout=300, check=False)
+                              for tool in (self.tools.silq, self.tools.slq2d)]
+                self.assertEqual((ours.returncode, ours.stdout, ours.stderr), (0, said.stdout, ""), said.stderr)
+
     def test_numbers_that_go_on_as_the_vector_of_their_bits(self):
         self.superposed("asbits.slq", [f"a{k}()" for k in range(1, 13)], "asbits")
 
@@ -1397,6 +1431,15 @@ class ProbeTests(unittest.TestCase):
         for number, qubits in [(1, 8), (2, 8), (3, 8), (4, 8), (5, 8), (1, 13), (1, 16), (2, 16)]:
             with self.subTest(batch=number, qubits=qubits):
                 self.assertEqual(random_circuits.compare(silq, slq2d, number, qubits), [])
+
+    def test_random_failures_come_in_the_same_order(self):
+        # Programs that tests/random_failures.py makes up, in which some basis states fail in one place and some in another.
+        import random_failures
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number in range(20, 32):
+            with self.subTest(program=number):
+                verdict, note = random_failures.compare(silq, slq2d, number, self.work)
+                self.assertNotEqual(verdict, "different", note)
 
     def test_random_walks_have_the_same_amplitudes(self):
         # Walks that tests/random_walks.py makes up: statements that move the rows of a full state, or of one that is nearly full.

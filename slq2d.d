@@ -2930,6 +2930,16 @@ final class Emitter{
 		if(auto um=cast(UMinusExp)e){ if(!constValue(um.e,v)) return false; v=-v; return true; }
 		return false;
 	}
+	// An index of a tuple, or a bound of a part of one, is a number that the frontend finds out: also `t[first(1)]`, where a
+	// function without statements gives it.
+	bool placeValue(Expression e,ref BigInt v){
+		if(constValue(e,v)) return true;
+		if(!e||!e.type||cast(Identifier)e||cast(LiteralExp)e||!e.isSemCompleted()) return false;
+		auto c=e.asIntegerConstant(true);
+		if(!c) return false;
+		v=BigInt(text(c.get()));
+		return true;
+	}
 	// The same of what stands in a type, which can be what a function gives for numbers that are known (`uint[log₂(n)]`).
 	bool sizeValue(Expression e,ref BigInt v){
 		if(constValue(e,v)) return true;
@@ -3084,7 +3094,8 @@ final class Emitter{
 		}
 		auto id=cast(Identifier)at;
 		auto init=id?id.getInitializer():null;
-		if(!init) unsupported(at,"top-level variable without a value that its uses stand for");
+		// (One of a pattern that the frontend takes nothing apart for, `a~(b:_^f(1)):=[1,2,3];`: the simulator has no such variable.)
+		if(!init) return format("slqNever!(%s)(slqNoValue(0,%s,%s))",t.cname(),dString("variable `"~name~"` not found"),siteCode(indexOf(at,translating).loc,true));
 		if(t.kind!=K.array&&t.kind!=K.tuple&&t.kind!=K.fn){
 			BigInt v;
 			if(constValue(init,v)) return t.kind==K.scalar?wrap(t,intLiteral(v,t)):literal(v,t,at);
@@ -3250,8 +3261,8 @@ final class Emitter{
 			return -1;
 		}
 		BigInt l,r;
-		if(auto ie=cast(IndexExp)t){ immutable n=count(ie.e); return n>=0&&constValue(ie.a,l)&&(l<0||l>=n); }
-		if(auto se=cast(SliceExp)t){ immutable n=count(se.e); return n>=0&&constValue(se.l,l)&&constValue(se.r,r)&&(l<0||l>r||r>n); }
+		if(auto ie=cast(IndexExp)t){ immutable n=count(ie.e); return n>=0&&placeValue(ie.a,l)&&(l<0||l>=n); }
+		if(auto se=cast(SliceExp)t){ immutable n=count(se.e); return n>=0&&placeValue(se.l,l)&&placeValue(se.r,r)&&(l<0||l>r||r>n); }
 		return false;
 	}
 	static Expression[] distinct(Expression[] all){
@@ -3534,7 +3545,7 @@ final class Emitter{
 		if(auto se=cast(SliceExp)e){
 			if(arrayLike(ty(se.e))&&place[0]<0) return shapeAt(se.e,place);
 			BigInt l;
-			if(place[0]>=0&&constValue(se.l,l)&&l>=0&&l<64) return shapeAt(se.e,(place[0]+l.toLong())~place[1..$]);
+			if(place[0]>=0&&placeValue(se.l,l)&&l>=0&&l<64) return shapeAt(se.e,(place[0]+l.toLong())~place[1..$]);
 			return null;
 		}
 		if(auto ce=cast(CallExp)e){
@@ -3661,7 +3672,7 @@ final class Emitter{
 		auto at_=ty(ie.e);
 		if(arrayLike(at_)) return shapeAt(ie.e,-1L~place);
 		BigInt k;
-		if(constValue(ie.a,k)&&k>=0&&k<64) return shapeAt(ie.e,k.toLong()~place);
+		if(placeValue(ie.a,k)&&k>=0&&k<64) return shapeAt(ie.e,k.toLong()~place);
 		// (Any component of a tuple: one of the functions that the components are.)
 		auto tt=at_?unclassical(at_).isTupleTy():null;
 		if(!tt||!tt.length) return null;
@@ -3935,7 +3946,9 @@ final class Emitter{
 	// table of the program that only a failure looks at.
 	uint[string] siteOf, siteLineOf;
 	string[] sitePlaces, siteLines;
+	size_t rowSites; // how often a place has been asked for
 	uint site(Location loc){
+		rowSites++;
 		if(loc.line==0||!loc.rep.length) return 0;
 		auto key=format("%s|%s",cast(void*)loc.rep.ptr,loc.rep.length);
 		if(auto k=key in siteOf) return *k;
@@ -3988,6 +4001,14 @@ final class Emitter{
 			auto ie=cast(IndexExp)x;
 			if(!ie||ie.e !is e||!ie.loc.line||!ie.loc.rep.length) break;
 			e=ie;
+		}
+		return e;
+	}
+	// What takes a component or a part of `e`, if that is what is being translated, with all indices.
+	static Expression indexOf(Expression e,Expression[] around){
+		foreach_reverse(k,x;around) if(x !is e){
+			auto ie=cast(IndexExp)x; auto se=cast(SliceExp)x;
+			return (ie&&ie.e is e||se&&se.e is e)&&x.loc.line&&x.loc.rep.length?wholeIndex(x,around[0..k]):e;
 		}
 		return e;
 	}
@@ -5094,7 +5115,7 @@ final class Emitter{
 				else break;
 			}
 			BigInt l,r;
-			if(auto tt=t?t.isTupleTy():null) if(!arrayLike(t)&&constValue(se.l,l)&&constValue(se.r,r)&&l>=0&&l<=r&&r<=tt.length){
+			if(auto tt=t?t.isTupleTy():null) if(!arrayLike(t)&&placeValue(se.l,l)&&placeValue(se.r,r)&&l>=0&&l<=r&&r<=tt.length){
 				long[][] places;
 				fnPlaces(rt(nt),null,places);
 				immutable from=l.toLong(), to=r.toLong();
@@ -5130,7 +5151,7 @@ final class Emitter{
 			if(!tt||!tt.length) return;
 			BigInt k;
 			auto ie=cast(IndexExp)c;
-			if(ie&&constValue(ie.a,k)&&k>=0&&k<tt.length){
+			if(ie&&placeValue(ie.a,k)&&k>=0&&k<tt.length){
 				foreach(ref p;prefixes) p=p~k.toLong();
 				t=tt[cast(size_t)k.toLong()];
 				continue;
@@ -5485,7 +5506,7 @@ final class Emitter{
 			if(!b) return null;
 			if(tb.kind==K.array) return format("%s(%s,%s)",refOf(ie.e),someOf(ie,b),expr(ie.a));
 			BigInt k;
-			if(constValue(ie.a,k)&&k>=0&&k<tb.elems.length) return format("%s.f%s",b,k);
+			if(placeValue(ie.a,k)&&k>=0&&k<tb.elems.length) return format("%s.f%s",b,k);
 			if(tb.elems.length&&tb.elems.all!(x=>x.key()==tb.elems[0].key())) return format("%s((&%s.f0)[0..%s],%s)",refOf(ie.e),b,tb.elems.length,expr(ie.a));
 			return null;
 		}
@@ -5618,7 +5639,7 @@ final class Emitter{
 			if(auto pid=cast(Identifier)ie.e) if(pid.meaning) if(auto m=pid.meaning.getName in madeAs){
 				auto mu=unclassical(*m);
 				BigInt k;
-				if((cast(VectorTy)mu||cast(ArrayTy)mu)&&pt.kind==K.tuple&&pt.elems.length>1&&constValue(ie.a,k)&&k>=0&&k<pt.elems.length){
+				if((cast(VectorTy)mu||cast(ArrayTy)mu)&&pt.kind==K.tuple&&pt.elems.length>1&&placeValue(ie.a,k)&&k>=0&&k<pt.elems.length){
 					immutable j=k==0?1:0;
 					keptReads++;
 					scope(exit) keptReads--;
@@ -5662,7 +5683,7 @@ final class Emitter{
 				if(bt.kind==K.array){ dg(format("%s(%s,%s)",refOf(ie.e),someOf(ie,b),expr(ie.a)),bt.elems[0]); return; }
 				if(bt.kind!=K.tuple) unsupported(e,"component write target");
 				BigInt k;
-				if(constValue(ie.a,k)&&k>=0&&k<bt.elems.length){ dg(format("%s.f%s",b,k),bt.elems[cast(size_t)k.toLong()]); return; }
+				if(placeValue(ie.a,k)&&k>=0&&k<bt.elems.length){ dg(format("%s.f%s",b,k),bt.elems[cast(size_t)k.toLong()]); return; }
 				if(bt.elems.length&&bt.elems.all!(x=>x.key()==bt.elems[0].key())){ dg(format("%s((&%s.f0)[0..%s],%s)",refOf(ie.e),b,bt.elems.length,expr(ie.a)),bt.elems[0]); return; }
 				auto i=format("t%s",tmpCounter++);
 				locals[i]="long "~i~";";
@@ -6071,9 +6092,9 @@ final class Emitter{
 		foreach_reverse(i,c;chain){
 			BigInt k, k2;
 			if(auto ie=cast(IndexExp)c){
-				if(constValue(ie.a,k)&&k>=0&&k<int.max){ path~=[k.toLong(),k.toLong()+1]; continue; }
+				if(placeValue(ie.a,k)&&k>=0&&k<int.max){ path~=[k.toLong(),k.toLong()+1]; continue; }
 			}else if(auto se=cast(SliceExp)c){
-				if(i==0&&constValue(se.l,k)&&constValue(se.r,k2)&&k>=0&&k<=k2&&k2<int.max){ path~=[k.toLong(),k2.toLong()]; continue; }
+				if(i==0&&placeValue(se.l,k)&&placeValue(se.r,k2)&&k>=0&&k<=k2&&k2<int.max){ path~=[k.toLong(),k2.toLong()]; continue; }
 			}
 			whole=false;
 			break;
@@ -6887,6 +6908,11 @@ final class Emitter{
 		kernelEnds=null; kernelBorn=null; kernelMoves=false;
 		if(!stretch) flags(e,kernelWrites);
 	}
+	static bool onlyWrites(string l,string column){
+		l=l.strip();
+		immutable start=column~".v[qi] = ";
+		return l.startsWith(start)&&!mentions(l[start.length..$],column);
+	}
 	// `once`: the statement is only for what it computes from the first row,
 	// which is the same in every row (a value of a classical type).
 	void kernelBlock(void delegate() emitBody,bool once=false){
@@ -6898,10 +6924,17 @@ final class Emitter{
 		scope(exit) kernelAround=outerAround;
 		locals=null; lines=null; enclosing=outerLocals; kernel="qi"; indent+=2; kernelWrites=null; kernelTurns=null; kernelTrees=null; kernelTreeTurns=null; kernelClassical=null; kernelNowClassical=null; kernelProbes=false; kernelAnyRow=false; kernelGone=null; kernelScratch=null; kernelNumbers=null; kernelModuli=null; kernelWidths=null;
 		scope(failure){ kernel=null; }
+		immutable sitesBefore=rowSites;
 		emitBody();
 		auto numbers=kernelNumbers;
 		auto inner=locals, bodyLines=lines, used=kernelTrees, classical=kernelClassical, gone=kernelGone;
 		bool probes=kernelProbes, anyRow=kernelAnyRow;
+		// Where rows can fail in different places, they go over the statement once more to find out which failure comes first in
+		// the program (see `qFirst`), or, where it changes what it reads, those that have not been there yet.
+		// (What a `forget` says has been asked for before.)
+		immutable asks=!once&&!stretch&&(rowSites+bodyLines.count!(l=>l.canFind("slqFailQ"))>=sitesBefore+2||bodyLines.any!(l=>l.canFind("slq_")));
+		immutable alters=asks&&!(kernelWrites.byKey.all!(k=>k in kernelBorn||bodyLines.all!(l=>!mentions(l,k)||onlyWrites(l,k)))&&used.byValue.all!(u=>u.defined||!u.written));
+		auto first=alters?"qFirst!true":"qFirst!false";
 		outerLocals=kernelAround.locals; outerLines~=kernelAround.before;
 		locals=outerLocals; lines=outerLines; enclosing=outerEnclosing; kernel=null; indent-=2; kernelTrees=null; kernelClassical=null;
 		foreach(var;kernelTreeTurns.keys.sort()){
@@ -7013,6 +7046,7 @@ final class Emitter{
 		foreach(l;head) line("\t"~l);
 		line("\tforeach(qi;qlo..qhi){");
 		if(leave.length) line(leave);
+		if(alters) line("\t\tscope(failure) qFailedRow = qi;");
 		foreach(l;taken) line("\t\t"~l);
 		foreach(l;start) line("\t\t"~l);
 		lines~=bodyLines;
@@ -7023,6 +7057,7 @@ final class Emitter{
 		if(!stretch) line(format("// slqK%s}",kid));
 		if(once||shaped.length||probes){
 			auto probe="qProbe(&"~name~(anyRow||mask=="null"?"":","~mask)~")";
+			if(asks) probe=format("%s(&%s,%s,true,{ %s; })",first,name,mask,probe);
 			line(format("static if (slqK%s) qGhostSays(&%s,%s,true,{ %s; }); else %s;",kid,name,mask,probe,probe));
 		}
 		foreach(l;shaped) line(l);
@@ -7034,8 +7069,10 @@ final class Emitter{
 		if(moves){
 			auto written=kernelWrites.keys.sort(), needs=format("%-(%s %)",written.map!(k=>"qNeed("~k~",null);"));
 			line(format("static ubyte m%s;",kid));
-			line(format("static if (slqK%s) { %s qRowsAndGhost(&%s,null); } else if(!qMovedRows(m%s,&%s%-(%s%))) { %s qRows(&%s,null); }",kid,needs,name,kid,name,written.map!(k=>","~k),needs,name));
-		}else if(!once) line(format("static if (slqK%s) qRowsAndGhost(&%s,%s); else qRows(&%s,%s);",kid,name,mask,name,mask));
+			auto alone=asks?format("%s(&%s,null,false,{ qRows(&%s,null); });",first,name,name):format("qRows(&%s,null);",name), ghosts=asks?"!("~first~")":"";
+			line(format("static if (slqK%s) { %s qRowsAndGhost%s(&%s,null); } else if(!qMovedRows(m%s,&%s%-(%s%))) { %s %s }",kid,needs,ghosts,name,kid,name,written.map!(k=>","~k),needs,alone));
+		}else if(asks) line(format("static if (slqK%s) qRowsAndGhost!(%s)(&%s,%s); else %s(&%s,%s,false,{ qRows(&%s,%s); });",kid,first,name,mask,first,name,mask,name,mask));
+		else if(!once) line(format("static if (slqK%s) qRowsAndGhost(&%s,%s); else qRows(&%s,%s);",kid,name,mask,name,mask));
 		else line(format("static if (slqK%s) qGhostRows(&%s,%s);",kid,name,mask));
 		foreach(l;after) line(l);
 		foreach(c;gone.keys.sort()){ line(c~".live=false;"); kernelWrites.remove(c); }
@@ -13727,7 +13764,7 @@ final class Emitter{
 						return coerce(tmp,arr,t,e);
 					}
 					BigInt lc, rc;
-					if(bt.kind==K.tuple&&constValue(se.l,lc)&&constValue(se.r,rc)&&lc>=0&&lc<=rc&&rc<=bt.elems.length){
+					if(bt.kind==K.tuple&&placeValue(se.l,lc)&&placeValue(se.r,rc)&&lc>=0&&lc<=rc&&rc<=bt.elems.length){
 						// Components side by side, each laid out in its own way.
 						auto pt=CTy(K.tuple);
 						pt.elems=bt.elems[cast(size_t)lc.toLong()..cast(size_t)rc.toLong()].dup;
@@ -13765,7 +13802,7 @@ final class Emitter{
 				return coerce(format("slqSlice(%s,%s,%s)",a,l,r),tb,t,e);
 			}
 			BigInt lc, rc;
-			immutable lk=constValue(se.l,lc), rk=constValue(se.r,rc);
+			immutable lk=placeValue(se.l,lc), rk=placeValue(se.r,rc);
 			if(t.kind==K.bits&&tb.kind==K.bits&&lk&&lc>=0&&lc+t.bits<=tb.bits&&(!rk||rc==lc+t.bits)&&lc<64)
 				return wrap(t,format("cast(long)(cast(ulong)(%s)>>%s)",expr(se.e),lc));
 			if(tb.kind==K.tuple&&lk&&rk&&lc>=0&&lc<=rc&&rc<=tb.elems.length){
@@ -13807,7 +13844,7 @@ final class Emitter{
 				// gate acts on what was taken.
 				if(auto pl=place(ie)){
 					BigInt k;
-					auto et=tb.kind==K.array||!constValue(ie.a,k)?tb.elems[0]:tb.elems[cast(size_t)k.toLong()];
+					auto et=tb.kind==K.array||!placeValue(ie.a,k)?tb.elems[0]:tb.elems[cast(size_t)k.toLong()];
 					auto p=format("t%sp",tmpCounter++), tmp=freshLocal(et);
 					line(format("auto %s = &%s;",p,pl));
 					line(format("%s = slqDup(*%s); slqZeroOut(*%s);",tmp,p,p));
@@ -13832,7 +13869,7 @@ final class Emitter{
 			if(tb.kind==K.array){ string a,i; both(a,i,expr(ie.e),indexCode(ie.a)); return format("slqAt%s(%s,%s)",canBeEmpty(ie.e,ie.a)?swapping?"Moved":"Any":"",a,i); }
 			if(tb.kind==K.tuple){
 				BigInt k;
-				if(constValue(ie.a,k)&&k>=0&&k<tb.elems.length) return "("~expr(ie.e)~").f"~text(k);
+				if(placeValue(ie.a,k)&&k>=0&&k<tb.elems.length) return "("~expr(ie.e)~").f"~text(k);
 				// A vector that is a struct has its components side by side.
 				if(tb.elems.length&&tb.elems.all!(x=>x.key()==tb.elems[0].key())){
 					auto tmp=freshLocal(tb);
@@ -14872,7 +14909,7 @@ final class Emitter{
 						return;
 					}
 					BigInt lc, rc;
-					if(!constValue(se.l,lc)||!constValue(se.r,rc)||lc<0||lc>rc||rc>bt.elems.length) unsupported(lhs,"assignment target");
+					if(!placeValue(se.l,lc)||!placeValue(se.r,rc)||lc<0||lc>rc||rc>bt.elems.length) unsupported(lhs,"assignment target");
 					immutable lo=cast(size_t)lc.toLong(), hi=cast(size_t)rc.toLong();
 					auto pt=CTy(K.tuple);
 					pt.elems=bt.elems[lo..hi].dup;
@@ -14974,7 +15011,7 @@ final class Emitter{
 				if(slotClass(oldT)!=slotClass(tb)){
 					auto src=local(bid.meaning.getName,oldT,false,false);
 					string[] fields;
-					if(constValue(ie.a,k)&&k>=0&&k<tb.elems.length){
+					if(placeValue(ie.a,k)&&k>=0&&k<tb.elems.length){
 						foreach(j,et;tb.elems) fields~=j==k?coerceGiven(value,vt,et,lhs,given):coerce(format("%s.f%s",src,j),oldT.elems[j],et,lhs);
 						auto built=tb.cname()~"("~fields.join(",")~")";
 						line(local(bid.meaning.getName,tb,true,false)~" = "~built~";");
@@ -14987,7 +15024,7 @@ final class Emitter{
 				}
 				auto base=local(bid.meaning.getName,tb,false,false);
 				if(!ownWrite(bid.meaning.getName,tb,true)) unsupported(lhs,"classical value written by a statement that runs once per branch");
-				if(constValue(ie.a,k)&&k>=0&&k<tb.elems.length){
+				if(placeValue(ie.a,k)&&k>=0&&k<tb.elems.length){
 					line(format("%s.f%s = %s;",base,k,coerceGiven(value,vt,tb.elems[cast(size_t)k.toLong()],lhs,given)));
 					return;
 				}
@@ -18430,7 +18467,7 @@ final class Emitter{
 			if(!h) return null;
 			auto t=cty(ty(ie.e),ie.e);
 			BigInt k;
-			immutable known=constValue(ie.a,k)&&k>=0;
+			immutable known=placeValue(ie.a,k)&&k>=0;
 			auto ix=known?text(k):"cast(size_t)("~exprAs(ie.a,CTy(K.big,0,true))~").toLong()";
 			if(t.kind==K.array) return h~"["~ix~"]";
 			if(t.kind==K.bits) return "QBit("~h~",cast(int)("~ix~"))";
@@ -19018,6 +19055,7 @@ class SlqError: Exception{
 	bool classical; // what failed has nothing to do with the basis state that it failed in: the highest bit of the place says so
 	void*[] frames; // where the functions that were running go on
 	bool worker;    // it happened in a thread that takes rows
+	bool traced;    // `calls` has been found out
 	this(string msg,uint at=0){ super(msg); this.at=at&0x7fff_ffff; classical=at>>31!=0; frames=slqFramesNow(); worker=slqIsWorker; }
 	// All that is told of it: the message with its place, and the calls that it
 	// happened in. (A program around the module that `--emit-d` writes can ask for it.)
@@ -19091,7 +19129,44 @@ string slqFunctionOf(const(char)[] symbol){
 // Finds out which calls an error happened in: the addresses that they return
 // to, put through the compiler's table of lines. (`addr2line` comes with the
 // linker. Without it the calls are not told.)
+// Whether one failure comes before another in the program: where the ways to them part, by where the calls or the places are.
+bool slqBefore(SlqError a,SlqError b){
+	uint[] way(SlqError e){ slqFindCalls(e); uint[] r; foreach_reverse(c;e.calls) r~=c; return r~e.at; }
+	auto x=way(a), y=way(b);
+	foreach(i;0..x.length<y.length?x.length:y.length) if(x[i]!=y[i]) return slqPlaceBefore(x[i],y[i]);
+	return false;
+}
+// (What is part of an expression is computed before it, whose place begins where the first part does, or before that.)
+bool slqPlaceBefore(uint a,uint b){
+	static struct Place{ string file; long line=-1, from, to; }
+	Place of(uint k){
+		import std.string : split, indexOf, lastIndexOf;
+		import std.utf : count;
+		import std.conv : to;
+		Place r;
+		auto places=slqPlaces.split('\n');
+		if(!k||k>places.length) return r;
+		auto place=places[k-1], parts=place.split('\t');
+		auto c=parts[0].lastIndexOf(':');
+		if(c<=0) return r;
+		auto l=parts[0][0..c].lastIndexOf(':');
+		if(l<=0) return r;
+		try{ r.from=to!long(parts[0][c+1..$]); r.line=to!long(parts[0][l+1..c]); }catch(Exception){ return r; }
+		r.file=parts[0][0..l];
+		immutable mark=place.indexOf('^');
+		r.to=r.from+(mark<0?1:cast(long)count(place[mark..$]));
+		return r;
+	}
+	auto x=of(a), y=of(b);
+	if(x.line<0||y.line<0||x.file!=y.file) return a<b;
+	if(x.line!=y.line) return x.line<y.line;
+	if(x.from<=y.from&&x.to>=y.to) return false;
+	if(y.from<=x.from&&y.to>=x.to) return true;
+	return x.from<y.from;
+}
 void slqFindCalls(SlqError e){
+	if(e.traced) return;
+	e.traced=true;
 	version(linux){
 		import core.sys.linux.link : dl_iterate_phdr, dl_phdr_info;
 		import core.sys.posix.stdio : popen, pclose;
@@ -22146,6 +22221,7 @@ void qShare(size_t units,size_t rows,scope void delegate(size_t,size_t) part,siz
 	size_t pieces=wide&&!qInLoop&&active>1?qPieces(rows,most?most:qItemMax,active):1;
 	if(pieces>units) pieces=units;
 	if(pieces<=1){ part(0,units); qFence(); return; }
+	qWasShared=true;
 	qLoopOver(units,pieces,part,qAuto&&!qDecided&&most==0&&(qParallelRows||(qDealFrom&&rows*qStride*8>=2*qDealFrom)),active);
 }
 void qChunks(size_t n,scope void delegate(size_t,size_t) part){ qShare(n,n,part); }
@@ -24088,9 +24164,50 @@ void qRowSays(scope void delegate(size_t,size_t) rows,Col mask,uint at){
 		if(fails) return again(true);
 	}
 }
+void qRowsAndGhost(alias first)(scope void delegate(size_t,size_t) rows,Col mask){
+	qGhostSays(rows,mask,false,{ first(rows,mask,false,{ qRows(rows,mask); }); });
+	qGhostRows(rows,mask);
+}
 void qRowsAndGhost(scope void delegate(size_t,size_t) rows,Col mask){
 	qGhostSays(rows,mask,false,{ qRows(rows,mask); });
 	qGhostRows(rows,mask);
+}
+// The simulator does a statement, the first block of a condition too, to all basis states before the next. So where rows fail in
+// different places, the failure is the one whose place comes first in the program, not that of the first row. When a row has
+// failed, all of them go over the statement once more, one by one; if it `alters` what it reads, only those after that row, as
+// those before it have not failed (or none if several threads had them). (No more than so many of those that fail: a million
+// of them would take minutes. `probing`: there are no columns for what it makes yet.)
+size_t qFailedRow;
+__gshared bool qWasShared;
+void qFirst(bool alters)(scope void delegate(size_t,size_t) rows,Col mask,bool probing,scope void delegate() run){
+	qFailedRow=size_t.max; qWasShared=false;
+	try run();
+	catch(SlqError e){
+		if(e.classical||qPhantom||qWhole) throw e;
+		size_t from=qFrom(mask);
+		static if(alters) if(!probing){ if(qWasShared||qFailedRow==size_t.max) throw e; from=qFailedRow+1; }
+		SlqError first=e;
+		void*[][] seen=[e.frames];
+		size_t failed=0;
+		Read m;
+		if(mask !is null) m=qRead(mask);
+		immutable g=slqGhost;
+		qProbing=probing;
+		slqRows++;
+		scope(exit){ slqRows--; qProbing=false; slqGhost=g; }
+		foreach(i;from..qN) if(mask is null||m[i]){
+			qRunBit=i>=qN0;
+			try rows(i,i+1);
+			catch(SlqError x){
+				slqGhost=g;
+				bool other=!x.classical;
+				foreach(s;seen) if(s==x.frames) other=false;
+				if(other){ seen~=x.frames; if(slqBefore(x,first)) first=x; }
+				if(++failed>=10_000||seen.length>=100) break;
+			}
+		}
+		throw first;
+	}
 }
 // Whether a basis state gets to a statement under a mask.
 bool qTaken(Col mask){
@@ -26456,7 +26573,6 @@ pragma(inline,true) const(long)* qFirstRow(){ return qDense?qDenseRow.ptr:qBuf; 
 struct QMover{ // the statement
 	void delegate(size_t,size_t) rows;
 	Col[] written; // the columns that it changes
-	bool inTurn;   // a row can fail
 	bool sure;     // it went well the last time
 	bool done, outside;
 }
@@ -26580,6 +26696,16 @@ void qMovesPlan(){
 		}
 	}
 }
+// (Where a row fails, nothing has changed yet: the statement is done row by row then, which says what fails first.)
+bool qMovesRun(size_t lo,size_t n){
+	immutable g=slqGhost;
+	slqRows++;
+	scope(exit){ slqRows--; qMovesHere=null; }
+	qRunBit=0;
+	try qMover.rows(lo,lo+n);
+	catch(SlqError e){ slqGhost=g; return false; }
+	return true;
+}
 // The rows from `lo` on, whose amplitudes are in `re` and `im`, or where the state is if these are null. False if they do not all fit.
 bool qMovesRows(size_t lo,size_t n,double* re,double* im){
 	if(qHoles){
@@ -26594,13 +26720,7 @@ bool qMovesRows(size_t lo,size_t n,double* re,double* im){
 	foreach(i;0..n) here.place[i]=lo+i;
 	here.re=re; here.im=im; here.outside=0; here.lo=lo; here.n=n;
 	qMovesHere=&here;
-	{
-		slqRows++;
-		scope(exit){ slqRows--; qMovesHere=null; }
-		qRunBit=0;
-		qMover.rows(lo,lo+n);
-	}
-	if(here.outside) return false;
+	if(!qMovesRun(lo,n)||here.outside) return false;
 	if(qHoles){ here.amps(); return qMovesPutSome(here.place.ptr,here.odd.ptr,here.re,here.im,n); }
 	if(here.re is null&&qDense){ auto from=qAmpsAt(qBuf,lo); qMovesPut(here.place.ptr,from,from+qImApart,n); return true; }
 	here.amps();
@@ -26686,22 +26806,21 @@ bool qMovedRows(ref ubyte misses,scope void delegate(size_t,size_t) rows,scope C
 			qMovesGive(words.ptr,c,lo,n);
 		}
 		foreach(k;0..m){ immutable a=*cast(Amp*)(made+k*st+as); h.re[which[k]]=a.re; h.im[which[k]]=a.im; }
-	},true,written);
+	},written);
 }
 // `misses`: at how many of the next times the statement is not tried again. False if it has still to be done.
 enum ubyte qWentWell=255;
 bool qMoved(ref ubyte misses,scope void delegate(size_t,size_t) rows,scope Col[] written...){
 	if(misses&&misses!=qWentWell){ misses--; return false; }
 	if(!qDense&&!qRun.on&&!qMayWait()) return false;
-	return qMovedBy(misses,rows,false,written);
+	return qMovedBy(misses,rows,written);
 }
-// (`inTurn`: the first rows come first, as one of them can fail.)
-bool qMovedBy(ref ubyte misses,scope void delegate(size_t,size_t) rows,bool inTurn,scope Col[] written){
+bool qMovedBy(ref ubyte misses,scope void delegate(size_t,size_t) rows,scope Col[] written){
 	import core.atomic : atomicLoad, atomicStore;
 	if(qPhantom||qAtOnce||qSlots>64||qSlots==0) return false;
 	if(qMovedInVain){ qMovedInVain--; return false; }
 	foreach(c;written) if(!c.isLive) return false;
-	auto mover=QMover(rows,written,inTurn,misses==qWentWell);
+	auto mover=QMover(rows,written,misses==qWentWell);
 	misses=0;
 	qMover=&mover;
 	scope(exit) qMover=null;
@@ -26720,7 +26839,7 @@ bool qMovedBy(ref ubyte misses,scope void delegate(size_t,size_t) rows,bool inTu
 	immutable units=(n+qMost-1)/qMost;
 	bool one(size_t t){ immutable lo=t*qMost; return qMovesRows(lo,n-lo<qMost?n-lo:qMost,null,null); }
 	// (Where it does not fit, the first rows say so, or the last ones, as a rule.)
-	immutable size_t tried=mover.sure?0:inTurn||units==1?1:2, from=tried?1:0;
+	immutable size_t tried=mover.sure?0:units==1?1:2, from=tried?1:0;
 	if(tried&&!one(0)||tried==2&&!one(units-1)){ misses=qHoles?0:7; return false; }
 	qCount(n,n);
 	shared bool other=false;
@@ -26749,7 +26868,7 @@ bool qMovePass(ref const int[64] now,ref bool holes){
 	foreach(b;0..bits) foreach(a;0..p.old) if(p.number[a]==b) p.gaps[k++]=b;
 	const gaps=p.gaps[0..k];
 	shared bool other=false, gone=false;
-	immutable size_t tried=qMover.sure||qMover.inTurn||blocks==1?1:2;
+	immutable size_t tried=qMover.sure||blocks==1?1:2;
 	void one(size_t t,double* re,double* im,long* words){
 		immutable number=qSpread(t,gaps);
 		const(long)* row=qBuf+number*st;
@@ -30763,11 +30882,18 @@ int main(string[] args){
 				return 1;
 			}
 			entries~=fd; direct[fd]=true;
-			// A single trailing `return e` gives the type the value was built with.
+			// The last `return e` gives the type the value was built with, unless there is one of another type: then what
+			// is returned becomes a value of the type of the function.
 			Expression last=fd.body_&&fd.body_.s.length?fd.body_.s[$-1]:null;
 			while(auto ce=cast(CompoundExp)last) last=ce.s.length?ce.s[$-1]:null;
 			auto re=cast(ReturnExp)last;
-			printTypes[fd]=re&&re.e&&re.e.type&&!cast(CallExp)re.e&&!Emitter.valueless(re.e.type)?re.e.type:fd.ftype.cod;
+			bool others(Expression e){
+				if(!e||cast(FunctionDef)e||cast(LambdaExp)e||cast(Type)e) return false;
+				if(auto x=cast(ReturnExp)e) return x.e&&x.e.type&&re.e&&re.e.type&&x.e.type!=re.e.type;
+				foreach(x;e.components) if(others(x)) return true;
+				return false;
+			}
+			printTypes[fd]=re&&re.e&&re.e.type&&!cast(CallExp)re.e&&!Emitter.valueless(re.e.type)&&!others(fd.body_)?re.e.type:fd.ftype.cod;
 		}
 	}
 	foreach(name;cli.roots){

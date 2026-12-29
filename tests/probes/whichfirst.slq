@@ -1,0 +1,34 @@
+// Basis states that fail in different places. The simulator does a statement, and the first block of a condition, to all of
+// them before the next one: so of all these failures it meets the one whose place comes first in the program.
+def low(k:!ℕ){ x:=2:!ℕ; y:=k as uint[10]; z:=y sub x; return z; }
+def twice(const x:uint[3])lifted{ y:=5 sub x; z:=x sub 2; return y+z; }
+def some(){ x:=0:uint[3]; for k in [0..3){ x[k]:=H(x[k]); } return x; }
+def a1(){ c:=H(0:𝔹); r:=if c then low(1) else low(1); return (c,r); }
+def a2(){ c:=H(0:𝔹); r:=if c then low(1) else low(0); return (c,r); }
+def a4(){ c:=H(0:𝔹); if c { x:=1:uint[4]; r:=x sub 2; } else { x:=1:uint[4]; r:=x sub 3; } return (c,r,x); }
+def a5(){ c:=H(0:𝔹); if c { r:=low(1); } else { r:=low(1); } return (c,r); }
+def a6(){ x:=some(); y:=6 sub x; return (x,y); }
+def a7(){ x:=some(); y:=(5 sub x)+(x sub 2); return (x,y); }
+def a8(){ x:=some(); y:=twice(x); return (x,y); }
+def a9(){ x:=some(); c:=H(0:𝔹); if c { y:=5 sub x; z:=x sub 2; } else { y:=x sub 1; z:=x sub 4; } return (x,c,y,z); }
+def a10(){ x:=some(); c:=H(0:𝔹); if c { if x[0]{ y:=6 sub x; } else { y:=5 sub x; } } else { y:=x sub 1; } return (x,c,y); }
+def a13(){ x:=some(); y:=twice(x) sub 7; return (x,y); }
+def a14(){ x:=some(); y:=if x[2] then 5 sub x else x sub 3; return (x,y); }
+def a16(){ x:=some(); y:=(x sub 7,3 sub x); return (x,y); }
+def a17(){ x:=some(); y:=[7 sub x,x sub 1,6 sub x]; return (x,y); }
+def a18(){ x:=some(); y:=[x sub 1,6 sub x]; return (x,y); }
+def a19(){ x:=some(); c:=H(0:𝔹); if c { y:=[7 sub x,6 sub x]; } else { y:=[x sub 1,0:uint[3]]; } return (x,c,y); }
+def both(const x:uint[3],const y:uint[3])lifted{ if x[0] { return x sub y; } else { return (y sub x)+(x sub 1); } }
+def b1(){ x:=some(); c:=H(0:𝔹); y:=5:uint[3]; if c { y+=(x sub 2); } else { y+=(x sub 1); } return (x,c,y); }
+def b2(){ x:=some(); y:=some(); z:=5:uint[3]; if x[1] { z-=1; z+=(x sub y); } else { z+=(y sub x); } return (x,y,z); }
+def b3(){ x:=some(); y:=some(); z:=both(x,y); return (x,y,z); }
+def b5(){ x:=some(); y:=some(); a:=[0:uint[3],1:uint[3]]; if y[0] { a[0]+=(x sub 3); } else { a[1]+=(3 sub x); } return (x,y,a); }
+def b6(){ x:=some(); a:=[1,2,3]:!uint[4][]; c:=H(0:𝔹); if c { y:=a[x]; } else { y:=a[7-x]; } return (x,c,y); }
+def b7(){ x:=some(); y:=some(); if x[0] { z:=(x sub 1)+(y sub 1); } else { z:=y sub 2; w:=x sub 1; forget(w=x-1); } return (x,y,z); }
+def b9(){ x:=some(); c:=H(0:𝔹); s:=dup(x); if c { forget(s=0); } else { forget(s=x sub 1); } return (x,c); }
+def b10(){ x:=some(); c:=H(0:𝔹); s:=dup(x); if c { forget(s=x); } else { forget(s=1); } return (x,c); }
+def b12(){ x:=some(); y:=some(); z:=[x sub 1,y sub 1]; w:=[z[0] sub 1,y sub 2]; return (x,y,z,w); }
+def b13(){ x:=some(); y:=some(); r:=0:uint[3]; for i in 0..3 { if x[i] { r+=(y sub i); } else { r+=(x sub i); } } return (x,y,r); }
+def b14(){ x:=some(); y:=some(); z:=(x sub 1,if y[0] then y sub 1 else x sub 2); return (x,y,z); }
+def b15(){ x:=some(); y:=some(); z:=0:uint[3]; z+=(x sub 1)+(y sub 1); return (x,y,z); }
+def main()⇒0;

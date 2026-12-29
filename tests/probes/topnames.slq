@@ -1,0 +1,20 @@
+// A pattern at the top whose length only a function with statements gives: the frontend does not take the value apart, and the
+// simulator has no such variables.
+def num_(k:!ℕ)lifted{ if k=0 { return 0; } return num_(k sub 1)+1; }
+def two(k:!ℕ)lifted⇒k;
+a~(b:_^num_(1)):=[1,2,3];
+c~(d:_^two(1)):=[1,2,3];
+e~(f:_^1):=[1,2,3];
+i:=4;
+def s1()⇒(a,b);
+def s2(){ print(1); return a; }
+def s3(){ print(1); return b.length; }
+def s4()⇒(c,d);
+def s5()⇒(e,f);
+def s7()⇒i;
+def s9(){ if i=5 { return a; } return [1]; }
+def s10(){ x:=H(0:𝔹); if x { print(a); } return x; }
+def s11(){ if i=4 { return a.length; } return 1; }
+def s12(){ return a[0]; }
+def s13(){ x:=0:uint[3]; x+=b[0]; return x; }
+def main()⇒0;
