@@ -1009,6 +1009,29 @@ class ProbeTests(unittest.TestCase):
                               for tool in (self.tools.silq, self.tools.slq2d)]
                 self.assertEqual((ours.returncode, ours.stdout, ours.stderr), (0, said.stdout, ""), said.stderr)
 
+    def test_long_tuples(self):
+        # A tuple with many components that are all numbers is an array, whatever their types are. (One of ten thousand would be
+        # a struct that the D compiler does not get through.)
+        calls = [*(f"a{k}()" for k in (1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 13, 15, 16, 17, 18, 19, 20, 21, 23, 25, 26, 27, 28, 29, 30)),
+                 *(f"b{k}()" for k in (1, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 24, 26, 27, 28, 29, 30)),
+                 *(f"c{k}()" for k in (1, 2, 3, 4, 5, 7, 8, 9, 11, 12, 13)), *(f"e{k}()" for k in range(1, 15) if k != 7), "g1()", "w1()", "w2()", "w3()"]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["longtuples.slq"], calls, "longtuples")
+        mismatch = "length mismatch for conversion to tuple"
+        differential.compare_failures(self, self.tools, PROBES, "longtuples.slq", [("g2()", mismatch), ("g3()", mismatch), ("g4()", mismatch),
+                                                                                    ("g5()", "negative value not representable as a natural number")])
+        self.superposed("longtuples.slq", [f"{name}()" for name in ('a12', 'b2', 'b4', 'b7', 'b8', 'b12', 'b25', 'c6', 'c10', 'c14', 'c15')], "longtuplestates")
+        source = self.work / "tenthousand.slq"
+        source.write_text("def main(){ x:=vector(10000,0); x[3]=5; x[9999]=x[3]-7; s:=0:!ℤ; for i in 0..10000 { s+=x[i]; } return (s,x[3..5]); }\n", encoding="utf-8")
+        ran = subprocess.run([self.tools.slq2d, "--run", str(source)], capture_output=True, text=True, timeout=120, check=False)
+        self.assertEqual((ran.returncode, ran.stdout), (0, "(3,(5,0))\n"), ran.stderr)
+        # (Nearly every tuple of integers as an array.)
+        with mock.patch.dict(os.environ, {"SLQ2D_LONG_TUPLE": "2"}):
+            differential.compare_expressions(self, self.tools, self.work, PROBES, ["splitannotations.slq"],
+                                             [f"a{k}()" for k in (2, 3, 10, 13, 14, 15, 29, 30, 38)], "longtuplesshort")
+            differential.compare_failures(self, self.tools, PROBES, "splitannotations.slq",
+                                          [(f"a{k}()", "negative value not representable as a natural number") for k in (1, 7, 12, 20, 31)])
+            self.superposed("longtuples.slq", ["b2()", "b12()", "c6()", "c10()", "c14()"], "longtuplesshortstates")
+
     def test_numbers_that_go_on_as_the_vector_of_their_bits(self):
         self.superposed("asbits.slq", [f"a{k}()" for k in range(1, 13)], "asbits")
 

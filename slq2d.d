@@ -3107,6 +3107,34 @@ final class Emitter{
 	}
 
 	// `place`: where in the value of `at` the value of the type is (see `fnPlaces`).
+	// A tuple with many components (a long vector of which one component has been given another type, `x[3]=5` in a `!𝔹^1000`)
+	// is an array, as a long vector is, if there is a type for all of them: the same, or that of the integers for classical numbers.
+	// (How many components are many, also for a vector.)
+	static size_t longTuple(){
+		static size_t n=0;
+		import std.process : environment;
+		if(!n) try n=to!size_t(environment.get("SLQ2D_LONG_TUPLE","17")); catch(Exception) n=17; // (for tests: from so many on)
+		return n;
+	}
+	bool joined(TupleTy tt,Expression at,ref CTy r){
+		if(tt.length<longTuple) return false;
+		bool numbers=true, alike=true;
+		foreach(k,run;tt.runs){
+			auto t=unclassical(run.type);
+			if(!isBoolTy(t)&&!isFixedIntTy(t)&&isNumericTy(t)!=NumericType.ℕt&&isNumericTy(t)!=NumericType.ℤt) return false;
+			auto c=cty(run.type,at);
+			if(c.kind!=K.scalar&&c.kind!=K.big) return false;
+			if(!k) r=c;
+			else if(c.key()!=r.key()) alike=false;
+			if(isQuantum(run.type)) numbers=false;
+		}
+		if(alike) return true;
+		if(!numbers) return false;
+		r=CTy(K.big,0,true);
+		return true;
+	}
+	// Whether components of the value of `e`, laid out as `t`, can have a type of their own that is narrower than that of all.
+	bool narrower(Expression e,CTy t){ return t.kind==K.array&&cast(TupleTy)unclassical(ty(e)); }
 	CTy cty(Expression t,Expression at,long[] place=null,int level=0){
 		if(t is null) unsupported(at,"expression that the frontend left without a type");
 		if(auto ct=cast(ClassicalTy)t) return cty(ct.inner,at,place,level);
@@ -3163,7 +3191,7 @@ final class Emitter{
 			bool lit=sizeValue(vt.num,n);
 			if(lit&&isBoolTy(vt.next)&&n>=1&&n<=64) return CTy(K.bits,cast(int)n.toLong(),false);
 			// A long or unknown length is an array; a short one a struct, like a tuple.
-			if(!lit||n>16) return CTy(K.array,0,false,[cty(vt.next,at,place~-1)]);
+			if(!lit||n>=longTuple) return CTy(K.array,0,false,[cty(vt.next,at,place~-1)]);
 			// (`!ℕ^f(2)` for a function `f`: to the frontend that is no tuple.)
 			if(!vt.num.asIntegerConstant()) t=vectorTy(vt.next,LiteralExp.makeInteger(ℤ(n.toLong())));
 		}
@@ -3172,6 +3200,7 @@ final class Emitter{
 			// `𝔹 × !𝔹` is a subtype of `𝔹^2` with no conversion node: same layout.
 			if(tt.length>=1&&tt.length<=64&&iota(tt.length).all!(i=>isBoolTy(tt[i])))
 				return CTy(K.bits,cast(int)tt.length,false);
+			if(auto lt=cast(TupleTy)t){ CTy el; if(joined(lt,at,el)) return CTy(K.array,0,false,[el]); }
 			auto r=CTy(K.tuple);
 			r.vec=cast(VectorTy)t!is null;
 			// (A function among the components is known by the component that makes it.)
@@ -3456,7 +3485,7 @@ final class Emitter{
 		if(isFunTy(t)){ found~=at.dup; return; }
 		if(auto vt=cast(VectorTy)t){
 			BigInt n;
-			if(!sizeValue(vt.num,n)||n>16){ fnPlaces(vt.next,at~-1,found); return; }
+			if(!sizeValue(vt.num,n)||n>=longTuple){ fnPlaces(vt.next,at~-1,found); return; }
 		}
 		if(auto at_=cast(ArrayTy)t){ fnPlaces(at_.next,at~-1,found); return; }
 		if(auto tt=t.isTupleTy()) foreach(i;0..tt.length) fnPlaces(tt[i],at~cast(long)i,found);
@@ -3489,7 +3518,7 @@ final class Emitter{
 			else break;
 		}
 		if(cast(ArrayTy)t) return true;
-		if(auto vt=cast(VectorTy)t){ BigInt n; return !sizeValue(vt.num,n)||n>16; }
+		if(auto vt=cast(VectorTy)t){ BigInt n; return !sizeValue(vt.num,n)||n>=longTuple; }
 		return false;
 	}
 	// The function at a place of the value of an expression: null if there
@@ -4112,7 +4141,7 @@ final class Emitter{
 		switch(helper){
 			// Lengths, widths and moduli are classical, whatever has them; and nothing can be made a value of ⊥, whatever
 			// it is, which the simulator says where it gets, also where no basis state does.
-			case "slqCheckVector", "slqCheckPattern", "slqSplit", "slqSameModulus", "slqSameLengths", "slqBitWidth", "slqResidue", "slqNoValue", "slqSome", "slqSomeMoved", "slqAtAny", "slqAtMoved": return true;
+			case "slqCheckVector", "slqCheckTuple", "slqCheckPattern", "slqSplit", "slqSameModulus", "slqSameLengths", "slqBitWidth", "slqResidue", "slqNoValue", "slqSome", "slqSomeMoved", "slqAtAny", "slqAtMoved": return true;
 			// What is written, by a statement or by what takes a component out.
 			case "slqSet", "slqRef", "slqSetQ", "slqRefQ", "slqSetBit", "slqSetBitZ", "slqSetBits", "slqSetSlice", "slqSetSliceQ":
 				if(cast(DefineExp)e||cast(AssignExp)e||cast(AAssignExp)e) return indices((cast(ABinaryExp)e).e1);
@@ -4340,7 +4369,7 @@ final class Emitter{
 	static bool takesPlace(string name){
 		switch(name){
 			case "slqFail", "slqFailQ", "slqAt", "slqAtAny", "slqAtMoved", "slqSome", "slqSomeMoved", "slqSet", "slqRef", "slqSetQ", "slqRefQ", "slqSetSliceQ", "slqDummyMod", "slqSwapBits", "slqSwapBitsZ", "slqSetSlice", "slqSlice", "slqBitsOf", "slqSetBits",
-				"slqSplit", "slqCheckLength", "slqBitsOfWidth", "slqCheckVector", "slqCheckPattern", "slqArrToBits", "slqBitsSlice", "slqBitsJoined", "slqNSub", "slqNSubU", "slqFill", "slqBit",
+				"slqSplit", "slqCheckLength", "slqBitsOfWidth", "slqCheckVector", "slqCheckTuple", "slqCheckPattern", "slqArrToBits", "slqBitsSlice", "slqBitsJoined", "slqNSub", "slqNSubU", "slqFill", "slqBit",
 				"slqSetBit", "slqFdiv", "slqFmod", "slqFdivU", "slqFmodU", "slqPow", "slqPowBy", "slqPowBit", "slqDiv", "slqFloor", "slqCeil", "slqRound", "slqFixed", "slqUnit",
 				"slqSameModulus", "slqWordToMod", "slqModToWord", "slqNat", "slqWrapZ", "slqZToBits", "slqBitsToZ", "slqSetBitZ", "slqBitZ", "slqRealPart",
 				"slqModRaw", "slqWideRaw", "slqTypeNumber", "slqReal1", "slqReal2", "slqHypot3", "slqFloat", "slqResidue", "slqNoFunction": return true;
@@ -5498,10 +5527,16 @@ final class Emitter{
 	// of it, as something that can be written: `x`, `x[i]`, `x[i][j]`,
 	// `x[i].f2`. Null if it is not such a place (a bit of a word, a component
 	// of a tuple at an index that is computed, unless the tuple is a vector).
+	// Whether a component is laid out in an array as it is elsewhere: not where a long tuple has a type for all (see `joined`).
+	bool sharedType(IndexExp ie){
+		if(!cast(TupleTy)unclassical(ty(ie.e))) return true;
+		auto tb=cty(ty(ie.e),ie.e);
+		return tb.kind!=K.array||tb.elems[0].key()==cty(ty(ie),ie).key();
+	}
 	string place(Expression e){
 		if(auto ie=cast(IndexExp)e){
 			auto tb=cty(ty(ie.e),ie.e);
-			if(tb.kind!=K.array&&tb.kind!=K.tuple) return null;
+			if(tb.kind!=K.array&&tb.kind!=K.tuple||!sharedType(ie)) return null;
 			auto b=place(ie.e);
 			if(!b) return null;
 			if(tb.kind==K.array) return format("%s(%s,%s)",refOf(ie.e),someOf(ie,b),expr(ie.a));
@@ -10091,7 +10126,7 @@ final class Emitter{
 			case K.big,K.wide,K.rat,K.real_,K.mod: return format("(%s<%s)",a,b);
 			case K.cplx: return "false"; // (always classical, so the same in every term of a state)
 			case K.array:
-				auto et=elementOf(type);
+				auto et=elementIn(type,t);
 				enforce(et!is null,"slq2d: cannot order values of type "~type.toString());
 				auto x=format("x%s",place.length), y=format("y%s",place.length);
 				if(hasFn(t)) return format("slqLessIn!((%s,%s)=>%s)(%s,%s)",x,y,lessCode(et,x,y,place~-1L),a,b);
@@ -10343,9 +10378,15 @@ final class Emitter{
 			locals[src]="const("~from.elems[0].cname()~")[] "~src~";";
 			line(src~" = "~code~";");
 			line(format("%s = new %s[%s.length];",dst,to.elems[0].cname(),src));
-			line(format("foreach (%s; 0..%s.length) {",i,src)); indent++;
-			line(format("%s[%s] = %s;",dst,i,part(format("(cast(%s)%s[%s])",from.elems[0].cname(),src,i),from.elems[0],to.elems[0],0)));
-			indent--; line("}");
+			void range(string from_,string to_,long k){
+				line(format("foreach (%s; %s..%s) {",i,from_,to_)); indent++;
+				line(format("%s[%s] = %s;",dst,i,part(format("(cast(%s)%s[%s])",from.elems[0].cname(),src,i),from.elems[0],to.elems[0],k)));
+				indent--; line("}");
+			}
+			// (The components of a long tuple, see `joined`, have types of their own.)
+			size_t at_=0;
+			if(auto lt=whole?cast(TupleTy)unclassical(whole):null) foreach(run;lt.runs){ range(text(at_),text(at_+run.count),at_); at_+=run.count; }
+			else range("0",src~".length",0);
 			return dst;
 		}
 		// An integer of a width that is computed, as its bits.
@@ -12945,6 +12986,11 @@ final class Emitter{
 			else return type;
 		}
 	}
+	// The same for a long tuple that is held as an array: a type that stands for those of all its components (see `joined`).
+	static Expression elementIn(Expression type,CTy t){
+		if(auto lt=cast(TupleTy)unclassical(type)) if(t.kind==K.array) return t.elems[0].kind==K.big?ℤt(true):lt[0];
+		return elementOf(type);
+	}
 	static Expression elementOf(Expression type){
 		type=shape(type);
 		if(auto at=cast(ArrayTy)type) return at.next;
@@ -13627,6 +13673,11 @@ final class Emitter{
 			if(to_.kind==K.wide&&isBoolTy(ty(ta.e))&&isQuantum(ty(ta.e))&&isFixedIntTy(shape(ty(e))))
 				line(format("slqBitWidth(%s,%s,%s);",widthCode(to_,e),!ta.constLookup,siteCode(e.loc,true)));
 			auto given=expr(ta.e);
+			// (A tuple that is an array, see `joined`: does the value have as many components?)
+			auto asked=to_.kind==K.array?cast(TupleTy)unclassical(ty(e)):null;
+			if(asked) if(auto own=unclassical(ty(ta.e)).isTupleTy()) if(own.length==asked.length) asked=null;
+			string checked(string code){ return format("slqCheckTuple(%s,%sL)",code,asked.length); }
+			if(asked&&from.kind==K.array) given=checked(given);
 			if(canBeNegative(ty(ta.e),ty(e))){
 				auto range=integerSpan(ta.e);
 				if(from.kind!=K.tuple&&from.kind!=K.array){ if(!range.known||range.lo<0) given="slqNat("~given~")"; }
@@ -13638,6 +13689,7 @@ final class Emitter{
 				}
 			}
 			auto code=converted(ta.e,given,ty(e),to_,e);
+			if(asked&&from.kind!=K.array) code=checked(code);
 			if(to_.kind==K.array||to_.kind==K.tuple) if(auto ct=elementOf(ty(e))) sizesRun(ct,e); // (the type of the components: see `sizesRun`)
 			// A vector whose length is computed is an array here: the length is checked.
 			// (Not for a member of a union, whose length is what the union binds.)
@@ -13761,7 +13813,7 @@ final class Emitter{
 						string l,r; both(l,r,exprAs(se.l,z),exprAs(se.r,z));
 						line(format("auto %s = slqSlice(%s,%s,%s);",v,bt.kind==K.array?base:format("(&%s.f0)[0..%s]",base,bt.elems.length),l,r));
 						line(format("%s = slqDup(%s); slqZeroOut(%s);",tmp,v,v));
-						return coerce(tmp,arr,t,e);
+						return coerce(tmp,arr,t,e,narrower(se.e,bt));
 					}
 					BigInt lc, rc;
 					if(bt.kind==K.tuple&&placeValue(se.l,lc)&&placeValue(se.r,rc)&&lc>=0&&lc<=rc&&rc<=bt.elems.length){
@@ -13799,7 +13851,7 @@ final class Emitter{
 			}
 			if(tb.kind==K.array){
 				string a,l,r; each(a,l,r,expr(se.e),exprAs(se.l,CTy(K.big,0,true)),exprAs(se.r,CTy(K.big,0,true)));
-				return coerce(format("slqSlice(%s,%s,%s)",a,l,r),tb,t,e);
+				return coerce(format("slqSlice(%s,%s,%s)",a,l,r),tb,t,e,narrower(se.e,tb));
 			}
 			BigInt lc, rc;
 			immutable lk=placeValue(se.l,lc), rk=placeValue(se.r,rc);
@@ -13866,7 +13918,11 @@ final class Emitter{
 				});
 				return tmp;
 			}
-			if(tb.kind==K.array){ string a,i; both(a,i,expr(ie.e),indexCode(ie.a)); return format("slqAt%s(%s,%s)",canBeEmpty(ie.e,ie.a)?swapping?"Moved":"Any":"",a,i); }
+			if(tb.kind==K.array){
+				string a,i; both(a,i,expr(ie.e),indexCode(ie.a));
+				auto v=format("slqAt%s(%s,%s)",canBeEmpty(ie.e,ie.a)?swapping?"Moved":"Any":"",a,i);
+				return sharedType(ie)?v:coerce(v,tb.elems[0],cty(ty(e),e),e);
+			}
 			if(tb.kind==K.tuple){
 				BigInt k;
 				if(placeValue(ie.a,k)&&k>=0&&k<tb.elems.length) return "("~expr(ie.e)~").f"~text(k);
@@ -14607,7 +14663,7 @@ final class Emitter{
 			// basis value, so measuring it changes nothing.
 			case "measure","M":
 				if(branch) unsupported(ce,"measurement inside a per-row statement");
-				return expr(arg);
+				return exprAs(arg,t);
 			case "X":
 				if(t.kind!=K.scalar||t.bits!=1) unsupported(ce,"X on a value that is not a single bit");
 				return "(("~expr(arg)~")^1)"; // a bit flip maps basis values to basis values
@@ -14999,6 +15055,11 @@ final class Emitter{
 				auto arr=local(bid.meaning.getName,tb,false,isQuantum(ty(ie.e)));
 				if(arr in kernelTrees) treeWrite(arr);
 				else if(!ownWrite(bid.meaning.getName,tb,true)) unsupported(lhs,"classical array written by a statement that runs once per branch");
+				// (A component of another type: then the variable continues as another array.)
+				if(!qbase) if(auto o=bid.meaning.getName in holds) if((o.kind==K.array||o.kind==K.bits||o.kind==K.tuple)&&slotClass(*o)!=slotClass(tb)){
+					auto was=local(bid.meaning.getName,*o,false,false);
+					line(format("%s = %s;",local(bid.meaning.getName,tb,true,false),coerce(was,*o,tb,lhs)));
+				}
 				auto i=indexCode(ie.a);
 				line(format("%s(%s,%s,%s);",setOf(ie.e),someOf(ie,arr),i,coerceGiven(value,vt,tb.elems[0],lhs,given)));
 				return;
@@ -15161,8 +15222,22 @@ final class Emitter{
 		string fits=null;
 		if(auto tt=cast(TupleTy)unclassical(to)){
 			line(format("if (%s.length == %s) {",v,tt.types.length)); indent++;
-			foreach(i,x;tt.types) naturals(format("%s[%s]",v,i),f[0],x);
+			foreach(i,x;tt.types) naturals(format("%s[%s]",v,i),f[$==1?0:i],x);
 			indent--; line("}");
+			return;
+		}
+		// (A long tuple: see `joined`.)
+		if(auto lt=cast(TupleTy)unclassical(from)){
+			size_t at=0;
+			foreach(run;lt.runs){
+				if(canBeNegative(run.type,t[0])){
+					auto x=format("t%s",tmpCounter++);
+					line(format("foreach (%s; %s[%s..%s]) {",x,v,at,at+run.count)); indent++;
+					naturals(x,run.type,t[0]);
+					indent--; line("}");
+				}
+				at+=run.count;
+			}
 			return;
 		}
 		if(auto vt=cast(VectorTy)unclassical(to)) fits=format("if (Z(cast(long)%s.length) == %s) ",v,sizeCode(vt.num));
@@ -15338,8 +15413,12 @@ final class Emitter{
 			return null;
 		}
 		if(auto tt=type.isTupleTy()){
-			if(ct.kind!=K.tuple||ct.elems.length!=tt.length) return null;
-			foreach(k;0..tt.length) if(mentions(tt[k])) if(auto inner=witnessOf(u,tt[k],format("%s.f%s",code,k),ct.elems[k],wt,at,layers,whole)) return inner;
+			if(ct.kind!=K.array&&(ct.kind!=K.tuple||ct.elems.length!=tt.length)) return null;
+			foreach(k;0..tt.length) if(mentions(tt[k])){
+				auto inner=ct.kind==K.array?witnessOf(u,tt[k],format("slqAt(%s,%sL)",code,k),ct.elems[0],wt,at,layers,whole):
+					witnessOf(u,tt[k],format("%s.f%s",code,k),ct.elems[k],wt,at,layers,whole);
+				if(inner) return inner;
+			}
 			return null;
 		}
 		return null;
@@ -18040,6 +18119,24 @@ final class Emitter{
 		if(gone.canFind("true")) return none;
 		return "if("~gone.join("||")~") "~none~" else{ "~print()~" }";
 	}
+	// The components of a long tuple that is held as an array (see `joined`), one loop for all that are printed alike.
+	string printRuns(TupleTy tt,CTy el,string v,bool brackets,bool json,scope string delegate(Expression type,string x,string i) one){
+		auto a=format("pa%s",printDepth), i=format("pi%s",printDepth);
+		printDepth++;
+		scope(exit) printDepth--;
+		string all, last;
+		size_t from=0, to=0;
+		void loop(){ if(from<to) all~=format("foreach(%s;%s..%s){ if(%s) putchar(','); %s } ",i,from,to,i,last); from=to; }
+		foreach(run;tt.runs){
+			auto type=el.kind!=K.big||json&&isBoolTy(run.type)?run.type:ℤt(true);
+			auto code=one(type,coerce(format("%s[%s]",a,i),el,cty(type,null),null),i);
+			if(code!=last) loop();
+			last=code;
+			to+=run.count;
+		}
+		loop();
+		return format("{ auto %s=%s; putchar('%s'); %sputchar('%s'); }",a,v,brackets?'[':'(',all,brackets?']':')');
+	}
 	string printer(Expression type,string v,bool exact=false,bool closed=false,long[] place=null,Expression fmt=null,string vv=null){
 		if(refs&&!isQuantum(type)&&!isFunTy(type)){
 			// A classical part of a variable that is held in columns: the same in every row.
@@ -18102,6 +18199,12 @@ final class Emitter{
 				}
 				return format("slqPrintBits(%s,%s,%s);",v,t.bits,mixed);
 			case K.array:
+				if(auto lt=cast(TupleTy)type){
+					auto ft=cast(TupleTy)fmt;
+					auto shown=ft&&ft.length==lt.length?ft:lt;
+					immutable alike=cast(VectorTy)fmt||shown.runs.all!(run=>pkey(run.type,exact)==pkey(shown[0],exact));
+					return printRuns(lt,t.elems[0],v,alike,false,(Expression et,string x,string i)=>part(i,false,()=>printer(et,x,exact,closed,place~-1),x));
+				}
 				auto et=elementOf(type);
 				enforce(et!is null,"slq2d: cannot print a value of type "~type.toString());
 				auto x=format("p%s",printDepth),i=format("pi%s",printDepth);
@@ -18433,6 +18536,7 @@ final class Emitter{
 			case K.fn: return quoted(`{"type":"function"}`);
 			case K.sum: return printPicked(type,v,(Expression x,string y)=>jsonPrinter(x,y,place));
 			case K.array:
+				if(auto lt=cast(TupleTy)shape(type)) return printRuns(lt,t.elems[0],v,true,true,(Expression et,string x,string i)=>jsonPrinter(et,x,place~-1));
 				auto et=elementOf(type);
 				enforce(et!is null,"slq2d: cannot print a value of type "~type.toString());
 				auto x=format("p%s",printDepth),i=format("pi%s",printDepth);
@@ -19969,6 +20073,7 @@ void slqSameLengths(T)(ref T a,ref T b,uint at){
 	}else static if(is(T==struct)&&__traits(hasMember,T,"f0")) foreach(i,ref x;a.tupleof) slqSameLengths(x,b.tupleof[i],at);
 }
 Z slqBitsOfWidth(Z v,long have,long want,uint at=0){ if(have!=want) slqFail("length mismatch for conversion to fixed-size integer",at); return v; }
+T[] slqCheckTuple(T)(T[] a,long n,uint at=0){ if(a.length!=n) slqFail("length mismatch for conversion to tuple",at); return a; }
 T[] slqCheckVector(T)(T[] a,Z n,uint at=0){ if(Z(cast(long)a.length)!=n) slqFail("length mismatch for conversion to vector",at); return a; }
 void slqCheckPattern(size_t have,size_t want,uint at=0){ if(have!=want) slqFail("length mismatch for pattern matching against array",at); }
 long slqArrToBits(const(long)[] a,int n,uint at=0){

@@ -158,6 +158,8 @@ A variable has a type at every place, and the frontend lets a statement change i
 - where control flow joins and the frontend records a conversion (the end of a block, the start of a loop), also from a column to what holds an array, or from a classical value to either;
 - where a quantum variable is assigned a classical value with `=`, what held it goes and the variable is the classical value. Rows that only differed in what was there before are one row then, with their amplitudes added, as in the simulator, which assigns without checking that the old value can be forgotten.
 
+A long vector of which one component gets another type, by `x[3] = 5` for an `x: !𝔹^1000`, is a tuple with a thousand components from there on. More than sixteen components that are all integers, of whatever types, are an array, as those of a long vector are. (As a struct with a field for each, they would take the D compiler longer than it is worth, or more memory than there is.) Other tuples are structs, however long. (`SLQ2D_LONG_TUPLE=n`, for tests: from so many components on, also of a vector.)
+
 In a function that works on a superposition all of this happens in a statement per row. What is classical afterwards is the same in every row and is taken from the first, like any classical value of a quantum variable. Under a quantum condition whose blocks run in place, a layout cannot change for some rows only: that is refused.
 
 ## Without superposition
