@@ -3640,9 +3640,10 @@ __gshared bool qaDirect;                   // for tests: nothing waits here
 __gshared ulong[] qaFixed;                 // the bits of the words that are the same in all rows, as far as that is known
 private enum QaM qaX=[0,0, 1,0, 1,0, 0,0], qaOneM=[1,0, 0,0, 0,0, 1,0];
 void qaWaitNothing(){
-	import core.stdc.stdlib : getenv;
+	import core.stdc.stdlib : getenv, atoi;
 	auto e=getenv("SLQ_QASM_WAIT");
 	qaDirect=e !is null&&e[0]=='0';
+	if(auto m=getenv("SLQ_QASM_MOVES")) qaMovesFrom=atoi(m); // (for tests: 1 for every list)
 	immutable w=qaWords.length;
 	qaQueued=0; qaCondsUsed=0; qaChecks=0; qaLoses=qaEnds=false;
 	qaMust=new ulong[w]; qaMay=new ulong[w]; qaLose=new ulong[w];
@@ -4399,6 +4400,30 @@ void qaQueueOut(){
 		if(qOweRows(&h.rows)) return;
 		full=false;
 	}
+	// What changes qubits for good moves the rows of a full state, as a rule (see `qMoved`). (A few times `X` wait as gates do.)
+	if(writes&&!qaDirect&&qMayWait()){
+		uint flips=0;
+		bool wide=ends||checks;
+		foreach(ref x;list){ if(x.flip) flips++; if(x.wide !is null||x.flip&&asksItself(x)) wide=true; }
+		if(wide||flips>=qaMovesFrom){
+			auto h=new QaHeld;
+			Col[] cols;
+			bool there=true;
+			ulong which=0;
+			foreach(k;0..qaWords.length) if(written[k]||ends&&qaLose[k]){
+				if(!qaWords[k].isLive){ there=false; break; }
+				cols~=qaWords[k]; h.changed~=cast(uint)k;
+				which=qaMix(which^written[k]^k);
+			}
+			if(there&&(!qaMisses[which&63]||qaMisses[which&63]==qWentWell)){
+				h.list=list; h.conds=qaConds; h.words=qaWordsOf(list,qaConds);
+				h.turned=qaTurnedList(list,qaConds,h.words,qN,h.changed.length);
+				if(qChecking) h.stays0=qaStays0;
+			}
+			if(there&&qMoved(qaMisses[which&63],&h.rows,cols)) return;
+			full=full&&qaFullNow();
+		}
+	}
 	// (For gates one by one: nothing but `X` and factors, each under conditions on other qubits.)
 	if(full) foreach(ref x;list) if(x.wide !is null||x.flip&&asksItself(x)){ full=false; break; }
 	if(full&&writes&&!qaDirect){ foreach(ref x;list) for(ulong left=x.flip;left;left&=left-1) if(!qaInFull(x.w*64+bsf(left))){ full=false; break; } }
@@ -4490,18 +4515,26 @@ QaRoom qaRoomFor(ref QaWords words){
 	return QaRoom(room,words.place,words.most);
 }
 // A list that waits in a full state.
+__gshared uint qaMovesFrom=16; // so many `X` under conditions, at least, if there is nothing else that gates cannot do
+__gshared ubyte[64] qaMisses;
 final class QaHeld{
 	QaWait[] list; QaCond[] conds; QaWords words; QaTurned turned;
+	uint[] changed; // the words that it changes for good, where it does not wait but moves the rows (and no row is to go at the end of it)
 	const(ulong)[] stays0; // (see `qaCheckKept`)
 	void check(uint k,size_t x,const(ulong)* now,size_t n){
 		align(64) ulong[qMost] was=void;
 		qTake(cast(long*)was.ptr,qaWords[k],x,n);
+		if(changed.length){ qaCheckKept(k,was.ptr,now,n); return; }
 		foreach(i;0..n) if((was[i]^now[i])&~stays0[k]) slqFail("SLQ_CHECK: a list that waits in a full state changes more than factors");
 	}
 	void rows(size_t lo,size_t hi){
 		align(64) double[qMost] ra=void, ia=void;
 		auto room=qaRoomFor(words);
 		immutable most=turned?turned.most:words.most;
+		ubyte[qMost] marked=void;
+		auto marks=changed.length?marked.ptr:null;
+		if(marks) marked[]=0;
+		scope(success) if(marks){ ubyte any=0; foreach(m;marked) any|=m; if(any) qMovesHere.outside|=1; }
 		for(size_t x=lo;x<hi;x+=most){
 			immutable n=x+most<hi?most:hi-x;
 			double* re=ra.ptr, im=ia.ptr;
@@ -4515,18 +4548,24 @@ final class QaHeld{
 					turned.load(planes,k,t.ptr,1,n);
 				}
 				qTakeAmps(re,im,x,n);
-				turned.run(planes,re,im,n,null);
+				turned.run(planes,re,im,n,marks);
 				qGiveAmps(re,im,x,n);
-				if(qChecking) foreach(k;words.used) if(qaWords[k].isLive){
+				foreach(k;words.used){
+					bool back=false;
+					foreach(j;changed) if(j==k) back=true;
+					if(!back&&!qChecking||!qaWords[k].isLive) continue;
 					turned.store(planes,k,t.ptr,1,n);
-					check(k,x,t.ptr,n);
+					if(back) qGiveBack(cast(long*)t.ptr,qaWords[k],x,n);
+					if(qChecking) check(k,x,t.ptr,n);
 				}
 				continue;
 			}
 			foreach(k;words.used){ auto c=qaWords[k]; if(c.isLive) qTake(cast(long*)room[k],c,x,n); else room[k][0..n]=qaFill[k]; }
 			qTakeAmps(re,im,x,n);
-			qaSteps(list,conds,room,re,im,n);
+			qaSteps(list,conds,room,re,im,n,marks);
+			if(marks&&qaEnds) foreach(k;words.used) qaEndOf(k,room[k],n,marks);
 			qGiveAmps(re,im,x,n);
+			foreach(k;changed) qGiveBack(cast(long*)room[k],qaWords[k],x,n);
 			if(qChecking) foreach(k;words.used) if(qaWords[k].isLive) check(k,x,room[k],n);
 		}
 	}
@@ -4587,6 +4626,13 @@ pragma(inline,false) void qaFlipRows(int N,bool own)(ulong* u,ulong flip,const(Q
 // (SLQ_CHECK=1: whether the list left as it was what it is said to leave so, see `qaChanges`.)
 __gshared const(ulong)[] qaWritten; // what it changes, by words,
 __gshared ulong[] qaStays0;         // and what it is said to make 0 at its end, as it was, so that it need not
+// What is said of the qubits of a word at the end of a list.
+void qaEndOf(uint k,ulong* t,size_t n,ubyte* marks){
+	immutable must=qaMust[k], may=qaMay[k], lose=qaLose[k], no=qaNot[k];
+	if(must) foreach(i;0..n) marks[i]|=(t[i]^no)&must?1:0;
+	if(may) foreach(i;0..n) marks[i]|=(t[i]^no)&may?2:0;
+	if(lose) foreach(i;0..n) t[i]^=(t[i]^no)&lose;
+}
 void qaCheckKept(uint k,const(ulong)* was,const(ulong)* now,size_t n){
 	immutable changes=qaWritten[k]|qaStays0[k]|(qaEnds?qaLose[k]:0);
 	foreach(i;0..n) if((was[i]^now[i])&~changes) slqFail("SLQ_CHECK: a list changes a qubit that it is said to leave as it was");
@@ -4623,13 +4669,7 @@ void qaRowsOf(QaWait[] list,QaTurned turned,ref QaWords plan,const(uint)[] chang
 	}
 	if(factors) foreach(i;0..n){ auto a=cast(const(Amp)*)(amps+i*st); re[i]=a.re; im[i]=a.im; }
 	qaSteps(list,qaConds,words,re.ptr,im.ptr,n,marks);
-	if(qaEnds) foreach(k;plan.used){
-		auto t=words[k];
-		immutable must=qaMust[k], may=qaMay[k], lose=qaLose[k], no=qaNot[k];
-		if(must) foreach(i;0..n) marks[i]|=(t[i]^no)&must?1:0;
-		if(may) foreach(i;0..n) marks[i]|=(t[i]^no)&may?2:0;
-		if(lose) foreach(i;0..n) t[i]^=(t[i]^no)&lose;
-	}
+	if(qaEnds) foreach(k;plan.used) qaEndOf(k,words[k],n,marks);
 	if(qChecking) foreach(k;plan.used) if(qaWords[k].isLive){
 		align(64) ulong[qMost] was=void;
 		auto p=cast(ulong*)base+qaWords[k].slot;

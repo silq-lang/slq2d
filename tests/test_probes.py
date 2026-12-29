@@ -441,6 +441,9 @@ class ProbeTests(unittest.TestCase):
         # first (`r17` to `r20`).
         # (`r9`, which is not large, is gates.)
         self.superposed("reflect.slq", [f"r{k}()" for k in range(1, 21)], "reflect")
+        # (On a few bits, too, where that is done as gates otherwise.)
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["reflect.slq"], [f"r{k}()" for k in range(1, 21)], "reflect",
+                                         {"SLQ_REFLECT_BITS": "2", "SLQ_FULL_ROWS": "2", "SLQ_CHECK": "1"})
 
     def test_full_states_whose_bits_look_like_a_sign(self):
         # `f1` and `f5` were wrong where gates wait: the rows of the state differed in bits 2 and up, as if those
@@ -941,6 +944,37 @@ class ProbeTests(unittest.TestCase):
         message = "negative value not representable as a natural number"
         differential.compare_failures(self, self.tools, PROBES, "splitannotations.slq", [(f"a{k}()", message) for k in (1, 4, 5, 7, 11, 12, 18, 20, 27, 31, 37, 39)])
 
+    def test_statements_that_move_the_rows_of_a_full_state(self):
+        # `x += y` and the like make other rows of the same state: amplitudes change places. Where they do not, as some rows
+        # are none that the state had, and in states that are not full, rows are written and put in order.
+        self.superposed("shifts.slq", [f"m{k}()" for k in range(1, 31)], "shifts")
+        # (Small states that are spread out over places of which not all have a row: to the last digit but for ties and signs of 0.)
+        for settings in ({"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "1", "SLQ_HOLES": "64"},
+                         {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "1", "SLQ_HOLES": "64", "SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2"}):
+            with self.subTest(settings=settings):
+                differential.compare_expressions(self, self.tools, self.work, PROBES, ["shifts.slq"],
+                                                 [f"m{k}()" for k in range(1, 31) if k not in (21, 29)], "shifts", settings)
+        import os
+        import subprocess
+        source = self.work / "cycle.slq"
+        source.write_text("""def main(){
+	x:=0:uint[12]; c:=0:𝔹;
+	for k in [0..12){ x[k]:=H(x[k]); }
+	for i in [0..40){ if c{ x+=1; }else{ x-=i; } c:=rotY(0.9,c); x⊕=1000; x[i%12]:=rotX(0.2,x[i%12]); }
+	(a,b):=measure(x,c);
+	return a<4096 && b<2;
+}""", encoding="utf-8")
+        binary = self.work / "cycle"
+        built = subprocess.run([self.tools.slq2d, f"--exe={binary}", str(source)], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               timeout=600, check=False)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        for settings in ({"SLQ_THREADS": "1"}, {"SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2"}, {"SLQ_THREADS": "1", "SLQ_CHECK": "1"}):
+            with self.subTest(**settings):
+                ran = subprocess.run([str(binary)], env={**os.environ, "SLQ_PROFILE": "1", **settings}, text=True, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, timeout=300, check=False)
+                self.assertEqual((ran.returncode, ran.stdout), (0, "1\n"), ran.stderr)
+                self.assertRegex(ran.stderr, r"the rows of a full state changed places 80 times, \d\d times with gates that waited")
+
     def test_numbers_that_go_on_as_the_vector_of_their_bits(self):
         self.superposed("asbits.slq", [f"a{k}()" for k in range(1, 13)], "asbits")
 
@@ -1363,6 +1397,14 @@ class ProbeTests(unittest.TestCase):
         for number, qubits in [(1, 8), (2, 8), (3, 8), (4, 8), (5, 8), (1, 13), (1, 16), (2, 16)]:
             with self.subTest(batch=number, qubits=qubits):
                 self.assertEqual(random_circuits.compare(silq, slq2d, number, qubits), [])
+
+    def test_random_walks_have_the_same_amplitudes(self):
+        # Walks that tests/random_walks.py makes up: statements that move the rows of a full state, or of one that is nearly full.
+        import random_walks
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number, size in [(1, 10), (2, 10), (3, 10), (4, 10), (5, 10), (6, 10), (1, 16), (2, 16)]:
+            with self.subTest(program=number, size=size):
+                self.assertEqual(random_walks.compare(silq, slq2d, number, size)[0], [])
 
     def test_random_temporaries_match_the_interpreter(self):
         # Programs that tests/random_temporaries.py makes up: variables made from registers in superposition and taken back.

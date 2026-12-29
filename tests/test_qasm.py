@@ -114,7 +114,8 @@ class QasmTests(unittest.TestCase):
         try:
             for how, seeds in (({}, range(400)), ({"SLQ_CHECK": "1"}, range(400, 500)), ({"SLQ2D_QASM_TABLE": "0"}, range(500, 530)),
                                ({"SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2", "SLQ_BUCKET_ROWS": "2"}, range(600, 700)), ({"SLQ_FULL_ROWS": "0"}, range(700, 800)),
-                               ({"SLQ_QASM_LATE": "1"}, range(800, 1100)), ({"SLQ_QASM_FUSE": "0", "SLQ_FULL_ROWS": "2"}, range(1100, 1200))):
+                               ({"SLQ_QASM_LATE": "1"}, range(800, 1100)), ({"SLQ_QASM_FUSE": "0", "SLQ_FULL_ROWS": "2"}, range(1100, 1200)),
+                               ({"SLQ_QASM_MOVES": "1", "SLQ_FULL_ROWS": "1", "SLQ_HOLES": "64", "SLQ_CHECK": "1"}, range(1200, 1300))):
                 os.environ.update(how)
                 try:
                     for seed in seeds:

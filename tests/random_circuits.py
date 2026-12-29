@@ -28,12 +28,13 @@ SMALL = [{"SLQ_FULL_ROWS": "0"},
          {"SLQ_FULL_ROWS": "1", "SLQ_CHECK": "1", "SLQ_PASS_BITS": "1"},
          {"SLQ_FULL_ROWS": "1", "SLQ_CHECK": "1", "SLQ_PASS_BITS": "2", "SLQ_DENSE_ROWS": "0"},
          {"SLQ_FULL_ROWS": "2", "SLQ_CHECK": "1", "SLQ_PASS_BITS": "3"},
-         {"SLQ_FULL_ROWS": "4", "SLQ_CHECK": "1", "SLQ_PASS_BITS": "14", **THREADS}]
+         {"SLQ_FULL_ROWS": "4", "SLQ_CHECK": "1", "SLQ_PASS_BITS": "14", **THREADS},
+         {"SLQ_FULL_ROWS": "1", "SLQ_CHECK": "1", "SLQ_HOLES": "64"}, {"SLQ_FULL_ROWS": "2", "SLQ_CHECK": "1", "SLQ_HOLES": "16", "SLQ_PASS_BITS": "2", **THREADS}]
 LARGE = [{"SLQ_FULL_ROWS": "0"},
          {"SLQ_CHECK": "1", "SLQ_THREADS": "1"},
          {"SLQ_FULL_ROWS": "64", "SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "64"},
          {"SLQ_FULL_ROWS": "64", "SLQ_DENSE_ROWS": "0", "SLQ_PASS_BITS": "9"},
-         {"SLQ_PASS_BITS": "11", "SLQ_THREADS": "2", "SLQ_PARALLEL_ROWS": "64"}]
+         {"SLQ_PASS_BITS": "11", "SLQ_THREADS": "2", "SLQ_PARALLEL_ROWS": "64"}, {"SLQ_CHECK": "1", "SLQ_HOLES": "32"}]
 
 
 class Circuit:
@@ -59,7 +60,7 @@ class Circuit:
         for _ in range(rng.randint(4, 25) if qubits <= 8 else rng.randint(10, 60)):
             self.lines.append(rng.choice(rng.choice([
                 [self.gate, self.gate, self.loop, self.phase], [self.controlled, self.controlled, self.chain],
-                [self.two, self.two, self.twos], [self.other]]))())
+                [self.two, self.two, self.twos], [self.other], [self.sums]]))())
         # (Last, so that what comes before is what it was without it.)
         if rng.random() < 0.35:
             self.lines.append(self.ancilla())
@@ -134,6 +135,33 @@ class Circuit:
         return self.rng.choice(([f"{number[0]}+=1;"] if number else []) + [
             f"phase({self.angle()});", f"if {self.condition()} {{ phase({self.angle()}); }} else {{ phase({self.angle()}); }}"]
             + ([f"if {a} {{ {b}:=H({b}); }}"] if a != b else []))
+
+    def sums(self):
+        """Statements that make a number another one: the rows of a full state change places."""
+        rng, number = self.rng, self.number()
+        if not number:
+            return self.gate()
+        name = number[0]
+        kind, length = next(r[1:] for r in self.registers if r[0] == name)
+        alike = [r[0] for r in self.registers if r[1:] == (kind, length) and r[0] != name]
+        free = [bit for bit in self.bits if bit.split("[")[0] != name]
+
+        def change():
+            what = rng.choice(alike) if alike and rng.random() < 0.6 else rng.randint(1, max(1, 2**(length - (kind == "int")) - 1))
+            return f"{name}{rng.choice(['+=', '-=', '⊕='])}{what};"
+
+        def step():
+            if free and rng.random() < 0.5:
+                bit = rng.choice(free)
+                used = [bit] if rng.random() < 0.5 or len(free) < 2 else rng.sample(free, 2)
+                condition = "&&".join(used)
+                # (No bit that it asks for can be in a register that changes.)
+                changes = change()
+                return f"if {condition} {{ {changes} }}" + (f" else {{ {change()} }}" if rng.random() < 0.4 else "")
+            if rng.random() < 0.25:
+                return f"if {name}{rng.choice(['=', '<', '≥'])}{number[1]} {{ phase({self.angle()}); }}"
+            return change()
+        return " ".join(step() for _ in range(rng.choice([1, 1, 2, 3])))
 
     def controlled(self):
         target = self.rng.choice(self.bits)

@@ -2423,6 +2423,13 @@ void hpDone(){
 void hpCheck(){
 	foreach(w,free;hpFree) if(free){
 		if(!qaWords[w].isLive){ if((qaFill[w]^qaNot[w])&free) slqFail("slq2d: a free qubit that is not 0; this is a bug in slq2d"); continue; }
+		if(qDense){ // (only amplitudes: the first row, and what differs in others)
+			import core.bitop : bsr;
+			ulong varies=qaFirst(w)^qaNot[w];
+			foreach(b;0..bsr(qN)) if(qFullCol[b] is qaWords[w]) varies|=qFullFlip[b];
+			if(varies&free) slqFail("slq2d: a free qubit that is not 0; this is a bug in slq2d");
+			continue;
+		}
 		auto c=qRead(qaWords[w]);
 		foreach(i;0..qN) if((cast(ulong)c[i]^qaNot[w])&free) slqFail("slq2d: a free qubit that is not 0; this is a bug in slq2d");
 	}

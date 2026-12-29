@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import differential  # noqa: E402
@@ -111,18 +112,12 @@ class HqirTests(unittest.TestCase):
         # (See random_hqir.py, which found the first two of the probes above.)
         folder = self.work / "random"
         folder.mkdir()
-        before = os.environ.get("SLQ2D_CACHE")
-        os.environ["SLQ2D_CACHE"] = str(self.work / "cache")
-        try:
-            for kind, first in (("words", 0), ("conditions", 0), ("rounds", 0)):
+        moves = {"SLQ_QASM_MOVES": "1", "SLQ_FULL_ROWS": "1", "SLQ_HOLES": "64", "SLQ_CHECK": "1"}
+        for kind, first, settings in (("words", 0, {}), ("conditions", 0, {}), ("rounds", 0, {}), ("words", 100, moves)):
+            with mock.patch.dict(os.environ, {"SLQ2D_CACHE": str(self.work / "cache"), **settings}):
                 for number in range(first, first + 8):
                     with self.subTest(kind=kind, number=number):
                         self.assertIn(random_hqir.compare(self.tools.silq, self.hqir or "-", self.tools.slq2d, kind, number, folder), ([], ["skipped"]))
-        finally:
-            if before is None:
-                del os.environ["SLQ2D_CACHE"]
-            else:
-                os.environ["SLQ2D_CACHE"] = before
 
     def test_fixed_point_functions(self):
         # The library's fixed-point functions, which hqir does not have, on classical values as the simulator
