@@ -1,3 +1,6 @@
+// Written in the D programming language
+// License: http://www.boost.org/LICENSE_1_0.txt, Boost License 1.0
+
 // The HQIR frontend of slq2d: what `silq --compile` and `hqir --dump` write,
 // read and translated to D on the runtime of the Silq frontend. A file of
 // HQIR is a list of functions, each a list of statements on registers in SSA

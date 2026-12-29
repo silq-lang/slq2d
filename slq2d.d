@@ -1,3 +1,6 @@
+// Written in the D programming language
+// License: http://www.boost.org/LICENSE_1_0.txt, Boost License 1.0
+
 // slq2d: run Silq programs by translating them to D.
 //
 // It links Silq's own frontend, so parsing, typing and lowering are Silq's;
@@ -23813,16 +23816,17 @@ void qGrow(ref long* p,ref size_t have,size_t bytes){
 	version(linux){
 		import core.sys.posix.sys.mman : mmap, munmap, MAP_PRIVATE, MAP_ANON, MAP_FAILED, PROT_NONE, PROT_READ, PROT_WRITE;
 		import core.sys.linux.sys.mman : MREMAP_MAYMOVE, MREMAP_FIXED, MADV_HUGEPAGE;
-		import core.sys.posix.unistd : sysconf, _SC_PAGESIZE;
-		immutable huge=size_t(2)<<20, page=cast(size_t)sysconf(_SC_PAGESIZE);
-		size_t len=((bytes+huge-1)&~(huge-1))+huge-page;
-		auto q=cast(ubyte*)mmap(null,len,have?PROT_NONE:PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
-		if(q is cast(ubyte*)MAP_FAILED) slqFail("out of memory");
-		immutable left=(-cast(size_t)q)&(huge-1);
-		if(left){ munmap(q,left); q+=left; len-=left; }
-		immutable right=len&(huge-1);
-		if(right){ len-=right; munmap(q+len,right); }
-		if(have&&mremap(p,have,len,MREMAP_FIXED|MREMAP_MAYMOVE,q) !is q) slqFail("out of memory");
+		enum size_t huge=2<<20;
+		immutable len=(bytes+huge-1)/huge*huge;
+		// (A stretch that is 2 MiB longer, of which the part from the first such boundary on stays. What is there already is
+		// mapped to it, as the stretch is not to be written into before.)
+		auto stretch=mmap(null,len+huge,have?PROT_NONE:PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
+		if(stretch is MAP_FAILED) slqFail("out of memory");
+		immutable begins=cast(size_t)stretch, at=(begins+huge-1)/huge*huge;
+		if(at>begins) munmap(stretch,at-begins);
+		munmap(cast(void*)(at+len),begins+huge-at);
+		auto q=cast(void*)at;
+		if(have&&mremap(p,have,len,MREMAP_MAYMOVE|MREMAP_FIXED,q) !is q) slqFail("out of memory");
 		if(have) if(auto asked=cast(size_t)p in qAskedFor){ qAskedFor[cast(size_t)q]=*asked; qAskedFor.remove(cast(size_t)p); }
 		// A small state stays in small pages: a program without much of a
 		// superposition should not pay for a huge one.
@@ -24231,7 +24235,7 @@ __gshared size_t qThreshold=64<<10, qItemMin=1<<10, qItemMax=16<<20, qChunk=256<
 // What a thread is to have of a loop at least (SLQ_THREAD_BYTES): a loop of less is done by fewer threads, as waking
 // them and handing the pieces around would take longer than the work, and a piece of a few rows is mostly that.
 __gshared size_t qThreadBytes=256<<10;
-__gshared bool qConfigured, qProfiling, qBuckets, qFused;
+__gshared bool qConfigured, qProfiling, qFused;
 // Unless SLQ_SORT or SLQ_STREAM say otherwise, the runtime finds out whether
 // memory sets the pace. In a loop over a state well beyond the caches, one
 // piece is done before the other threads may start, and timed; then the rest,
@@ -24257,7 +24261,7 @@ void qSample(double ratio){
 	qDecided=true;
 	if(qRatio<0.65){
 		qTight=true;
-		qFused=qBuckets;
+		qFused=true;
 		if(qDealFrom) qStreamFrom=qDealFrom;
 	}
 }
@@ -24283,12 +24287,9 @@ void qConfigure(){
 		immutable from=strtoul(e,null,10);
 		qStreamFrom=qDealFrom=from<<20;
 	}
-	// How rows are put in order: by dealing them into buckets first, or with
-	// SLQ_SORT=quick by the sort that qblaze has. SLQ_SORT=fused is the
-	// buckets again, with a statement that writes the second run dealing its
-	// rows into them itself (see qMulConst).
-	qBuckets=true;
-	if(auto e=getenv("SLQ_SORT")){ qBuckets=strcmp(e,"quick")!=0; qFused=strcmp(e,"fused")==0; }
+	// SLQ_SORT=fused: a statement that writes the second run deals its rows
+	// into the buckets of the sort itself (see qMulConst); else (`bucket`) it does not.
+	if(auto e=getenv("SLQ_SORT")) qFused=strcmp(e,"fused")==0;
 }
 // A core's share of its second-level cache, the smallest there is: what a
 // thread can work on without leaving that cache.
@@ -24671,7 +24672,7 @@ void qReport(){
 	immutable second=cast(double)MonoTime.ticksPerSecond, whole=(qStarted-qBegan)/second, split=qSplit/second;
 	// Whether this was built without its checks (slq2d --yolo) shows in its times.
 	version(D_NoBoundsChecks) enum checks="no bounds checks"; else enum checks="bounds checks";
-	fprintf(stderr,"slq2d: largest state %llu rows of %llu bytes, %llu threads, %s sort, %s\n",cast(ulong)qPeak,cast(ulong)(qPeakStride?qPeakStride:qStride)*8,cast(ulong)(qThreads?qThreads:1),qFused?"fused".ptr:qBuckets?"bucket".ptr:"quick".ptr,checks.ptr);
+	fprintf(stderr,"slq2d: largest state %llu rows of %llu bytes, %llu threads, %s sort, %s\n",cast(ulong)qPeak,cast(ulong)(qPeakStride?qPeakStride:qStride)*8,cast(ulong)(qThreads?qThreads:1),qFused?"fused".ptr:"bucket".ptr,checks.ptr);
 	// What is not a loop over rows runs on one thread whatever their number.
 	fprintf(stderr,"slq2d: %10.3f s  in all, of which %.3f s (%.2f%%) outside the loops that threads share\n",whole,whole-split,whole>0?100*(whole-split)/whole:0.0);
 	// Threads that wait, for a loop to reach them or for the last piece of one, are not at work.
@@ -24779,164 +24780,7 @@ pragma(inline,true) int qCmp(const(long)* a,const(long)* b,const(size_t)[] key){
 	}
 	return 0;
 }
-// The sort that qblaze has: the quicksort of Rust's standard library (pivot
-// by a median of three, of medians of three from a hundred rows on; a split
-// that moves each row once; insertion sort for twenty rows or fewer), with
-// the smaller side of every split handed to whichever thread is free, down to
-// stretches of 64 KiB, which one thread finishes. `one` is for a single key
-// column. One thing is added: rows equal to a pivot that nothing is below are
-// stepped over at once. A state in order has no equal rows, but one that a bad
-// forget has left should be found out and not take forever.
-struct QStretch{ long* v; size_t n; }
-struct QSort(bool one){
-	size_t st, ks;
-	const(size_t)[] key;
-	pragma(inline,true) bool less(const(long)* a,const(long)* b){
-		static if(one) return cast(ulong)a[ks]<cast(ulong)b[ks];
-		else return qCmp(a,b,key)<0;
-	}
-	void insertion(long* v,size_t n,long* tmp){
-		foreach(i;1..n){
-			auto tail=v+i*st, sift=tail-st;
-			if(!less(tail,sift)) continue;
-			qPut(tmp,tail,st);
-			long* gap;
-			for(;;){
-				qPut(sift+st,sift,st);
-				gap=sift;
-				if(sift is v) break;
-				sift-=st;
-				if(!less(tmp,sift)) break;
-			}
-			qPut(gap,tmp,st);
-		}
-	}
-	// Brings the rows that go before the pivot to the front and returns how
-	// many they are: those below it, or with `le` those not above it.
-	size_t split(bool le)(long* v,size_t len,const(long)* pivot,long* tmp){
-		if(!len) return 0;
-		pragma(inline,true) bool goes(const(long)* x){
-			static if(le) return !less(pivot,x);
-			else return less(x,pivot);
-		}
-		auto gap=tmp, left=v, right=v+len*st;
-		outer: for(;;){
-			while(left<right&&goes(left)) left+=st;
-			for(;;){
-				right-=st;
-				if(left>=right) break outer;
-				if(goes(right)) break;
-			}
-			qPut(gap,left,st);
-			qPut(left,right,st);
-			gap=right;
-			left+=st;
-		}
-		if(gap !is tmp) qPut(gap,tmp,st);
-		return (left-v)/st;
-	}
-	size_t pivotOf(long* v,size_t len){
-		auto a=v+len/4*st, b=v+len/4*2*st, c=v+len/4*3*st;
-		if(len>=8){
-			void sort2(ref long* x,ref long* y){ if(less(x,y)){ auto t=x; x=y; y=t; } }
-			void sort3(ref long* x,ref long* y,ref long* z){ sort2(x,y); sort2(y,z); sort2(x,y); }
-			if(len>=100){
-				void adjacent(ref long* x){ auto lo=x-st, hi=x+st; sort3(lo,x,hi); }
-				adjacent(a); adjacent(b); adjacent(c);
-			}
-			sort3(a,b,c);
-		}
-		return (b-v)/st;
-	}
-	void swap(long* a,long* b,long* tmp){
-		if(a is b) return;
-		qPut(tmp,a,st); qPut(a,b,st); qPut(b,tmp,st);
-	}
-	// Splits a stretch around a pivot, which ends up between the two sides:
-	// returns the number of rows before it.
-	size_t partition(long* v,size_t len,long* tmp){
-		swap(v,v+pivotOf(v,len)*st,tmp);
-		immutable lt=split!false(v+st,len-1,v,tmp);
-		swap(v,v+lt*st,tmp);
-		return lt;
-	}
-	// The rows at the front of a stretch that equal its first row, which nothing is below.
-	size_t same(long* v,size_t len,long* tmp){ return 1+split!true(v+st,len-1,v,tmp); }
-	void sort(long* v,size_t len,long* tmp){
-		while(len>20){
-			immutable lt=partition(v,len,tmp);
-			if(lt==0){ immutable eq=same(v,len,tmp); v+=eq*st; len-=eq; continue; }
-			sort(v,lt,tmp);
-			v+=(lt+1)*st; len-=lt+1;
-		}
-		insertion(v,len,tmp);
-	}
-}
-void qQuick(bool one)(QStretch[] todo,const(size_t)[] key){
-	import core.sync.mutex : Mutex;
-	import core.sync.condition : Condition;
-	import core.atomic : atomicOp, atomicLoad;
-	import core.time : MonoTime;
-	immutable st=qStride;
-	QSort!one s;
-	s.st=st; s.key=key; s.ks=key[0];
-	size_t rows=0;
-	foreach(t;todo) rows+=t.n;
-	qCount(rows,rows);
-	immutable wide=qWide(rows);
-	immutable began=qProfiling&&wide?MonoTime.currTime.ticks:0;
-	scope(exit) if(began){ immutable t=MonoTime.currTime.ticks-began; qSplit+=t; if(qCurrent.length) qSharedIn[qCurrent]+=t; }
-	immutable threads=wide&&qPieces(rows,qItemMax)>=2?qThreads:1;
-	immutable seq=65536/(st*8)>40?65536/(st*8):40;
-	auto m=new Mutex;
-	auto idle=new Condition(m);
-	auto stack=todo.dup;
-	size_t open=stack.length;
-	shared size_t moved;
-	void work(){
-		// A row to itself for every thread, on its stack: rows from the heap
-		// lie 48 bytes apart, and threads would fight over their cache lines.
-		long[64] space=void;
-		auto tmp=st<=64?space.ptr:(new long[st+16]).ptr+8;
-		for(;;){
-			m.lock();
-			while(!stack.length&&open) idle.wait();
-			if(!stack.length){ m.unlock(); break; }
-			auto t=stack[$-1];
-			stack=stack[0..$-1]; stack.assumeSafeAppend();
-			m.unlock();
-			auto v=t.v;
-			auto len=t.n;
-			size_t passed=0;
-			while(len>seq){
-				passed+=len;
-				immutable lt=s.partition(v,len,tmp);
-				if(lt==0){ immutable eq=s.same(v,len,tmp); v+=eq*st; len-=eq; continue; }
-				// The smaller side is for another thread, the larger is carried on with.
-				immutable after=len-lt-1;
-				QStretch sub;
-				if(lt<=after){ sub=QStretch(v,lt); v+=(lt+1)*st; len=after; }
-				else{ sub=QStretch(v+(lt+1)*st,after); len=lt; }
-				if(sub.n>1){
-					m.lock();
-					stack~=sub; open++;
-					m.unlock();
-					idle.notify();
-				}
-			}
-			s.sort(v,len,tmp);
-			atomicOp!"+="(moved,passed);
-			m.lock();
-			immutable done=--open==0;
-			m.unlock();
-			if(done) idle.notifyAll();
-		}
-	}
-	if(threads==1) work();
-	else qLoopOver(threads,threads,(lo,hi){ foreach(thread;lo..hi) work(); });
-	qCount(atomicLoad(moved),atomicLoad(moved));
-}
-// The usual way to put rows in order. They are first dealt into buckets by
+// How rows are put in order. They are first dealt into buckets by
 // the leading bits of their key, each thread its own share of the rows, and
 // every bucket is then sorted by itself, small enough to stay in a cache.
 // How wide the values of the key columns are is taken from a sample: a row
@@ -25187,7 +25031,8 @@ void qBucketInto(R)(R row,size_t n,long* dst,const(size_t)[] key,QGated* gate=nu
 		else foreach(i;0..m) qPut(to+i*ws,from+a[i].i*ws,ws);
 		return null;
 	}
-	// A row to make rows up in: on the stack of its thread (see qQuick).
+	// A row to make rows up in, for each thread on its stack: rows from the
+	// heap lie 48 bytes apart, and threads would fight over their cache lines.
 	pragma(inline,true) long* scratch(ref long[64] space){
 		if(st<=64) return space.ptr;
 		if(qRowBuf.length<st+16) qRowBuf.length=st+16;
@@ -25511,24 +25356,11 @@ void qSortRuns(){
 	auto outer=qCurrent;
 	qProfile("sorting rows");
 	auto key=qKeySlots(qPart !is null?qPart:qFix);
-	if(key.length){
-		immutable st=qStride;
-		if(qBuckets){
-			foreach(r;0..2) if(qDirty[r]){
-				// (Without the qubit that tells the runs apart, as in `key`.)
-				size_t before=0;
-				foreach(c;qKey[0..qDirty[r].from<qKey.length?qDirty[r].from:qKey.length]) if(c !is (qPart !is null?qPart:qFix)) before++;
-				qSortWithin(r?qN0:0,r?qN:qN0,key,before);
-			}
-		}else{
-			QStretch[] todo;
-			if(qDirty[0]&&qN0>=2) todo~=QStretch(qBuf,qN0);
-			if(qDirty[1]&&qN-qN0>=2) todo~=QStretch(qBuf+qN0*st,qN-qN0);
-			if(todo.length){
-				if(key.length==1) qQuick!true(todo,key);
-				else qQuick!false(todo,key);
-			}
-		}
+	if(key.length) foreach(r;0..2) if(qDirty[r]){
+		// (Without the qubit that tells the runs apart, as in `key`.)
+		size_t before=0;
+		foreach(c;qKey[0..qDirty[r].from<qKey.length?qDirty[r].from:qKey.length]) if(c !is (qPart !is null?qPart:qFix)) before++;
+		qSortWithin(r?qN0:0,r?qN:qN0,key,before);
 	}
 	qDirty[]=QOrder.init;
 	qProfile(outer);
@@ -31508,7 +31340,7 @@ long qGateMeasure(Col c,long tm,const double[8] m,Col mask){
 		qProfile(null);
 		return o;
 	}
-	if(qBuckets&&c is qPart&&qFix is null&&!qDirty[0]&&qN-qN0>qBucketRows){
+	if(c is qPart&&qFix is null&&!qDirty[0]&&qN-qN0>qBucketRows){
 		// The second run has yet to be put in order, or to be made at all:
 		// the gate is applied while it is.
 		immutable owed=qGhost&&qLazy.on&&qLazy.c.isLive;
@@ -32327,6 +32159,8 @@ string compilerIdentity(string dc){
 // before, and returns the path of the executable (null after an error).
 // How programs are built: the compiler and its flags, and where.
 string ghostSetting(bool none){ return "enum slqGhosts = "~(none?"false":"true")~";\n"; }
+// What D code begins with that has the runtime in it.
+immutable withRuntime="// Generated by slq2d; do not edit. The runtime, which every program has, is part of slq2d:\n// License: http://www.boost.org/LICENSE_1_0.txt, Boost License 1.0\n";
 struct Toolchain{
 	import std.path: baseName, buildPath;
 	string dc, cache;
@@ -32360,7 +32194,7 @@ struct Toolchain{
 	bool noGhosts;
 	// (`machines`: for a program of HQIR or OpenQASM, which has them. A Silq program is compiled against a runtime without:
 	// the compiler reads all of the runtime for each program.)
-	string runtimeSource(bool machines){ return "// Generated by slq2d; do not edit.\nmodule slqrt;\n"~ghostSetting(noGhosts)~(machines?runtime:silqRuntime); }
+	string runtimeSource(bool machines){ return withRuntime~"module slqrt;\n"~ghostSetting(noGhosts)~(machines?runtime:silqRuntime); }
 	string[] quickFlags(){ return flags.filter!(f=>f!="-O3").array~"-O0"; }
 	// The flags for the linker of a program that is run from the cache: the quickest one that is there, as the system's own
 	// takes as long as half of the rest for a small program. (A program built to keep is linked as the compiler does it.)
@@ -32803,7 +32637,7 @@ int runWords(string delegate(string) code,const(ubyte)[] words,string what,ref C
 		if(cli.emitPath.length&&cli.emitPath!="-"){
 			auto wordsFile=cli.emitPath.setExtension(".words");
 			std.file.write(wordsFile,words);
-			File(cli.emitPath,"w").write("// Generated by slq2d; do not edit.\nmodule slqmain;\n",ghostSetting(cli.noGhosts),runtime,code(baseName(wordsFile)));
+			File(cli.emitPath,"w").write(withRuntime,"module slqmain;\n",ghostSetting(cli.noGhosts),runtime,code(baseName(wordsFile)));
 		}else{
 			stderr.writeln("slq2d: of a program of ",what,", --emit-d needs a file, beside which its words are written");
 			return 1;
@@ -33971,7 +33805,7 @@ int main(string[] args){
 	}
 	if(cli.emit){
 		auto to=cli.emitPath.length&&cli.emitPath!="-"?File(cli.emitPath,"w"):stdout;
-		to.write("// Generated by slq2d; do not edit.\nmodule slqmain;\n",ghostSetting(cli.noGhosts),silqRuntime,Emitter.laidOut(program,false,0));
+		to.write(withRuntime,"module slqmain;\n",ghostSetting(cli.noGhosts),silqRuntime,Emitter.laidOut(program,false,0));
 		foreach(table;em.globalDecls) to.write(table,"\n");
 		return 0;
 	}

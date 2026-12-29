@@ -1,3 +1,6 @@
+// Written in the D programming language
+// License: http://www.boost.org/LICENSE_1_0.txt, Boost License 1.0
+
 // The OpenQASM frontend of slq2d: programs of OpenQASM 2 and 3, read and
 // translated for the runtime of the Silq frontend. Gates, measurements and what
 // is done if a bit is set are a table that the runtime goes through, where

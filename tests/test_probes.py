@@ -233,7 +233,7 @@ class ProbeTests(unittest.TestCase):
             self.assertLess(abs(multiple - round(multiple)), Fraction(order, 2**29), text)
         self.assertGreater(len(set(results)), 6)
         for threads in (2, 5):
-            for sort in ("bucket", "quick", "fused"):
+            for sort in ("bucket", "fused"):
                 with self.subTest(threads=threads, sort=sort):
                     self.assertEqual(run(threads, SLQ_PARALLEL_ROWS="1", SLQ_SORT=sort), results)
         # Rows written past the cache, from a state of 1 MiB on.
@@ -259,7 +259,7 @@ class ProbeTests(unittest.TestCase):
         built = subprocess.run([self.tools.slq2d, "--yolo", f"--exe={binary}", f"--run-on=({modulus},{base})", str(bench)],
                                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600, check=False)
         self.assertEqual(built.returncode, 0, built.stderr)
-        for sort in ("bucket", "quick", "fused"):
+        for sort in ("bucket", "fused"):
             with self.subTest(build="yolo", sort=sort):
                 self.assertEqual(run(1, SLQ_SORT=sort), results)
                 self.assertEqual(run(3, SLQ_PARALLEL_ROWS="1", SLQ_SORT=sort, SLQ_STREAM="1"), results)
@@ -279,14 +279,13 @@ class ProbeTests(unittest.TestCase):
                                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600, check=False)
         self.assertEqual(built.returncode, 0, built.stderr)
         for threads in ("1", "2", "5"):
-            for settings in ({}, {"SLQ_SORT": "fused"}, {"SLQ_SORT": "quick"}, {"SLQ_STREAM": "1", "SLQ_CHUNK": "4096"}):
+            for settings in ({}, {"SLQ_SORT": "fused"}, {"SLQ_STREAM": "1", "SLQ_CHUNK": "4096"}):
                 with self.subTest(threads=threads, **settings):
                     ran = subprocess.run([str(binary)], env={**os.environ, "SLQ_THREADS": threads, "SLQ_PARALLEL_ROWS": "1",
                                                              "SLQ_PROFILE": "1", **settings},
                                          text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300, check=False)
                     self.assertEqual((ran.returncode, ran.stdout), (0, "1\n"), ran.stderr)
-                    if settings.get("SLQ_SORT") != "quick":
-                        self.assertRegex(ran.stderr, r"measured gates were applied in the sort of the second run: \d\d with no pass after it")
+                    self.assertRegex(ran.stderr, r"measured gates were applied in the sort of the second run: \d\d with no pass after it")
         # A modulus of 27 bits with an order of 4,096: few rows with long
         # keys, so that a bucket leaves 24 bits to sort by, which is three
         # passes over its rows and not two.
@@ -1714,7 +1713,7 @@ class ProbeTests(unittest.TestCase):
             return ran.stdout
         plain = run(SLQ_THREADS="1")
         for threads in ("2", "5"):
-            for sort in ("bucket", "quick", "fused"):
+            for sort in ("bucket", "fused"):
                 with self.subTest(threads=threads, sort=sort):
                     self.assertEqual(run(SLQ_THREADS=threads, SLQ_PARALLEL_ROWS="1", SLQ_SORT=sort), plain)
         # States of more than two rows through the buckets of the sort, which
@@ -1725,8 +1724,7 @@ class ProbeTests(unittest.TestCase):
                 with self.subTest(threads=threads, buckets="always", **settings):
                     self.assertEqual(run(SLQ_THREADS=threads, SLQ_PARALLEL_ROWS="1", SLQ_BUCKET_ROWS="2", **settings), plain)
         large = differential.build(self.tools, self.work, PROBES, "large.slq", ["roundTrip", "ghz", "parity"], "large")
-        for threads, sort, stream in (("1", "bucket", "0"), ("3", "bucket", "0"), ("1", "quick", "0"), ("3", "quick", "0"),
-                                      ("3", "bucket", "1")):
+        for threads, sort, stream in (("1", "bucket", "0"), ("3", "bucket", "0"), ("3", "bucket", "1")):
             with self.subTest(threads=threads, sort=sort, stream=stream, rows="2^20"):
                 ran = subprocess.run(
                     [str(large)], env={**os.environ, "SLQ_THREADS": threads, "SLQ_SORT": sort, "SLQ_STREAM": stream}, text=True,

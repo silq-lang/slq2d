@@ -11,8 +11,8 @@ time went (the program's own SLQ_PROFILE report), so that the output can be
 pasted into a message as it is. Without N and A it takes a modulus whose
 superposition has about two million rows; `--list` prints larger ones, with
 how much work each is. `--sort` runs everything once per way of sorting rows:
-`bucket` is the default of slq2d, `quick` the sort that qblaze has, and
-`fused` the buckets with the multiplication dealing its products into them.
+`bucket`, and `fused`, where the multiplication deals its products into the
+buckets of the sort itself.
 `--stream` does the same for SLQ_STREAM, the size of state in MiB from which
 rows are written past the cache (0: never; `default`: leave it to slq2d), and
 `--env NAME=a,b` for any other setting, such as SLQ_PIN=0,1. Left to itself,
@@ -57,7 +57,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--slq2d", default=str(HERE.parent / "build" / "slq2d"))
     parser.add_argument("--threads", default=None, help="comma-separated; default: powers of two up to the CPUs")
-    parser.add_argument("--sort", default=None, help="comma-separated ways of sorting rows to compare: bucket, quick, fused")
+    parser.add_argument("--sort", default=None, help="comma-separated ways of sorting rows to compare: bucket, fused")
     parser.add_argument("--stream", default=None, help="comma-separated values of SLQ_STREAM to compare, such as default,0,64")
     parser.add_argument("--env", action="append", default=[], metavar="NAME=a,b",
                         help="another setting to compare values of (`default`: not set); may be given several times")
