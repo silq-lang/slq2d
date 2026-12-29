@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import differential  # noqa: E402
@@ -241,6 +242,37 @@ void main(){
         binary = self.work / "nothing"
         self.assertEqual(self.run_tool(self.tools.slq2d, f"--exe={binary}", "--root=notmain", "nomain.slq"), (0, "", ""))
         self.assertEqual(self.run_tool(str(binary)), (0, "", ""))
+
+    def test_functions_as_an_object_file(self):
+        # The same functions as an object file for another program, compiled as a whole or in parts, with their declarations
+        # beside it: also one that has two versions, and one that is put in place of its calls.
+        compiler = self.run_tool(self.tools.slq2d, "--help")[2].rsplit("the D compiler is ", 1)[1].strip()
+        for parts in ("1", "3:0"):
+            with self.subTest(parts=parts), mock.patch.dict(os.environ, {"SLQ2D_PARTS": parts, "SLQ2D_PARTS_SHOW": "1"}):
+                folder = self.work / f"object{parts[0]}"
+                folder.mkdir()
+                roots = [f"--root={name}" for name in ("notmain", "tenth", "counted", "stepped")]
+                self.assertEqual(self.run_tool(self.tools.slq2d, f"--object={folder / 'functions.o'}", *roots, "nomain.slq"), (0, "", ""))
+                self.assertEqual(sorted(file.name for file in folder.iterdir()), ["functions.o", "slqmain.di", "slqrt.di"])
+                (folder / "around.d").write_text("""import slqmain, std.stdio, std.traits;
+void main(){
+    Parameters!slq_stepped[1] n=Z(3);
+    auto step=&slq_stepped;
+    foreach(q;0..3) write(step(q&1,n)," ");
+    try step(0,Z(0));
+    catch(SlqError e) write(e.msg);
+    write(" ", slq_notmain(), " ", slq_counted(Z(20)).toString(), " ", slq_tenth(Z(2)).toString());
+    try slq_tenth(Z(0));
+    catch(SlqError e) write("|", e.msg, "|", e.rendered);
+}
+""", encoding="utf-8")
+                subprocess.run([compiler, "-of=around", "around.d", "functions.o"], cwd=folder, check=True)
+                self.assertEqual(self.run_tool(str(folder / "around")),
+                                 (0, "3 2 3 result of sub is negative 1 4 5|division by zero|nomain.slq:2:24: error: division by zero\n"
+                                     "def tenth(n:!ℕ){ return 10 div n; }\n                        ^───────\n", ""))
+        code, _, error = self.run_tool(self.tools.slq2d, f"--object={self.work / 'none.o'}", "--run=second()", "other.slq")
+        self.assertEqual(code, 1)
+        self.assertIn("--exe is for that", error)
 
     def test_the_same_program_every_time(self):
         # What slq2d writes for a program does not depend on where in memory things are. Tables of what is worked

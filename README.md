@@ -50,6 +50,7 @@ and slq2d adds its own:
 | `--and-run=exp` | one more expression in the same program; may be repeated |
 | `--root=name` | also translate this function, without running it; may be repeated |
 | `--emit-d[=file]` | print the D program, or write it to a file, instead of running it. Where there is nothing to run, only `--root`s (a file without the main function), the D program has no `main`: it is the module `slqmain`, for a program that has one and calls the functions |
+| `--object=file` | build the functions that `--root` names as an object file for another program, which imports `slqmain`: `slqmain.di`, beside `file`, declares them and imports `slqrt.di`, the runtime with the types of numbers, which is in the object file as well. It is compiled as a program that runs is, a large one in parts (see below), where the D code of `--emit-d` is work for one compiler |
 | `--exe=file` | build the program as `file` and do not run it |
 | `--dc=cmd`, `--dflags=flags` | D compiler (default `$DC`, else the pinned one) and its flags. The default, `-O3 -mcpu=native`, is optimized for the processor of this machine and keeps bounds checks and assertions; a program that is to run on another machine wants `--dflags=-O3`. On x86, `-disable-slp-vectorization` goes before them, see below |
 | `--yolo` | build without those checks (`-O3 -release -boundscheck=off -mcpu=native`): a program that would have failed one of them does something undefined instead. On the benchmark below the difference stayed within what equal runs differ by, on both machines that it was timed on |
