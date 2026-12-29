@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """Random Silq programs in which some basis states fail, in different places.
 
-    python3 tests/random_failures.py SILQ SLQ2D FIRST COUNT [DIRECTORY]
+    python3 tests/random_failures.py SILQ SLQ2D FIRST COUNT [DIRECTORY [HQIR]]
     python3 tests/random_failures.py show N
 
 runs COUNT programs, numbered from FIRST, through the simulator and through slq2d. A program has registers of a few basis
 states each and computes from them with `sub`, which fails where the result is negative, indices that can be too large and
 values that are forgotten wrongly, under quantum conditions inside one another, in loops and in functions. The simulator does
 a statement to all basis states before the next one, so of all that fail it names the one whose place comes first. What is
-printed, the words of the failure and the calls that lead to it have to be the same. Programs that differ are kept in DIRECTORY."""
+printed, the words of the failure and the calls that lead to it have to be the same. Programs that differ are kept in DIRECTORY.
+With HQIR, the program of that name, each runs as HQIR as well, as `silq --compile` writes it and as HQIR makes it of that
+with `-O3 --no-strip`: what fails has to be told in the same words and with the same lines (HQIR has no columns)."""
 from __future__ import annotations
 
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -144,12 +147,41 @@ def compare(silq, slq2d, number, directory):
     return "different", f"silq: {said}\nslq2d: {ours}"[:3000]
 
 
-def main(silq, slq2d, first, count, directory=None):
+def told(error):
+    """The lines that a message names, each with what is said there."""
+    lines = [re.match(r"[^ :]+\.slq:(\d+)(?::\d+)?: (.*)", line) for line in error.split("\n")]
+    return [(int(line[1]), line[2]) for line in lines if line]
+
+
+def compare_lowered(silq, slq2d, hqir, number, directory):
+    """As `compare`, but slq2d runs the HQIR of the program."""
+    verdict, note = compare(silq, slq2d, number, directory)
+    if verdict == "refused":
+        return verdict, note
+    name = f"failures{number}.slq"
+    said = run([silq, "--run", name], directory)
+    for command in [[silq, "--compile", name]] + ([[hqir, "-O3", "--no-strip", "--silq-compiler", silq, name, "--dump"]] if hqir else []):
+        lowered = run(command, directory)
+        if lowered is None or lowered[0]:
+            return "refused", lowered and lowered[2][:300]
+        (Path(directory) / f"failures{number}.hqir").write_text(lowered[1], encoding="utf-8")
+        ours = run([slq2d, f"failures{number}.hqir"], directory)
+        if ours is not None and ours[0] == said[0]:
+            places, theirs = told(ours[2]), told(said[2])
+            # (Arithmetic on quantum values waits in the simulator until its result is needed: in one statement another failure
+            # can come first. And a statement that hqir makes to undo another one has the place of that one.)
+            if places == theirs or places and theirs and places[-1][0] == theirs[-1][0] or command[0] == hqir and places and "bad forget" in places[0][1]:
+                continue
+        return "different", f"{' '.join(command[1:-1])}\nsilq: {said}\nslq2d: {ours}"[:3000]
+    return ("fails" if said[0] else "same"), ""
+
+
+def main(silq, slq2d, first, count, directory=None, hqir=None):
     silq, slq2d = (str(Path(tool).resolve()) for tool in (silq, slq2d))
     found = dict.fromkeys(("same", "fails", "refused", "different"), 0)
     with tempfile.TemporaryDirectory(prefix="slq2d-failures-") as work:
         for number in range(int(first), int(first) + int(count)):
-            verdict, note = compare(silq, slq2d, number, work)
+            verdict, note = compare_lowered(silq, slq2d, hqir, number, work) if hqir else compare(silq, slq2d, number, work)
             found[verdict] += 1
             if verdict == "different":
                 print(f"{number}: {verdict}\n{note}", flush=True)

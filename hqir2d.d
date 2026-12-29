@@ -1147,7 +1147,8 @@ final class Lowering{
 		bool any=false;
 		string within(size_t k){ return k<s.calls.length?s.calls[k].fn:f.name; }
 		void add(string file,int line,string fn){
-			immutable at=line>0?site(file,cast(uint)line):0;
+			// (A function value is called by way of a function that hands on what it holds, `silq_indirect.f`: that is no call.)
+			immutable at=line>0&&!fn.startsWith("silq_indirect.")?site(file,cast(uint)line):0;
 			auto said=at?"":says(fn);
 			w~=[str(said),at];
 			any|=at||said.length;
@@ -2451,6 +2452,7 @@ void hpBegin(){
 	qaWaitNothing();
 	qaLazy=false;
 	qaDone=&hpDone;
+	if(hqVWheres.length) qaWhereNow=&hqNode;
 }
 // Another word, 0 in all rows. It has no column until something in it is not the same in all rows any more: many
 // qubits are gone again before the list with what makes them is done.
@@ -2463,6 +2465,7 @@ void hpGrow(){
 		qaDefs.length=m; qaTime.length=m; qaCounts.length=m; qaReadBy.length=m; qaLast.length=m; qaAskedAt.length=m; qaPend.length=m; qaHas.length=m;
 		qaTurner.length=m; qaAsker.length=m; qaTurns.length=m; qaAsks.length=m; qaGone.length=m; qaWanted.length=m;
 		hpHeld.length=m; hpFirst.length=m;
+		if(hqVWheres.length) qaEndWhere.length=m;
 	}
 	if(qaConds.length<8*(w+1)+8192) qaConds.length=16*(w+1)+8192;
 	hpFree~=ulong.max; hpLeft~=0;
@@ -2470,6 +2473,7 @@ void hpGrow(){
 }
 // The list is done: those that are 0 now are free. A word that has nothing else needs no column.
 void hpDone(){
+	if(hqNodes.length>1){ hqNodes.length=1; hqNodes.assumeSafeAppend(); hqNodeTime++; } // (no check asks for them any more)
 	foreach(w,ref left;hpLeft){
 		if(left){ hpFree[w]|=left; qaFixed[w]|=left; left=0; if(w<hpLow) hpLow=w; }
 		auto c=qaWords[w];
@@ -2683,7 +2687,7 @@ void hpGo(uint id,HC h){
 	if(hcNever(h)){ hpClear(at); return; }
 	if(qaHas[at]==2) qaPendOut(at);
 	immutable known=hpZero(at);
-	if(!known){ (hqChecking?qaMust:qaMay)[at>>6]|=1UL<<(at&63); qaEnds=true; }
+	if(!known){ (hqChecking?qaMust:qaMay)[at>>6]|=1UL<<(at&63); qaEnds=true; if(hqChecking&&qaEndWhere.length) qaEndWhere[at]=hqNode(); }
 	hpAway(at);
 	if(!known&&qaDirect) qaQueueOut();
 }
@@ -4303,6 +4307,7 @@ void hpInstall(ref HpKept k){
 	qaLast=k.last; qaAskedAt=k.askedAt; qaDefs=k.defs; qaTime=k.time; qaCounts=k.counts; qaReadBy=k.readBy; qaPend=k.pend; qaHas=k.has; hpHeld=k.held; hpLow=k.low;
 	hpCopies=k.copies; hpCopied=k.copied; hpSpare=k.spare; hpFirst=k.first;
 	if(qaConds.length<8*qaWords.length+8192) qaConds.length=16*qaWords.length+8192;
+	if(hqVWheres.length&&qaEndWhere.length<qaDefs.length) qaEndWhere.length=qaDefs.length;
 }
 // A function from its start to its end: what happened first is what fails, if both a forget and something after it do.
 void hpRun(uint fi,HV[] c,ref HV[] cr,ref HQ[] qr){
@@ -4546,9 +4551,31 @@ void hqVmRun(VMode mode,Q)(VFn* f,HV[] cv,Q[] qv,Q[][] sv,HC ctl,uint fi=uint.ma
 	scope(exit){ if(hqVmProfiling&&fi!=uint.max){ hqVmStack=hqVmStack[0..$-1]; hqVmStack.assumeSafeAppend(); } hqVmCur=outer; hqFrame=here.up; }
 	foreach(k,ref s;f.stated){ here.at=k; hqVmStmt!mode(s,cv,qv,sv,ctl); }
 }
-// The functions that are running, each at one of its statements, the innermost first.
-struct HqFrame{ HqFrame* up; VFn* f; size_t at; }
+// The functions that are running, each at one of its statements, the innermost first. (`node`: that as a number, see `hqNode`.)
+struct HqFrame{ HqFrame* up; VFn* f; size_t at; size_t nodeAt; ulong nodeTime; uint node; }
 __gshared HqFrame* hqFrame;
+// Where the program was at a check that waits: a statement, and the call that its function was running for.
+struct HqNode{ uint up; uint where; bool loop; }
+__gshared HqNode[] hqNodes=[HqNode.init];
+__gshared ulong hqNodeTime=1;
+uint hqNode(){
+	// (Down from the first of the functions around that has its number already: a loop can be a million calls deep.)
+	static HqFrame*[] way;
+	size_t n=0;
+	auto h=hqFrame;
+	for(;h&&(h.nodeTime!=hqNodeTime||h.nodeAt!=h.at);h=h.up){
+		if(n==way.length) way.length=way.length?2*way.length:64;
+		way[n++]=h;
+	}
+	uint last=h?h.node:0;
+	while(n){
+		h=way[--n];
+		hqNodes~=HqNode(last,h.f.stated[h.at].where,h.f.loop);
+		last=h.node=cast(uint)(hqNodes.length-1);
+		h.nodeAt=h.at; h.nodeTime=hqNodeTime;
+	}
+	return last;
+}
 __gshared const(uint)[] hqVWheres;
 // Where something fails: in the Silq file, as far as the HQIR has the places, with the calls that it happened in, and in the
 // words of the simulator, if it is a function of Silq's library that says so.
@@ -4556,20 +4583,23 @@ void hqWhere(SlqError e){
 	uint[] places;
 	uint says;
 	bool loop=false;
-	for(auto h=hqFrame;h;h=h.up){
-		if(immutable at=h.f.stated[h.at].where){
-			immutable n=hqVWheres[at-1];
-			foreach(k;0..n){
-				if(!k&&loop) continue;
-				immutable said=hqVWheres[at+2*k], place=hqVWheres[at+2*k+1];
-				if(place) places~=place;
-				else if(!places.length&&hqVStrs[said].length) says=said;
-			}
+	void one(uint at,bool isLoop){
+		if(at) foreach(k;0..hqVWheres[at-1]){
+			if(!k&&loop) continue;
+			immutable said=hqVWheres[at+2*k], place=hqVWheres[at+2*k+1];
+			if(place) places~=place;
+			else if(!places.length&&hqVStrs[said].length) says=said;
 		}
-		loop=h.f.loop;
+		loop=isLoop;
 	}
-	if(says&&e.msg=="Aborted") e.msg=hqVStrs[says];
+	// (Where the program was at a check that has waited.)
+	if(immutable then=qaFailedAt){ qaFailedAt=0; for(uint k=then;k;k=hqNodes[k].up) one(hqNodes[k].where,hqNodes[k].loop); }
+	else for(auto h=hqFrame;h;h=h.up) one(h.f.stated[h.at].where,h.f.loop);
+	// (Whether an array has a component is asked first, as in the simulator, and whether the index is one of them for each basis state.)
+	if(says&&e.msg=="bad forget"&&hqVStrs[says]=="array index out of bounds") e.msg="index out of bounds";
+	else if(says&&(e.msg=="Aborted"||e.msg=="bad forget")) e.msg=hqVStrs[says];
 	if(places.length){ e.at=places[0]; e.calls=places[1..$]; }
+	else if(!slqPlaces.length) e.hint="note: this HQIR has no places in a Silq file; `hqir` keeps them with `--no-strip`\n";
 	e.traced=true;
 }
 private struct VS{

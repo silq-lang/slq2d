@@ -19200,6 +19200,7 @@ class SlqError: Exception{
 	void*[] frames; // where the functions that were running go on
 	bool worker;    // it happened in a thread that takes rows
 	bool traced;    // `calls` has been found out
+	string hint;    // told after it
 	this(string msg,uint at=0){ super(msg); this.at=at&0x7fff_ffff; classical=at>>31!=0; frames=slqFramesNow(); worker=slqIsWorker; if(slqWhereNow) slqWhereNow(this); }
 	// All that is told of it: the message with its place, and the calls that it
 	// happened in. (A program around the module that `--emit-d` writes can ask for it.)
@@ -19207,7 +19208,7 @@ class SlqError: Exception{
 		slqFindCalls(this);
 		auto r=said~slqSays("error: ",msg,at,coloured);
 		foreach(c;calls) r~=slqSays("note: ","called from here",c,coloured);
-		return r;
+		return r~hint;
 	}
 }
 bool slqIsWorker;

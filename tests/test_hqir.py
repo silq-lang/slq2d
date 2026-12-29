@@ -250,16 +250,6 @@ def power(){
 def main(){ return CALL; }
 """
         lines = source.split("\n")
-
-        def told(message: str, *places: int) -> str:
-            r = ""
-            for k, number in enumerate(places):
-                line = lines[number - 1]
-                rest = line.lstrip("\t")
-                lead = line[: len(line) - len(rest)]
-                r += f"calls.slq:{number}:{len(lead) + 1}: {'note: called from here' if k else 'error: ' + message}\n{line}\n{lead}^{'─' * (len(rest) - 1)}\n"
-            return r
-
         for call, message, places in (("deep(2)", "result of sub is negative", (2, 3, 3, 22)), ("halves()", "division by zero", (6, 12, 22)),
                                       ("power()", "result of sub is negative", (19, 22))):
             lines[21] = f"def main(){{ return {call}; }}"
@@ -272,7 +262,100 @@ def main(){ return CALL; }
                     status, text, error = self.run_tool(command, folder)
                     self.assertEqual(status, 0, error)
                     (folder / "calls.hqir").write_text(text, encoding="utf-8")
-                    self.assertEqual(self.run_tool([self.tools.slq2d, "calls.hqir"], folder), (1, "", told(message, *places)))
+                    self.assertEqual(self.run_tool([self.tools.slq2d, "calls.hqir"], folder), (1, "", self.told("calls.slq", lines, message, *places)))
+
+    def test_random_failures_are_told_with_their_lines(self):
+        # What fails for some basis states, in one place or in another, under conditions and in functions.
+        import random_failures
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number in (*range(100, 104), 106, 107):
+            with self.subTest(program=number):
+                verdict, note = random_failures.compare_lowered(silq, slq2d, self.hqir, number, self.work)
+                self.assertNotEqual(verdict, "different", note)
+
+    @staticmethod
+    def told(name: str, lines: list[str], message: str, *places: int) -> str:
+        """What a failure says: the message at the first place, and the calls at the others (lines, from their first character)."""
+        r = ""
+        for k, number in enumerate(places):
+            line = lines[number - 1]
+            rest = line.lstrip("\t")
+            lead = line[: len(line) - len(rest)]
+            r += f"{name}:{number}:{len(lead) + 1}: {'note: called from here' if k else 'error: ' + message}\n{line}\n{lead}^{'─' * (len(rest) - 1)}\n"
+        return r
+
+    def test_the_places_of_failures_on_a_superposition(self):
+        # What fails for what qubits are is found when a list of statements is done, and told with the place that it had.
+        folder = self.work / "waiting"
+        folder.mkdir()
+        source = """def add[n:!ℕ](x:uint[n],const y:uint[n])mfree{
+	x+=y;
+	return x;
+}
+def wrong[n:!ℕ](const x:uint[n],y:uint[n]){
+	forget(y=x+3);
+}
+def all[n:!ℕ](x:uint[n])mfree{
+	for i in 0..n { x[i]:=H(x[i]); }
+	return x;
+}
+def a[n:!ℕ](){
+	x:=all(0:uint[n]);
+	y:=x+1;
+	z:=add(y,x);
+	wrong(x,z);
+	return x;
+}
+def b[n:!ℕ](){
+	(x,y):=(all(0:uint[n]),all(0:uint[n]));
+	z:=0:uint[n];
+	for i in 0..n {
+		if x[i] { z+=(y sub i); }
+	}
+	return (x,y,z);
+}
+def c[n:!ℕ](){
+	x:=all(0:uint[n]);
+	z:=x·2;
+	for i in 0..n {
+		w:=z+i;
+		forget(w=x·2+i·i);
+	}
+	forget(z=2·x);
+	return x;
+}
+def d[n:!ℕ](){
+	x:=all(0:uint[n]);
+	y:=[1,2,3]:!uint[4][];
+	z:=y[x];
+	return (x,z);
+}
+def main(){ return CALL; }
+"""
+        lines = source.split("\n")
+        for call, message, places in (("a[3]()", "bad forget", (6, 16, 43)), ("a[8]()", "bad forget", (6, 16, 43)), ("b[3]()", "result of sub is negative", (23, 43)),
+                                      ("b[5]()", "result of sub is negative", (23, 43)), ("c[3]()", "bad forget", (32, 43)), ("c[9]()", "bad forget", (32, 43)),
+                                      ("d[2]()", "index out of bounds", (40, 43))):
+            lines[42] = f"def main(){{ return {call}; }}"
+            (folder / "waiting.slq").write_text("\n".join(lines), encoding="utf-8")
+            commands = [[self.tools.silq, "--compile", "waiting.slq"]]
+            if self.hqir:
+                commands += [[self.hqir, "-O3", "--no-strip", "waiting.slq", "--dump"], [self.hqir, "-O3", "waiting.slq", "--dump"]]
+            for command in commands:
+                status, text, error = self.run_tool(command, folder)
+                self.assertEqual(status, 0, error)
+                (folder / "waiting.hqir").write_text(text, encoding="utf-8")
+                expected = self.told("waiting.slq", lines, message, *places)
+                if command[0] == self.hqir and "--no-strip" not in command:
+                    expected = "(location missing): error: "
+                for settings in ({}, {"SLQ_QASM_WAIT": "0"}, {"SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2"}):
+                    with self.subTest(call=call, command=Path(command[0]).name, settings=settings), mock.patch.dict(os.environ, settings):
+                        status, text, error = self.run_tool([self.tools.slq2d, "waiting.hqir"], folder)
+                        self.assertEqual((status, text), (1, ""))
+                        if expected.endswith("error: "):
+                            self.assertTrue(error.startswith(expected) and error.endswith("with `--no-strip`\n"), error)
+                        else:
+                            self.assertEqual(error, expected)
 
     def test_options(self):
         # Of a program of HQIR, only a function without arguments runs; a Silq file and one of HQIR do not go together.

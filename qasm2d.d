@@ -3578,6 +3578,7 @@ struct QaWait{
 	uint before;         // the step that changed the same qubit before this one, plus 1, or 0
 	ubyte check;         // no row may be where they hold (see `qaNone`)
 	bool gone;           // something undid it
+	uint where;          // of a check: where the program is, see `qaWhereNow`
 	QaWide wide;         // something else that it does
 	ulong time;          // when it came into the list
 }
@@ -3608,6 +3609,23 @@ __gshared uint qaChecks; // so many of the list are checks
 __gshared ulong[] qaMust, qaMay, qaLose;
 __gshared bool qaEnds;
 __gshared void function() qaDone; // what is to be done when a list is
+// Where the program is, as a number that grows: a program of HQIR can say it. It is kept for each check of the list, and for
+// each qubit that has to be 0 at the end of it, by places. If some row does not pass, the least of those that it does not pass
+// (`qaBadAt`) says where the program has failed, which is found out only when the list is done (`qaFailedAt`, 0: here).
+__gshared uint function() qaWhereNow;
+__gshared uint[] qaEndWhere;
+shared uint qaBadAt;
+__gshared uint qaFailedAt;
+// (`fails`: whether a row, of the `n` that the thread is at, does not pass. One with next to no amplitude is what the arithmetic
+// has left of one that should not be there: it says nothing.)
+size_t qaRowsAt;
+pragma(inline,false) void qaBad(uint where,size_t n,scope bool delegate(size_t) fails){
+	import core.atomic : atomicLoad, cas;
+	if(!where||where>=atomicLoad(qaBadAt)) return;
+	foreach(i;0..n) if(fails(i)&&qProb(qaRowsAt+i)>1e-20){
+		for(;;){ immutable was=atomicLoad(qaBadAt); if(was<=where||cas(&qaBadAt,was,where)) return; }
+	}
+}
 // Whether something of the list or at its end makes a qubit 0 like that. There it is as good as undoing what it was made by. But
 // until it is done, rows that differ in nothing else are not the pairs that a gate like `H` needs.
 __gshared bool qaLoses;
@@ -4084,6 +4102,7 @@ void qaNone(const(uint)[] c,bool counts){
 	x.first=qaCondsUsed;
 	x.n=qaAsk(c);
 	if(!qaKnownNow(x)) return;
+	if(counts&&x.n&&qaWhereNow !is null) x.where=qaWhereNow();
 	if(!x.n){
 		// (All rows are.)
 		if(qaChecks) qaQueueOut();
@@ -4110,7 +4129,12 @@ void qaRowsGo(const(ubyte)[] marks){
 	if(!any) return;
 	if(lost>0&&total>0){
 		qaError+=lost/total*(1-qaError);
-		if(qaError>qaErrorBound) slqFail("bad forget");
+		if(qaError>qaErrorBound){
+			import core.atomic : atomicLoad;
+			immutable at=atomicLoad(qaBadAt);
+			qaFailedAt=at==uint.max?0:at;
+			slqFail("bad forget");
+		}
 	}
 	qLeave(gone);
 }
@@ -4472,7 +4496,7 @@ void qaQueueOut(){
 	immutable n=qN;
 	qCount(n,n);
 	ubyte[] marks;
-	if(checks){ marks=new ubyte[n]; }
+	if(checks){ import core.atomic : atomicStore; marks=new ubyte[n]; atomicStore(qaBadAt,uint.max); }
 	auto turned=qaTurnedList(list,qaConds,words,n,changed.length);
 	immutable most=turned?turned.most:words.most;
 	qChunks(n,(lo,hi){ for(size_t x=lo;x<hi;x+=most) qaRowsOf(list,turned,words,changed,x,x+most<hi?most:hi-x,checks?marks.ptr+x:null); });
@@ -4599,7 +4623,12 @@ void qaSteps(QaWait[] list,const(QaCond)[] conds,ref const QaRoom words,double* 
 			else foreach(i;0..n) on[i]&=(t[i]&mask)==value?ulong.max:0;
 		}
 		if(x.flip){ auto u=words[x.w]; immutable flip=x.flip; foreach(i;0..n) u[i]^=on[i]&flip; continue; }
-		if(x.check){ immutable mark=x.check; foreach(i;0..n) marks[i]|=on[i]?mark:0; continue; }
+		if(x.check){
+			immutable mark=x.check;
+			foreach(i;0..n) marks[i]|=on[i]?mark:0;
+			if(x.where){ ulong any=0; foreach(i;0..n) any|=on[i]; if(any) qaBad(x.where,n,i=>on[i]!=0); }
+			continue;
+		}
 		if(x.wide !is null){ x.wide.rows(words,n,on.ptr); continue; }
 		immutable fr=x.re, fi=x.im;
 		foreach(i;0..n){
@@ -4630,6 +4659,12 @@ __gshared ulong[] qaStays0;         // and what it is said to make 0 at its end,
 void qaEndOf(uint k,ulong* t,size_t n,ubyte* marks){
 	immutable must=qaMust[k], may=qaMay[k], lose=qaLose[k], no=qaNot[k];
 	if(must) foreach(i;0..n) marks[i]|=(t[i]^no)&must?1:0;
+	if(must&&qaEndWhere.length){
+		import core.bitop : bsf;
+		ulong any=0;
+		foreach(i;0..n) any|=t[i]^no;
+		for(any&=must;any;any&=any-1){ immutable b=bsf(any); qaBad(qaEndWhere[k*64+b],n,i=>((t[i]^no)>>b&1)!=0); }
+	}
 	if(may) foreach(i;0..n) marks[i]|=(t[i]^no)&may?2:0;
 	if(lose) foreach(i;0..n) t[i]^=(t[i]^no)&lose;
 }
@@ -4641,6 +4676,7 @@ void qaRowsOf(QaWait[] list,QaTurned turned,ref QaWords plan,const(uint)[] chang
 	align(64) double[qMost] re=void, im=void;
 	immutable st=qStride;
 	auto base=qBuf+lo*st, amps=base+qSlots;
+	qaRowsAt=lo;
 	bool factors=false;
 	foreach(ref x;list) if(!x.flip&&!x.check&&x.wide is null){ factors=true; break; }
 	if(turned){
@@ -4695,6 +4731,7 @@ else struct QaPlane{
 struct QaPlaneStep{
 	ubyte kind;    // 0: `X`, 1: a sign, 2: a factor, 3: a check, 4: something else
 	ubyte mark;
+	uint where;    // of a check, see `QaWait`
 	uint to;       // the plane that changes
 	uint first, n; // the conditions: planes, twice their number, plus 1 where they have to be 0
 	double re, im;
@@ -4762,7 +4799,7 @@ final class QaTurned{
 					*t=*s; t.to=place[x.w]*64+bsf(left);
 				}
 			}else if(x.wide !is null){ s.kind=4; s.wide=x.wide; x.wide.turned(place); }
-			else if(x.check){ s.kind=3; s.mark=x.check; }
+			else if(x.check){ s.kind=3; s.mark=x.check; s.where=x.where; }
 			else{ s.kind=x.re==-1&&x.im==0?1:2; s.re=x.re; s.im=x.im; }
 		}
 	}
@@ -4815,6 +4852,12 @@ void qaPlanesDo(P)(QaTurned q,P* p,double* re,double* im,size_t n,ubyte* marks){
 	auto conds=q.conds.ptr;
 	P signs=P(0UL), bad=P(0UL), gone=P(0UL);
 	bool signed=false;
+	void bads(P on,uint where){ // a check: the rows that do not pass it are those where `on` is 1
+		auto w=cast(const(ulong)*)&on;
+		ulong any=0;
+		foreach(g;0..groups) any|=w[g];
+		if(any) qaBad(where,n,i=>(w[i>>6]>>(i&63)&1)!=0);
+	}
 	foreach(ref x;q.steps){
 		auto c=conds+x.first;
 		pragma(inline,true) P asks(size_t k){ immutable u=c[k]; return p[u>>1]^turn[u&1]; }
@@ -4829,7 +4872,7 @@ void qaPlanesDo(P)(QaTurned q,P* p,double* re,double* im,size_t n,ubyte* marks){
 		switch(x.kind){
 			case 0: p[x.to]=p[x.to]^on; break;
 			case 1: signs=signs^on; signed=true; break;
-			case 3: if(x.mark==1) bad=bad|on; else gone=gone|on; break;
+			case 3: if(x.mark==1){ bad=bad|on; if(x.where) bads(on,x.where); }else gone=gone|on; break;
 			case 4: x.wide.planes(p,on); break;
 			default:
 				immutable fr=x.re, fi=x.im;
@@ -4859,7 +4902,12 @@ void qaPlanesDo(P)(QaTurned q,P* p,double* re,double* im,size_t n,ubyte* marks){
 	if(qaEnds) foreach(k;q.used){
 		immutable must=qaMust[k], may=qaMay[k], lose=qaLose[k], no=qaNot[k];
 		auto v=p+q.place[k]*64;
-		for(ulong left=must;left;left&=left-1){ immutable b=bsf(left); bad=bad|(v[b]^turn[no>>b&1]); }
+		for(ulong left=must;left;left&=left-1){
+			immutable b=bsf(left);
+			immutable P on=v[b]^turn[no>>b&1];
+			bad=bad|on;
+			if(qaEndWhere.length) bads(on,qaEndWhere[k*64+b]);
+		}
 		for(ulong left=may;left;left&=left-1){ immutable b=bsf(left); gone=gone|(v[b]^turn[no>>b&1]); }
 		for(ulong left=lose;left;left&=left-1){ immutable b=bsf(left); v[b]=turn[no>>b&1]; }
 	}
