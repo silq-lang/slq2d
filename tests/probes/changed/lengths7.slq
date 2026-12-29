@@ -1,0 +1,28 @@
+// Such lengths in arrays, loops and blocks.
+// (0 of these fail.)
+def h(n:!ℕ)lifted:!ℕ{ print(n); return n; }
+def g(){ print(2); return 3; }
+
+def a8(){ x:=vector(g(),0); return x; }
+def f8(){ r:=[]; for i in 0..3 { r~=[a8()]; } return r; }
+def f9(){ r:=[]; for i in 0..3 { r~=[a8()]; } return 1; }
+def f10(){ r:=[a8()]; return 1; }
+def f11(){ r:=[a8()]; return r; }
+def f12(){ r:=[a8()]; r~=[a8()]; return r; }
+def f14(){ r:=[a8(),a8()]; return r; }
+def f15(){ r:=(a8(),a8()); return r; }
+def f16(){ r:=(a8(),1); return r; }
+def f17(){ r:=(a8(),1); return 1; }
+
+def f19(){ c:=H(0:𝔹); if c { r:=a8(); }else{ r:=a8(); } return (c,r); }
+def f20(){ c:=H(0:𝔹); if c { r:=vector(3,0); }else{ r:=vector(3,1); } return (c,r); }
+def f21(){ c:=1==1; if c { r:=a8(); }else{ r:=a8(); } return (c,r); }
+def f22(){ c:=1==1; if c { r:=a8(); }else{ r:=a8(); } return 1; }
+def f23(){ c:=1==1; r:=if c then a8() else a8(); return 1; }
+def f24(){ r:=a8(); for i in 0..2 { r=a8(); } return 1; }
+def f25(){ r:=a8(); for i in 0..2 { r=a8(); } return r; }
+def f26(){ r:=a8(); r=a8(); return r; }
+def f27(){ r:=a8(); if 1==1 { r=a8(); } return r; }
+def f28(){ r:=a8(); if 1==0 { r=a8(); } return r; }
+def f29(){ r:=a8(); if 1==0 { r[0]=1; } return r; }
+def main(){}

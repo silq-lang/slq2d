@@ -1,0 +1,43 @@
+// Widths that call functions which print.
+// (0 of these fail.)
+def h(n:!ℕ)lifted:!ℕ{ print(n); return n; }
+def a1(n:!ℕ){ x:=0:uint[h(n)]; return x; }
+def f1()⇒a1(3);
+def a2(n:!ℕ){ x:=0:!uint[h(n)]; return x; }
+def f2()⇒a2(3);
+def a3(n:!ℕ){ x:=0 as !uint[h(n)]; return x; }
+def f3()⇒a3(3);
+def a4(n:!ℕ){ x:=0 as !uint[h(n)]; x+=1; return x; }
+def f4()⇒a4(3);
+def a5(n:!ℕ){ x:=0:uint[h(n)]; x+=1; return x; }
+def f5()⇒a5(3);
+def a6(n:!ℕ){ x:=0:uint[h(n)]; x[0]:=H(x[0]); return x; }
+def f6()⇒a6(3);
+def a7(n:!ℕ){ x:=0:int[h(n)]; y:=x+1; return y; }
+def f7()⇒a7(3);
+def a8(n:!ℕ){ x:=0:int[h(n)]; y:=(x,x); return y; }
+def f8()⇒a8(3);
+def a9(n:!ℕ){ x:=0:int[h(n)]; if n=3 { x+=1; } return x; }
+def f9()⇒a9(3);
+
+def a11(n:!ℕ){ x:=0:int[h(n)]; return measure(x); }
+def f11()⇒a11(3);
+def a12(n:!ℕ){ return 0:int[h(n)]; }
+def f12()⇒a12(3);
+def a13(n:!ℕ){ return 0:!int[h(n)]; }
+def f13()⇒a13(3);
+def a14(n:!ℕ){ x:=0:!int[h(n)]; print(x); return x; }
+def f14()⇒a14(3);
+def a15(n:!ℕ){ x:=0:!int[h(n)]; y:=[x,x]; return y; }
+def f15()⇒a15(3);
+def a16(n:!ℕ){ x:=vector(2,0:!int[h(n)]); return x; }
+def f16()⇒a16(3);
+def a17(n:!ℕ){ x:=0:!int[h(n)]; y:=dup(x); return y; }
+def f17()⇒a17(3);
+
+
+def a19(n:!ℕ){ x:=0:!int[h(n)]; return x·2; }
+def f19()⇒a19(3);
+def a20(n:!ℕ){ q:=H(0:𝔹); x:=0:int[h(n)]; if q { x+=1; } return (q,x); }
+def f20()⇒a20(3);
+def main(){}

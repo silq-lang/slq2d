@@ -1,0 +1,54 @@
+// The same of what other functions made.
+// (0 of these fail.)
+def h(n:!ℕ)lifted:!ℕ{ print(n); return n; }
+def a1(n:!ℕ){ return [i for i in 0..h(n)]; }
+def f1(){ x:=a1(3); return 1; }
+def f2(){ x:=a1(3); return x; }
+def f3(){ return a1(3); }
+def f4(){ return (a1(3),1); }
+def f5(){ x:=a1(3); y:=x; return y; }
+def b1(n:!ℕ){ x:=a1(n); return x; }
+def f6(){ return b1(3); }
+def f7(){ x:=b1(3); return 1; }
+def b2(n:!ℕ){ return a1(n); }
+def f8(){ return b2(3); }
+def b3(n:!ℕ){ x:=[i for i in 0..h(n)]; x[0]=5; return x; }
+def f9(){ return b3(3); }
+def b4(n:!ℕ){ x:=[i for i in 0..h(n)]; x[0]+=5; return x; }
+def f10(){ return b4(3); }
+def b5(n:!ℕ){ x:=[i for i in 0..h(n)]; if n=3 { x[0]=5; } return x; }
+def f11(){ return b5(3); }
+def b6(n:!ℕ){ x:=[i for i in 0..h(n)]; for i in 0..2 { x[i]=5; } return x; }
+def f12(){ return b6(3); }
+def b7(n:!ℕ){ x:=[i for i in 0..h(n)]; y:=x~x; return y; }
+def f13(){ return b7(3); }
+def b8(n:!ℕ){ x:=[i for i in 0..h(n)]; y:=x[1..3]; return y; }
+def f14(){ return b8(3); }
+def b9(n:!ℕ){ x:=[i for i in 0..h(n)]; y:=if n=3 then x else x; return y; }
+def f15(){ return b9(3); }
+def b10(n:!ℕ){ x:=[i for i in 0..h(n)]; y:=dup(x); return y; }
+def f16(){ return b10(3); }
+def b11(n:!ℕ){ x:=[i for i in 0..h(n)]; y:=(x,2); return y; }
+def f17(){ return b11(3); }
+def b12(n:!ℕ){ x:=[i for i in 0..h(n)]; y:=(x,2); return y[0]; }
+def f18(){ return b12(3); }
+def f19(){ x:=a1(3); print(x); return (); }
+def f20(){ x:=a1(3); x[0]=2; return x; }
+def b13(n:!ℕ){ x:=[H(0:𝔹) for i in 0..h(n)]; return x; }
+def f21(){ return b13(2); }
+def b14(n:!ℕ){ x:=[H(0:𝔹) for i in 0..h(n)]; q:=H(0:𝔹); if q { x[0]:=X(x[0]); } return (x,q); }
+def f22(){ return b14(1); }
+def b15(n:!ℕ){ x:=[H(0:𝔹) for i in 0..h(n)]; return measure(x); }
+def f23(){ x:=b15(1); return x.length; }
+def b16(n:!ℕ){ x:=vector(h(n),0); y:=[x,x]; return y; }
+def f24(){ return b16(2); }
+def b17(n:!ℕ){ x:=0:uint[h(n)]; y:=(x,x+1); return y; }
+def f25(){ return b17(2); }
+def f26(){ x:=b16(2); y:=b16(1); return (x,y); }
+def b18(n:!ℕ){ return (vector(h(n),0),n); }
+def f27(){ (x,y):=b18(2); return x; }
+def f28(){ x:=a1(3); return x.length; }
+def f29(){ x:=a1(3); return id2(x); }
+def id2[τ:*](x:τ)⇒x;
+def f30(){ return [i for i in 0..h(3)]; }
+def main(){}

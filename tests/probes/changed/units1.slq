@@ -1,0 +1,23 @@
+// Residues that are taken for units.
+// (10 of these fail.)
+F := ℤmod[7];
+U := ℤstar[7];
+def f1(){ x:=(0:F) pun U; return 5; }
+def f2(){ x:=(0:F) pun U; return x; }
+
+def f4(){ x:=(0:F); return (1:F)/(x pun U); }
+
+
+def f7(){ x:=(0:F) pun U; y:=x·x; return y; }
+def f8(){ x:=(0:F) pun U; y:=x:F; return y; }
+def f9(){ x:=(0:ℤmod[7]) pun ℤstar[7]; return measure(x); }
+def f10(){ x:=(0:ℤmod[7]) pun ℤstar[7]; return x; }
+def f11(){ q:=H(0:𝔹); x:=(0:ℤmod[7]); if q { x+=1; } y:=x pun ℤstar[7]; return (q,y); }
+
+
+
+def f15(){ x:=(2:F) pun U; return x; }
+
+def f17(){ x:=(0:F,1) pun U×F; return 3; }
+def f18(){ x:=0 pun U; return 3; }
+def main(){}

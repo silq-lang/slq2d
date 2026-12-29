@@ -1,0 +1,33 @@
+// Arrays of arrays of integers that functions of real numbers are given.
+// (0 of these fail.)
+def id1(w:!ℝ[][]){ return w; }
+def f1(){ w:=[[1,2],[3]]; b:=id1(w); return b; }
+def f2(){ return id1([[1,2],[3]]); }
+def f3(){ w:=[[1,2],[3]]; return id1(w); }
+def f4(){ w:=[[1,2],[3]]:!ℕ[][]; return id1(w); }
+def f5(){ w:=[[1,2],[3]]; print(w); b:=id1(w); return b; }
+def f6(){ w:=[[1,2],[3]]:!ℕ[][]; b:=w:!ℝ[][]; return b; }
+def id2(w:!ℝ[]×!ℕ){ return w; }
+def f7(){ w:=([1,2],3); return id2(w); }
+def id3(w:!ℝ×!ℕ){ return w; }
+def f8(){ w:=(1,3); return id3(w); }
+def id4(w:(!ℝ×!ℕ)[]){ return w; }
+def f9(){ w:=[(1,3)]; return id4(w); }
+def id5(w:!ℝ){ return w; }
+def f10(){ return id5(3); }
+def id6(w:!ℝ[]){ return w; }
+def f11(){ return id6([3]); }
+def id7(w:!ℝ^2){ return w; }
+def f12(){ return id7([3,4]); }
+def id8(w:(!ℝ^2)^2){ return w; }
+def f13(){ return id8([[3,4],[5,6]]); }
+def f14(){ x:=[[3,4],[5,6]]; return id8(x); }
+def id9(w:!ℝ[]^2){ return w; }
+def f15(){ x:=[[3,4],[5,6]]; return id9(x); }
+def f16(){ x:=[[3,4],[5]]; return id9(x); }
+def id10(w:(!ℝ^2)[]){ return w; }
+def f17(){ x:=[[3,4],[5,6]]; return id10(x); }
+def f18(){ x:=[[3,4]:!ℕ[],[5,6]]; return id1(x); }
+def f19(){ x:=[[[3,4]:!ℕ[],[5,6]]]; return id11(x); }
+def id11(w:!ℝ[][][]){ return w; }
+def main(){}

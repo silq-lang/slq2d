@@ -1,0 +1,25 @@
+// The same with an array behind another one.
+// (0 of these fail.)
+def m0()⇒measure(H(0:𝔹)):!𝔹;
+def g1(const p0:𝔹,const p1:!𝔹[]){ t:=m0(); return [p0,p0]~p1; }
+def f1()⇒g1(1,[1,1]);
+def g2(const p0:𝔹,const p1:!𝔹){ t:=m0(); return [p0,p0]~[p1]; }
+def f2()⇒g2(1,1);
+def g3(const p0:𝔹,const p1:𝔹[]){ t:=m0(); return [p0,p0]~p1; }
+def f3()⇒g3(1,[1:𝔹]);
+def g4(const p0:𝔹,const p1:𝔹){ t:=m0(); return [p0,p0]~[p1]; }
+def f4()⇒g4(1,1);
+def g5(const p0:𝔹,const p1:!𝔹[]){ t:=m0(); x:=[p0,p0]~p1; return x[0..2]; }
+def f5()⇒g5(1,[1]);
+def g6(const p0:𝔹,const p1:!𝔹[]){ t:=m0(); return p1~[p0]; }
+def f6()⇒g6(1,[1]);
+def g7(const p0:𝔹,const p1:!ℕ[]){ t:=m0(); return [(p0,1)]~[(p0,2)]; }
+def f7()⇒g7(1,[1]);
+def g8(const p0:𝔹){ t:=m0(); x:=[p0,p0]; x~=[1:!𝔹]; return x; }
+def f8()⇒g8(1);
+def g9(const p0:𝔹){ t:=m0(); x:=[p0,p0]; x~=[p0]; return x; }
+def f9()⇒g9(1);
+def g10(const p0:𝔹[]){ t:=m0(); x:=p0~p0; return x; }
+def f10()⇒g10([1,1]);
+def f11()⇒g10([1:𝔹,1]);
+def main(){}

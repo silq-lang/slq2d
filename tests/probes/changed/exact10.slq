@@ -1,0 +1,27 @@
+// Exact numbers in values of unions that bind a type.
+// (0 of these fail.)
+def m18f(c:!ℝ^2):⋃[a:*]. a^2⇒c;
+def m18(){ c:=vector(2,1:!ℝ); c[0]=2; return m18f(c); }
+def f1()⇒m18();
+def f2(){ r:=m18(); return r; }
+def f3(){ r:=m18(); return (r,1); }
+def f4(){ r:=m18(); s:=m18(); return (r,s); }
+def f6(){ r:=m18(); print(r); return 1; }
+def m19f(const c:⋃[a:*]. a^2)⇒c;
+def f7(){ c:=vector(2,1:!ℝ); c[0]=2; return m19f(c); }
+def f8(){ c:=vector(2,1:!ℝ); c[0]=2; u:=c:⋃[a:*]. a^2; return u; }
+def f9(){ c:=vector(2,1:!ℝ); c[0]=2; u:=c:⋃[a:*]. a^2; v:=u; return v; }
+def f10(){ c:=vector(2,1:!ℝ); c[0]=2; u:=c:⋃[a:*]. a^2; v:=u; return (v,c); }
+def f11(){ c:=vector(2,1:!ℝ); c[0]=2; return (c,1); }
+def f12(){ c:=vector(2,1:!ℝ); c[0]=2; return (c,c); }
+def f13(){ c:=vector(2,1:!ℝ); c[0]=2; d:=c; return (c,d); }
+def f14(){ c:=vector(2,1:!ℝ); c[0]=2; return [c,c]; }
+def f16(){ r:=m18(); s:=(r,r); return s; }
+def f18(){ r:=m18(); return if 1==1 then r else r; }
+def m21(){ c:=vector(2,1:!ℝ); c[0]=2; return c; }
+def f19()⇒m21();
+def f20(){ r:=m21(); s:=m21(); return (r,s); }
+def f21(){ r:=m21(); return (r,1); }
+def f22(){ r:=m18(); return r[0]; }
+def f23(){ r:=m18(); return (r[0],r[1]); }
+def main(){}

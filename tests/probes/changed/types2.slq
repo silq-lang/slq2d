@@ -1,0 +1,33 @@
+// The same with functions that print or fail.
+// (2 of these fail.)
+def say(k:!ℕ)lifted:!ℕ{ print(k); return k; }
+def bad(k:!ℕ)lifted:!ℕ{ assert(k≠3); return k; }
+def neg(k:!ℕ)lifted⇒k sub 5;
+def f1(){ return 𝔹^say(2)×𝔹^say(3); }
+def f2(){ return (𝔹^say(2)×!𝔹)^say(3); }
+def f3(){ return (𝔹^say(2))[]; }
+def f4(){ return 𝔹^bad(3); }
+def f5(){ return 𝔹^bad(2); }
+def f6(){ return 𝔹^neg(2); }
+def f7(){ return 𝔹^neg(7); }
+def f9(){ return uint[say(4)]^say(3); }
+def f10(){ n:=3; return (uint[n]^say(3),𝔹^n); }
+def f11(){ n:=3; return 𝔹^(say(n)+n)×uint[n]; }
+def f12(){ xs:=[1,2]; return 𝔹^xs[1]; }
+def f13(){ xs:=[1,2]; return 𝔹^(xs[1]+say(1))×𝔹^xs[0]; }
+def f14(){ q:=H(0:𝔹); t:=𝔹^say(2); return (q,t); }
+def f15(){ for i in 0..3 { print(𝔹^say(i)); } }
+def f16(){ return [𝔹^say(i) for i in 0..3]; }
+def f17(){ return 𝔹^say(0); }
+def f18(){ return 𝔹^say(1); }
+def f19(){ return !(𝔹^say(1)); }
+def f20(){ return !(𝔹^say(1)×𝔹); }
+def f21(){ return !((𝔹^say(2))[]); }
+def f22(){ return 𝔹^1; }
+def f23(){ return 𝟙^say(3); }
+def f24(){ return (𝔹×𝔹)^say(2); }
+def f25(){ return 𝔹^(2^say(70)); }
+def f27(){ return 𝔹×𝔹^say(2); }
+def f28(){ return 𝔹×𝔹×𝔹; }
+def f29(){ return (𝔹×𝔹×𝔹^say(1)); }
+def main(){}

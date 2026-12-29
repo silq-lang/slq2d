@@ -1,0 +1,36 @@
+// Products with 0, remainders by 1 and the like: the other operand is still computed.
+// (12 of these fail.)
+def bad(n:!ℕ):!ℕ{ return 1 div n; }
+def badz(n:!ℤ):!ℤ{ assert(n≠0); return n; }
+def say(n:!ℕ):!ℕ{ print(n); return n; }
+def f1()⇒1^bad(0);
+def f2()⇒0·bad(0);
+def f3()⇒bad(0)·0;
+def f4()⇒bad(0)^0;
+def f5()⇒0&bad(0);
+def f6()⇒0 div (1+bad(0));
+def f7()⇒bad(0)%1;
+def f8()⇒1^say(3);
+def f9()⇒say(3)^0;
+def f10()⇒say(3)·0;
+def f11()⇒0·say(3);
+def f12()⇒0&say(3);
+def f13()⇒say(3)&0;
+def f14()⇒say(3)%1;
+def f15()⇒say(3)-say(3);
+def f16()⇒0 div say(3);
+def f17()⇒(0==1)&&say(3)=3;
+def f18()⇒(1==1)||say(3)=3;
+def f19(){ x:=1:uint[3]; return x·say(8); }
+def f20(){ x:=1:!uint[0]; return say(3)·x; }
+def f21()⇒1^badz(0);
+def f22()⇒0 sub bad(0);
+def f23()⇒say(3) sub say(5);
+def f24()⇒say(0) div 1;
+def f25()⇒say(0)+0;
+def f26()⇒(0:!ℤ)·badz(0);
+def f27()⇒(1:!ℚ)^badz(0);
+def f28()⇒(0/3)·say(4);
+def f29()⇒say(3)^say(0);
+def f30()⇒(-1)^say(4);
+def main(){}

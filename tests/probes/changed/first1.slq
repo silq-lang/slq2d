@@ -1,0 +1,31 @@
+// A classical value that fails in both blocks, in one, or in one that no basis state takes.
+// (17 of these fail.)
+def bad(){ n:=4; xs:=vector(n,1:𝔹); xs[0]:=H(xs[0]); r:=xs coerce 𝟙; return r; }
+def bad2(){ assert(false); return (); }
+def bad3(){ x:=H(0:𝔹); assert(false); return x; }
+def bad4(){ x:=[1,2]; return x[3]; }
+def bad5(){ x:=H(0:𝔹); y:=[1,2]; z:=y[2]; return x; }
+def f1(){ c:=Z(0:𝔹); if c { r:=bad(); }else{ r:=bad(); } return (c,r); }
+def f2(){ c:=Z(0:𝔹); if c { r:=bad2(); }else{ r:=bad2(); } return (c,r); }
+def f3(){ c:=Z(0:𝔹); if c { r:=bad3(); }else{ r:=bad3(); } return (c,r); }
+def f4(){ c:=Z(0:𝔹); if c { r:=bad4(); }else{ r:=bad4(); } return (c,r); }
+def f5(){ c:=Z(0:𝔹); if c { r:=bad5(); }else{ r:=bad5(); } return (c,r); }
+def f6(){ c:=H(0:𝔹); if c { r:=bad5(); }else{ r:=bad5(); } return (c,r); }
+def f7(){ c:=X(0:𝔹); if c { r:=bad5(); }else{ r:=bad5(); } return (c,r); }
+def f8(){ c:=0:𝔹; if c { r:=bad5(); }else{ r:=bad5(); } return (c,r); }
+def f9(){ c:=Z(0:𝔹); r:=if c then bad5() else bad5(); return (c,r); }
+def f10(){ c:=Z(0:𝔹); if c { r:=bad(); }else{ r:=(); } return (c,r); }
+def f11(){ c:=Z(0:𝔹); if c { r:=bad5(); }else{ r:=0:𝔹; } return (c,r); }
+def f12(){ c:=Z(1:𝔹); if c { r:=bad5(); }else{ r:=bad5(); } return (c,r); }
+def f13(){ c:=Z(1:𝔹); if c { r:=0:𝔹; }else{ r:=bad5(); } return (c,r); }
+def bad6(n:!ℕ){ xs:=vector(n,1:𝔹); xs[0]:=H(xs[0]); r:=xs coerce 𝔹^2; return r; }
+def f14(){ c:=Z(0:𝔹); if c { r:=bad6(4); }else{ r:=bad6(4); } return (c,r); }
+def f15(){ c:=Z(0:𝔹); if c { r:=bad6(4); }else{ r:=bad6(2); } return (c,r); }
+def len(n:!ℕ){ xs:=vector(n,1:𝔹); xs[0]:=H(xs[0]); (a,b)~r:=xs; return (a,b,r); }
+def len2(n:!ℕ){ xs:=vector(n,1:𝔹); xs[0]:=H(xs[0]); r:=xs coerce uint[2]; return r; }
+def f17(){ c:=Z(0:𝔹); if c { r:=len2(1); }else{ r:=len2(2); } return (c,r); }
+def len4(n:!ℕ){ x:=0:uint[n]; x[0]:=H(x[0]); r:=x coerce 𝔹^2; return r; }
+def f19(){ c:=Z(0:𝔹); if c { r:=len4(1); }else{ r:=len4(2); } return (c,r); }
+def len5(n:!ℕ){ x:=0:uint[2]; x[0]:=H(x[0]); y:=0:uint[2]; y+=x div n; return (x,y); }
+def f20(){ c:=Z(0:𝔹); if c { r:=len5(0); }else{ r:=len5(1); } return (c,r); }
+def main(){}

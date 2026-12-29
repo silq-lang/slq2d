@@ -1,0 +1,23 @@
+// The same with widths and moduli.
+// (0 of these fail.)
+def say(k:!ℕ)lifted:!ℕ{ print(k); return k; }
+def num_(k:!ℕ)lifted⇒k;
+def f1(){ return uint[say(4)]; }
+def f2(){ return uint[num_(4)]; }
+def f3(){ return uint[num_(4)]^2; }
+def f4(){ return uint[num_(4)]×𝔹; }
+def f5(){ return uint[say(4)]×𝔹; }
+def f6(){ return int[say(4)]^num_(2); }
+def f7(){ return ℤmod[say(4)]^num_(2); }
+def f8(){ return ℤmod[say(4)]; }
+def f9(){ return int[num_(4)+1]; }
+def f10(){ return int[say(4)+1]; }
+def f11(){ return !int[say(4)+1]; }
+def f12(){ return (int[say(4)+1])[]; }
+def f13(){ return (int[num_(4)])[]; }
+def f14(){ n:=3; return int[n]; }
+def f15(){ n:=3; return int[num_(n)]; }
+def f16(){ n:=3; return int[num_(n)+1]; }
+def f17(){ n:=3; return int[say(n)+n]^2; }
+def f18(){ n:=3; return ℤstar[say(n)+n]×𝔹; }
+def main(){}

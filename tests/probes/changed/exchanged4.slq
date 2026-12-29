@@ -1,0 +1,15 @@
+// The same in the other block of a condition.
+// (0 of these fail.)
+def f1(){ v:=[[0:int[2],1:int[2]],[1:int[2],1:int[2]]]; q:=H(0:𝔹); if q { }else{ (v[1],v[0])=(v[0],v[1]); } return (v,q); }
+def f2(){ v:=[[0:int[2],1:int[2]],[1:int[2],1:int[2]]]; q:=H(0:𝔹); if q { }else{ v[0]=dup(v[1]); } return (v,q); }
+def f3(){ v:=[[0:int[2],1:int[2]],[1:int[2],1:int[2]]]; q:=H(0:𝔹); if q { v[0][0]+=1; }else{ v[0]=dup(v[1]); } return (v,q); }
+def f4(){ v:=[[0:int[2],1:int[2]],[1:int[2],1:int[2]]]; q:=H(0:𝔹); if q { v[0]=dup(v[1]); }else{ v[0][0]+=1; } return (v,q); }
+def f5(){ v:=vector(2,([0:int[2],1:int[2]] coerce int[2]^2)); q:=H(0:𝔹); if q { }else{ v[0]=dup(v[1]); } return (v,q); }
+def f6(){ v:=vector(2,([0:int[2],1:int[2]] coerce int[2]^2)); q:=H(0:𝔹); if q { }else{ v[0][0]+=1; } return (v,q); }
+def f7(){ v:=vector(2,([0:int[2],1:int[2]] coerce int[2]^2)); q:=H(0:𝔹); if q { }else{ v[0]:=(λ(x:int[2]^2)⇒x)(v[0]); } return (v,q); }
+def f8(){ v:=vector(2,[0:int[2],1:int[2]]); q:=H(0:𝔹); if q { }else{ (v[1],v[0])=(v[0],v[1]); } return (v,q); }
+def f9(){ v:=vector(2,([0:int[2],1:int[2]] coerce int[2]^2)); q:=H(0:𝔹); if q { }else{ (v[1],v[0])=(v[0],v[1]); } return (v,q); }
+def f10(){ v:=vector(2,([0:int[2],1:int[2]] coerce int[2]^2)); q:=H(0:𝔹); if q { phase(1); }else{ (v[1],v[0])=(v[0],v[1]); } return (v,q); }
+def f11(){ v:=vector(2,([0:int[2],1:int[2]] coerce int[2]^2)); q:=H(0:𝔹); if q { (v[1],v[0])=(v[0],v[1]); }else{ (v[1],v[0])=(v[0],v[1]); } return (v,q); }
+def f12(){ v:=vector(2,([0:int[2],1:int[2]] coerce int[2]^2)); q:=H(0:𝔹); if q { (v[1],v[0])=(v[0],v[1]); }else{ } return (v,q); }
+def main(){}

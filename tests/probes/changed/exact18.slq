@@ -1,0 +1,27 @@
+// An annotation with the type that a value has already converts nothing.
+// (0 of these fail.)
+def g1(p0:!ℝ×!ℕ){ print(p0); p0=(p0):!ℝ×!ℕ; print(p0); return 1; }
+def f1()⇒g1((1.5,4));
+def g2(p0:!ℝ×!ℕ){ print(p0); q:=(p0):!ℝ×!ℕ; print(q); return 1; }
+def f2()⇒g2((1.5,4));
+def g3(p0:!ℝ[]){ print(p0); q:=(p0):!ℝ[]; print(q); return 1; }
+def f3()⇒g3([1.5,4]);
+def g4(p0:!ℝ^2){ print(p0); q:=(p0):!ℝ^2; print(q); return 1; }
+def f4()⇒g4([1.5,4]);
+def g5(p0:!ℝ×!ℕ){ print(p0); print((p0):!ℝ×!ℕ); return 1; }
+def f5()⇒g5((1.5,4));
+def g6(p0:!ℝ[][]){ print(p0); q:=(p0):!ℝ[][]; print(q); return 1; }
+def f6()⇒g6([[1.5,4]]);
+def g7(p0:!ℝ×!ℕ){ q:=[(p0):!ℝ×!ℕ,(p0):!ℝ×!ℕ]; print(q); return q; }
+def f7()⇒g7((1.5,4));
+def g8(p0:!ℝ×!ℕ){ q:=[p0,p0]; print(q); return q; }
+def f8()⇒g8((1.5,4));
+def g9(p0:!ℝ×!ℕ){ q:=[p0]; print(q); return q; }
+def f9()⇒g9((1.5,4));
+def g10(p0:!ℝ×!ℕ){ q:=[p0]:(!ℝ×!ℕ)[]; print(q); return q; }
+def f10()⇒g10((1.5,4));
+def g11(p0:!ℝ×!ℕ){ q:=[p0]:(!ℝ×!ℕ)[]; q~=[(1/2,3)]; print(q); return q; }
+def f11()⇒g11((1.5,4));
+def g12(p0:!ℝ){ q:=(p0):!ℝ; print(q); return q; }
+def f12()⇒g12(1/2);
+def main(){}

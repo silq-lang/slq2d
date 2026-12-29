@@ -1,0 +1,44 @@
+// Matrices of real numbers, given integers.
+// (0 of these fail.)
+def f1(){ w:=[[1,2],[3]]:!ℝ[][]; w[0]=[4]; print(w); return w; }
+def f2(){ w:=[[1,2],[3]]:!ℝ[][]; w[0]=[1/2]; print(w); return w; }
+def f3(){ w:=[[1,2],[3]]:!ℝ[][]; w[0][0]=1/2; print(w); return w; }
+def f4(){ w:=[[1,2],[3]]:!ℝ[][]; w~=[[1/2]]; print(w); return w; }
+def f5(){ w:=[[1,2],[3]]:!ℝ[][]; w[0]~=[1/2]; print(w); return w; }
+def f6(){ w:=[[1,2],[3]]:!ℝ[][]; x:=w[0]; x~=[1/2]; w[0]=x; print(w); return w; }
+def f7(){ x:=[1]:!ℝ[]; x~=[1/2]; w:=[x,x]; print(w); return w; }
+def f8(){ x:=[1]:!ℝ[]; x~=[1/2]; w:=[x,[1,2]]; print(w); return w; }
+def f9(){ x:=[1]:!ℝ[]; x~=[1/2]; w:=[x,[1,2]]; w~=[x]; print(w); return w; }
+def g(w:!ℝ[][]){ print(w); print(w[0]); return w[0]; }
+def f10()⇒g([[1,2],[3]]);
+def f11(){ x:=[1]:!ℝ[]; x~=[1/2]; return g([x,x]); }
+def f12(){ x:=[1]:!ℝ[]; x~=[1/2]; return g([x,[1,2]]); }
+def h(w:!ℝ[][]){ print(w); w[0][0]=1/2; print(w); return w; }
+def f13()⇒h([[1,2],[3]]);
+def f14(){ x:=[1]:!ℝ[]; x~=[1/2]; return h([x,x]); }
+def k(w:!ℝ[][]){ if w.length=2 { w~=[[1]]; } print(w); return w; }
+def f15()⇒k([[1,2],[3]]);
+def f16()⇒k([[1,2],[3],[4]]);
+def l(w:!ℝ[][]){ for i in 0..2 { w[i]~=[i]; } print(w); return w; }
+def f17()⇒l([[1,2],[3]]);
+def m(w:!ℝ[][]){ for i in 0..2 { w~=[[i]]; } print(w); return w; }
+def f18()⇒m([[1,2],[3]]);
+def n(w:!ℝ[][]){ r:=[]:!ℝ[][]; for i in 0..w.length { r~=[w[i]]; } print(r); return r; }
+def f19()⇒n([[1,2],[3]]);
+def o(w:!ℝ[][]){ r:=vector(2,vector(2,0:!ℝ)); for i in 0..2 { for j in 0..2 { r[i][j]=w[j][i]; } } print(r); return r; }
+def f20()⇒o([[1,2],[3,4]]);
+def p(a:!ℝ[][],b:!ℝ[][]){ r:=vector(2,vector(2,0:!ℝ)); for i in 0..2 { for j in 0..2 { for k in 0..2 { r[i][j]+=a[i][k]·b[k][j]; } } } print(r); return r; }
+def f21()⇒p([[1,2],[3,4]],[[1,0],[0,1]]);
+def q(a:!ℝ[][])⇒[[a[i][j]·2 for j in 0..2] for i in 0..2];
+def f22()⇒q([[1,2],[3,4]]);
+def r(a:!ℝ[][])⇒[[a[i][j] for j in 0..2] for i in 0..2];
+def f23()⇒r([[1,2],[3,4]]);
+def s(a:(!ℝ^2)^2){ (x,y):=a; return (y,x); }
+def f24()⇒s([[1,2],[3,4]]);
+def t(a:(!ℝ×!ℕ)[]){ a~=[(1/2,3)]; print(a); return a; }
+def f25()⇒t([(1,2)]);
+def u(a:!ℝ[]×!ℝ){ (x,y):=a; print(x); print(y); return (x,y); }
+def f26()⇒u(([1,2],3));
+def v(a:!ℝ[]×!ℝ){ print(a[0]); print(a[1]); return a[0]; }
+def f27()⇒v(([1,2],3));
+def main(){}

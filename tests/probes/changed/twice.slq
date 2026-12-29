@@ -1,0 +1,37 @@
+// A function that looks at one argument and uses up another, given the same one twice.
+// (0 of these fail.)
+def pairs(const x:𝔹×!ℕ,y:𝔹×!ℚ){ (b,n):=y; b:=H(b); b:=H(b); if x[0] { b:=X(b); } return (b,n+x[1]); }
+def f1(){ x:=H(0:𝔹); p:=(dup(x),3:!ℕ); p:=pairs(p,p); return (x,p); }
+def pairs2(const x:𝔹×!ℕ,y:𝔹×!ℕ){ (b,n):=y; b:=H(b); b:=H(b); if x[0] { b:=X(b); } return (b,n+x[1]); }
+def f2(){ x:=H(0:𝔹); p:=(dup(x),3:!ℕ); p:=pairs2(p,p); return (x,p); }
+def one(const x:𝔹,y:𝔹){ y:=H(y); y:=H(y); if x { y:=X(y); } return y; }
+def f3(){ x:=H(0:𝔹); p:=dup(x); p:=one(p,p); return (x,p); }
+def reg(const x:uint[2],y:uint[2]){ y[0]:=H(y[0]); y[0]:=H(y[0]); y-=x; return y; }
+def f4(){ x:=2:uint[2]; x[0]:=H(x[0]); p:=dup(x); p:=reg(p,p); return (x,p); }
+def arr(const x:𝔹[],y:𝔹[]){ y[0]:=H(y[0]); y[0]:=H(y[0]); if x[0] { y[0]:=X(y[0]); } return y; }
+def f5(){ x:=H(0:𝔹); p:=[dup(x),0:𝔹]:𝔹[]; p:=arr(p,p); return (x,p); }
+def vec(const x:𝔹^2,y:𝔹^2){ y[0]:=H(y[0]); y[0]:=H(y[0]); if x[0] { y[0]:=X(y[0]); } return y; }
+def f6(){ x:=H(0:𝔹); p:=(dup(x),0:𝔹); p:=vec(p,p); return (x,p); }
+def tup(const x:𝔹×uint[2],y:𝔹×uint[2]){ y[0]:=H(y[0]); y[0]:=H(y[0]); if x[0] { y[0]:=X(y[0]); y[1]+=x[1]; } return y; }
+def f7(){ x:=H(0:𝔹); p:=(dup(x),1:uint[2]); p:=tup(p,p); return (x,p); }
+def f8(){ x:=H(0:𝔹); p:=(dup(x),1:uint[2]); r:=tup(p,p); return (x,r); }
+def yx(y:𝔹×!ℕ,const x:𝔹×!ℕ){ (b,n):=y; b:=H(b); b:=H(b); if x[0] { b:=X(b); } return (b,n+x[1]); }
+def qf(const x:𝔹×!ℕ,y:𝔹×!ℕ){ (b,n):=y; if x[0] { b:=X(b); } return (b,n+x[1]); }
+def f10(){ x:=H(0:𝔹); p:=(dup(x),3:!ℕ); p:=qf(p,p); return (x,p); }
+def qf2(const x:𝔹×!ℕ,y:𝔹×!ℚ){ (b,n):=y; if x[0] { b:=X(b); } return (b,n+x[1]); }
+def f11(){ x:=H(0:𝔹); p:=(dup(x),3:!ℕ); p:=qf2(p,p); return (x,p); }
+def cv(const x:uint[2],y:𝔹^2){ y[0]:=H(y[0]); y[0]:=H(y[0]); if x[0] { y[0]:=X(y[0]); } return y; }
+def f12(){ x:=2:uint[2]; x[0]:=H(x[0]); p:=dup(x); r:=cv(p,p as 𝔹^2); return (x,r); }
+def cw(const x:𝔹^2,y:uint[2]){ y[0]:=H(y[0]); y[0]:=H(y[0]); if x[0] { y[0]:=X(y[0]); } return y; }
+def f13(){ x:=2:uint[2]; x[0]:=H(x[0]); p:=dup(x) as 𝔹^2; r:=cw(p,p as uint[2]); return (x,r); }
+def cx(const x:𝔹[],y:𝔹^2){ y[0]:=H(y[0]); y[0]:=H(y[0]); if x[0] { y[0]:=X(y[0]); } return y; }
+def f14(){ x:=2:uint[2]; x[0]:=H(x[0]); p:=dup(x) as 𝔹^2; r:=cx(p,p); return (x,r); }
+def cy(const x:𝔹^2,y:𝔹[]){ y[0]:=H(y[0]); y[0]:=H(y[0]); if x[0] { y[0]:=X(y[0]); } return y; }
+def f15(){ x:=2:uint[2]; x[0]:=H(x[0]); p:=dup(x) as 𝔹^2; r:=cy(p,p); return (x,r); }
+def cz(const x:𝔹×!ℕ,const z:𝔹×!ℚ,y:𝔹×!ℚ){ (b,n):=y; b:=H(b); b:=H(b); if x[0] { b:=X(b); } if z[0] { b:=X(b); } return (b,n+x[1]+z[1]); }
+def f16(){ x:=H(0:𝔹); p:=(dup(x),3:!ℕ); r:=cz(p,p,p); return (x,r); }
+def da(const x:𝔹×!ℕ,y:𝔹){ y:=H(y); y:=H(y); if x[0] { y:=X(y); } return y; }
+def db(const x:uint[2],const z:uint[2],y:𝔹){ y:=H(y); y:=H(y); if x[0]&&z[0] { y:=X(y); } return y; }
+def dc(const x:𝔹,y:uint[2]){ y[0]:=H(y[0]); y[0]:=H(y[0]); if x { y[0]:=X(y[0]); } return y; }
+def f19(){ x:=H(0:𝔹); p:=dup(x); r:=dc(p,(λ(p:𝔹){ y:=2:uint[2]; if p { y+=1; } forget(p=y[0]); return y; })(p)); return (x,r); }
+def main(){}

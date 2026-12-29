@@ -1,0 +1,40 @@
+// The same in tables of the program, whose types are written there.
+// (0 of these fail.)
+t1:=[9,7]:!uint[3][];
+t2:=[(9,1),(1,2)]:(!uint[3]×!ℕ)[];
+t3:=(9,[7,8]):!uint[3]×!int[3][];
+k:=9:!uint[3];
+def f1()⇒t1;
+def f2()⇒t2;
+def f3()⇒t3;
+def f4()⇒(k,k+1);
+def f5(){ i:=1:uint[1]; x:=t1[i]; return (x,i); }
+def f6(){ s:=0:!uint[3]; for i in 0..2 { s+=t1[i]; } return s; }
+def f7(){ if t1[0]=1 { return 5; } return 6; }
+def f8(){ x:=[9,7]:!uint[3][]; if x[0]=1 { return 5; } return 6; }
+def f9(){ x:=[9,7]:!uint[3][]; y:=[3,4,5]:!ℕ[]; return y[x[0]]; }
+def f10(){ q:=H(0:𝔹); x:=[9,7]:!uint[3][]; y:=0:uint[3]; if q { y+=x[0]; } return (q,y); }
+def f11(){ x:=[9,7]:uint[3][]; x[0]+=1; return x; }
+def f12(){ x:=(9,7):uint[3]×uint[2]; x[0]+=1; return x; }
+def f13(){ x:=[9,7]:!ℤmod[5][]; return x; }
+def f14(){ x:=[300,7]:!uint[8][]; return x[0]·2; }
+def f16(){ x:=[1180591620717411303427,7]:!uint[64][]; return x; }
+def f17(){ x:=[1180591620717411303427,7]:!int[70][]; return x; }
+def f18(){ x:=[1180591620717411303427,7]:!uint[70][]; return x; }
+def f19(){ x:=[18446744073709551615,7]:!int[64][]; return x; }
+def f20(){ x:=[3,7]:!uint[0][]; return x; }
+def f21(){ x:=[3,7]:!int[1][]; return x; }
+def f22(){ x:=[3,7]:!int[1][]; return x[0]+x[1]; }
+def f23(){ (x,y):=(9,7):!uint[3]×!uint[2]; return (x,y); }
+def f26(){ for x in [9,7]:!uint[3][] { print(x); } }
+t4:=[-9,9,-1,3]:!int[3][];
+t5:=[-9,9,-1,3]:!ℤ[];
+t6:=[18446744073709551615,9,3]:!uint[64][];
+t7:=[18446744073709551615,9,3]:!int[64][];
+t8:=[5,2]:!uint[1][];
+def f31()⇒(t4,t4[1]);
+def f32()⇒(t5,t5[1]);
+def f33()⇒(t6,t6[1]);
+def f34()⇒(t7,t7[0]);
+def f35()⇒(t8,t8[0]);
+def main(){}

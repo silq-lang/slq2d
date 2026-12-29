@@ -1,0 +1,28 @@
+// Lengths that are no numbers, of what comprehensions make.
+// (12 of these fail.)
+def f1(){ b:=2^65; return [i%100 for i in b*3..b+11]; }
+def f2(){ b:=30; return [i%100 for i in b*3..b+11]; }
+def f3(){ b:=30; return [i%100 for i in [b*3..2..b+11)]; }
+def f4(){ b:=30; x:=[i%100 for i in [b*3..2..b+11)]; return x.length; }
+def f5(){ b:=30; for i in [b*3..2..b+11) { print(i); } return 1; }
+def f6(){ b:=30; return [i%100 for i in b+11..b]; }
+def f7(){ b:=30; return [i%100 for i in [b+11..1..b)]; }
+def f8(){ b:=30; return [i%100 for i in [b+11..2..b)]; }
+def f9(){ b:=30; return [i%100 for i in [b+11..2..b+9)]; }
+def f10(){ b:=30; return [i%100 for i in [b+11..2..b+10)]; }
+def f11(){ b:=30; return [i%100 for i in [b+11..2..b+8)]; }
+
+
+
+
+
+
+
+def f19(){ b:=30; return ([i%100 for i in b+11..b+8],1); }
+def f20(){ return [i%100 for i in 9..7]; }
+def f21(){ return [i%100 for i in [9..2..7)]; }
+def f22(){ return [i%100 for i in [9..2..3)]; }
+def f23(){ return ([i%100 for i in [9..2..3)],2); }
+def f24(){ b:=2^65; return ([i%100 for i in [b*3..2..b+11)],2); }
+def f25(){ b:=2^65; return ([i%100 for i in [b*3..2..b+11)],[i%100 for i in b..b+3]); }
+def main(){}

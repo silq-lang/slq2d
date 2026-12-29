@@ -1,0 +1,17 @@
+// Which numbers of real types are printed as exact ones: arrays that a block which does not run would change.
+// (0 of these fail.)
+def f1(){ v:=[1,2]:!ℝ[]; v~=[1/2]; if 1==2 { v[0]=3; v~=[7]; } print(v); return v; }
+def f2(){ v:=[1,2]:!ℝ[]; v~=[1/2]; if false { v[0]=3; v~=[7]; } print(v); return v; }
+def f3(){ v:=[1,2]:!ℝ[]; v~=[1/2]; n:=2; if n=5 { v[0]=3; v~=[7]; } print(v); return v; }
+def f4(){ v:=[1,2]:!ℝ[]; v~=[1/2]; if ¬(1==1) { v[0]=3; v~=[7]; } print(v); return v; }
+def f5(){ v:=[1,2]:!ℝ[]; v~=[1/2]; if ¬(1==1) { v[0]=3; } print(v); return v; }
+def f6(){ v:=[1,2]:!ℝ[]; v~=[1/2]; if ¬(1==1) { v~=[7]; } print(v); return v; }
+def f7(){ v:=1/2:!ℝ; if ¬(1==1) { v=3; } print(v); return v; }
+def f8(){ v:=1/2:!ℝ; if ¬(1==2) { w:=3; }else{ v=3; } print(v); return v; }
+def f9(){ v:=[1/2]:!ℝ[]; if ¬(1==1) { v=[3]; } print(v); return v; }
+def f10(){ v:=[1/2,1]:!ℝ[]; if ¬(1==1) { v[0]=3; } print(v); return v; }
+def f11(){ v:=[1/2,1]:!ℝ[]; n:=2; if n≠2 { v[0]=3; } print(v); return v; }
+def f12(){ v:=[1/2,1]:!ℝ[]; n:=2; if n=2 { v[0]=3/4; } print(v); return v; }
+def f13(){ v:=[1/2,1]:!ℝ[]; n:=2; for i in 0..2 { if n=2 { v[0]=3/4; } } print(v); return v; }
+def f14(){ v:=[1/2,1]:!ℝ[]; v~=[1/2]; print(v); n:=2; if n=5 { v~=[1]; } print(v); return v; }
+def main(){}

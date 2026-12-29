@@ -1,0 +1,22 @@
+// Numbers that are the smallest of their type: minus a number that is too large for it.
+// (0 of these fail.)
+offsets:=([
+	1,-2,3,-4,5,-6,7,-8,
+	9,-10,11,-12,13,-14,15,-16,
+	17,-18,19,-2147483648,2147483647,
+]:!int[32][]);
+few:=([-4,-3,-2,3,4,5]:!int[3][]);
+long:=([-9223372036854775808,9223372036854775807,-1]:!int[64][]);
+wider:=([-8,5]:!int[70][]);
+def f1()⇒offsets;
+def f2()⇒[-2147483648,2147483647]:!int[32][];
+def f3()⇒[-4,3]:!int[3][];
+def f4()⇒-2147483648 as !int[32];
+def f5()⇒[4,-5,-9]:!int[3][];
+def f6()⇒offsets[19];
+def f7()⇒(-4,3):!int[3]^2;
+def f8(){ x:=[-2147483648,1]:!int[32][]; return x[0]==-2147483648; }
+def f9()⇒(few,long,wider);
+def f10()⇒(few[0],few[3],long[0],long[1]);
+def f11(){ i:=H(0:𝔹); return (few[i],long[i],i); }
+def main(){}

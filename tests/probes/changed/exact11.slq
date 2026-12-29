@@ -1,0 +1,23 @@
+// Parameters of such unions.
+// (0 of these fail.)
+def m19f(const c:⋃[a:*]. a^2)⇒c;
+def m(){ c:=vector(2,1:!ℝ); c[0]=2; return c; }
+def f1(){ c:=vector(2,1:!ℝ); c[0]=2; return m19f(c); }
+def f2(){ c:=vector(2,1:!ℝ); return m19f(c); }
+def f3(){ c:=(1:!ℝ,1:!ℝ); c[0]=2; return m19f(c); }
+def f4(){ return m19f((1,2)); }
+def f5(){ return m19f((1:!ℝ,2:!ℝ)); }
+def m21f(c:⋃[n:!ℕ]. !ℝ^n){ print(c); return c; }
+def f7(){ c:=vector(2,1:!ℝ); c[0]=2; return m21f(c); }
+def f8(){ c:=vector(2,1:!ℝ); c[0]=2; r:=m21f(c); return (r,r); }
+def m22f(c:!ℝ[]){ print(c); return c; }
+def f9(){ c:=vector(2,1:!ℝ); c[0]=2; r:=m22f(c); return (r,r); }
+def m23f(c:!ℝ^2){ print(c); return c; }
+def f10(){ c:=vector(2,1:!ℝ); c[0]=2; r:=m23f(c); return (r,r); }
+def m24f(const c:!ℝ^2){ return c; }
+def f11(){ c:=vector(2,1:!ℝ); c[0]=2; r:=m24f(c); return (r,r); }
+def f12(){ c:=vector(2,1:!ℝ); c[0]=2; u:=c:⋃[a:*]. a^2; return m19f(u); }
+def f13(){ u:=m():⋃[a:*]. a^2; return m19f(u); }
+def f14(){ return m19f(m()); }
+def f16(){ return m21f(m()); }
+def main(){}

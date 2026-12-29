@@ -1,0 +1,34 @@
+// The same with values of conditions; and operands before one that always fails.
+// (8 of these fail.)
+def m0()⇒measure(H(0:𝔹)):!𝔹;
+def g(k:!ℕ):!ℕ{ print(k); return k; }
+def gb(k:!𝔹):!𝔹{ print(k); return k; }
+def f1(){ y:=g(1)+[g(i) for i in 2..4][4]; return y; }
+def f2(){ y:=[g(1),[g(i) for i in 2..4][4]]; return y; }
+def f3(){ y:=(g(1),[g(i) for i in 2..4][4]); return y; }
+def f4(){ y:=g(1)+g(2)+[g(i) for i in 2..4][4]; return y; }
+def f5(){ y:=[g(i) for i in 2..4][4]+g(1); return y; }
+def f6(){ y:=max(g(1),[g(i) for i in 2..4][4]); return y; }
+def f7(){ x:=[1,2]; y:=x[g(1)]+[g(i) for i in 2..4][4]; return y; }
+def f8(){ y:=[g(i) for i in 5..7][g(1)]+[g(i) for i in 2..4][4]; return y; }
+def cg1(const a:𝔹,k:!𝔹){ t:=m0(); return if X(k) then (a,0·t) else (0,0·t); }
+def f10()⇒cg1(1,0);
+def cg2(const a:𝔹,k:!𝔹){ t:=m0(); return if k then (a,0·t) else (0,0·t); }
+def f11()⇒cg2(1,0);
+def f12()⇒cg2(1,1);
+def f13()⇒cg1(1,1);
+def cg3(const a:𝔹,k:!𝔹){ t:=m0(); if X(k) { return (a,0·t); } else { return (0,0·t); } }
+def f14()⇒cg3(1,1);
+def f15()⇒cg3(1,0);
+def cg4(const a:𝔹,k:!𝔹){ t:=m0(); j:=X(k); return if j then (a,0·t) else (0,0·t); }
+def f16()⇒cg4(1,1);
+def f17()⇒cg4(1,0);
+def cg5(const a:𝔹,k:!𝔹){ t:=m0(); return if gb(k) then (a,0·t) else (0,0·t); }
+def f19()⇒cg5(1,0);
+def cg6(const a:𝔹,k:!𝔹){ t:=m0(); return if k=0 then (a,0·t) else (0,0·t); }
+def f20()⇒cg6(1,1);
+def f21()⇒cg6(1,0);
+def cg7(const a:𝔹,k:!𝔹){ t:=m0(); return if ¬k then (a,0·t) else (0,0·t); }
+def f22()⇒cg7(1,1);
+def f23()⇒cg7(1,0);
+def main(){}

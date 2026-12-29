@@ -1,0 +1,70 @@
+// Lengths that call functions which print.
+// (0 of these fail.)
+def g(){ print(2); return 3; }
+def h(n:!ℕ)lifted:!ℕ{ print(n); return n; }
+def a1(){ return vector(g(),0); }
+def f1()⇒a1();
+def a2(){ x:=vector(g(),0); return x; }
+def f2()⇒a2();
+def a3(n:!ℕ){ x:=vector(h(n),0); return x; }
+def f3()⇒a3(3);
+def a4(n:!ℕ){ return vector(h(n),0); }
+def f4()⇒a4(3);
+def a5(n:!ℕ){ return (vector(h(n),0),1); }
+def f5()⇒a5(3);
+def a6(n:!ℕ){ x:=vector(h(n),0:𝔹); return x; }
+def f6()⇒a6(3);
+def a7(n:!ℕ){ x:=vector(h(n),0:𝔹); x[0]:=H(x[0]); return x; }
+def f7()⇒a7(3);
+def a8(n:!ℕ){ x:=0:uint[h(n)]; return x; }
+def f8()⇒a8(3);
+def a9(n:!ℕ){ x:=0:uint[h(n)]; y:=x; return y; }
+def f9()⇒a9(3);
+def a10(n:!ℕ){ if n=3 { return vector(h(n),0); } return vector(h(n+1),0); }
+def f10()⇒a10(3);
+def a11(n:!ℕ){ x:=vector(h(n),0); y:=if n=3 then x else x; return y; }
+def f11()⇒a11(3);
+def a12(n:!ℕ){ x:=vector(h(n),0); if n=3 { x[0]=1; } return x; }
+def f12()⇒a12(3);
+def a13(n:!ℕ){ x:=vector(h(n),0); for i in 0..2 { x[i]=1; } return x; }
+def f13()⇒a13(3);
+def a14(n:!ℕ){ x:=vector(h(n),0); return x.length; }
+def f14()⇒a14(3);
+def a15(n:!ℕ){ x:=vector(h(n),0); y:=(x,x); return y; }
+def f15()⇒a15(3);
+def a16(n:!ℕ){ x:=[vector(h(n),0)]; return x; }
+def f16()⇒a16(3);
+def a17(n:!ℕ){ x:=[i for i in 0..h(n)]; return x; }
+def f17()⇒a17(3);
+def a18(n:!ℕ){ return [i for i in 0..h(n)]; }
+def f18()⇒a18(3);
+def a19(n:!ℕ){ x:=[i for i in 1..h(n)]; return x; }
+def f19()⇒a19(3);
+def a20(n:!ℕ){ x:=[i for i in h(1)..h(n)]; return x; }
+def f20()⇒a20(3);
+def a21(n:!ℕ){ x:=[[i for i in 0..h(n)] for j in 0..2]; return x; }
+def f21()⇒a21(3);
+def a22(n:!ℕ){ x:=vector(h(n),0); y:=dup(x); return y; }
+def f22()⇒a22(3);
+def id2[τ:*](x:τ)⇒x;
+def a23(n:!ℕ){ x:=vector(h(n),0); y:=id2(x); return y; }
+def f23()⇒a23(3);
+def id3[n:!ℕ](x:!ℕ^n)⇒x;
+def a24(n:!ℕ){ x:=vector(h(n),0); y:=id3(x); return y; }
+def f24()⇒a24(3);
+def a25(n:!ℕ){ x:=vector(h(n),0); y:=x~x; return y; }
+def f25()⇒a25(3);
+def a26(n:!ℕ){ x:=vector(h(n),0); y:=x~[1]; return y; }
+def f26()⇒a26(3);
+def a27(n:!ℕ){ x:=vector(h(n),0); y:=x[0..2]; return y; }
+def f27()⇒a27(3);
+def a28(n:!ℕ){ x:=vector(h(n),0); y:=x[0..h(2)]; return y; }
+def f28()⇒a28(3);
+def a29(n:!ℕ):!ℕ[]{ x:=vector(h(n),0); return x; }
+def f29()⇒a29(3);
+def a30(n:!ℕ){ k:=h(n); x:=vector(k,0); return x; }
+def f30()⇒a30(3);
+def a31(n:!ℕ){ x:=vector(h(n),0); print(x); return (); }
+def f31()⇒a31(3);
+def a32(n:!ℕ){ x:=vector(h(n),0); x[0]+=1; return x; }
+def main(){}

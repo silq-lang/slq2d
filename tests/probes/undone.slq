@@ -1,0 +1,51 @@
+// What is classical stays so through a function that is run backwards, whatever type the function has: `sw(x) := (0,1)`,
+// `reverse(sw)((0,1))`, a function that is written where it is called, one that the library makes of it.
+def sw(x:𝔹^2)mfree{ (u,v):=x; return (v,u); }
+def sq(x:𝔹^2)qfree{ (u,v):=x; return (v,u); }
+def su(a:𝟙,x:𝔹^2)mfree{ (u,v):=x; return (v,u); }
+def sp(x:𝔹×𝔹)mfree{ (u,v):=x; return (v,u); }
+def s1(x:𝔹)mfree{ return x; }
+def sx(x:𝔹)mfree{ return X(x); }
+def sh(x:𝔹)mfree{ return H(x); }
+def swf(x:𝔹^2)qfree{ (u,v):=x; return (v,u); }
+def pr(const c:!𝔹,x:𝔹^2)mfree{ (u,v):=x; if c { return (v,u); } return (u,v); }
+def w1(){ sw(x):=(0,1):!𝔹^2; return x; }
+def w2(){ sq(x):=(0,1):!𝔹^2; return x; }
+def w3(){ su((),x):=(0,1):!𝔹^2; return x; }
+def w4(){ sp(x):=(0,1):!𝔹^2; return x; }
+def w5(){ s1(x):=1:!𝔹; return x; }
+def w6(){ sx(x):=1:!𝔹; return x; }
+def w7(){ sh(x):=1:!𝔹; return x; }
+def w8(){ ((x:𝔹^2)mfree{ (u,v):=x; return (v,u); })(x):=(0,1):!𝔹^2; return x; }
+def w9(){ ((x:𝔹)mfree{ return x; })(x):=1:!𝔹; return x; }
+def v1(){ (((const a:𝟙,x:𝔹^2)mfree{ (u,v):=x; return (v,u); })((),x)):=(0,1):!𝔹^2; return x; }
+def v2(){ ((x:𝔹^2)mfree{ return x; })(x):=(0,1):!𝔹^2; return x; }
+def v3(){ y:=(0,1):!𝔹^2; sw(x):=y; return x; }
+def v4(){ y:=(0,1):!𝔹^2; sw(x):=y; return (x,y); }
+def v5(){ y:=(0,1):𝔹^2; sw(x):=y; return x; }
+def v6(){ sw(x):=(0,H(1:𝔹)); return x; }
+def v7(){ sw(x):=(0,1):!𝔹^2; assert(measure(x==(1,0))); return x; }
+def v8(){ (u,v):=reverse(sw)((0,1):!𝔹^2); return (u,v); }
+def v9(){ x:=reverse(sw)((0,1):!𝔹^2); return x; }
+def u1(){ x:=I(1:!𝔹); return x; }
+def u2(){ x:=X(1:!𝔹); return x; }
+def u3(){ x:=S(1:!𝔹); return x; }
+def u4(){ x:=T(1:!𝔹); return x; }
+def u5(){ x:=CNOT(1:!𝔹,0:!𝔹); return x; }
+def u6(){ x:=rotZ(1,1:!𝔹); return x; }
+def u7(){ x:=dup((1,0):!𝔹^2):𝔹^2; return x; }
+def u8(){ x:=vector(2,1:!𝔹):𝔹^2; return x; }
+def u9(){ x:=array(2,1:!𝔹):𝔹[]; return x; }
+def t1(){ x:=reverse(sw)((0,1):!𝔹^2); return x; }
+def t2(){ x:=reverse(swf)((0,1):!𝔹^2); return x; }
+def t3(){ (x,y):=reverse(sw)((0,1):!𝔹^2); return (y,x); }
+def t4(){ x:=reverse(pr)(true,(0,1):!𝔹^2); return x; }
+def t5(){ x:=reverse(pr)(false,(0,1):!𝔹^2); return x; }
+def t6(){ f:=reverse(sw); x:=f((0,1):!𝔹^2); return x; }
+def t7(){ x:=reverse(reverse(sw))((0,1):!𝔹^2); return x; }
+def t8(){ x:=reverse(sw)(sw((0,1):!𝔹^2)); return x; }
+def t9(){ x:=reverse((x:𝔹^2)mfree{ (u,v):=x; return (v,u); })((0,1):!𝔹^2); return x; }
+def r1(){ x:=reverse(H)(1:!𝔹); return x; }
+def r2(){ x:=reverse(X)(1:!𝔹); return x; }
+def r3(){ x:=reverse(sw)((0,H(1:𝔹))); return x; }
+def r4(){ x:=(0,1):!𝔹^2; y:=reverse(sw)(x); return (x,y); }

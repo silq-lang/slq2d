@@ -1,0 +1,21 @@
+// An array of arrays behind another one.
+// (0 of these fail.)
+def f1(){ x:=[4,1]; return ([[3.0]]:!ℝ[][])~[x]; }
+def f2(){ x:=[4,1]; y:=([[3.0]]:!ℝ[][])~[x]; print(y); return y; }
+def f3(){ x:=[4,1]; y:=([[3.0]]:!ℝ[][])~([x]:!ℕ[][]); print(y); return y; }
+def f4(){ x:=[4,1]; y:=[x]~([[3.0]]:!ℝ[][]); print(y); return y; }
+def f5(){ x:=[4,1]; y:=[[3.0]]:!ℝ[][]; y~=[x]; print(y); return y; }
+def f6(){ x:=[4,1]:!ℕ[]; y:=[[3.0]]:!ℝ[][]; y~=[x]; print(y); return y; }
+def f7(){ x:=[4,1]:!ℕ[]; y:=[[3.0]:!ℝ[]]; y~=[x]; print(y); return y; }
+def f8(){ x:=[4,1]; y:=[[3.0,2]]; y~=[x]; print(y); return y; }
+def f9(){ x:=[4,1]:!ℕ[]; return ([[3.0]]:!ℝ[][])~[x]; }
+def f10():!ℝ[][]{ x:=[4,1]; return ([[3.0]]:!ℝ[][])~[x]; }
+def f11():!ℝ[][]{ x:=[4,1]; return (([[3.0]]:!ℝ[][])~([[2.0]]:!ℝ[][]))~[x]; }
+def f12(){ x:=[4,1]; return (([[3.0]]:!ℝ[][])~([[2.0]]:!ℝ[][]))~[x]; }
+def f13(){ x:=[4,1]; y:=[3.0]:!ℝ[]; return y~x; }
+def f14():!ℝ[]{ x:=[4,1]; y:=[3.0]:!ℝ[]; return y~x; }
+def f15(y:!ℝ[]){ x:=[4,1]; return y~x; }
+def f16()⇒f15([3.0]:!ℝ[]);
+def f17(y:!ℝ[][]){ x:=[4,1]; return y~[x]; }
+def f18()⇒f17([[3.0]]:!ℝ[][]);
+def main(){}

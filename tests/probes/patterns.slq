@@ -1,0 +1,20 @@
+// Values in patterns, which what is taken apart has to have: a number that is compared with a truth value is one by not being
+// zero, so `2` is not `false`, and `3` is `true`.
+def p1(){ x:=vector(2,0); vector(2,2):=x; }
+def p2(){ x:=vector(9,0:!𝔹); vector(9,4):=x; }
+def p3(){ x:=vector(70,0:!𝔹); vector(70,4):=x; }
+def p4(){ xs:=vector(9,0); vector(2,2)~(xs:_^7):=xs; vector(7,0):=xs; }
+def p5(){ c:=H(0:𝔹); if c { p4(); } return c; }
+def p6(){ x:=(0,1); (0,3):=x; y:=vector(2,true); vector(2,2):=y; z:=vector(70,1:!𝔹); vector(70,6):=z; return 1; }
+def p7(){ xs:=[1,2,3]:!ℕ[]; vector(1,1)~(ys:!ℕ[]):=xs; zs:=(1,2)~vector(20,3); (us:_^2)~vector(20,3):=zs; return (ys,us); }
+def p8(){ x:=H(0:𝔹); xs:=[1:𝔹,0:𝔹,dup(x)]; (ys:_^2)~vector(1,x):=xs; return (x,ys); }
+// Residues modulo 0.
+def zero(k:!ℕ)lifted{ if k≥3 { return 0; } return k; }
+def r1(){ n:=zero(3); return -1:!ℤstar[n]; }
+def r2(){ n:=zero(3); return -1:!ℤmod[n]; }
+def r3(){ x:=2:!uint[2]; n:=zero(3); return x pun !ℤmod[n]; }
+def r4(){ x:=2:!uint[2]; n:=zero(3); return x pun !ℤstar[n]; }
+def r5(){ x:=0:uint[2]; x[0]:=H(x[0]); return x pun ℤmod[0]; }
+// A length with a function in it, which is computed again for what a function gives back.
+def l1f(n:!ℕ){ x:=vector(n+1,0:𝔹); return x coerce 𝔹^(let { k:=n+1; def h()⇒vector(k,0:!𝔹); } in h().length); }
+def l1(){ c:=H(0:!𝔹); m:=measure(c); r:=[]; for i in [0..3){ r~=[(measure(l1f(2)),measure(l1f(3)))]; } return (r,m-m); }

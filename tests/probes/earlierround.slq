@@ -1,0 +1,80 @@
+// Two rows fail in different rounds of a loop: the earlier round comes first, wherever in the loop the places are.
+def f(const q:𝔹,const l:int[8][],const x:int[8],n:!ℕ)lifted:int[8]{
+	y:=0:int[8];
+	for i in 0..3{ if q{ y+=dup(l[x+(i as !int[8])]); }else{ y+=(n sub i) as int[8]; } }
+	return y;
+}
+def g(const q:𝔹,const l:int[8][],const x:int[8],n:!ℕ)lifted:int[8]{ // the other way round
+	y:=0:int[8];
+	for i in 0..3{ if q{ y+=(n sub i) as int[8]; }else{ y+=dup(l[x+(i as !int[8])]); } }
+	return y;
+}
+def h(const q:𝔹,const l:int[8][],const x:int[8])lifted:int[8]{ // both for what the row holds
+	y:=0:int[8];
+	for i in 0..5{ if q{ y+=dup(l[x+(i as !int[8])]); }else{ y+=1 div (x-(i as !int[8])); } }
+	return y;
+}
+def down(const q:𝔹,const l:int[8][],const x:int[8])lifted:int[8]{
+	y:=0:int[8];
+	for i in 0..5{ j:=4 sub i; if q{ y+=dup(l[x+(j as !int[8])]); }else{ y+=1 div (x-(j as !int[8])); } }
+	return y;
+}
+def back(const q:𝔹,const l:int[8][],const x:int[8])lifted:int[8]{
+	y:=0:int[8];
+	for i in [4..-1..-1){ if q{ y+=dup(l[x+(i as !int[8])]); }else{ y+=1 div (x-(i as !int[8])); } }
+	return y;
+}
+def nested(const q:𝔹,const l:int[8][],const x:int[8])lifted:int[8]{
+	y:=0:int[8];
+	for i in 0..3{ for j in 0..3{ if q{ y+=dup(l[x+((i+j) as !int[8])]); }else{ y+=1 div (x-((3·i+j) as !int[8])); } } }
+	return y;
+}
+def one(const q:𝔹,const l:int[8][],const x:int[8],i:!ℕ)lifted:int[8]{ if q{ return dup(l[x+(i as !int[8])]); }else{ return 1 div (x-(i as !int[8])); } }
+def calls(const q:𝔹,const l:int[8][],const x:int[8])lifted:int[8]{
+	y:=0:int[8];
+	for i in 0..5{ y+=one(q,l,x,i); }
+	return y;
+}
+def whiles(const q:𝔹,const l:int[8][],const x:int[8])lifted:int[8]{
+	y:=0:int[8]; i:=0:!ℕ;
+	while i<5{ y+=one(q,l,x,i); i+=1; }
+	return y;
+}
+def repeats(const q:𝔹,const l:int[8][],const x:int[8])lifted:int[8]{
+	y:=0:int[8]; i:=0:!ℕ;
+	repeat 5{ y+=one(q,l,x,i); i+=1; }
+	return y;
+}
+def list(const q:𝔹,const l:int[8][],const x:int[8])lifted:int[8]{
+	ys:=[one(q,l,x,i) for i in 0..5];
+	return ys[0]+ys[1];
+}
+def over(const q:𝔹,const l:int[8][],const x:int[8])lifted:int[8]{
+	is:=[0,1,2,3,4]:!ℕ[];
+	ys:=[one(q,l,x,i) for i in is];
+	return ys[0]+ys[1];
+}
+def rec(const q:𝔹,const l:int[8][],const x:int[8],n:!ℕ)lifted:int[8]{
+	y:=0:int[8];
+	for i in 0..2{ if n>0{ y+=rec(q,l,x,n sub 1); } else { y+=one(q,l,x,2·i); } }
+	return y+one(q,l,x,n);
+}
+def u(f:!(const 𝔹×const int[8][]×const int[8]!→ lifted int[8]),a:!ℕ,b:!ℕ){
+	q:=H(0:𝔹);
+	x:=(if q then a as int[8] else b as int[8]);
+	r:=f(q,[1:int[8],2:int[8],3:int[8]],x);
+	return (q,x,r);
+}
+def w(f:!(const 𝔹×const int[8][]×const int[8]×!ℕ!→ lifted int[8]),a:!ℕ,b:!ℕ,n:!ℕ){
+	q:=H(0:𝔹);
+	x:=(if q then a as int[8] else b as int[8]);
+	r:=f(q,[1:int[8],2:int[8],3:int[8]],x,n);
+	return (q,x,r);
+}
+def stated(a:!ℕ,b:!ℕ){ // the loop of statements that rows run
+	q:=H(0:𝔹); l:=[1:int[8],2:int[8],3:int[8]];
+	x:=(if q then a as int[8] else b as int[8]);
+	y:=0:int[8];
+	for i in 0..5{ if q{ y+=dup(l[x+(i as !int[8])]); }else{ y+=1 div (x-(i as !int[8])); } }
+	return (q,x,y);
+}

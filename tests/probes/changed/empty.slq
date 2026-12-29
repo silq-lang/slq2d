@@ -1,0 +1,22 @@
+// Arrays without components: what they are printed as.
+// (0 of these fail.)
+def f1(){ ys:=[]; print(ys); return ys; }
+def f2(){ ys:=(); print(ys); return ys; }
+def f3(){ print([]); return []; }
+def f4(){ ys:=[]:!ℕ[]; print(ys); return ys; }
+def f5(){ ys:=[]; print((ys,1)); return (ys,1); }
+def f6(){ ys:=[]; print([ys,ys]); return [ys,ys]; }
+def f7(){ ys:=[]:𝟙; print(ys); return ys; }
+def f8(){ ys:=[]:!ℕ^0; print(ys); return ys; }
+def f9(){ ys:=vector(0,1); print(ys); return ys; }
+def f10(){ ys:=[]; zs:=ys; print(zs); return zs; }
+def f11(){ ys:=[]; ys~=[]; print(ys); return ys; }
+def f12(){ ys:=[]~[]; print(ys); return ys; }
+def f13(){ ys:=[1,2][1..1]; print(ys); return ys; }
+def f14(){ x:=[1,2]; ys:=x[1..1]; print(ys); return ys; }
+def f15(){ ys:=[]; if 1==1 { print(ys); } return ys; }
+def g(x:!ℕ[]){ print(x); return x; }
+def f16(){ ys:=[]; return g(ys); }
+def f18(){ ys:=[]; for i in 0..1 { print(ys); } return ys; }
+def f19(){ ys:=[]; print(ys); print(ys==[]); return ys~ys; }
+def main(){}

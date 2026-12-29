@@ -1,0 +1,21 @@
+// The same with numbers like `1^(1/2)`, which are exact, and real as they are written.
+// (0 of these fail.)
+def f1(){ x:=1^(1/2); n:=2; if n=5 { x=2^(1/2); } print(x); return x; }
+def f2(){ x:=1^(1/2); n:=2; if n=2 { x=1^(1/2); } print(x); return x; }
+def f3(){ x:=1^(1/2); n:=2; if n=5 { y:=2; }else{ x=1^(1/2); } print(x); return x; }
+def f4(){ x:=[1^(1/2)]; n:=2; if n=5 { x[0]=2^(1/2); } print(x); return x; }
+def f5(){ x:=[1^(1/2)]; n:=2; if n=5 { x~=[2^(1/2)]; } print(x); return x; }
+def f6(){ x:=[1^(1/2)]:!ℝ[]; n:=2; if n=5 { x~=[2^(1/2)]; } print(x); return x; }
+def f7(){ x:=[1^(1/2)]:!ℝ[]; x~=[1^(1/2)]; n:=2; if n=5 { x~=[2^(1/2)]; } print(x); return x; }
+def f8(){ x:=[1^(1/2)]:!ℝ[]; x~=[1^(1/2)]; n:=2; if n=2 { x~=[1^(1/2)]; } print(x); return x; }
+def f9(){ x:=[1^(1/2)]:!ℝ[]; x~=[1^(1/2)]; n:=2; if n=2 { y:=3; } print(x); return x; }
+def f10(){ x:=[1^(1/2)]:!ℝ[]; for i in 0..3 { x~=[1^(1/2)]; } print(x); return x; }
+def f11(){ x:=[1^(1/2)]:!ℝ[]; for i in 0..3 { x~=[1^(1/2)]; print(x); } return x; }
+def f12(){ x:=[1^(1/2)]:!ℝ[]; i:=0; while i<3 { x~=[1^(1/2)]; i+=1; print(x); } return x; }
+def f13(){ x:=(1^(1/2),2); n:=2; if n=5 { x[0]=2^(1/2); } print(x); return x; }
+def f14(){ x:=1^(1/2); for i in 0..2 { print(x); x=x·1; } print(x); return x; }
+def f15(){ x:=1^(1/2); y:=if 1==1 then x else 2^(1/2); print(y); return y; }
+def f16(){ x:=[1^(1/2)]:!ℝ[]; x~=[1^(1/2)]; y:=if 1==1 then x else [2^(1/2)]:!ℝ[]; print(y); return y; }
+def f17(){ x:=[1^(1/2)]:!ℝ[]; x~=[1^(1/2)]; q:=0:𝔹; if q { phase(1); } print(x); return (x,q); }
+def f18(){ x:=[1^(1/2)]:!ℝ[]; x~=[1^(1/2)]; repeat 2 { x~=[1^(1/2)]; } print(x); return x; }
+def main(){}

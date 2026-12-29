@@ -1,0 +1,23 @@
+// Lengths and widths that call a function: how often it is called.
+// (0 of these fail.)
+def g(){ print(2); return 3; }
+def h(){ print(1); return 2; }
+def f1(){ x:=vector(g(),0:!𝔹):!𝔹^g(); return x; }
+def f2(){ x:=vector(g(),0:!𝔹):𝔹^g(); return x; }
+def f3(){ x:=vector(h(),0:!𝔹):𝔹^h(); return x; }
+def f4(){ x:=vector(h(),0:!𝔹):!𝔹^h(); return x; }
+def f5()⇒vector(g(),0:!𝔹):𝔹^g();
+def f6()⇒vector(h(),0:!𝔹):𝔹^h();
+def f7(){ x:=0 as !uint[g()]; return x; }
+def f8(){ x:=0 as !uint[h()]; return x; }
+def f9(){ x:=0 as !uint[g()]; y:=x:!uint[g()]; return y; }
+def f10(){ x:=vector(g(),0:!𝔹); return x; }
+def f11(){ x:=vector(g(),0:!𝔹):!𝔹^g(); y:=x; return (x,y); }
+def f12(){ x:=vector(g(),0:!𝔹):!𝔹^g(); y:=x; z:=y; return z; }
+def f13(){ x:=vector(g(),0:!𝔹):𝔹^g(); x[0]:=H(x[0]); return x; }
+def f14(){ q:=H(0:𝔹); x:=vector(g(),0:!𝔹):𝔹^g(); return (q,x); }
+def f15(){ q:=H(0:𝔹); x:=(0 as !uint[g()]):uint[g()]; x[0]:=H(x[0]); return (q,x); }
+def f16(){ x:=(0 as !uint[g()]):uint[g()]; return x; }
+def f17(){ q:=H(0:𝔹); x:=(0 as !uint[g()]):uint[g()]; x+=1; if q { x+=1; } return (q,x); }
+def f19(){ x:=[0:!𝔹,1,0]:!𝔹^3; y:=x coerce !𝔹^g(); z:=y:𝔹^g(); return z; }
+def main(){}

@@ -206,7 +206,8 @@ class CacheTests(unittest.TestCase):
         # places and calls, and to the cache it is the same program.
         probes = Path(__file__).resolve().parent / "probes"
         for source, calls, status in (("ghosts.slq", ["ag1()", "ag3()", "dv1()", "dv5()"], 0), ("ghosts.slq", ["ge1()"], 1), ("longtables.slq", ["t1()", "t4()", "t8()"], 0),
-                                      ("gates.slq", ["b1()", "b7()", "b14()"], 0), ("errors.slq", ["r1()"], 1), ("closures.slq", ["h1()", "h2()", "h3()"], 0)):
+                                      ("gates.slq", ["b1()", "b7()", "b14()"], 0), ("errors.slq", ["r1()"], 1), ("closures.slq", ["h1()", "h2()", "h3()"], 0),
+                                      ("waiting.slq", ["w9()", "w10()"], 0), ("kinds.slq", ["k30()"], 0)):
             arguments = [f"--run={calls[0]}", *(f"--and-run={call}" for call in calls[1:]), str(probes / source)]
             whole = self.run_slq2d(*arguments, SLQ2D_PARTS="1")
             self.assertEqual(whole[0], status, whole)

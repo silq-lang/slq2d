@@ -1,0 +1,16 @@
+// Components at computed places that change places or are given something else.
+// (0 of these fail.)
+def num_(k:!ℕ)lifted⇒k;
+def f1(){ x:=H(0:!𝔹); a:=vector(3,x); (a[0],a[num_(1)]):=(a[num_(1)],(a[0],num_(1))); return (x,a); }
+def f2(){ x:=H(0:!𝔹); a:=vector(3,x); (a[0],a[1]):=(a[1],(a[0],1)); return (x,a); }
+def f3(){ x:=H(0:!𝔹); a:=vector(3,x); (a[0],a[num_(1)]):=(a[num_(1)],a[0]); return (x,a); }
+def f4(){ x:=H(0:!𝔹); a:=vector(3,x); a[num_(1)]:=(a[num_(1)],1); return (x,a); }
+def f5(){ x:=H(0:!𝔹); a:=vector(3,x); a[1]:=(a[1],1); return (x,a); }
+def f6(){ x:=0:!𝔹; a:=vector(3,x); a[num_(1)]:=(a[num_(1)],1); return (x,a); }
+def f7(){ x:=0:!𝔹; a:=vector(3,x); (a[0],a[num_(1)]):=(a[num_(1)],(a[0],num_(1))); return (x,a); }
+def f8(){ x:=0:!𝔹; a:=vector(3,x); a[num_(1)]=(5,1); return (x,a); }
+def f9(){ x:=H(0:!𝔹); a:=vector(3,x); (a[0],a[num_(1)]):=(a[num_(1)],(a[0],2)); return (x,a); }
+def f10(){ x:=H(0:!𝔹); a:=vector(3,x); (a[0],a[1]):=(a[1],(a[0],num_(1))); return (x,a); }
+def f11(){ x:=H(0:!𝔹); a:=vector(3,x); (a[0],a[num_(1)]):=((a[num_(1)],1),(a[0],2)); return (x,a); }
+def f12(){ x:=H(0:!𝔹); a:=vector(3,x); (a[0],a[num_(1)],a[2]):=(a[num_(1)],(a[0],2),a[2]); return (x,a); }
+def main(){}

@@ -1,0 +1,42 @@
+// The same on superpositions.
+// (13 of these fail.)
+F := ℤmod[7];
+U := ℤstar[7];
+def st(){ q:=H(0:𝔹); x:=(0:F); if q { x+=3; } return (q,x); }
+def st1(){ q:=H(0:𝔹); x:=(1:F); if q { x+=3; } return (q,x); }
+def g(x:F){ return x pun U; }
+def f1(){ (q,x):=st(); y:=g(x); return (q,y); }
+def f2(){ (q,x):=st1(); y:=g(x); return (q,y); }
+def f3(){ (q,x):=st(); return (q,x pun U); }
+def f4(){ (q,x):=st1(); return (q,x pun U); }
+def f5(){ (q,x):=st(); if q { y:=x pun U; }else{ y:=1 as U; forget(x=0); } return (q,y); }
+def f6(){ (q,x):=st(); (y,z):=(x pun U,3); return (q,y,z); }
+def f7(){ (q,x):=st1(); (y,z):=(x pun U,3); return (q,y,z); }
+def f8(){ (q,x):=st(); y:=[x] pun U^1; return (q,y); }
+def f9(){ (q,x):=st(); y:=(x,q) pun U×𝔹; return y; }
+def f10(){ (q,x):=st1(); y:=(x,q) pun U×𝔹; return y; }
+def f11(){ (q,x):=st(); r:=(1:F)/(x pun U); return (q,r,x); }
+def f12(){ (q,x):=st1(); r:=(1:F)/(x pun U); return (q,r,x); }
+def f13(){ (q,x):=st(); r:=0:F; if q { r+=(1:F)/(x pun U); } return (q,r,x); }
+def f14(){ (q,x):=st(); y:=dup(x) pun U; return (q,y,x); }
+def f15(){ (q,x):=st(); y:=x pun U; z:=y:F; return (q,z); }
+def f16(){ (q,x):=st1(); y:=x pun U; z:=y pun F; z+=1; return (q,z); }
+def g2(x:F):U{ return x pun U; }
+def f17(){ (q,x):=st(); return (q,g2(x)); }
+def f18(){ (q,x):=st1(); return (q,g2(x)); }
+
+
+
+def f22(){ q:=0:𝔹; x:=(0:F); if q { y:=dup(x) pun U; forget(y=1 as U); } return (q,x); }
+def f23(){ q:=0:𝔹; x:=(0:!F); if q { y:=x pun !U; } return (q,x); }
+def f24(){ q:=H(0:𝔹); x:=(0:F); if q { y:=dup(x) pun U; } return (q,x); }
+def h(const x:F)lifted:U⇒dup(x) pun U;
+def f25(){ (q,x):=st(); y:=h(x); return (q,x,y); }
+def f26(){ (q,x):=st1(); y:=h(x); return (q,x,y); }
+def f27(){ (q,x):=st(); if q { y:=h(x); }else{ y:=1 as U; } return (q,x,y); }
+def f28(){ (q,x):=st1(); y:=h(x); forget(y=h(x)); return (q,x); }
+
+def k(x:F){ y:=x pun U; return y; }
+def f30()⇒k(0:!F);
+def f31()⇒k(3:!F);
+def main(){}

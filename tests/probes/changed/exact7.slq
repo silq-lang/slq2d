@@ -1,0 +1,41 @@
+// Components of tables, and tables inside of others.
+// (0 of these fail.)
+A:=[1/2,1]:!ℝ[];
+B:=[0.5,1]:!ℝ[];
+C:=[1/2,1];
+D:=[2^70,1]:!ℝ[];
+F:=(1/2,[1,2]):!ℝ×!ℝ[];
+G:=1/3:!ℝ;
+I:=[1,2]:!ℂ[];
+J:=[[1,2],[3]]:!ℕ[][];
+K:=[1,2]:!ℚ[];
+L:=[(1,[1,2])]:(!ℝ×!ℝ[])[];
+M:=[1.5,2]:!ℚ[];
+def f1()⇒A;
+def f2()⇒B;
+def f3()⇒C;
+def f4()⇒D;
+def f5()⇒F;
+def f6()⇒G;
+def f7()⇒I;
+def f8()⇒J;
+def f9()⇒K;
+def f10()⇒L;
+def f11()⇒M;
+def f12()⇒A[0]+A[1];
+def f13(){ x:=A; x[0]=1/4; return x; }
+def f14(){ x:=A; x~=[1/4]; return x; }
+def f15()⇒(A,A[0],A.length);
+def f16(){ s:=0:!ℝ; for i in 0..2 { s+=A[i]; } return s; }
+def f17()⇒if 1==1 then A else B;
+P:=2:!ℝ;
+def f18()⇒(P,1);
+def f19()⇒P;
+def f20()⇒(A,B,D,F);
+def f21()⇒[A,B];
+def f22(){ x:=(A,2); print(x); return x; }
+def f23(){ x:=A; print(x); return x; }
+def f24(){ print(A); print(P); print(F); return 1; }
+def ff(x:!ℝ[]){ print(x); return x; }
+def f25()⇒ff(A);
+def main(){}

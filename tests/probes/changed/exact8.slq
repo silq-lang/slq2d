@@ -1,0 +1,21 @@
+// Tables that functions are given.
+// (0 of these fail.)
+A:=[1/2,1]:!ℝ[];
+B:=[0.5,1]:!ℝ[];
+C:=[1,2]:!ℕ[];
+D:=[[1,2],[3]]:!ℝ[][];
+def ff(x:!ℝ[]){ print(x); return x; }
+def f1()⇒ff(A);
+def f2()⇒ff(B);
+def f3()⇒ff([1,2]);
+def f4(){ x:=[1,2]:!ℝ[]; return (ff(x),x); }
+def gg(x:!ℕ[]){ print(x); return x; }
+def f5()⇒gg(C);
+def hh(x:!ℝ[][]){ print(x); return x[0]; }
+def f6()⇒hh(D);
+def f7(){ x:=[1,2]:!ℝ[]; x~=[1/2]; return (ff(x),x,ff(x)); }
+def ii(x:!ℝ[]){ x[0]=5; return x; }
+def f8()⇒(ii(A),A);
+def jj(x:!ℝ[]){ y:=x; return y; }
+def f9()⇒(jj(A),jj(B));
+def main(){}

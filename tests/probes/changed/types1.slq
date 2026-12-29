@@ -1,0 +1,35 @@
+// Types as values, whose lengths and widths call functions.
+// (0 of these fail.)
+def num_(k:!ℕ)lifted⇒k;
+def say(k:!ℕ)lifted:!ℕ{ print(k); return k; }
+def f1(){ return 𝔹^num_(2); }
+def f2(){ return 𝔹^2; }
+def f3(){ n:=2; return 𝔹^n; }
+def f4(n:!ℕ){ return 𝔹^n; }
+def f5()⇒f4(3);
+def f6(){ return uint[num_(3)]; }
+def f7(){ return int[num_(3)+1]; }
+def f8(){ return !𝔹^num_(3)×𝔹; }
+def f9(){ return (!𝔹^num_(3))[]; }
+def f10(){ return ℤmod[num_(3)]; }
+def f11(){ return 𝔹^say(2); }
+def f12(){ t:=𝔹^num_(2); return t; }
+def f13(){ t:=𝔹^num_(2); x:=(0,0):t; return x; }
+def f14(){ return (𝔹^num_(2),3); }
+def f15(){ return [𝔹^num_(2),𝔹]; }
+def f16(){ print(𝔹^num_(2)); }
+
+def f18(){ return (𝔹^num_(2))^num_(3); }
+def f19(){ return 𝔹^num_(2)→𝔹; }
+def f20(){ return 𝔹^(num_(2)·2); }
+def f21(){ n:=1; return 𝔹^(num_(n)·2); }
+def T(n:!ℕ)lifted⇒uint[n];
+def f22(){ return T(3); }
+def f23(){ return T(num_(3)); }
+def f24(){ return T(num_(3))×T(1); }
+def g(n:!ℕ)⇒𝔹^num_(n);
+def f25()⇒g(4);
+def f26()⇒(g(4),g(5));
+def f27()⇒if 1==1 then 𝔹^num_(2) else 𝔹;
+def f28(){ x:=vector(num_(2),0:𝔹); return 𝔹^x.length; }
+def main(){}

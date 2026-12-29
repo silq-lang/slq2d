@@ -1,0 +1,40 @@
+// Bits and components that change places at the same index, or at one that is out of range.
+// (23 of these fail.)
+def s1[n:!ℕ](x:!int[n],i:!ℕ,j:!ℕ){ (x[i],x[j]):=(x[j],x[i]); return x; }
+def f1()⇒s1(1:!int[3],3,0);
+def f2()⇒s1(1:!int[3],0,3);
+def s2[n:!ℕ](x:int[n],i:!ℕ,j:!ℕ){ (x[i],x[j]):=(x[j],x[i]); return x; }
+def f3()⇒s2(1:int[3],3,0);
+def f4()⇒s2(1:int[3],0,3);
+def s3[n:!ℕ](x:!𝔹^n,i:!ℕ,j:!ℕ){ (x[i],x[j]):=(x[j],x[i]); return x; }
+def f5()⇒s3(vector(3,0:!𝔹),3,0);
+def f6()⇒s3(vector(3,0:!𝔹),0,3);
+def s4[n:!ℕ](x:𝔹^n,i:!ℕ,j:!ℕ){ (x[i],x[j]):=(x[j],x[i]); return x; }
+def f7()⇒s4(vector(3,0:𝔹),3,0);
+def f8()⇒s4(vector(3,0:𝔹),0,3);
+def s7[n:!ℕ](x:!uint[n],i:!ℕ){ x[i]=1; return x; }
+def f12()⇒s7(1:!uint[3],3);
+def s8[n:!ℕ](x:!uint[n],i:!ℕ){ x[i]:=X(x[i]); return x; }
+def f13()⇒s8(1:!uint[3],3);
+def s9[n:!ℕ](x:uint[n],i:!ℕ){ x[i]:=X(x[i]); return x; }
+def f14()⇒s9(1:uint[3],3);
+def s10[n:!ℕ](x:uint[n],i:!ℕ){ q:=H(0:𝔹); x[i]:=X(x[i]); return (x,q); }
+def f15()⇒s10(1:uint[3],3);
+def s11[n:!ℕ](x:uint[n],i:!ℕ,j:!ℕ){ q:=H(0:𝔹); (x[i],x[j]):=(x[j],x[i]); return (x,q); }
+def f16()⇒s11(1:uint[3],3,0);
+def f17()⇒s11(1:uint[3],0,3);
+def s12(x:𝔹[],i:!ℕ,j:!ℕ){ q:=H(0:𝔹); (x[i],x[j]):=(x[j],x[i]); return (x,q); }
+def f18()⇒s12([0:𝔹,1,0]:𝔹[],3,0);
+def f19()⇒s12([0:𝔹,1,0]:𝔹[],0,3);
+def f20()⇒s12([0:𝔹,1,0]:𝔹[],0,1);
+def s13(x:!ℕ[],i:!ℕ,j:!ℕ){ (x[i],x[j]):=(x[j],x[i]); return x; }
+def f21()⇒s13([0,1,0]:!ℕ[],3,0);
+def f22()⇒s13([0,1,0]:!ℕ[],0,3);
+def s14[n:!ℕ](x:uint[n],i:uint[3],j:!ℕ){ (x[i],x[j]):=(x[j],x[i]); return (x,i); }
+def f23()⇒s14(1:uint[3],3:uint[3],0);
+def f24()⇒s14(1:uint[3],0:uint[3],3);
+def f26()⇒s1(1:!int[80],80,0);
+def s15(x:𝔹[],i:uint[3],j:uint[3]){ (x[i],x[j]):=(x[j],x[i]); return (x,i,j); }
+def f27()⇒s15([0:𝔹,1,0]:𝔹[],3:uint[3],0:uint[3]);
+def f28()⇒s15([0:𝔹,1,0]:𝔹[],0:uint[3],3:uint[3]);
+def main(){}

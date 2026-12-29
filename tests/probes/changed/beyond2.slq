@@ -1,0 +1,21 @@
+// Components of vectors without components, at indices that are quantum.
+// (9 of these fail.)
+def c18[n:!ℕ](x:𝔹^n,i:uint[2]){ x[i]:=H(x[i]); return (x,i); }
+def f1()⇒c18(vector(0,0:𝔹),2:uint[2]);
+def c19[n:!ℕ](x:𝔹^n,i:uint[2]){ x[i]:=X(x[i]); return (x,i); }
+def f2()⇒c19(vector(0,0:𝔹),2:uint[2]);
+def c20[n:!ℕ](x:𝔹^n,i:uint[2]){ y:=dup(x[i]); return (x,i,y); }
+def f3()⇒c20(vector(0,0:𝔹),2:uint[2]);
+def c21[n:!ℕ](x:𝔹^n,i:uint[2]){ q:=H(0:𝔹); x[i]:=X(x[i]); return (x,i,q); }
+def f4()⇒c21(vector(0,0:𝔹),2:uint[2]);
+def c22[n:!ℕ](x:𝔹^n,i:uint[2]){ if x[i] { phase(1); } return (x,i); }
+def f5()⇒c22(vector(0,0:𝔹),2:uint[2]);
+def c23(x:𝔹[],i:uint[2]){ x[i]:=H(x[i]); return (x,i); }
+def f6()⇒c23([]:𝔹[],2:uint[2]);
+def c24(x:𝔹[],i:uint[2]){ x[i]:=X(x[i]); return (x,i); }
+def f7()⇒c24([]:𝔹[],2:uint[2]);
+def c25[n:!ℕ](x:(uint[2])^n,i:uint[2]){ x[i]+=1; return (x,i); }
+def f8()⇒c25(vector(0,0:uint[2]),2:uint[2]);
+def c26[n:!ℕ](x:(uint[2])^n,i:uint[2]){ q:=H(0:𝔹); if q { x[i]+=1; } return (x,i,q); }
+def f9()⇒c26(vector(0,0:uint[2]),2:uint[2]);
+def main(){}

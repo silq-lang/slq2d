@@ -1,0 +1,23 @@
+// Which of several failures comes first on a superposition: that of an operand or that of a basis state.
+// (12 of these fail.)
+def b(const x:uint[2])lifted:!ℕ{ y:=(2:uint[2]) sub x; return 7; }
+def b2(const x:uint[2],k:!ℕ)lifted:!ℕ{ y:=(2:uint[2]) sub x; z:=[1,2][k]; return z; }
+def ok(const x:uint[2])lifted:!ℕ{ return 7; }
+def start(){ x:=0:uint[2]; x[0]:=H(x[0]); x[1]:=H(x[1]); return x; }
+def f1(){ x:=start(); y:=[1,2,3]:!ℕ[]; r:=y[b(x)-4]; return (r,x); }
+def f2(){ x:=start(); y:=[1,2,3]:!ℕ[]; r:=y[ok(x)-4]; return (r,x); }
+def f3(){ x:=start(); y:=[1,2,3]:!ℕ[]; r:=y[5]+b(x); return (r,x); }
+def f4(){ x:=start(); y:=[1,2,3]:!ℕ[]; r:=b(x)+y[5]; return (r,x); }
+def f5(){ x:=start(); r:=b2(x,b(x)); return (r,x); }
+def f6(){ x:=start(); r:=b2(x,ok(x)); return (r,x); }
+def f7(){ x:=start(); r:=b2(x,1); return (r,x); }
+def f8(){ x:=start(); r:=(3 sub ok(x))+b(x); return (r,x); }
+def f9(){ x:=start(); r:=(3 sub b(x))+b(x); return (r,x); }
+def f10(){ x:=start(); r:=ok(x)+ok(x)·2; return (r,x); }
+def f11(){ x:=start(); r:=if ok(x)=7 then b(x) else 3; return (r,x); }
+def f12(){ x:=start(); r:=ok(x)=7&&b(x)=3; return (r,x); }
+def f13(){ x:=start(); q:=H(0:𝔹); z:=0:uint[3]; if q { y:=[1,2,3]:!ℕ[]; z+=y[b(x)-4]; } return (q,x,z); }
+def f14(){ x:=start(); q:=H(0:𝔹); z:=0:uint[3]; if q { y:=[1,2,3]:!ℕ[]; z+=y[ok(x)-5]; } return (q,x,z); }
+def f15(){ x:=start(); xs:=[x]; r:=[1,2][xs.length]; return (r,xs); }
+def f16(){ x:=start(); xs:=[x]; r:=[1,2,3][xs.length+1]; return (r,xs); }
+def main(){}

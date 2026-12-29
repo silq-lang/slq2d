@@ -1,0 +1,57 @@
+// The same where a function returns another type than the value was made with.
+// (0 of these fail.)
+def e1(){ x:=[1]:!ℝ[]; x~=[1/2]; return x; }
+def e2():!ℝ[]{ x:=[1]:!ℝ[]; x~=[1/2]; return x; }
+def e3():!ℝ^2{ x:=[1]:!ℝ[]; x~=[1/2]; return x coerce !ℝ^2; }
+def e4(){ x:=[1]:!ℝ[]; x~=[1/2]; return x:!ℝ[]; }
+def e5(){ x:=[1:!ℝ]; x~=[1/2]; return x; }
+def e6(){ x:=(1:!ℝ,2:!ℝ); x[1]=1/2; return x; }
+def e7(){ x:=[1:!ℝ,2]; x[1]=1/2; return x; }
+def e8():!ℝ[]{ x:=[1:!ℝ,2]; x[1]=1/2; return x; }
+def e9(){ x:=vector(2,1:!ℝ); x[1]=1/2; return x; }
+def e10(){ x:=[1]:!ℝ[]; x[0]=1/2; return x; }
+def e11(){ x:=[1]:!ℝ[]; y:=x~[1/2]; return y; }
+def e12(){ x:=[1]:!ℝ[]; return x~[1/2]; }
+def e13(){ return [1:!ℝ,1/2]; }
+def e14():!ℝ[]{ return [1:!ℝ,1/2]; }
+def e15():!ℝ^2{ return [1:!ℝ,1/2]; }
+def e16(){ a:=[]:!ℝ[]; for i in 0..3 { a~=[1/2^i]; } return a; }
+def e17(){ a:=[1]:!ℝ[]; for i in 0..3 { a~=[1/2^i]; } return a; }
+def e18():!ℝ[]{ a:=[1]:!ℝ[]; for i in 0..3 { a~=[1/2^i]; } return a; }
+def e19(){ a:=[]:!ℝ[]; for i in 0..3 { a~=[1/2^i,2.5]; } return a; }
+def e20(){ a:=vector(3,0:!ℝ); for i in 0..3 { a[i]=1/2^i; } return a; }
+def e21(){ x:=[1]:!ℝ[]; x~=[1/2]; print(x); return x; }
+def e22(){ x:=[1]:!ℝ[]; x~=[1/2]; y:=x; print(y); return y; }
+def e23(){ x:=[1]:!ℝ[]; x~=[1/2]; return (x,x); }
+def e24(){ x:=[1]:!ℝ[]; x~=[1/2]; return [x,x]; }
+def g(x:!ℝ[]){ print(x); return x; }
+def e25(){ x:=[1]:!ℝ[]; x~=[1/2]; return g(x); }
+def h[n:!ℕ](x:!ℝ^n){ print(x); return x; }
+def e26(){ x:=[1]:!ℝ[]; x~=[1/2]; return h(x); }
+def f1()⇒e1();
+def f2()⇒e2();
+def f3()⇒e3();
+def f4()⇒e4();
+def f5()⇒e5();
+def f6()⇒e6();
+def f7()⇒e7();
+def f8()⇒e8();
+def f9()⇒e9();
+def f10()⇒e10();
+def f11()⇒e11();
+def f12()⇒e12();
+def f13()⇒e13();
+def f14()⇒e14();
+def f15()⇒e15();
+def f16()⇒e16();
+def f17()⇒e17();
+def f18()⇒e18();
+def f19()⇒e19();
+def f20()⇒e20();
+def f21()⇒e21();
+def f22()⇒e22();
+def f23()⇒e23();
+def f24()⇒e24();
+def f25()⇒e25();
+def f26()⇒e26();
+def main(){}

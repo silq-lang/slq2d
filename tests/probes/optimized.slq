@@ -1,0 +1,10 @@
+// Failures in a program that is built with optimization: where two of them would be one for LLVM, neither has a line any more,
+// and the calls that led there could not be told.
+def bound(k:!ℕ)⇒vector(let { y:=k; } in (λ()⇒y)(),false);
+def comprehension(k:!ℕ)⇒vector([k for i in 0..0][0],true);
+def o1(){ m:=measure(H(0)); d:=bound(m); forget(d=vector(m,false)); e:=comprehension(m); forget(e=vector(m,true)); }
+def last(const xs:!ℕ[])⇒xs[xs.length sub 1];
+def first(const xs:!ℕ[])⇒xs[0];
+def o2(){ m:=measure(H(0:𝔹)); xs:=vector(m+1,3:!ℕ):!ℕ[]; ys:=[]:!ℕ[]; a:=first(xs); b:=last(xs); assert(a==b); return first(ys)+last(ys); }
+def o3(){ m:=measure(H(0:𝔹)); xs:=vector(m+1,3:!ℕ):!ℕ[]; ys:=[]:!ℕ[]; a:=first(xs); b:=last(xs); assert(a==b); return last(ys)+first(ys); }
+def main(){}

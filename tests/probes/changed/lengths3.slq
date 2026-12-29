@@ -1,0 +1,50 @@
+// The same where the result type is a union, and in functions.
+// (19 of these fail.)
+def f1(){ b:=30; return [i%100 for i in b*3..b+11]; }
+def f2(){ b:=30; return ([i%100 for i in b*3..b+11],1); }
+def f3(){ b:=30; x:=[i%100 for i in b*3..b+11]; return x; }
+def f4(){ b:=30; x:=[i%100 for i in b*3..b+11]; return (x,1); }
+def f5(){ b:=30; x:=[i%100 for i in b*3..b+11]; return 1; }
+def g(b:!ℕ){ return [i%100 for i in b*3..b+11]; }
+def f6()⇒g(30);
+def f7()⇒g(3);
+def h(b:!ℕ){ c:=b+1; return [i%100 for i in c*3..c+11]; }
+def f8()⇒h(30);
+def f9()⇒h(3);
+def k(b:!ℕ){ c:=b+1; if b=3 { return [i%100 for i in c*3..c+11]; } return [i%100 for i in c*2..c+11]; }
+def f10()⇒k(30);
+def f11()⇒k(3);
+def f12(){ b:=30; x:=if 1==1 then [i%100 for i in b*3..b+11] else [1]; return x; }
+def f13(){ b:=30; x:=[[i%100 for i in b*3..b+11] for j in 0..2]; return x; }
+def f14(){ b:=30; return [[i%100 for i in b*3..b+11] for j in 0..2]; }
+def f15(){ b:=30; return [[i%100 for i in b*3..b+11] for j in 0..0]; }
+def f16(){ b:=30; return [i%100 for i in b*3..b+11]:!ℕ[]; }
+def f17():!ℕ[]{ b:=30; return [i%100 for i in b*3..b+11]; }
+def f18(){ b:=30; q:=H(0:𝔹); return (q,[i%100 for i in b*3..b+11]); }
+def f19(){ b:=30; q:=H(0:𝔹); x:=[i%100 for i in b*3..b+11]; return (q,x); }
+def bo(n:!ℕ)⇒[[i for i in 4..n] for j in 0..n];
+def f20()⇒bo(3);
+
+
+def bo3(n:!ℕ)⇒[[i for i in 4..n] for j in 0..0];
+def f22()⇒bo3(3);
+def num_(k:!ℕ)lifted{ if k=0 { return 0; } return num_(k sub 1)+1; }
+def bo4(n:!ℕ)⇒[[i for i in num_(4)..n] for j in 0..n];
+def f23()⇒bo4(3);
+def bo5(n:!ℕ)⇒[i for i in num_(4)..n];
+def f24()⇒bo5(3);
+def bo6(n:!ℕ){ x:=[i for i in num_(4)..n]; return x; }
+def f25()⇒bo6(3);
+def bo7(n:!ℕ){ x:=[[i for i in num_(4)..n] for j in 0..n]; return x; }
+def f26()⇒bo7(3);
+def say(k:!ℕ)lifted:!ℕ{ print(k); return k; }
+def bo8(n:!ℕ){ x:=[[i for i in say(4)..n] for j in 0..n]; return x; }
+def f27()⇒bo8(5);
+def f28()⇒bo8(3);
+def bo9(n:!ℕ){ x:=[i for i in say(4)..n]; return x; }
+def f29()⇒bo9(5);
+def f30()⇒bo9(3);
+
+def bo11(n:!ℕ){ x:=[[H(0:𝔹) for i in say(4)..n] for j in 0..2]; return x; }
+def f32()⇒bo11(5);
+def main(){}

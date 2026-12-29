@@ -1,0 +1,31 @@
+// Pairs that are returned as values of a union: each component is converted by itself.
+// (0 of these fail.)
+def e1(){ x:=[1]:!ℝ[]; x~=[1/2]; return (x,3); }
+def e2(){ x:=[1]:!ℝ[]; x~=[1/2]; return (x,x); }
+def e3(){ x:=[1]:!ℝ[]; x~=[1/2]; return [x,x]; }
+def e4(){ x:=[1]:!ℝ[]; x~=[1/2]; return (x,(x,1)); }
+def e5(){ x:=[1]:!ℝ[]; x~=[1/2]; y:=(x,2); return y; }
+def e6(){ x:=[1]:!ℝ[]; x~=[1/2]; return (x[0],x[1]); }
+def e7(){ x:=[1:!ℝ,2]; x[0]=1/2; return (x,2); }
+def e8(){ x:=[1]:!ℝ[]; for i in 0..2 { x~=[1/2]; } return (x,3); }
+def e9():!ℝ[]×!ℕ{ x:=[1]:!ℝ[]; x~=[1/2]; return (x,3); }
+def e10(){ v:=[1,2]~[1/2]; w:=v:!ℝ[]; x:=v[0..2]; x[0]=7; y:=x~w; y[1]=8; return (x,y); }
+def e11(){ x:=[1]:!ℝ[]; x~=[1/2]; return (1/2,x); }
+def e12(){ x:=[1]:!ℝ[]; x~=[1/2]; r:=1:!ℝ; return (r,x); }
+def e13(n:!ℕ){ x:=[]:!ℝ[]; for i in 0..n { x~=[1/(i+1)]; } return (x,n); }
+def e14(n:!ℕ){ x:=[1]:!ℝ[]; if n=2 { x~=[1/2]; } return (x,n); }
+def f1()⇒e1();
+def f2()⇒e2();
+def f3()⇒e3();
+def f4()⇒e4();
+def f5()⇒e5();
+def f6()⇒e6();
+def f7()⇒e7();
+def f8()⇒e8();
+def f9()⇒e9();
+def f10()⇒e10();
+def f11()⇒e11();
+def f12()⇒e12();
+def f13()⇒e13(3);
+def f14()⇒(e14(2),e14(3));
+def main(){}

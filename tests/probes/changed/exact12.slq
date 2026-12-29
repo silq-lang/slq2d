@@ -1,0 +1,31 @@
+// Exact numbers in arrays of arrays.
+// (0 of these fail.)
+def id1(w:!ℝ[][]){ return w; }
+def id2(w:!ℝ[]){ return w; }
+def f1(){ w:=[[1,2],[3]]; b:=id1(w)[1..2]; return b; }
+def f2(){ w:=[[1,2],[3]]; b:=id1(w)[1..2]; b[0]~=[4]; return b; }
+def f3(){ w:=[[1,2],[3]]; b:=id1(w); b[0]~=[4]; return b; }
+def f4(){ w:=[[1,2],[3]]; b:=id1(w); return b; }
+def f5(){ w:=[[1,2],[3]]:!ℝ[][]; b:=w; b[0]~=[4]; return b; }
+def f6(){ w:=[[1,2],[3]]:!ℝ[][]; w[0]~=[4]; return w; }
+def f7(){ w:=[[1,2],[3]]:!ℝ[][]; w[0][1]=4; return w; }
+def f8(){ w:=[[1,2],[3]]:!ℝ[][]; w~=[[4]]; return w; }
+def f9(){ w:=[[1,2],[3]]:!ℝ[][]; w~=[[4]:!ℝ[]]; return w; }
+def f10(){ w:=[1,2]; b:=id2(w)[1..2]; b~=[4]; return b; }
+def f11(){ w:=[1,2]; b:=id2(w); b~=[4]; return b; }
+def f12(){ w:=[1,2]; a:=id1([w])[0]; a[0]=5; return a; }
+def f13(){ w:=[[1,2],[3]]; a:=id1(w)[0]; a~=[5]; return a; }
+def f14(){ w:=(([1,2],[[3],[4]]):!ℝ[]×!ℕ[][]); a:=w[0]; w[1][0]=a; return w; }
+def f15(){ w:=(([1,2],[[3],[4]]):!ℝ[]×!ℕ[][]); a:=w[0]; return (w,a); }
+def f16(){ w:=[[3],[4]]:!ℕ[][]; a:=[1,2]:!ℝ[]; w[0]=a; return w; }
+def f17(){ w:=[[3],[4]]:!ℕ[][]; w[0]=[1.5]; return w; }
+def f18(){ w:=[[3],[4]]:!ℕ[][]; w[0]=[1/2]; return w; }
+def f19(){ w:=[3,4]:!ℕ[]; w[0]=1.5; return w; }
+def f20(){ w:=[3,4]; w[0]=1.5; return w; }
+def f21(){ w:=[3,4]:!ℕ[]; w~=[1.5]; return w; }
+def f22(){ w:=[[3,4]]:!ℕ[][]; w~=[[1.5]]; return w; }
+def f23(){ w:=[[3,4]]:!ℕ[][]; w[0]~=[1.5]; return w; }
+def f24(){ w:=(3,[4,5]):!ℕ×!ℕ[]; w[1]~=[1.5]; return w; }
+def f25(){ w:=(3,[4,5]):!ℕ×!ℕ[]; w[1][0]=1.5; return w; }
+def f26(){ w:=(3,[4,5]):!ℕ×!ℕ[]; w[0]=1.5; return w; }
+def main(){}

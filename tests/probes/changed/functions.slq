@@ -1,0 +1,11 @@
+// Tuples of functions whose components change places.
+// (0 of these fail.)
+def f2(){ x:=H(0:𝔹); y:=H(1:𝔹); def foo()⇒x; def bar()⇒y; a:=(foo,bar); (a[0],a[1]):=(a[1],a[0]); (f,g):=a; return (H(f()),H(g())); }
+def f3(){ x:=1:!𝔹; y:=0:!𝔹; def foo()⇒x; def bar()⇒y; a:=(foo,bar); (a[0],a[1]):=(a[1],a[0]); (f,g):=a; return (f(),g()); }
+def f5(){ x:=1:!𝔹; y:=H(0:𝔹); def foo()⇒x; def bar()⇒y; a:=(foo,bar); (f,g):=a; return (f(),g()); }
+def f7(){ x:=1:!𝔹; y:=H(0:𝔹); def foo()⇒x; def bar()⇒y; a:=[foo,bar]; (a[0],a[1]):=(a[1],a[0]); (f,g):=a; return (f(),g()); }
+def f8(){ x:=1:!𝔹; y:=2:!ℕ; def foo()⇒x; def bar()⇒y; a:=(foo,bar); (a[0],a[1]):=(a[1],a[0]); (f,g):=a; return (f(),g()); }
+def f9(){ x:=1:!𝔹; y:=2:!ℕ; def foo()⇒x; def bar()⇒y; a:=(foo,bar); (a[0],a[1])=(a[1],a[0]); (f,g):=a; return (f(),g()); }
+def f10(){ x:=1:𝔹; y:=2:uint[2]; def foo()⇒x; def bar()⇒y; a:=(foo,bar); (a[0],a[1]):=(a[1],a[0]); (f,g):=a; return (f(),g()); }
+def f11(){ x:=1:𝔹; y:=2:uint[2]; def foo()⇒x; def bar()⇒y; (f,g):=(foo,bar); (f,g):=(g,f); return (f(),g()); }
+def main(){}

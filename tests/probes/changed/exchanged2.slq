@@ -1,0 +1,11 @@
+// The same in blocks inside of one another.
+// (0 of these fail.)
+def mk(){ v:=vector(3,1:int[4]); v[1]+=1; v[2]+=2; return v; }
+def f1(){ v:=mk():(int[4])[]; w:=0:𝔹; q:=H(0:𝔹); if q { w:=H(w); (v[0],v[1]):=(v[1],v[0]); } return (v,q,w); }
+def f2(){ v:=mk():(int[4])[]; w:=0:𝔹; q:=H(0:𝔹); if q { w:=H(w); (v[0],v[1]):=(v[1],v[0]); }else{ (v[2],v[1]):=(v[1],v[2]); } return (v,q,w); }
+def f3(){ v:=mk():(int[4])[]; w:=0:𝔹; q:=H(0:𝔹); if q { if w { w:=X(w); } (v[0],v[1]):=(v[1],v[0]); v[0]+=1; } v[1]+=1; return (v,q,w); }
+def rev(v:(int[4])[]){ for i in 0..v.length div 2 { (v[i],v[v.length-1-i]):=(v[v.length-1-i],v[i]); } return v; }
+def f6(){ v:=vector(2,(1:int[4],0:𝔹)):(int[4]×𝔹)[]; v[1][0]+=1; w:=0:𝔹; q:=H(0:𝔹); if q { w:=H(w); (v[0],v[1]):=(v[1],v[0]); v[0][1]:=H(v[0][1]); } return (v,q,w); }
+def f7(){ v:=mk():(int[4])[]; w:=0:𝔹; q:=H(0:𝔹); if q { w:=H(w); (v[0],v[1]):=(v[1],v[0]); w:=H(w); } q:=H(q); return (v,q,w); }
+def f8(){ v:=mk():(int[4])[]; w:=0:𝔹; q:=H(0:𝔹); p:=H(0:𝔹); if q { w:=H(w); if p { w:=X(w); w:=H(w); (v[0],v[1]):=(v[1],v[0]); } (v[1],v[2]):=(v[2],v[1]); } return (v,q,p,w); }
+def main(){}

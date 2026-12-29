@@ -26,6 +26,11 @@ CASES = {
 }
 
 
+def functions_of(generated: str) -> str:
+    """The functions of the program in the generated D code, which come after what every program has."""
+    return generated[re.search(r"^(pragma\(inline,true\) )?@slqOwnFrame [^(]* slq_\w+\(", generated, re.M).start():]
+
+
 class ProbeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -436,6 +441,29 @@ class ProbeTests(unittest.TestCase):
             with self.subTest(settings=settings):
                 differential.compare_expressions(self, self.tools, self.work, PROBES, [source], calls, tag, settings)
 
+    def test_what_changed_programs_found(self):
+        # Small functions, each of which was wrong once in a program that `random_changes.py` made of another probe, and
+        # more like it. The second line of a file says how many of its functions fail: these fail in the same way.
+        files = sorted((PROBES / "changed").glob("*.slq"))
+        self.assertGreater(len(files), 45)
+        for path in files:
+            name, text = f"changed/{path.name}", path.read_text(encoding="utf-8")
+            calls = [f"{f}()" for f in re.findall(r"(?m)^def (f\d+)\(\)", text)]
+            failing = []
+            for call in calls:
+                said = re.search(r"(?m)error: (.*)$", differential.interpret_expression(self.tools, PROBES, [name], call))
+                if said:
+                    failing.append((call, said[1]))
+            with self.subTest(file=path.name):
+                self.assertEqual(len(failing), int(re.search(r"(?m)^// \((\d+) of these fail\.\)$", text)[1]))
+                differential.compare_failures(self, self.tools, PROBES, name, failing)
+                fails = {call for call, _ in failing}
+                works = [call for call in calls if call not in fails]
+                if works:
+                    differential.compare_expressions(self, self.tools, self.work, PROBES, [name], works, f"changed-{path.stem}")
+                    if "H(" in text:
+                        self.superposed(name, works, f"changed-{path.stem}")
+
     def test_results_that_stay_classical(self):
         # What a function that measures gives has a quantum type, but is printed as a value if it is made of what was
         # given and classical: the simulator's values are quantum only where something made them so.
@@ -443,6 +471,8 @@ class ProbeTests(unittest.TestCase):
         calls = [f"{name}()" for name in re.findall(r"(?m)^def ([a-ehkl]\d+)\(\)", source)]
         self.assertGreater(len(calls), 120)
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["staysclassical.slq"], calls, "staysclassical")
+        calls = [f"{name}{k}()" for name in "wvut" for k in range(1, 10)] + [f"r{k}()" for k in range(1, 5)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["undone.slq"], calls, "undone")
         # (Where that depends on which way a run takes, it is printed as a state.)
         value = differential.interpret_expression(self.tools, PROBES, ["staysclassical.slq"], "u1()")
         self.assertEqual(value, "(1,0)\n")
@@ -651,6 +681,15 @@ class ProbeTests(unittest.TestCase):
             *states("f4", sub, sub, sub, sub), *states("f5", sub, sub, sub, sub), *states("f6", None, index, index, index),
             *states("f7", None, index, sub, None)])
 
+    def test_first_failure_is_one_of_an_earlier_round(self):
+        index, sub, zero = "index out of bounds", "result of sub is negative", "division by zero"
+        differential.compare_failures(self, self.tools, PROBES, "earlierround.slq", [
+            ("w(f,0,4,0)", sub), ("w(f,2,4,1)", index), ("w(g,4,0,0)", sub), ("w(rec,1,2,2)", index), ("w(rec,1,0,1)", zero),
+            *((f"u({name},{a},{b})", said) for name, a, b, said in (
+                ("h", 0, 4, index), ("h", 0, 2, zero), ("down", 0, 4, index), ("back", 0, 4, index), ("nested", 0, 4, zero), ("nested", 1, 2, index),
+                ("calls", 0, 4, index), ("calls", 0, 2, zero), ("whiles", 0, 2, zero), ("repeats", 1, 1, zero), ("list", 0, 2, zero), ("over", 0, 4, index))),
+            ("stated(0,4)", index), ("stated(0,2)", zero)])
+
     def test_values_of_lifted_functions_in_superpositions(self):
         good = [1, 2, 3, 5, 7, 9, 10, 12, 14, 17, 19]
         self.superposed("byvalue.slq", [f"g{k}()" for k in good], "byvalue")
@@ -681,6 +720,23 @@ class ProbeTests(unittest.TestCase):
         # `⋃[n:!ℕ,m:!ℕ]. !𝔹^n×!int[m+2]`: `n` is how long the vector is, `m` is kept beside the value.
         calls = [f"u{k}()" for k in range(1, 10)] + [f"v{k}()" for k in (1, 2, 3, 4, 6, 7, 8, 9)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["witnesses.slq"], calls, "witnesses")
+
+    def test_witnesses_for_the_types_that_a_program_has(self):
+        # The same number is given for a parameter each time, and slq2d has it in the types; the frontend looks at what is written.
+        calls = ["w1(1,2,3,4,5)", "w2(1,2,3,4,5)", "w10(1,2,3,4,5)", "w11(2,3)", "w12(2,3)"] + [f"w{k}(2,3,4)" for k in range(3, 10)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["aswritten.slq"], calls, "aswritten")
+        import random_unions
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number, small in ((40069, None), (40102, None), (40121, None), (40138, None), (40270, None), (51000, "2"), (51001, "2")):
+            with self.subTest(batch=number), mock.patch.dict(os.environ, {"SLQ2D_LONG_TUPLE": small, "SLQ2D_WORD_BITS": "1"} if small else {}):
+                self.assertEqual(random_unions.compare(silq, slq2d, number)[0], [])
+
+    def test_values_in_patterns(self):
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["patterns.slq"], ["p6()", "p7()", "p8()", "l1()"], "patterns")
+        differential.compare_failures(self, self.tools, PROBES, "patterns.slq", [(f"p{k}()", "bad forget") for k in range(1, 6)] + [
+            ("r1()", "argument of `ℤstar` cannot be `0`"), ("r2()", "cannot convert to ℤmod[0]"),
+            ("r3()", "`2` is not a canonical representative modulo `0`"), ("r4()", "argument of `ℤstar` cannot be `0`"),
+            ("r5()", "`0` is not a canonical representative modulo `0`")])
 
     def test_blocks_that_are_values_over_classical_components(self):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["lets.slq"], [f"l{k}()" for k in range(1, 15)], "lets")
@@ -879,7 +935,7 @@ class ProbeTests(unittest.TestCase):
         # different lengths with the same low bits were equal. `e2` and `e7`
         # failed where an array was compared with a tuple of another length.)
         calls = ["c1()", "c2(1,2)", "c2(2,1)", "c2(1,1)", "c3()", "c4()", "c5()", "c6()", "e1()", "e2()", "e3()", "e4(2)", "e4(3)",
-                 "e5()", "e6()", "e7()", "f1()", "f2()", "f3()"]
+                 "e5()", "e6()", "e7()", "f1()", "f2()", "f3()", "g1()", "g2()", "g3()"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["compare.slq"], calls, "compare")
 
     def test_conditional_quantum_aggregates(self):
@@ -902,7 +958,7 @@ class ProbeTests(unittest.TestCase):
 
     def test_what_stays_exact_in_a_vector(self):
         # `v[0]=3` in a `!ℝ^2` is `3`, until something converts the vector, and then `3.0`.
-        differential.compare_expressions(self, self.tools, self.work, PROBES, ["kinds.slq"], [f"k{k}()" for k in range(1, 45)], "kinds")
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["kinds.slq"], [f"k{k}()" for k in range(1, 52)], "kinds")
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["members.slq"], [f"m{k}()" for k in range(1, 44)], "members")
 
     def test_numbers_that_get_too_large(self):
@@ -1042,6 +1098,15 @@ class ProbeTests(unittest.TestCase):
             with self.subTest(batch=number):
                 self.assertEqual(random_known.compare(silq, slq2d, number)[0], [])
 
+    def test_random_functions_on_exact_and_other_numbers(self):
+        # Functions that tests/random_exact.py makes up, on arrays of arrays, vectors and tuples of real numbers: which of
+        # these are printed as exact ones.
+        import random_exact
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number in range(1, 9):
+            with self.subTest(batch=number):
+                self.assertEqual(random_exact.compare(silq, slq2d, number)[0], [])
+
     def test_which_part_of_an_expression_fails_first(self):
         # Arithmetic on quantum values waits, in the simulator, until its result is needed: what is computed at once fails
         # first, also where it stands behind it.
@@ -1150,7 +1215,7 @@ class ProbeTests(unittest.TestCase):
         for call, copies in (("rounds(20)", False), ("play(3)", False), ("kept(5)", True)):
             with self.subTest(call=call):
                 emitted = subprocess.run([self.tools.slq2d, "--emit-d", f"--run={call}", "copies.slq"], cwd=PROBES, text=True, capture_output=True, check=True)
-                program = emitted.stdout.partition("\n@slqOwnFrame ")[2]
+                program = functions_of(emitted.stdout)
                 self.assertNotEqual(program, "")
                 self.assertEqual("slqDup(" in program, copies)
 
@@ -1165,7 +1230,7 @@ class ProbeTests(unittest.TestCase):
         for call in calls:
             with self.subTest(call=call):
                 emitted = subprocess.run([self.tools.slq2d, "--emit-d", f"--run={call}", "looks.slq"], cwd=PROBES, text=True, capture_output=True, check=True)
-                program = emitted.stdout.partition("\n@slqOwnFrame ")[2]
+                program = functions_of(emitted.stdout)
                 self.assertNotEqual(program, "")
                 self.assertNotIn("slqDup(", program)
 
@@ -1181,7 +1246,7 @@ class ProbeTests(unittest.TestCase):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["small.slq"], calls, "small")
         differential.compare_failures(self, self.tools, PROBES, "small.slq", fails)
         emitted = subprocess.run([self.tools.slq2d, "--emit-d", "--run=n1()", "small.slq"], cwd=PROBES, text=True, capture_output=True, check=True)
-        program = emitted.stdout.partition("\n@slqOwnFrame ")[2]
+        program = functions_of(emitted.stdout)
         for unbounded in ("slqMul(Z", "slqAdd(Z", "slqRounds("):
             self.assertNotIn(unbounded, program)
 
@@ -1247,6 +1312,12 @@ class ProbeTests(unittest.TestCase):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["prints.slq"], calls, "prints")
         differential.compare_failures(self, self.tools, PROBES, "prints.slq",
                                       [("x1()", "terminated by exit call"), ("x2()", "terminated by exit call")])
+
+    def test_errors_of_an_optimized_program(self):
+        # (Without that, what a small program does is built without optimization.)
+        with mock.patch.dict(os.environ, {"SLQ2D_QUICK": "0"}):
+            differential.compare_failures(self, self.tools, PROBES, "optimized.slq", [
+                ("o1()", "index out of bounds"), ("o2()", "index out of bounds"), ("o3()", "result of sub is negative")])
 
     def test_errors_are_told_with_their_places_and_calls(self):
         # To the last character of what the simulator writes, the notes on

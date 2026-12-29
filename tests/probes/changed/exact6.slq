@@ -1,0 +1,32 @@
+// The same with tables of the program.
+// (0 of these fail.)
+T:=[[1,2],[3,4]]:!ℝ[][];
+T2:=([1,2],3):!ℝ[]×!ℝ;
+T3:=[(1,2),(3,4)]:(!ℝ×!ℕ)[];
+T4:=[1,2]:!ℝ[];
+T5:=[[1/2,2],[3,4]]:!ℝ[][];
+T6:=[[1,2],[3,4]]:!ℚ[][];
+T7:=(1,2):!ℝ×!ℚ;
+T8:=2:!ℝ;
+def f1()⇒T;
+def f2()⇒T2;
+def f3()⇒T3;
+def f4()⇒T4;
+def f5()⇒T5;
+def f6()⇒T6;
+def f7()⇒T7;
+def f8()⇒T8;
+def f9(){ t:=[[1,2],[3,4]]:!ℝ[][]; return t; }
+def f10(){ t:=([1,2],3):!ℝ[]×!ℝ; return t; }
+def f11(){ t:=[(1,2),(3,4)]:(!ℝ×!ℕ)[]; return t; }
+def f12(){ return T[0]; }
+def f13(){ return T[1][0]+1; }
+def f14(){ xs:=[H(0),X(0)]; ys:=[]; print(ys); for x in xs{ ys~=[x]; } return ys; }
+def f15(){ ys:=[]; print(ys); return ys; }
+def f16(){ ys:=[]:!ℕ[]; print(ys); return ys; }
+def f17(){ xs:=[1,2]; ys:=[]; print(ys); for x in xs{ ys~=[x]; } return ys; }
+def f18(){ ys:=[]; print(ys); for x in 0..2{ ys~=[x]; print(ys); } return ys; }
+def f19(){ ys:=[]; print(ys); ys~=[3]; return ys; }
+def f20(){ ys:=[]; print(ys); ys~=[H(0:𝔹)]; return ys; }
+def f21(){ q:=H(0:𝔹); ys:=[]; print(ys); return (ys,q); }
+def main(){}

@@ -1,0 +1,20 @@
+// Parameters that a function writes, which are converted first.
+// (0 of these fail.)
+def h(w:!ℝ[]){ print(w); w[0]=1/2; print(w); return w; }
+def f1()⇒h([1,2]);
+def k(w:!ℝ[]){ if w.length=2 { w~=[1]; } print(w); return w; }
+def f2()⇒k([1,2]);
+def f3()⇒k([1,2,3]);
+def l(w:!ℝ[]){ for i in 0..2 { w[i]+=i; } print(w); return w; }
+def f4()⇒l([1,2]);
+def m(w:!ℝ[]){ for i in 0..2 { w~=[i]; } print(w); return w; }
+def f5()⇒m([1,2]);
+def h2(w:!ℝ[][]){ print(w); w[0][0]=1/2; print(w); return w; }
+def f6()⇒h2([[1,2],[3]]);
+def h3(w:!ℝ){ print(w); w=w+1/2; print(w); return w; }
+def f7()⇒h3(1);
+def h4(w:!ℝ×!ℕ){ print(w); w[0]=1/2; print(w); return w; }
+def f8()⇒h4((1,2));
+def h5(w:!ℝ^2){ print(w); w[0]=1/2; print(w); return w; }
+def f9()⇒h5((1,2));
+def main(){}

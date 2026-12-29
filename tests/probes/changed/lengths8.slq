@@ -1,0 +1,10 @@
+// How long an array is that one of several functions gives.
+// (1 of these fail.)
+def arr(k:!ℕ)⇒vector(k,5:!ℕ):!ℕ[];
+def pick(c:!𝔹){ if c { x:=arr(3); def g()⇒x; h:=g; }else{ def g2()⇒vector(4,6:!ℕ):!ℕ[]; h:=g2; } return h; }
+def f1(){ f:=pick(true); y:=f(); return y[0]+y[2]; }
+def f2(){ f:=pick(false); y:=f(); return (y[3],y.length); }
+def f3(){ f:=pick(true); y:=f(); return y[3]; }
+def f4(){ f:=pick(true); y:=f(); q:=H(0:𝔹); r:=0:!ℕ; for i in 0..y.length { r+=y[i]; } if q { z:=y[1] as uint[4]; }else{ z:=y[2] as uint[4]; } return (r,z,q); }
+def f5(){ f:=pick(false); return f()[1]+f()[2]; }
+def main(){}

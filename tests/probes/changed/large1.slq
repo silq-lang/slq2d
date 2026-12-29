@@ -1,0 +1,26 @@
+// Numbers that are too large for the types of literals: they are what they are modulo these.
+// (0 of these fail.)
+N:=int[3];
+def W0()lifted:!N[]×!N[]×N[]⇒(([1,2,3],[4,5],[6,7,8]):!N[]×!N[]×N[]);
+def f1()⇒[4,5]:!int[3][];
+def f2()⇒4:!int[3];
+def f3()⇒([4,5],[1]):!int[3][]×!int[3][];
+def f4()⇒(4,5):!int[3]^2;
+def f5()⇒W0();
+def f6(){ w:=W0(); return w; }
+def f7(){ w:=W0(); return measure(w); }
+def f8(){ w:=W0(); return w[1]; }
+def f9(){ return [6,7,8]:int[3][]; }
+def f10(){ return measure([6,7,8]:int[3][]); }
+def f11(){ x:=([1,2,3],[4,5]):!int[3][]×!int[3][]; return x; }
+def f12(){ x:=([1,2,3],[4,5]):!uint[2][]×!uint[2][]; return x; }
+def f13(){ x:=([1,2,3],[4,5]):!uint[2][]×!uint[2][]; return x[1]; }
+def f14(){ x:=[9,7]:!uint[3][]; return (x,x[0]+x[1]); }
+def f15(){ x:=[9,7]:!uint[3]^2; return (x,x[0]+x[1]); }
+def f16(){ x:=(9,7):!uint[3]×!uint[4]; return (x,x[0]+1); }
+def f19(){ x:=[(9,1),(1,2)]:(!uint[3]×!ℕ)[]; return x; }
+def f20(){ x:=[[9],[1]]:!uint[3][][]; return x; }
+def f23(){ x:=[9,7]:!ℕ[]; y:=x as !uint[3][]; return y; }
+def f25(){ x:=[9,-7]:!int[3][]; return x; }
+def f26(){ return [9,-7]:!int[70][]; }
+def main(){}

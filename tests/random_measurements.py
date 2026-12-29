@@ -162,10 +162,10 @@ def program(number):
 
 def outcomes(text):
     """What was found -> the states that were printed for it, and how often."""
-    runs, there = [], 1.0
+    runs, there = [[]], 0.0
     for line in text.splitlines():
-        # (Nothing is between two runs: one ends where its probabilities are 1.)
-        if there > 1 - 1e-4:
+        # (Nothing is between two runs: one ends where its probabilities are 1, each of which has seven digits or more.)
+        if there > 1 - 1e-7 * (len(runs[-1]) + 1):
             runs.append([])
             there = 0.0
         runs[-1].append(line)

@@ -1,0 +1,18 @@
+// Vectors of vectors whose components change places in a block, in layouts that differ.
+// (0 of these fail.)
+def two(k:!ℕ)lifted:!ℕ⇒k;
+def f1(){ v:=vector(3,([0:int[2],1:int[2]] coerce int[2]^2)); q:=H(0:𝔹); if q { (v[2],v[0])=(v[0],v[2]); } return (v,q); }
+def f2(){ v:=vector(3,([0:int[2],1:int[2]] coerce int[2]^2)); q:=H(0:𝔹); (v[2],v[0])=(v[0],v[2]); return (v,q); }
+def f3(){ v:=vector(3,([0:int[2],1:int[2]])); q:=H(0:𝔹); if q { (v[2],v[0])=(v[0],v[2]); } return (v,q); }
+def f4(){ v:=vector(3,([0:int[2],1:int[2]])); q:=H(0:𝔹); if q { (v[2],v[0]):=(v[0],v[2]); } return (v,q); }
+def f5(){ v:=vector(3,([0:int[2],1:int[2]] coerce int[2]^2)); q:=H(0:𝔹); for i in 1..1 { (v[2],v[0])=(v[0],v[2]); } return (v,q); }
+def f6(){ v:=vector(3,([0:int[2],1:int[2]] coerce int[2]^2)); q:=H(0:𝔹); for i in 0..1 { (v[2],v[0])=(v[0],v[2]); } return (v,q); }
+def f7(){ v:=vector(3,([0:int[2],1:int[2]] coerce int[2]^2)); q:=H(0:𝔹); if q { for i in 0..1 { (v[2],v[0])=(v[0],v[2]); } } return (v,q); }
+def f8(){ v:=vector(3,([0:int[2],1:int[2]] coerce int[2]^2)); q:=H(0:𝔹); if q { v[0]=dup(v[2]); } return (v,q); }
+def f9(){ v:=vector(3,([0:int[2],1:int[2]])); q:=H(0:𝔹); if q { v[0]=dup(v[2]); } return (v,q); }
+def f10(){ v:=vector(3,1:int[2]); q:=H(0:𝔹); if q { (v[2],v[0])=(v[0],v[2]); } return (v,q); }
+def f11(){ v:=vector(3,(1:!int[2],0:!int[2])); q:=H(0:𝔹); if q { (v[2],v[0])=(v[0],v[2]); } return (v,q); }
+def f12(){ v:=vector(3,(1:!int[2],0:!int[2])); (v[2],v[0])=(v[0],v[2]); return v; }
+def f13(){ v:=vector(3,([0:int[2],1:int[2]] coerce int[2]^2)); q:=H(0:𝔹); if ¬q { } else { (v[2],v[0])=(v[0],v[2]); } return (v,q); }
+def f14(){ v:=vector(3,([0:int[2],1:int[2]] coerce int[2]^2)); q:=0:𝔹; if q { (v[2],v[0])=(v[0],v[2]); } return (v,q); }
+def main(){}

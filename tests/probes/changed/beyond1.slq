@@ -1,0 +1,41 @@
+// A component at the index that is the length of the vector.
+// (22 of these fail.)
+def c1[n:!ℕ](x:𝔹^n){ x[n]:=H(x[n]); return x; }
+def f1()⇒c1(vector(2,0:𝔹));
+def c2[n:!ℕ](x:𝔹^n){ x[n]:=X(x[n]); return x; }
+def f2()⇒c2(vector(2,0:𝔹));
+def c3[n:!ℕ](x:𝔹^n){ y:=dup(x[n]); return (x,y); }
+def f3()⇒c3(vector(2,0:𝔹));
+def c4[n:!ℕ](x:𝔹^n){ if x[n] { phase(1); } return x; }
+def f4()⇒c4(vector(2,0:𝔹));
+def f5()⇒c4(vector(0,0:𝔹));
+def c6[n:!ℕ](x:𝔹^n){ (x[0],x[n]):=(x[n],x[0]); return x; }
+def f6()⇒c6(vector(2,0:𝔹));
+def f7()⇒c6(vector(0,0:𝔹));
+def c8[n:!ℕ](x:𝔹^n){ q:=H(0:𝔹); if q { x[n]:=H(x[n]); } return (q,x); }
+def f8()⇒c8(vector(2,0:𝔹));
+def f9()⇒c8(vector(0,0:𝔹));
+def c10[n:!ℕ](x:𝔹^n){ q:=H(0:𝔹); if q { x[n]:=X(x[n]); } return (q,x); }
+def f10()⇒c10(vector(2,0:𝔹));
+def f11()⇒c10(vector(0,0:𝔹));
+def c12[n:!ℕ](x:(uint[2])^n){ x[n]+=1; return x; }
+def f12()⇒c12(vector(2,0:uint[2]));
+def f13()⇒c12(vector(0,0:uint[2]));
+def c14[n:!ℕ](x:(uint[2])^n){ q:=H(0:𝔹); if q { x[n]+=1; } return (q,x); }
+def f14()⇒c14(vector(2,0:uint[2]));
+def f15()⇒c14(vector(0,0:uint[2]));
+def c16[n:!ℕ](x:(uint[2])^n){ q:=H(0:𝔹); x[n][0]:=H(x[n][0]); return (q,x); }
+def f16()⇒c16(vector(2,0:uint[2]));
+def f17()⇒c16(vector(0,0:uint[2]));
+def c18[n:!ℕ](x:𝔹^n,i:uint[2]){ x[i]:=H(x[i]); return (x,i); }
+def f18()⇒c18(vector(2,0:𝔹),2:uint[2]);
+def f19()⇒c18(vector(0,0:𝔹),2:uint[2]);
+def c21[n:!ℕ](x:𝔹^n){ x[0]:=measure(x[0]); return x; }
+def f21()⇒c21(vector(0,0:𝔹));
+def c22[n:!ℕ](x:𝔹^n){ x[0]:=f22b(x[0]); return x; }
+def f22b(x:𝔹){ return H(x); }
+def f22()⇒c22(vector(0,0:𝔹));
+def c23[n:!ℕ](x:𝔹^n){ x[0]:=f23b(x[0]); return x; }
+def f23b(x:𝔹){ return X(x); }
+def f23()⇒c23(vector(0,0:𝔹));
+def main(){}
