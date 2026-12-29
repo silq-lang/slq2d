@@ -1,0 +1,54 @@
+// Conversions of values with vectors inside, `x coerce (𝔹^m×!ℕ)`: these have to be as long as the type says, whichever way that is
+// said, in the simulator's order with other things that can fail; and what is given back of such a type.
+def hid(n:!ℕ){ return n+measure(0:𝔹); }
+def a1(){ n:=hid(2); m:=hid(3); x:=(vector(n,1:𝔹),1); x[0][0]:=H(x[0][0]); y:=x coerce (𝔹^m×!ℕ); return y; }
+def a2(){ n:=hid(2); m:=hid(3); x:=(vector(n,1:𝔹),1); y:=x coerce (𝔹^m×!ℕ); return y; }
+def a3(){ n:=hid(2); m:=hid(3); x:=vector(n,1:𝔹); x[0]:=H(x[0]); y:=x coerce (𝔹^m); return y; }
+def a4(){ n:=hid(2); m:=hid(3); x:=(1,vector(n,1:!ℕ)); y:=x coerce (!ℕ×!ℕ^m); return y; }
+def a5(){ n:=hid(2); m:=hid(3); x:=[(vector(n,1:!ℕ),1)]; y:=x coerce (!ℕ^m×!ℕ)[]; return y; }
+def a6(){ n:=hid(2); m:=hid(3); x:=(vector(n,0:uint[2]),1); x[0][0][0]:=H(x[0][0][0]); y:=x coerce (uint[2]^m×!ℕ); return y; }
+def f(x:𝔹^3×!ℕ){ return x; }
+def a8(){ n:=hid(2); x:=(vector(n,1:𝔹),1); x[0][0]:=H(x[0][0]); return f(x coerce 𝔹^3×!ℕ); }
+def a9(){ n:=hid(2); m:=hid(3); x:=(vector(n,1:𝔹),(1,H(0:𝔹))); y:=x coerce (𝔹^m×(!ℕ×𝔹)); return y; }
+def b1(){ n:=hid(2); m:=hid(3); x:=[vector(n,1:𝔹)]; x[0][0]:=H(x[0][0]); y:=x coerce (𝔹^m)[]; return y; }
+def b2(){ n:=hid(2); m:=hid(3); x:=(vector(n,1:𝔹),vector(n,1:!ℕ)); x[0][0]:=H(x[0][0]); y:=x coerce (𝔹^n×!ℕ^m); return y; }
+def b3(){ n:=hid(2); m:=hid(3); x:=(vector(n,1:𝔹),vector(n,1:!ℕ)); x[0][0]:=H(x[0][0]); y:=x coerce (𝔹^m×!ℕ^n); return y; }
+def c1(){ xs:=[[1,2],[3]]:!ℕ[][]; return xs coerce (!ℕ^2)[]; }
+def c2(){ xs:=[[1,2],[3,4]]:!ℕ[][]; return xs coerce (!ℕ^2)^2; }
+def c3(){ xs:=[[1,2],[3,4]]:!ℕ[][]; n:=hid(2); m:=hid(3); return xs coerce (!ℕ^n)^m; }
+def c4(){ xs:=[[[1],[2,3]]]:!ℕ[][][]; return xs coerce ((!ℕ^1)^2)[]; }
+def lk(const x:𝔹[]×!ℕ,m:!ℕ)lifted{ y:=dup(x) coerce (𝔹^m×!ℕ); return y[0][0]; }
+def c5(){ c:=H(0:𝔹); n:=hid(2); m:=hid(3); x:=(vector(n,0:𝔹),1):𝔹[]×!ℕ; if c { if lk(x,m) { phase(π); } } return (c,x); }
+def c6(){ c:=0:𝔹; n:=hid(2); m:=hid(3); x:=(vector(n,0:𝔹),1):𝔹[]×!ℕ; if c { if lk(x,m) { phase(π); } } return (c,x); }
+def c7(){ n:=hid(2); m:=hid(3); xs:=vector(n,1); ys:=vector(m,2); return (xs,ys) coerce (!ℕ^2)^2; }
+def c8(){ n:=hid(2); m:=hid(3); xs:=vector(n,1):!ℕ[]; ys:=vector(m,2):!ℕ[]; return [xs,ys] coerce (!ℕ^2)^2; }
+def c9(){ n:=hid(2); xs:=vector(n,1):!ℕ[]; ys:=vector(n,2):!ℕ[]; return [xs,ys] coerce (!ℕ^2)^2; }
+def d1(){ x:=([-1,2]:!ℤ[],[1]:!ℤ[]); return x coerce (!ℕ^2×!ℕ^2); }
+def d2(){ x:=([1]:!ℤ[],[-1,2]:!ℤ[]); return x coerce (!ℕ^2×!ℕ^2); }
+def d3(){ x:=[[1],[-1,2]]:!ℤ[][]; return x coerce (!ℕ^2)[]; }
+def d4(){ x:=[[1,-2],[1]]:!ℤ[][]; return x coerce (!ℕ^2)[]; }
+def g(const x:uint[2]){ n:=hid(2); xs:=(vector(n,x),x); return xs coerce (uint[2]^3×uint[2]); }
+def gl(const x:uint[2],n:!ℕ)lifted{ xs:=(vector(n,x),x); return xs coerce (uint[2]^3×uint[2]); }
+def d5(){ x:=0:uint[2]; x[0]:=H(x[0]); y:=gl(x,2); return (x,y); }
+def d6(){ x:=0:uint[2]; x[0]:=H(x[0]); y:=gl(x,3); return (x,y); }
+def d7(){ x:=0:uint[2]; x[0]:=H(x[0]); y:=g(x); return (x,y); }
+def d8(){ c:=H(0:𝔹); x:=0:uint[2]; if c { y:=gl(x,2); forget(y=gl(x,2)); } return (c,x); }
+def d9(){ xs:=vector(2,(vector(hid(2),1),0)); return xs coerce (!ℕ^3×!ℕ)^2; }
+def e1(){ xs:=vector(2,(vector(hid(3),1),0)); return xs coerce (!ℕ^3×!ℕ)^2; }
+def e2(){ n:=hid(2); k:=n+1; m:=hid(3); xs:=(vector(k,1),0); return xs coerce (!ℕ^m×!ℕ); }
+def e3(){ n:=hid(70); xs:=(vector(n,1:𝔹),0); xs[0][3]:=H(xs[0][3]); return xs coerce (𝔹^71×!ℕ); }
+def e4(){ xs:=(vector(70,1:𝔹),0); return xs coerce (𝔹^70×!ℕ); }
+def e5(){ xs:=[1,2,3]:!ℕ[]; return (xs,xs[0..2]) coerce (!ℕ^3×!ℕ^3); }
+def e6(){ xs:=[[1.5,2]]:!ℝ[][]; n:=hid(3); return xs coerce (!ℚ^n)[]; }
+def e7(){ xs:=[[1,2]]:!ℕ[][]; n:=hid(3); return xs coerce (!ℂ^n)[]; }
+def e8(){ x:=[[0:𝔹,1:𝔹],[1:𝔹,0:𝔹]]; n:=hid(3); return x coerce (𝔹^n)^2; }
+def e9(){ x:=[[0:𝔹,1:𝔹],[1:𝔹,0:𝔹]]; n:=hid(2); return x coerce (𝔹^n)^2; }
+def f1(){ x:=((0:𝔹,1:𝔹),1); n:=hid(3); return x coerce (𝔹^n×!ℕ); }
+def f2(){ x:=((0:𝔹,1:𝔹),1); n:=hid(2); return x coerce (𝔹^n×!ℕ); }
+def f3(){ x:=((1,2,3),1); n:=hid(2); return x coerce (!ℕ^n×!ℕ); }
+def f4(){ x:=((1,2,3),1); n:=hid(3); return x coerce (!ℕ^n×!ℕ); }
+def f5(){ x:=((1,-2,3),(1,2)); n:=hid(3); return x coerce (!ℕ^n×!ℕ^n); }
+def f6(){ x:=((1,2),(1,-2,3)); n:=hid(3); return x coerce (!ℕ^n×!ℕ^n); }
+def f7(){ x:=[(1,[2,3])]:(!ℕ×!ℕ[])[]; n:=hid(3); return x coerce (!ℕ×!ℕ^n)[]; }
+def f8(){ x:=[[],[1]]:!ℕ[][]; n:=hid(0); return x coerce (!ℕ^n)[]; }
+def f9(){ x:=[[[0:𝔹,1:𝔹]]]:𝔹[][][]; x[0][0][0]:=H(x[0][0][0]); n:=hid(3); return x coerce ((𝔹^n)[])[]; }

@@ -5,3 +5,5 @@ def a4(){ k:=H(0:𝔹); def get(i:!ℕ)lifted:𝔹 ⇒ if i≥2 then __qabort(�
 def a5(){ k:=H(0:𝔹); def get(i:!ℕ)lifted:𝔹 ⇒ if i≥1 then __qabort(𝔹) else if i=k then (i coerce 𝔹) else get(i+1); r:=get(0); return (k,r); }
 def a6(){ x:=0:𝔹; y:=(H(0:𝔹),1:𝔹); if x { __dummy(𝔹×𝔹) := y; y:=__dummy(𝔹×𝔹); } return (x,y); }
 def a7(){ x:=0:𝔹; y:=vector(3,0:𝔹); if x { __qabort(𝔹^3) := y; y:=__qabort(𝔹^3); } return (x,y); }
+def a8(){ t:=H(0:𝔹); if ¬(t){ x:=__qabort(𝔹); assert(0); }else{ x:=1:𝔹; } return (t,x); } // (`assert(0)` comes after it)
+def a9(){ t:=0:𝔹; if t{ x:=__qabort(𝔹); assert(1); }else{ x:=1:𝔹; } return (t,x); }

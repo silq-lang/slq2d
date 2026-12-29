@@ -1,0 +1,20 @@
+// An array that starts as `[]` in front of a loop has numbers of the kind that they had where they were made (`3/2` or `1.5`):
+// what is put behind `[]` keeps its type.
+def e(){ x:=[1]:!ℝ[]; x~=[1/2]; return x; }
+def f9(){ x:=e(); i:=0; while i<2 { x~=[3/2]; i+=1; } return x; }
+def a1(){ return f9(); }
+def a2(){ r:=[]; r~=[f9()]; return r; }
+def a3(){ r:=[]; for i in 0..2 { r~=[f9()]; } return r; }
+def a4(){ r:=[]; for i in 0..2 { r~=[e()]; } return r; }
+def a5(){ r:=[]; for i in 0..1 { r~=[e()]; } return r; }
+def a6(){ r:=[]~[f9()]; return r; }
+def a7(){ r:=[]:!ℝ[][]; r~=[f9()]; return r; }
+def a8(){ r:=[]:!ℝ[][]; for i in 0..2 { r~=[f9()]; } return r; }
+def a9(){ r:=[f9()]; for i in 0..2 { r~=[f9()]; } return r; }
+def b1(){ r:=[]; x:=f9(); r~=[x]; return r; }
+def b2(){ r:=[]; for i in 0..2 { x:=f9(); r~=[x]; } return r; }
+def b3(){ r:=[]; i:=0; while i<2 { r~=[f9()]; i+=1; } return r; }
+def b4(){ r:=[]; for i in 0..2 { r~=[(f9(),1)]; } return r; }
+def b5(){ r:=[]; for i in 0..2 { r=r~[f9()]; } return r; }
+def b6(){ r:=[]; if 1==1 { r~=[f9()]; } return r; }
+def b7(){ r:=[]; for i in 0..2 { if i≥0 { r~=[f9()]; } } return r; }

@@ -472,6 +472,8 @@ class ProbeTests(unittest.TestCase):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["staysclassical.slq"], calls, "staysclassical")
         calls = [f"{name}{k}()" for name in "wvut" for k in range(1, 10)] + [f"r{k}()" for k in range(1, 5)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["undone.slq"], calls, "undone")
+        calls = [f"{name}()" for name in re.findall(r"(?m)^def ([a-d]\d)\(\)", (PROBES / "lengthsapart.slq").read_text(encoding="utf-8"))]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["lengthsapart.slq"], calls, "lengthsapart")
         # (Where that depends on which way a run takes, it is printed as a state.)
         value = differential.interpret_expression(self.tools, PROBES, ["staysclassical.slq"], "u1()")
         self.assertEqual(value, "(1,0)\n")
@@ -711,7 +713,7 @@ class ProbeTests(unittest.TestCase):
 
     def test_bits_that_an_integer_does_not_have(self):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["integerbits.slq"], [f"a{k}()" for k in range(1, 47)], "integerbits")
-        differential.compare_failures(self, self.tools, PROBES, "integerbits.slq", [(f"b{k}()", "index out of bounds") for k in range(1, 9)])
+        differential.compare_failures(self, self.tools, PROBES, "integerbits.slq", [(f"b{k}()", "index out of bounds") for k in range(1, 13)])
 
     def test_values_of_lifted_functions_in_superpositions(self):
         good = [1, 2, 3, 5, 7, 9, 10, 12, 14, 17, 19]
@@ -760,6 +762,18 @@ class ProbeTests(unittest.TestCase):
             ("r1()", "argument of `ℤstar` cannot be `0`"), ("r2()", "cannot convert to ℤmod[0]"),
             ("r3()", "`2` is not a canonical representative modulo `0`"), ("r4()", "argument of `ℤstar` cannot be `0`"),
             ("r5()", "`0` is not a canonical representative modulo `0`")])
+
+    def test_lengths_of_vectors_inside_of_what_is_converted(self):
+        # Both ways: also in the mode in which long tuples and vectors of bits are arrays.
+        good, negative = ["c2()", "c9()", "d6()", "e1()", "e2()", "e4()", "e9()", "f2()", "f4()"], ["d1()", "d4()", "f5()"]
+        calls = [f"{name}()" for name in re.findall(r"(?m)^def ([a-f]\d)\(\)", (PROBES / "lengthsinside.slq").read_text(encoding="utf-8"))]
+        failures = [(call, "length mismatch for conversion to vector") for call in calls if call not in good + negative]
+        self.assertGreater(len(failures), 30)
+        for small in ({}, {"SLQ2D_LONG_TUPLE": "2", "SLQ2D_WORD_BITS": "1"}):
+            with self.subTest(**small), mock.patch.dict(os.environ, small):
+                differential.compare_expressions(self, self.tools, self.work, PROBES, ["lengthsinside.slq"], good, f"lengthsinside{len(small)}")
+                differential.compare_failures(self, self.tools, PROBES, "lengthsinside.slq", failures + [
+                    (call, "negative value not representable as a natural number") for call in negative])
 
     def test_blocks_that_are_values_over_classical_components(self):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["lets.slq"], [f"l{k}()" for k in range(1, 15)], "lets")
@@ -983,6 +997,8 @@ class ProbeTests(unittest.TestCase):
         # `v[0]=3` in a `!ℝ^2` is `3`, until something converts the vector, and then `3.0`.
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["kinds.slq"], [f"k{k}()" for k in range(1, 52)], "kinds")
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["members.slq"], [f"m{k}()" for k in range(1, 44)], "members")
+        calls = [f"a{k}()" for k in range(1, 10)] + [f"b{k}()" for k in range(1, 8)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["startsempty.slq"], calls, "startsempty")
 
     def test_numbers_that_get_too_large(self):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["overflow.slq"], ["v31()", "v38()"], "overflow")
@@ -1293,9 +1309,9 @@ class ProbeTests(unittest.TestCase):
 
     def test_quantum_abort(self):
         # `__qabort(τ)`: for where no basis state gets; one that gets there fails.
-        calls = ["a2()", "a3(0)", "a4()", "a6()", "a7()"]
+        calls = ["a2()", "a3(0)", "a4()", "a6()", "a7()", "a9()"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["qabort.slq"], calls, "qabort")
-        differential.compare_failures(self, self.tools, PROBES, "qabort.slq", [("a1()", "bad forget"), ("a3(1)", "bad forget"), ("a5()", "bad forget")])
+        differential.compare_failures(self, self.tools, PROBES, "qabort.slq", [("a1()", "bad forget"), ("a3(1)", "bad forget"), ("a5()", "bad forget"), ("a8()", "bad forget")])
 
     def test_witnesses_of_a_merge_where_one_way_has_no_block(self):
         # A block that gives a vector another length makes its length a

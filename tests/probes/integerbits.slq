@@ -59,4 +59,10 @@ def b5(){ c:=H(0:𝔹); x:=1:uint[2]; i:=2; if c { x[i]:=H(x[i]); } return (c,x)
 def b6(){ c:=H(0:𝔹); x:=1:uint[2]; i:=2; if c { b:=dup(x[i]); forget(b=x[i]); } return (c,x); }
 def b7(){ c:=H(0:𝔹); x:=1:int[70]; if c { for i in 68..72 { x[i]⊕=1; } } return (c,x); }
 def b8(){ c:=H(0:𝔹); xs:=vector(2,1:uint[2]); if c { if !c { xs[2][1]:=H(xs[2][1]); } } return (c,xs); }
+// In a literal of bits: the types know that there is no such component.
+def pairs(const x:𝔹^2)lifted:(𝔹^2)^2 ⇒ [[x[4],x[0]],[x[0],x[1]]];
+def b9(){ x:=[H(0:𝔹),0:𝔹]:𝔹^2; y:=dup(pairs(x)[1][1]); return (x,y); }
+def b10(){ x:=[1:!𝔹,0]:!𝔹^2; y:=[x[0],x[5]]; return y; }
+def b11(){ x:=[1:!𝔹,0]:!𝔹^2; y:=(x[5],x[0]); return y; }
+def b12(){ x:=[H(0:𝔹),0:𝔹]:𝔹^2; y:=(dup(x[0]),dup(x[7])); return (x,y); }
 def main(){}
