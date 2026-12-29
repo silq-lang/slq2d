@@ -643,7 +643,9 @@ final class Definitions{
 		ForExp loop;
 		int parameter=-1;     // which one, of those of all `fds`
 		ForExp[string] loops; // around it, by the names of their counters: see `plainCounter`
+		bool inLoop;          // of any kind: the variable is another one in each round
 	}
+	private int looping;
 	Definition[][string] of;
 	bool[string] unclear;
 	bool[string] remade;   // … as a whole, not only by one component or some
@@ -727,7 +729,7 @@ private:
 	void define(Expression lhs,Expression rhs){
 		while(auto ta=cast(TypeAnnotationExp)lhs) lhs=ta.e;
 		if(auto id=cast(Identifier)lhs) if(id.meaning){
-			of[id.meaning.getName]~=Definition(rhs,null,-1,around);
+			of[id.meaning.getName]~=Definition(rhs,null,-1,around,looping!=0);
 			givens~=Given(rhs,[id],true);
 			return;
 		}
@@ -776,16 +778,16 @@ private:
 			if(name.length){
 				if(!fe.aggr.isRange()) other(name);
 				else{
-					of[name]~=Definition(null,fe,-1,around);
+					of[name]~=Definition(null,fe,-1,around,true);
 					if(plainCounter(fe)){ around=around.dup; around[name]=fe; } // (what it is there: this and nothing else)
 				}
 			}
-			visit(fe.bdy);
+			looping++; visit(fe.bdy); looping--;
 			around=outside;
 			fe.aggr.componentsImpl((Expression x){ visit(x); return 0; });
 			return;
 		}
-		if(auto ve=cast(VectorForExp)e) if(ve.fd){ foreach(p;ve.fd.params){ other(p.getName); written[p.getName]=true; } visit(ve.fd.body_); }
+		if(auto ve=cast(VectorForExp)e) if(ve.fd){ foreach(p;ve.fd.params){ other(p.getName); written[p.getName]=true; } looping++; visit(ve.fd.body_); looping--; }
 		if(auto we=cast(WithExp)e) visit(we.itrans);
 		if(auto oe=cast(OpenExp)e) if(oe.declares) foreach(w;oe.witnesses) other(w.getName);
 		void holds(FunctionDef fd){ foreach(d;fd.capturedDecls) if(d !in fd.captures||fd.isConsumedCapture(d)) captured[d.getName]=true; else held[d.getName]=true; }
@@ -800,7 +802,10 @@ private:
 			visit(le.e);
 			return;
 		}
+		immutable loop=cast(WhileExp)e||cast(RepeatExp)e||cast(DoWhileExp)e;
+		if(loop) looping++;
 		foreach(x;e.components) visit(x);
+		if(loop) looping--;
 	}
 }
 
@@ -981,7 +986,7 @@ final class Emitter{
 	// The functions are collected again, with what the last round found.
 	void newRound(){
 		changed=false;
-		foreseenCalls=null; foreseenReturns=null; scanLoops=null;
+		foreseenCalls=null; foreseenReturns=null; scanLoops=null; scanConds=null;
 		works=null; scanAround=null;
 		callGraph=null; effectMemo=null; effectsSettled=false; hasGates=false; printsReferences=false;
 		inQuantumBlocks=null; saysInQuantumBlock=false; afterReturns=null; assertsItself=null;
@@ -1802,6 +1807,37 @@ final class Emitter{
 		if(!number(be.e1,v)||!number(be.e2,w)) return false;
 		holds=cast(EqExp)e?v==w:cast(NeqExp)e?v!=w:cast(LtExp)e?v<w:cast(LeExp)e?v<=w:cast(GtExp)e?v>w:v>=w;
 		return true;
+	}
+	// The same by all that is known of numbers (see `span`): a block that no call gets to is not translated.
+	bool settledAlways(Expression e,out bool holds){
+		if(decided(e,holds)) return true;
+		if(!e||!e.type||isQuantum(ty(e))) return false;
+		e=bare(e);
+		bool a,b;
+		if(auto ne=cast(UNotExp)e){ if(!settledAlways(ne.e,a)) return false; holds=!a; return true; }
+		auto be=cast(ABinaryExp)e;
+		if(!be) return false;
+		if(cast(AndThenExp)e||cast(OrElseExp)e){
+			immutable or=cast(OrElseExp)e!is null, x=settledAlways(be.e1,a);
+			if(x&&a==or){ holds=or; return true; }
+			immutable y=settledAlways(be.e2,b);
+			if(y&&b==or){ holds=or; return true; }
+			holds=!or;
+			return x&&y;
+		}
+		if(!(cast(EqExp)e||cast(NeqExp)e||cast(LtExp)e||cast(LeExp)e||cast(GtExp)e||cast(GeExp)e)) return false;
+		auto x=integerSpan(be.e1), y=integerSpan(be.e2);
+		if(!x.known||!y.known) return false;
+		if(cast(EqExp)e||cast(NeqExp)e){
+			immutable apart=x.hi<y.lo||y.hi<x.lo;
+			if(!apart&&!(x.lo==x.hi&&x==y)) return false;
+			holds=apart==(cast(NeqExp)e!is null);
+			return true;
+		}
+		if(cast(GtExp)e||cast(GeExp)e) swap(x,y);
+		if(cast(LtExp)e||cast(GtExp)e){ holds=x.hi<y.lo; return holds||x.lo>=y.hi; }
+		holds=x.hi<=y.lo;
+		return holds||x.lo>y.hi;
 	}
 	// A loop that has no rounds for the numbers that are known here (`for i in 0..n` for `n=0`): its
 	// body can say what makes no sense for them. What it makes of the variables before it starts stays.
@@ -4282,6 +4318,8 @@ final class Emitter{
 	bool inRange(IndexExp ie){
 		BigInt n;
 		if(lengthOf(ie.e,n)) return between(ie.a,BigInt(0),n-1);
+		auto l=ie.e.type&&(cast(ArrayTy)unclassical(ty(ie.e))||cast(VectorTy)unclassical(ty(ie.e)))?lengthSpan(ie.e):Span.init;
+		if(l.known&&l.lo>0&&between(ie.a,0,l.lo-1)) return true;
 		auto t=ty(ie.e);
 		while(auto ct=cast(ClassicalTy)t) t=ct.inner;
 		auto vt=cast(VectorTy)t;
@@ -4290,7 +4328,11 @@ final class Emitter{
 	// The same for the bounds of a slice.
 	bool inRange(SliceExp se){
 		BigInt n, l, r;
-		if(!lengthOf(se.e,n)) return false;
+		if(!lengthOf(se.e,n)){
+			auto s=lengthSpan(se.e);
+			if(!s.known) return false;
+			n=s.lo;
+		}
 		if(knownInteger(se.l,l)&&knownInteger(se.r,r)) return l>=0&&l<=r&&r<=n;
 		auto sl=integerSpan(se.l), sr=integerSpan(se.r);
 		return sl.known&&sr.known&&sl.lo>=0&&sl.hi<=sr.lo&&BigInt(sr.hi)<=n;
@@ -5025,9 +5067,9 @@ final class Emitter{
 		immutable savedBlock=inQuantumBlock, savedReturned=returnedSome;
 		inQuantumBlock=0; returnedSome=false;
 		scope(exit){ inQuantumBlock=savedBlock; returnedSome=savedReturned; }
-		auto savedLoops=scanLoops, savedAround=scanAround;
-		scanLoops=null; scanAround=null;
-		scope(exit){ scanLoops=savedLoops; scanAround=savedAround; }
+		auto savedLoops=scanLoops, savedAround=scanAround, savedConds=scanConds;
+		scanLoops=null; scanAround=null; scanConds=null;
+		scope(exit){ scanLoops=savedLoops; scanAround=savedAround; scanConds=savedConds; }
 		callGraph[inst]=[];
 		effectMemo[inst]=0;
 		effectsSettled=false;
@@ -5371,7 +5413,7 @@ final class Emitter{
 		}
 		if(auto re=cast(ReturnExp)e){
 			scan(re.e,inst);
-			if(re.e&&isInteger(re.e)) foreseenReturns[inst]~=ForeseenReturn(re.e,scanLoops);
+			if(re.e&&isInteger(re.e)) foreseenReturns[inst]~=ForeseenReturn(re.e,scanLoops,scanConds);
 			if(inQuantumBlock) returnedSome=true;
 			void returned(Shape sh){
 				// (One of the functions that it returns.)
@@ -5421,7 +5463,7 @@ final class Emitter{
 			// (What is left of a function that was called for the only time is that function.)
 			if(ce.newFunctionVar) bindFn(ce.newFunctionVar,shapeOf(ce.e));
 			auto t=target(ce);
-			if(t.inst) foreseenCalls[inst]~=ForeseenCall(t.inst,t,null,scanLoops);
+			if(t.inst) foreseenCalls[inst]~=ForeseenCall(t.inst,t,null,scanLoops,scanConds);
 			if(t.inst){ callGraph[inst]~=t.inst; if(inQuantumBlock) inQuantumBlocks[t.inst]=true; if(returnedSome) afterReturns[t.inst]=true; explore(t.inst); }
 			else if(t.fd&&(inQuantumBlock||returnedSome)&&says(t.fd)) saysInQuantumBlock=true;
 			if(!t.inst&&t.fd&&!preludeTemplate(ce,t)) effectMemo[inst]|=gateName(t.fd)?1:measures(t.fd)?2:dumps(t.fd)?8:says(t.fd)?4:0;
@@ -5452,7 +5494,7 @@ final class Emitter{
 		if(auto vfe=cast(VectorForExp)e){
 			foreach(x;e.components) scan(x,inst);
 			// The element of a comprehension is a function of its own.
-			if(vfe.fd){ auto ci=instanceOf(vfe.fd); bindElement(vfe,ci); foreseenCalls[inst]~=ForeseenCall(ci,Target.init,vfe,scanLoops); works[inst]~=Work(scanAround~vfe.fe,0,ci); callGraph[inst]~=ci; if(inQuantumBlock) inQuantumBlocks[ci]=true; if(returnedSome) afterReturns[ci]=true; explore(ci); }
+			if(vfe.fd){ auto ci=instanceOf(vfe.fd); bindElement(vfe,ci); foreseenCalls[inst]~=ForeseenCall(ci,Target.init,vfe,scanLoops,scanConds); works[inst]~=Work(scanAround~vfe.fe,0,ci); callGraph[inst]~=ci; if(inQuantumBlock) inQuantumBlocks[ci]=true; if(returnedSome) afterReturns[ci]=true; explore(ci); }
 			return;
 		}
 		if(auto we=cast(WithExp)e){
@@ -5472,6 +5514,14 @@ final class Emitter{
 			inQuantumBlock++;
 			scan(ie.then,inst); scan(ie.othw,inst);
 			inQuantumBlock--;
+			return;
+		}
+		if(auto ie=cast(IteExp)e){
+			auto before=scanConds;
+			scan(ie.cond,inst);
+			scanConds=before~Cond(ie.cond,true); scan(ie.then,inst);
+			scanConds=before~Cond(ie.cond,false); scan(ie.othw,inst);
+			scanConds=before;
 			return;
 		}
 		if(cast(AndThenExp)e||cast(OrElseExp)e){
@@ -5533,7 +5583,73 @@ final class Emitter{
 	string refOf(Expression x){ return quantumWrite(x)?"slqRefQ":"slqRef"; }
 	// Where the index of a component is quantum, the simulator looks first whether the array has any components, which is
 	// classical, as a length is: an empty one fails also in a block that no basis state takes.
-	bool canBeEmpty(Expression array,Expression index){ return isQuantum(ty(index))&&!hasComponents(array); }
+	bool canBeEmpty(Expression array,Expression index){
+		if(!isQuantum(ty(index))||hasComponents(array)) return false;
+		auto n=lengthSpan(array);
+		return !(n.known&&n.lo>0);
+	}
+	// How many components an array can have: by its type, as a table of the program, by what makes it, or as a variable, by all
+	// that it is defined as (what is written into its components does not change how many there are), and as a parameter, by
+	// what it is given in all calls (see `settleSpans`, where this goes by the number of the parameter as `lengthOfParameter`
+	// has it).
+	static int lengthOfParameter(long k){ return cast(int)(-1-k); }
+	Span lengthSpan(Expression a,int depth=0){
+		if(!a||!a.type||depth>8) return Span.init;
+		BigInt n;
+		auto t=ty(a);
+		while(auto ct=cast(ClassicalTy)t) t=ct.inner;
+		if(!t||!cast(ArrayTy)t){
+			if(t&&(cast(VectorTy)t||t.isTupleTy())&&lengthOf(a,n)) return spanOf(n,n);
+			auto vt=cast(VectorTy)t;
+			auto r=vt?integerSpan(vt.num):Span.init;
+			if(r.known||!vt) return r.known&&r.lo>=0?r:Span.init;
+			// (A variable that is given an array has a vector's type, of a length that is a variable: it goes by what it is given.)
+		}
+		if(constantLength(a,n)) return spanOf(n,n);
+		a=bare(a);
+		if(auto ta=cast(TypeAnnotationExp)a) return lengthSpan(ta.e,depth+1);
+		if(auto ve=cast(VectorExp)a) return Span(ve.e.length,ve.e.length,true);
+		if(auto te=cast(TupleExp)a) return Span(te.e.length,te.e.length,true);
+		if(auto le=cast(LetExp)a) return lengthSpan(le.e,depth+1);
+		if(auto ie=cast(IteExp)a) return ie.then&&ie.othw&&ie.then.s.length==1&&ie.othw.s.length==1?lengthSpan(ie.then.s[0],depth+1).join(lengthSpan(ie.othw.s[0],depth+1)):Span.init;
+		if(auto ce=cast(CatExp)a){
+			auto x=lengthSpan(ce.e1,depth+1), y=lengthSpan(ce.e2,depth+1);
+			return x.known&&y.known?spanOf(BigInt(x.lo)+y.lo,BigInt(x.hi)+y.hi):Span.init;
+		}
+		if(auto se=cast(SliceExp)a){
+			auto l=integerSpan(se.l), r=integerSpan(se.r);
+			return l.known&&r.known?spanOf(max(BigInt(0),BigInt(r.lo)-l.hi),max(BigInt(0),BigInt(r.hi)-l.lo)):Span.init;
+		}
+		if(auto ce=cast(CallExp)a){
+			auto of=target(ce);
+			auto prim=ce.isSquare||of.inst||!of.fd?null:preludeBuiltin(of.fd);
+			if(prim=="dup") return lengthSpan(ce.arg,depth+1);
+			auto te=prim=="array"||prim=="vector"?cast(TupleExp)bare(ce.arg):null;
+			auto r=te&&te.e.length==2?integerSpan(te.e[0]):Span.init;
+			return r.known&&r.lo>=0?r:Span.init;
+		}
+		auto id=cast(Identifier)a;
+		if(!id||!id.meaning||cast(FunctionDef)id.meaning||id.meaning.scope_&&cast(TopScope)id.meaning.scope_) return Span.init;
+		auto name=id.meaning.getName, defs=definitions();
+		auto of=defs&&name !in defs.remade?name in defs.of:null;
+		if(!of||!(*of).length) return Span.init;
+		foreach(f;fieldsOf(cur.shape)) if(f.d.getName==name) return Span.init;
+		auto key="#"~name; // (among the names of numbers)
+		if(auto was=key in spanOfName) return *was;
+		spanOfName[key]=Span.init;
+		Span r;
+		foreach(i,ref d;*of){
+			auto here=loopsAround;
+			loopsAround=d.loops;
+			scope(exit) loopsAround=here;
+			others++;
+			scope(exit) others--;
+			auto s=d.loop?Span.init:d.value?lengthSpan(d.value,depth+1):d.parameter>=0?parameterSpan(cur,lengthOfParameter(d.parameter)):Span.init;
+			r=i?r.join(s):s;
+			if(!r.known) return r;
+		}
+		return spanOfName[key]=r;
+	}
 	// Whether an array is known to have a component: by its type, as a table of the program, or as a variable, if everything that
 	// it is defined as has one (what is written into its components does not change how many there are).
 	bool hasComponents(Expression a,int depth=0){
@@ -8865,10 +8981,10 @@ final class Emitter{
 		if(!fd||!fd.body_||!fd.body_.s.length||fd.body_.blscope_&&needsClose(fd.body_.blscope_)||!retCTy(inst,ce).word()) return false;
 		foreach(x;t.args) if(!x||!x.type||!sure(x)||!(isInteger(x)&&span(x).known||cty(ty(x),x).word())) return false;
 		// In there other things are known, and of the arguments nothing.
-		auto savedCur=cur; auto savedEnv=env; auto savedMemo=spanMemo; auto savedNamed=spanOfName; auto savedLoops=loopsAround;
+		auto known=whatIsKnown;
 		insideCalls++;
-		scope(exit){ insideCalls--; cur=savedCur; env=savedEnv; spanMemo=savedMemo; spanOfName=savedNamed; loopsAround=savedLoops; }
-		cur=inst; env=inst.env; spanMemo=null; spanOfName=null; loopsAround=null;
+		scope(exit){ insideCalls--; goBackTo(known); }
+		nothingKnown(); cur=inst; env=inst.env;
 		foreach(x;fd.body_.s[0..$-1]) if(!sure(x)) return false;
 		auto re=cast(ReturnExp)fd.body_.s[$-1];
 		return re&&re.e&&re.e.type&&sure(re.e)&&(isInteger(re.e)&&span(re.e).known||cty(ty(re.e),re.e).word());
@@ -9665,6 +9781,10 @@ final class Emitter{
 			if((ct.kind==K.big||ct.kind==K.scalar)&&!(columns&&isQuantum(rtIn(inst.env,t.params[i].vtype)))){
 				auto pi=parameterIndex(inst,t.params[i]);
 				if(pi>=0) integers[cast(int)pi]=a;
+			}
+			if(ct.kind==K.array&&t.params[i].vtype&&cast(ArrayTy)unclassical(rtIn(inst.env,t.params[i].vtype))){
+				auto pi=parameterIndex(inst,t.params[i]);
+				if(pi>=0) integers[lengthOfParameter(pi)]=a;
 			}
 			if(t.params[i].vtype&&isQuantum(rtIn(inst.env,t.params[i].vtype))&&ct.kind!=K.fn){
 				auto pi=parameterIndex(inst,t.params[i]);
@@ -11292,6 +11412,95 @@ final class Emitter{
 	Definitions[void*][2] definitionsMemo; // (`f[n]` of `def f[…](…)` is another function than `f[n](x)`)
 	string[string] counters;  // the counters of the loops around, in a function that works on one state
 	ForExp[string] loopsAround; // the loops around what is asked about whose counters' names mean nothing else there
+	// ---- What the conditions around say ----
+	// Where `if n≠0 { … }` has looked at a classical variable that is the same everywhere in the function, `n sub 1` does not
+	// fail in the block. So the conditions around, of blocks and of what is behind `&&` and `||`, and the assertions before a
+	// statement, narrow what the numbers can be.
+	static struct Cond{ Expression e; bool holds; }
+	// (`here`: of a variable that is another one in each round of a loop, in which other variables can have what an earlier
+	// one was. It says something of the variable where that stands in the block, and nothing of what others were given.)
+	static struct Fact{ long lo=long.min, hi=long.max; bool here; }
+	int others; // what is asked for is what a variable was given, somewhere else
+	Cond[] condsAround;
+	Fact[string] facts; // by the names of the variables
+	// What is known of numbers, in which function: put aside while another one is looked at.
+	static struct Knowing{ Inst cur; Env env; Span[void*] memo; Span[string] named; ForExp[string] loops; Cond[] conds; Fact[string] facts; }
+	Knowing whatIsKnown(){ return Knowing(cur,env,spanMemo,spanOfName,loopsAround,condsAround,facts); }
+	void nothingKnown(){ spanMemo=null; spanOfName=null; loopsAround=null; condsAround=null; facts=null; }
+	void goBackTo(ref Knowing k,bool there=true){ if(there){ cur=k.cur; env=k.env; } spanMemo=k.memo; spanOfName=k.named; loopsAround=k.loops; condsAround=k.conds; facts=k.facts; }
+	static struct Before{ Cond[] conds; Fact[string] facts; Span[void*] memo; Span[string] named; bool changed; }
+	Before under(Expression cond,bool holds){
+		Before r;
+		if(!cond||!cond.type||!cur||ty(cond).isClassical()==false) return r;
+		Fact[string] more;
+		learn(cond,holds,more);
+		if(!more.length) return r;
+		r=Before(condsAround,facts,spanMemo,spanOfName,true);
+		condsAround=condsAround~Cond(cond,holds);
+		facts=facts.dup;
+		foreach(name,f;more){ auto was=facts.get(name,Fact.init); facts[name]=Fact(max(was.lo,f.lo),min(was.hi,f.hi),f.here); }
+		spanMemo=null; spanOfName=null; // (what was found holds outside, and what is found here does not)
+		return r;
+	}
+	void over(ref Before b){
+		if(!b.changed) return;
+		condsAround=b.conds; facts=b.facts; spanMemo=b.memo; spanOfName=b.named;
+	}
+	// A variable that is defined once, and nothing is written into it (or the counter of a loop around).
+	bool settledName(string name,ref bool here){
+		here=true;
+		if(name in loopsAround) return true;
+		auto defs=definitions();
+		auto of=defs?name in defs.of:null;
+		if(!of||(*of).length!=1||(*of)[0].loop||name in defs.written||name in defs.unclear) return false;
+		here=(*of)[0].inLoop;
+		return true;
+	}
+	void learn(Expression c,bool holds,ref Fact[string] to){
+		c=bare(c);
+		if(auto ta=cast(TypeAnnotationExp)c) return learn(ta.e,holds,to);
+		if(auto ne=cast(UNotExp)c) return learn(ne.e,!holds,to);
+		if(auto a=cast(AndThenExp)c){ if(holds){ learn(a.e1,true,to); learn(a.e2,true,to); } return; }
+		if(auto o=cast(OrElseExp)c){ if(!holds){ learn(o.e1,false,to); learn(o.e2,false,to); } return; }
+		int op; // -2: <, -1: ≤, 0: =, 1: ≥, 2: >, 3: ≠
+		if(cast(LtExp)c) op=-2; else if(cast(LeExp)c) op=-1; else if(cast(EqExp)c) op=0; else if(cast(GeExp)c) op=1; else if(cast(GtExp)c) op=2; else if(cast(NeqExp)c) op=3; else return;
+		if(!holds) op=op==-2?1:op==-1?2:op==0?3:op==1?-2:op==2?-1:0;
+		auto be=cast(ABinaryExp)c;
+		if(!isInteger(be.e1)||!isInteger(be.e2)) return;
+		void of(Expression x,int op,Expression by){
+			auto id=cast(Identifier)bare(x);
+			if(!id||!id.meaning||cast(FunctionDef)id.meaning||id.meaning.scope_&&cast(TopScope)id.meaning.scope_||isQuantum(ty(id))) return;
+			auto name=id.meaning.getName;
+			bool here;
+			if(!settledName(name,here)) return;
+			auto s=integerSpan(by);
+			if(!s.known) return;
+			Fact f=to.get(name,Fact.init);
+			f.here=here;
+			if(op==-2) f.hi=min(f.hi,s.hi-1);
+			else if(op==-1) f.hi=min(f.hi,s.hi);
+			else if(op==0){ f.lo=max(f.lo,s.lo); f.hi=min(f.hi,s.hi); }
+			else if(op==1) f.lo=max(f.lo,s.lo);
+			else if(op==2) f.lo=max(f.lo,s.lo+1);
+			else{
+				auto now=integerSpan(id);
+				if(s.lo!=s.hi||!now.known) return;
+				if(now.lo==s.lo) f.lo=max(f.lo,s.lo+1);
+				else if(now.hi==s.lo) f.hi=min(f.hi,s.lo-1);
+				else return;
+			}
+			to[name]=f;
+		}
+		of(be.e1,op,be.e2);
+		of(be.e2,op==3?3:-op,be.e1);
+	}
+	// What is known of a variable, with what the conditions around say.
+	Span seen(string name,Span r){
+		auto f=name in facts;
+		if(!f||f.here&&others) return r;
+		immutable lo=r.known?max(r.lo,f.lo):f.lo, hi=r.known?min(r.hi,f.hi):f.hi;
+		return lo<=hi&&lo>=-spanLimit&&hi<=spanLimit?Span(lo,hi,true):r;
+	}
 	Definitions definitions(){ return cur?definitions(cur):null; }
 	Definitions definitions(Inst inst){
 		auto key=cast(void*)inst.fd;
@@ -11336,7 +11545,9 @@ final class Emitter{
 				if(defs) if(auto of=name in defs.of) if((*of).length==1&&(*of)[0].parameter>=0||!isQuantum(ty(e))&&name !in defs.written) r=spanNamed(name);
 			}
 			if(auto ce=cast(CallExp)e) r=resultSpan(ce);
-			return r.known&&within(r,all)?r:all;
+			r=r.known&&within(r,all)?r:all;
+			if(auto id=cast(Identifier)e) if(id.meaning&&!isQuantum(ty(e))) return seen(id.meaning.getName,r);
+			return r;
 		}
 		if(t!=ℕt(true)&&t!=ℤt(true)&&t!=ℕt(false)&&t!=ℤt(false)) return Span.init;
 		if(auto ta=cast(TypeAnnotationExp)e) return isInteger(ta.e)?span(ta.e):Span.init;
@@ -11349,7 +11560,11 @@ final class Emitter{
 			}
 			return spanNamed(name);
 		}
-		if(auto fe=cast(FieldExp)e) return fe.f.name=="length"?Span(0,mostLength,true):Span.init;
+		if(auto fe=cast(FieldExp)e){
+			if(fe.f.name!="length") return Span.init;
+			auto n=lengthSpan(fe.e);
+			return n.known?n:Span(0,mostLength,true);
+		}
 		if(auto le=cast(LetExp)e) return span(le.e);
 		if(auto ce=cast(CallExp)e) return resultSpan(ce);
 		if(auto ie=cast(IteExp)e) return ie.then&&ie.othw&&ie.then.s.length==1&&ie.othw.s.length==1&&isInteger(ie.then.s[0])&&isInteger(ie.othw.s[0])?span(ie.then.s[0]).join(span(ie.othw.s[0])):Span.init;
@@ -11400,8 +11615,8 @@ final class Emitter{
 	// functions for which it says something are translated again. What a
 	// function was translated by has to hold for all calls that there are in
 	// the end: see `refine`.
-	static struct Called{ Inst inst; bool stated; Expression[int] arguments; ForExp[int] counters; Env env; ForExp[string] loops; }
-	static struct Returned{ Expression e; Env env; ForExp[string] loops; }
+	static struct Called{ Inst inst; bool stated; Expression[int] arguments; ForExp[int] counters; Env env; ForExp[string] loops; Cond[] conds; }
+	static struct Returned{ Expression e; Env env; ForExp[string] loops; Cond[] conds; }
 	// What occurs in the translation of a function, by the name under which it is translated.
 	static struct Occurring{
 		Inst inst;
@@ -11484,7 +11699,7 @@ final class Emitter{
 	ForExp[int] statedCounters;      // of which loop they are the number
 	string[int] statedClassical;     // and those of quantum types that can be classical (see `classicalWhen`)
 	void noteCall(Inst inst){
-		auto c=Called(inst,statedOf is inst,null,null,env,loopsAround);
+		auto c=Called(inst,statedOf is inst,null,null,env,loopsAround,condsAround);
 		if(c.stated){ c.arguments=statedArguments; c.counters=statedCounters; }
 		statedOf=null; statedArguments=null; statedCounters=null; statedClassical=null;
 		if(auto o=translatingAs in occurring) o.calls~=c;
@@ -11493,11 +11708,12 @@ final class Emitter{
 	// Before the first function is translated: the scan over the whole program has seen the calls and the `return`s, with
 	// the loops around them. What that says is what nearly all functions are translated by, once. (Where it is not what the
 	// translation finds, which leaves out blocks that never run, and makes calls of its own, `refine` has the function translated again.)
-	static struct ForeseenCall{ Inst inst; Target t; VectorForExp vfe; ForExp[] loops; }
-	static struct ForeseenReturn{ Expression e; ForExp[] loops; }
+	static struct ForeseenCall{ Inst inst; Target t; VectorForExp vfe; ForExp[] loops; Cond[] conds; }
+	static struct ForeseenReturn{ Expression e; ForExp[] loops; Cond[] conds; }
 	ForeseenCall[][Inst] foreseenCalls;
 	ForeseenReturn[][Inst] foreseenReturns;
 	ForExp[] scanLoops;
+	Cond[] scanConds;
 	void foresee(){
 		auto savedCur=cur; auto savedEnv=env;
 		scope(exit){ cur=savedCur; env=savedEnv; }
@@ -11513,7 +11729,7 @@ final class Emitter{
 			Occurring o;
 			o.inst=inst;
 			foreach(ref c;foreseenCalls.get(inst,null)){
-				auto called=Called(c.inst,true,null,null,inst.env,around(c.loops));
+				auto called=Called(c.inst,true,null,null,inst.env,around(c.loops),c.conds);
 				if(c.vfe){
 					if(c.vfe.fe.aggr.isRange()) called.counters=[cast(int)parameterIndex(c.inst,c.vfe.fd.params[0]): c.vfe.fe];
 					else called.stated=false;
@@ -11521,13 +11737,18 @@ final class Emitter{
 				else try foreach(i,a;c.t.args){
 					bool skip;
 					auto ct=passed(paramCTy(c.inst,c.t.params[i],a,skip));
+					if(!skip&&ct.kind==K.array&&c.t.params[i].vtype&&cast(ArrayTy)unclassical(rtIn(c.inst.env,c.t.params[i].vtype))){
+						auto pi=parameterIndex(c.inst,c.t.params[i]);
+						if(pi>=0) called.arguments[lengthOfParameter(pi)]=a;
+						continue;
+					}
 					if(skip||ct.kind!=K.big&&ct.kind!=K.scalar||needsBranch(c.inst)&&isQuantum(rtIn(c.inst.env,c.t.params[i].vtype))) continue;
 					auto pi=parameterIndex(c.inst,c.t.params[i]);
 					if(pi>=0) called.arguments[cast(int)pi]=a;
 				}catch(Exception){ called.stated=false; }
 				o.calls~=called;
 			}
-			foreach(ref r;foreseenReturns.get(inst,null)) o.returned~=Returned(r.e,inst.env,around(r.loops));
+			foreach(ref r;foreseenReturns.get(inst,null)) o.returned~=Returned(r.e,inst.env,around(r.loops),r.conds);
 			occurring[inst.name]=o;
 		}
 		settleSpans();
@@ -11557,8 +11778,9 @@ final class Emitter{
 		}
 		foreach(inst;entries){ visit(inst); times[inst]=times.get(inst,0)+1; }
 		if(endless) return unknown("a function that calls itself",null);
-		auto savedCur=cur; auto savedEnv=env; auto savedMemo=spanMemo; auto savedNamed=spanOfName; auto savedLoops=loopsAround;
-		scope(exit){ cur=savedCur; env=savedEnv; spanMemo=savedMemo; spanOfName=savedNamed; loopsAround=savedLoops; }
+		auto known=whatIsKnown;
+		scope(exit) goBackTo(known);
+		nothingKnown();
 		double statements=0, splits=0;
 		foreach_reverse(inst;order){
 			immutable calls=times.get(inst,0);
@@ -11606,41 +11828,41 @@ final class Emitter{
 	// `onward`: starting from what was known, if that holds, which it does
 	// if by it, every call gives and every function returns what it says.
 	void settleSpans(bool onward=false){
-		auto savedCur=cur; auto savedEnv=env; auto savedMemo=spanMemo; auto savedNamed=spanOfName; auto savedLoops=loopsAround;
-		scope(exit){ cur=savedCur; env=savedEnv; spanMemo=savedMemo; spanOfName=savedNamed; loopsAround=savedLoops; settling=null; }
+		auto known=whatIsKnown;
+		scope(exit){ goBackTo(known); settling=null; }
 		auto names=occurring.keys.sort.array;
 		void look(Occurring* o){
 			settling=o;
 			cur=o.inst;
-			env=null; spanMemo=null; spanOfName=null;
+			env=null; spanMemo=null; spanOfName=null; condsAround=null; facts=null;
 			o.by=assumed.get(o.inst,null); o.byResults=null; o.looked=true;
-			void at(Env there,ForExp[string] loops){
-				if(env !is there){ env=there; spanMemo=null; spanOfName=null; }
+			void at(Env there,ForExp[string] loops,Cond[] conds){
+				if(env !is there||condsAround.length||conds.length){ env=there; spanMemo=null; spanOfName=null; condsAround=null; facts=null; }
 				loopsAround=loops;
+				foreach(c;conds) under(c.e,c.holds);
 			}
 			o.passes=new Span[int][](o.calls.length);
 			foreach(i,ref c;o.calls) if(c.stated){
-				at(c.env,c.loops);
-				foreach(k,x;c.arguments) o.passes[i][k]=integerSpan(x);
+				at(c.env,c.loops,c.conds);
+				foreach(k,x;c.arguments) o.passes[i][k]=k<0?lengthSpan(x):integerSpan(x);
 				foreach(k,fe;c.counters) o.passes[i][k]=spanOfCounter(fe);
 			}
 			foreach(i,ref r;o.returned){
-				at(r.env,r.loops);
+				at(r.env,r.loops,r.conds);
 				auto x=integerSpan(r.e);
 				o.gives=i?o.gives.join(x):x;
 			}
 			settling=null;
 		}
-		if(!onward){ assumed=null; results=null; }
-		foreach(round;0..200){
-			Span[int][Inst] given;
-			Span[Inst] gives;
-			bool[Inst] unclear, there;
+		void lookAgain(Occurring* o){ if(!o.looked||o.by!=assumed.get(o.inst,null)||o.byResults.byKeyValue.any!(x=>x.value!=results.get(x.key,Span.init))) look(o); }
+		// What all calls give, and what the functions give, by what is assumed.
+		void gather(ref Span[int][Inst] given,ref Span[Inst] gives,ref bool[Inst] there){
+			bool[Inst] unclear;
 			foreach(name;names){
 				auto o=name in occurring;
 				there[o.inst]=true;
 				// (What was found holds as long as what it went by is the same.)
-				if(!o.looked||o.by!=assumed.get(o.inst,null)||o.byResults.byKeyValue.any!(x=>x.value!=results.get(x.key,Span.init))) look(o);
+				lookAgain(o);
 				foreach(i,ref c;o.calls){
 					if(!c.stated||c.inst in entered||c.inst in pinned){ unclear[c.inst]=true; continue; }
 					if(auto sofar=c.inst in given) foreach(k,ref x;*sofar) x=x.join(o.passes[i].get(k,Span.init));
@@ -11653,6 +11875,13 @@ final class Emitter{
 				}
 			}
 			foreach(inst;unclear.byKey) given[inst]=null;
+		}
+		if(!onward){ assumed=null; results=null; }
+		foreach(round;0..200){
+			Span[int][Inst] given;
+			Span[Inst] gives;
+			bool[Inst] there;
+			gather(given,gives,there);
 			if(onward){
 				onward=false;
 				bool holds=true;
@@ -11665,6 +11894,60 @@ final class Emitter{
 			assumed=given; results=gives;
 			if(same) break;
 		}
+		// Nothing is known like that of a parameter that a function hands on when it calls itself, or by way of others: of
+		// `depth`, in `if depth≠0 { return enter[depth sub 1](…); }`, not even that it is no more than what the calls from
+		// outside give. So this is supposed of all such parameters at the same time: that they are what those calls give of
+		// which it is known, by what is supposed. If every call then gives what is supposed, it is so: the first call for which
+		// it is not would be made by a function that was given what is supposed. Where a call gives something else, more is
+		// supposed, and nothing after a few times.
+		auto was=assumed, had=results;
+		Span[int][Inst] a;
+		foreach(inst,ref m;assumed) a[inst]=m.dup;
+		auto b=results.dup;
+		int[string] grown; // how often more was supposed, -1: nothing any more
+		static string keyOf(Inst inst,int k){ return format("%s %s",cast(void*)inst,k); }
+		foreach(round;0..200){
+			// (`gather` has looked at all by what is assumed.)
+			bool found=false;
+			foreach(name;names){
+				auto o=name in occurring;
+				foreach(i,ref c;o.calls) if(c.stated&&c.inst !in entered&&c.inst !in pinned) if(auto of=c.inst in a) foreach(k,s;o.passes[i]){
+					if(!s.known||assumed.get(c.inst,null).get(k,Span.init).known||grown.get(keyOf(c.inst,k),0)<0) continue;
+					auto x=(*of).get(k,Span.init);
+					(*of)[k]=x.known?x.join(s):s;
+					found=true;
+				}
+			}
+			bool same=!found;
+			if(!found){
+				if(!round) return;
+				Span[int][Inst] given;
+				Span[Inst] gives;
+				bool[Inst] there;
+				gather(given,gives,there);
+				Span more(Span x,Span now,string key){
+					same=false;
+					auto times=&grown.require(key,0);
+					if(now.known&&++*times<=2) return x.join(now);
+					auto j=now.known?x.join(now):Span.init;
+					if(j.known&&j.hi<=x.hi&&j.lo>=0) return Span(0,j.hi,true); // (one that counts down gets to 0 at last)
+					*times=-1;
+					return Span.init;
+				}
+				foreach(inst,ref m;a) foreach(k,ref x;m) if(x.known){
+					auto now=inst in given?given[inst].get(k,Span.init):Span.init;
+					if(!within(now,x)) x=more(x,now,keyOf(inst,k));
+				}
+				foreach(inst,ref x;b) if(x.known&&!within(gives.get(inst,Span.init),x)) x=more(x,gives.get(inst,Span.init),keyOf(inst,int.max));
+				foreach(inst,x;gives) if(x.known&&!b.get(inst,Span.init).known&&grown.get(keyOf(inst,int.max),0)>=0){ b[inst]=x; same=false; }
+			}
+			if(same) return;
+			assumed=null;
+			foreach(inst,ref m;a) assumed[inst]=m.dup;
+			results=b.dup;
+			foreach(name;names) lookAgain(name in occurring);
+		}
+		assumed=was; results=had;
 	}
 	bool refine(){
 		immutable last=refinements>=mostRefinements;
@@ -11708,7 +11991,8 @@ final class Emitter{
 	}
 	Span integerSpan(Expression e){ return isInteger(e)?span(e):Span.init; }
 	// Of a variable: of all that it is ever given.
-	Span spanNamed(string name){
+	Span spanNamed(string name){ return seen(name,spanGiven(name)); }
+	Span spanGiven(string name){
 		if(auto fe=name in loopsAround) return spanOfCounter(*fe);
 		if(auto p=name in spanOfName) return *p;
 		spanOfName[name]=Span.init;
@@ -11723,6 +12007,8 @@ final class Emitter{
 			auto here=loopsAround;
 			loopsAround=d.loops;
 			scope(exit) loopsAround=here;
+			others++;
+			scope(exit) others--;
 			if(d.loop) s=spanOfCounter(d.loop);
 			else if(d.value) s=integerSpan(d.value);
 			else if(d.parameter>=0) s=parameterSpan(cur,d.parameter);
@@ -13947,7 +14233,9 @@ final class Emitter{
 			line("if ("~(and?"":"!")~tmp~") {"); indent++;
 			// (The right operand is not always computed: that it cannot end does not say that what follows is not reached.)
 			immutable before=failed;
+			auto what=under(x.e1,and);
 			line(tmp~" = ("~truth(expr(x.e2),x.e2)~")!=0;"); indent--;
+			over(what);
 			failed=before;
 			line("}");
 			return tmp;
@@ -14186,7 +14474,7 @@ final class Emitter{
 			// unless neither block can end.)
 			immutable before=failed;
 			auto held=turns();
-			line(tmp~" = "~blockValue(ie.then,t)~";"); closeScope(ie.then.blscope_);
+			{ auto what=under(ie.cond,true); scope(exit) over(what); line(tmp~" = "~blockValue(ie.then,t)~";"); closeScope(ie.then.blscope_); }
 			if(ghosts){ auto now=holds; holds=held.before.dup; ghostBlock(ie.othw,&t); holds=now; }
 			indent--;
 			immutable thenFailed=failed;
@@ -14194,7 +14482,8 @@ final class Emitter{
 			failed=before;
 			line("} else {"); indent++;
 			if(ghosts) ghostBlock(ie.then,&t);
-			line(tmp~" = "~blockValue(ie.othw,t)~";"); closeScope(ie.othw.blscope_); indent--;
+			{ auto what=under(ie.cond,false); scope(exit) over(what); line(tmp~" = "~blockValue(ie.othw,t)~";"); closeScope(ie.othw.blscope_); }
+			indent--;
 			line("}");
 			endTurns(held);
 			failed=before||(thenFailed&&failed);
@@ -15860,7 +16149,16 @@ final class Emitter{
 	void statements(Expression[] ss){
 		failed=false;
 		if(!branch||kernel!is null){
-			foreach(s;ss){ goesThrough(cast(CompoundExp)s); one(s); if(failed) break; }
+			Before[] whats;
+			foreach(s;ss){
+				goesThrough(cast(CompoundExp)s); one(s);
+				if(failed) break;
+				// (What follows `if n=0 { return 1; }`, or an assertion, goes by that.)
+				while(auto ce=cast(CompoundExp)s){ if(ce.s.length!=1) break; s=ce.s[0]; }
+				if(auto ie=cast(IteExp)s){ if((!ie.othw||!ie.othw.s.length)&&alwaysReturns(ie.then)) whats~=under(ie.cond,false); }
+				else if(auto ae=cast(AssertExp)s) whats~=under(ae.e,true);
+			}
+			foreach_reverse(ref w;whats) over(w);
 			return;
 		}
 		// (In a function that works on a superposition: with what follows
@@ -17387,7 +17685,7 @@ final class Emitter{
 		}
 		if(auto re=cast(ReturnExp)e){
 			// The simulator converts what is returned to the result type.
-			if(!branch&&(curRet.kind==K.big||curRet.kind==K.scalar)) if(auto o=translatingAs in occurring) o.returned~=Returned(re.e,env,loopsAround);
+			if(!branch&&(curRet.kind==K.big||curRet.kind==K.scalar)) if(auto o=translatingAs in occurring) o.returned~=Returned(re.e,env,loopsAround,condsAround);
 			if(kinded(curRet)&&kernel is null&&!(branch&&isQuantum(ty(re.e)))&&curResult){
 				string from;
 				auto number=valueNumber(re.e,from);
@@ -17426,7 +17724,7 @@ final class Emitter{
 			if(isQuantum(ty(ie.cond))&&!ghosts) hoistAsserts(ie);
 			// (The block that is not for the widths that this function is emitted for can say what makes no sense for them.)
 			bool holds;
-			immutable known=decided(ie.cond,holds);
+			immutable known=settledAlways(ie.cond,holds);
 			void never(){ line("assert(0,\"slq: a block that does not run\");"); failed=true; }
 			// (Whether a way through the condition gets to its end, the block that the state takes or the ghost of the
 			// other: where none does, nothing goes on after a `return` that the state has taken, as in the simulator,
@@ -17455,7 +17753,7 @@ final class Emitter{
 				auto names=changedForOther(ie.then,ie.othw);
 				before=copiesOf(keep(names,format("static if (slqG%s) ",number)),names);
 			}
-			if(known&&!holds) never(); else if(ghosts) quantumBlock(ie.then,end); else block(ie.then);
+			if(known&&!holds) never(); else if(ghosts) quantumBlock(ie.then,end); else{ auto what=under(ie.cond,true); block(ie.then); over(what); }
 			auto both=failed;
 			if(ghosts&&!(known&&holds)){
 				if(runs(ie.othw)){ nextGhost=number; ghostAfter(held,ie.othw,before,fell,ofThen); }
@@ -17468,7 +17766,7 @@ final class Emitter{
 			if(other||ghosts){
 				line("} else {"); indent++;
 				if(ghosts&&!(known&&!holds)) ghostBlock(ie.then,null,null,fell);
-				if(other){ scratch(ie.othw); if(known&&holds) never(); else if(ghosts) quantumBlock(ie.othw,end); else block(ie.othw); }
+				if(other){ scratch(ie.othw); if(known&&holds) never(); else if(ghosts) quantumBlock(ie.othw,end); else{ auto what=under(ie.cond,false); block(ie.othw); over(what); } }
 				else if(fell.length) line(end~" = true;");
 				if(took.length&&other&&returnsInside(ie.othw)){
 					if(runs(ie.then)) ghostAfter(held,ie.then,copiesOf(ofElse.start,ofElse.others),null,ofElse);
@@ -17489,6 +17787,9 @@ final class Emitter{
 
 		if(auto ae=cast(AssertExp)e){
 			if(cast(void*)ae in performed) return;
+			// (One that is known to hold is no place that can fail.)
+			bool holds;
+			if(settledAlways(ae.e,holds)&&holds){ if(canFail(ae.e)) line("cast(void)("~truth(texpr(ae.e),ae.e)~");"); return; }
 			// (An assertion on classical values holds or fails whatever the basis state: see qRows.)
 			line(format("slqAssert(%s,%s);",truth(texpr(ae.e),ae.e),siteCode(ae.loc,ty(ae.e)&&ty(ae.e).isClassical())));
 			return;
@@ -17666,9 +17967,9 @@ final class Emitter{
 		auto savedHanding=handing; auto savedMay=mayHandOver; auto savedLentNames=lentNames, savedHandedNames=handedNames;
 		scope(exit){ handing=savedHanding; mayHandOver=savedMay; lentNames=savedLentNames; handedNames=savedHandedNames; }
 		handing=second; lentNames=null; handedNames=null;
-		auto savedSpans=spanMemo; auto savedNamed=spanOfName; auto savedCounters=counters; auto savedLoops=loopsAround;
-		scope(exit){ spanMemo=savedSpans; spanOfName=savedNamed; counters=savedCounters; loopsAround=savedLoops; }
-		spanMemo=null; spanOfName=null; counters=null; loopsAround=null;
+		auto known=whatIsKnown; auto savedCounters=counters;
+		scope(exit){ goBackTo(known,false); counters=savedCounters; }
+		nothingKnown(); counters=null;
 		auto savedAs=translatingAs;
 		scope(exit) translatingAs=savedAs;
 		translatingAs=second?second.name:inst.name;

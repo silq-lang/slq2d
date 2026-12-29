@@ -131,6 +131,22 @@ class ProbeTests(unittest.TestCase):
         self.assertGreater(emitted(calls[-1]), 0)
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["nofail.slq"], [f"{name}()" for name in calls], "nofail")
 
+    def test_what_is_known_of_numbers_and_lengths(self):
+        # From the conditions around, from all calls, and of what functions hand on to themselves: what is known to be in range
+        # makes no ghost, and what is not still fails.
+        import subprocess
+        fail = {1: "result of sub is negative", 3: "result of sub is negative", 20: "result of sub is negative", 34: "result of sub is negative",
+                **{k: "index out of bounds" for k in (6, 9, 12, 19, 23, 26, 37, 39)}}
+        differential.compare_failures(self, self.tools, PROBES, "whatisknown.slq", [(f"f{k}()", message) for k, message in fail.items()])
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["whatisknown.slq"],
+                                         [f"f{k}()" for k in range(1, 40) if k not in fail and k != 24], "whatisknown")
+        self.superposed("whatisknown.slq", ["f24()"], "whatisknownstates")
+        for k in (20, 21, 22, 23, 24, 25, 26, 35, 36, 37, 38, 39):
+            with self.subTest(ghosts=k):
+                ran = subprocess.run([self.tools.slq2d, "--emit-d", f"--run=f{k}()", "whatisknown.slq"], cwd=PROBES, text=True, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, timeout=600, check=False)
+                self.assertEqual("static if ((slqW && slqG" in ran.stdout, k in fail, ran.stderr)
+
     def test_dead_branches_can_be_skipped(self):
         # `--skip-dead-branches`: no ghosts. What fails in the simulator only in a block that no basis state takes, or
         # after a `return` that all have taken, goes on; what does not fail there gives the same.
