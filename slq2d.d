@@ -29629,8 +29629,9 @@ of FILE is run. Programs of HQIR (.hqir) and OpenQASM (.qasm) are run as well.
 Builds are kept in $SLQ2D_CACHE (default: $XDG_CACHE_HOME/slq2d, else
 ~/.cache/slq2d), named by a hash of what they were built from: the D program
 that the Silq files were translated to, the flags and the compiler. The files
-are read and translated on every run, so a build is found there only if they
-still mean the same program. A build makes room: programs that were not run
+are read on every run, and translated if one of them has changed or if that
+takes little, so a build is found there only if they still mean the same
+program. A build makes room: programs that were not run
 for 30 days go, and all but the 200 that were run last; so does what every
 program of one slq2d, compiler and set of flags shares, 30 days after the last
 program was built with it, and all but the 4 used last.
@@ -29643,7 +29644,7 @@ Recognized file extensions: *.slq
 // when the program gets to what it was said about.
 final class DriverHandler: FormattingErrorHandler{
 	string* capture;
-	bool coloured;
+	bool coloured, said;
 	this(){ import util.terminal: isATTy; coloured=isATTy(stderr); }
 protected:
 	override void highlight(int column,int ntabs,string rep){
@@ -29651,6 +29652,7 @@ protected:
 		super.highlight(column,ntabs,rep);
 	}
 	override void write(ErrorType ty,string source,int line,int column,string error){
+		if(!capture) said=true;
 		if(!capture&&!coloured) return VerboseErrorHandler.write(ty,source,line,column,error);
 		if(!capture) return super.write(ty,source,line,column,error);
 		string kind;
@@ -29734,12 +29736,38 @@ struct Cli{
 
 // What code built for "this processor" depends on, for the names in the
 // cache: a home directory can be shared by machines with other processors,
-// and a program with instructions that one of them lacks dies there. On Linux
-// the processor's name and feature flags; elsewhere what the compiler calls it.
+// and a program with instructions that one of them lacks dies there. What the
+// processor itself says, where that can be asked: it is what LLVM asks. (Linux
+// makes a list of all processors, and some versions of it wait for a hundredth
+// of a second first, to say how fast each is just now.) Else, on Linux, its
+// name and feature flags; elsewhere what the compiler calls it.
 string hostProcessor(string dc){
 	import std.file, std.process, std.string : lineSplitter, startsWith, strip;
 	string found;
-	try{
+	version(X86_64){
+		uint[4] ask(uint leaf,uint part=0){
+			uint a,b,c,d;
+			asm{ mov EAX,leaf; mov ECX,part; cpuid; mov a,EAX; mov b,EBX; mov c,ECX; mov d,EDX; }
+			return [a,b,c,d];
+		}
+		immutable most=ask(0)[0], mostOther=ask(0x8000_0000)[0];
+		found=format("%(%x %)",ask(0));
+		void add(uint leaf,uint part=0){
+			if(leaf>(leaf>>31?mostOther:most)) return;
+			auto r=ask(leaf,part);
+			if(leaf==1) r[1]=0; // (which of the processors this runs on)
+			found~=format(",%(%x %)",r);
+		}
+		foreach(leaf;[1,7,0x14,0x19,0x24]) add(leaf);
+		add(7,1); add(0xd,1); add(0x1e,1);
+		foreach(leaf;[0x8000_0001,0x8000_0002,0x8000_0003,0x8000_0004,0x8000_0008,0x8000_0021]) add(leaf);
+		if(ask(1)[2]>>27&1){ // which registers the system keeps for a program
+			uint a;
+			asm{ xor ECX,ECX; xgetbv; mov a,EAX; }
+			found~=format(",%x",a);
+		}
+		return found;
+	}else try{
 		if(exists("/proc/cpuinfo")){
 			bool name, features;
 			foreach(line;(cast(string)read("/proc/cpuinfo")).lineSplitter){
@@ -29771,7 +29799,7 @@ string cacheDirectory(){
 // `rt-` and the hash of what that was built from, and while one of them is
 // built, files and a directory with the number of the process after the hash.
 // Nothing else in that directory is ever touched, whatever $SLQ2D_CACHE names.
-enum Kept{ no, program, runtime, unfinished }
+enum Kept{ no, program, runtime, unfinished, note }
 Kept keptAs(string name,bool isDir){
 	static bool hash(string s){ return s.length==40&&s.all!(c=>(c>='0'&&c<='9')||(c>='A'&&c<='F')); }
 	static bool number(string s){ return s.length&&s.all!(c=>c>='0'&&c<='9'); }
@@ -29783,9 +29811,13 @@ Kept keptAs(string name,bool isDir){
 		return rest.length>41&&hash(rest[0..40])&&rest[40]=='.'&&number(rest[41..$])?Kept.unfinished:Kept.no;
 	}
 	if(hash(name)) return Kept.program;
+	if(name.endsWith(".note")&&hash(name[0..$-5])) return Kept.note; // (see `Note`)
 	if(name.length>41&&hash(name[0..40])&&name[40]=='.'){
 		auto rest=name[41..$];
 		foreach(ext;[".tmp.o",".tmp",".d",".o"]) if(rest.endsWith(ext)) return number(rest[0..$-ext.length])?Kept.unfinished:Kept.no;
+		// (What a linker writes before it gives the file its name, if it was stopped: `<number>.tmp.tmp45fa5c2`.)
+		auto k=rest.length>8?rest.countUntil(".tmp.tmp"):-1;
+		if(k>0&&number(rest[0..k])&&rest.length>k+8&&rest[k+8..$].all!(c=>c>='0'&&c<='9'||c>='a'&&c<='z')) return Kept.unfinished;
 	}
 	return Kept.no;
 }
@@ -29819,7 +29851,7 @@ CacheEntry[] cacheEntries(string base){
 bool discardEntry(ref CacheEntry e){
 	import std.file;
 	try{
-		if(e.kind==Kept.program||!isDir(e.path)) remove(e.path);
+		if(e.kind==Kept.program||e.kind==Kept.note||!isDir(e.path)) remove(e.path);
 		else rmdirRecurse(e.path);
 		return true;
 	}catch(Exception){ return false; }
@@ -29836,12 +29868,13 @@ void cleanCache(string base,size_t adding){
 	// Newest first. A program or a runtime that another slq2d is using right now
 	// was marked as used when that began, so it is among the first.
 	entries.sort!((a,b)=>a.used>b.used);
-	size_t programs, runtimes;
+	size_t programs, runtimes, notes;
 	foreach(ref e;entries){
 		auto age=now-e.used;
 		final switch(e.kind){
 			case Kept.no: break;
 			case Kept.program: if(++programs+adding>cachePrograms||age>30.days) discardEntry(e); break;
+			case Kept.note: if(++notes>cachePrograms||age>30.days) discardEntry(e); break;
 			// Never one that a build may be reading: the runtime takes a few seconds to build.
 			case Kept.runtime: if((++runtimes>cacheRuntimes||age>30.days)&&age>1.hours) discardEntry(e); break;
 			// What a build left behind when it was interrupted; a build in progress is younger.
@@ -30531,13 +30564,14 @@ version(linux) Raced race(ref Program p,ref Cli cli,out int status){
 		return with_();
 	}
 	auto t=Toolchain(cli);
-	auto stem=p.dFile[0..$-2], folder=stem~".q";
+	// (All in one folder: a linker that is stopped leaves files with names of its own beside what it writes.)
+	auto stem=p.dFile[0..$-2], folder=stem~".q", optimized=buildPath(folder,"full","p");
 	auto rtDir=runtimeFor(p,t);
 	if(!rtDir) return Raced.no;
 	cleanCache(t.cache,2);
 	scope(exit) discardFolder(folder);
 	try{
-		mkdirRecurse(folder);
+		mkdirRecurse(dirName(optimized));
 		auto quick=buildPath(folder,"p");
 		Config compiling=Config.none, plain=Config.none;
 		compiling.preExecFunction=&group; plain.preExecFunction=&with_;
@@ -30546,7 +30580,7 @@ version(linux) Raced race(ref Program p,ref Cli cli,out int status){
 			return spawnProcess([t.dc]~flags~["-I"~rtDir,"-of="~to,"-od="~objects,p.dFile,buildPath(rtDir,"slqrt.o")]~t.linker,File("/dev/null","r"),said,said,null,compiling);
 		}
 		void end(Pid pid,bool all=true){ if(tryWait(pid).terminated) return; kill(all?-pid.processID:pid.processID,SIGKILL); wait(pid); }
-		auto first=compile(t.quickFlags,quick,folder), second=compile(t.flags,stem~".tmp",dirName(stem));
+		auto first=compile(t.quickFlags,quick,folder), second=compile(t.flags,optimized,dirName(optimized));
 		scope(failure){ end(first); end(second); }
 		if(wait(first)!=0){ end(second); return Raced.no; } // (it is built in the usual way)
 		auto wrote=buildPath(folder,"out"), complained=buildPath(folder,"err");
@@ -30561,15 +30595,15 @@ version(linux) Raced race(ref Program p,ref Cli cli,out int status){
 				stdout.flush();
 				foreach(chunk;File(complained).byChunk(1<<16)) stderr.rawWrite(chunk);
 				try rename(quick,p.other); catch(Exception){}
-				foreach(f;[p.dFile,stem~".o",stem~".tmp",stem~".tmp.o"]) discard(f);
+				discard(p.dFile);
 				return Raced.done;
 			}
 			auto built=tryWait(second);
 			if(built.terminated){
 				if(built.status!=0){ only=true; continue; }
 				end(running,false);
-				rename(stem~".tmp",p.exe);
-				foreach(f;[p.dFile,stem~".o",stem~".tmp.o"]) discard(f);
+				rename(optimized,p.exe);
+				discard(p.dFile);
 				return Raced.built;
 			}
 			Thread.sleep(500.usecs);
@@ -30603,6 +30637,97 @@ int buildAndRun(Program p,ref Cli cli){
 	}
 	if(!buildProgram(p,cli)) return 4;
 	return cli.exePath.length?0:become(p.exe,cli.programArgs);
+}
+
+// ---- A large program that is run again ----
+// To translate a large program takes seconds. So what came of it is noted in the cache, under a hash of all that was asked for:
+// the Silq files that were read, by their contents, those that would have been read instead if they were there, and the
+// program. If the same is asked for again, and the files are what they were, that program starts at once.
+// (Not where something was said about the program: that would have to be said again. And a small program is translated in a few
+// thousandths of a second, so nothing is noted. SLQ2D_NOTES=1, for tests: of a small one, too. 0: of none.)
+struct Note{
+	import core.time: Duration, MonoTime, msecs;
+	string path; // where it is, or would be; none if nothing is to be noted
+	string[string] files; // those that were read, by their names, with what they had; "" for one that was not there
+	MonoTime begun;
+	Duration least=20.msecs; // how long a translation takes that is noted
+	this(string[] args,ref Cli cli){
+		import std.process: environment;
+		import std.file: getcwd, thisExePath;
+		import std.path: buildPath;
+		import std.digest.sha: sha1Of, toHexString;
+		immutable notes=environment.get("SLQ2D_NOTES","");
+		if(notes=="0"||cli.noCache||cli.exePath.length||cli.emit||cli.useStdin||cli.jsonOut.length||cli.summary.length||cli.compile||cli.roots.length||astopt.dumpReverse||astopt.dumpLoops) return;
+		if(notes=="1") least=0.msecs;
+		auto t=Toolchain(cli);
+		auto asked=[compilerIdentity(thisExePath()),t.dc,t.built]~astopt.importPath;
+		try asked~=getcwd(); catch(Exception) return;
+		foreach(name,value;environment.toAA) if(name.startsWith("SLQ")){
+			if(name=="SLQ2D_SHOW") return;
+			asked~=name~"="~value;
+		}
+		asked[3+astopt.importPath.length..$].sort;
+		// (What only the program is told is not part of it.)
+		asked~=args[1..$].filter!(a=>!["--seed=","--threads=","--parallel-rows=","--fmt=","--style=","--coords=","--top"].any!(o=>a.startsWith(o))).array;
+		path=buildPath(t.cache,toHexString(sha1Of(asked.map!(a=>text(a.length,":",a)).join)).idup~".note");
+	}
+	private static string contents(const(void)[] of){
+		import std.digest.sha: sha1Of, toHexString;
+		return toHexString(sha1Of(of)).idup;
+	}
+	// The program, if there is a note, and all is as it was.
+	string program(){
+		import std.file: exists, read, readText;
+		if(!path.length||!exists(path)) return null;
+		try{
+			auto lines=readText(path).split('\n');
+			foreach(l;lines[2..$-1]){
+				immutable there=l[0]!=' ';
+				auto name=there?l[41..$]:l[1..$];
+				if(there?contents(read(name))!=l[0..40]:exists(name)) return null;
+			}
+			foreach(exe;lines[0..2]) if(exe.length&&exists(exe)){
+				used(path); used(exe);
+				return exe;
+			}
+		}catch(Exception){}
+		return null;
+	}
+	// Notes what the frontend reads from now on.
+	void begin(){
+		import std.file: exists, read, thisExePath;
+		import std.path: buildPath, dirName;
+		if(!path.length) return;
+		begun=MonoTime.currTime;
+		// (The libraries that are in slq2d itself can be beside it as well: see `readBuiltin`.)
+		try foreach(library;["library","../share/silq/library"]) foreach(name;astopt.preludePaths~astopt.operatorsPath){
+			auto l=dirName(thisExePath())~"/"~library~"/"~name;
+			files[l]=exists(l)?contents(read(l)):"";
+		}catch(Exception) return forget();
+		moduleSourceOverride=(string name,out string code){
+			if(!path.length) return false;
+			if(name.startsWith("/dev/")||name.startsWith("/proc/")||name.canFind('\n')){ forget(); return false; }
+			try code=cast(string)read(name);
+			catch(Exception){ forget(); return false; }
+			files[name]=contents(code);
+			// (A file that is found along the path for imports is found there only as long as it is nowhere before.)
+			foreach_reverse(k,from;astopt.importPath) if(name.startsWith(from)){
+				auto rest=name[from.length..$].stripLeft('/');
+				foreach(before;rest~astopt.importPath[k+1..$].map!(d=>buildPath(d,rest)).array) if(!exists(before)) files[before]="";
+			}
+			return true;
+		};
+	}
+	void forget(){ path=null; }
+	void write(ref Program p){
+		import std.file: write, rename;
+		import std.process: thisProcessID;
+		if(!path.length||MonoTime.currTime-begun<least||driverHandler&&driverHandler.said) return;
+		string all=p.exe~"\n"~p.other~"\n";
+		foreach(name;files.keys.sort) all~=(files[name].length?files[name]:"")~" "~name~"\n";
+		auto unfinished=path[0..$-"note".length]~text(thisProcessID)~".o";
+		try{ write(unfinished,all); rename(unfinished,path); }catch(Exception){}
+	}
 }
 
 // The frontend keeps all that it makes, soon a gigabyte or more. It is needed
@@ -30921,6 +31046,7 @@ int main(string[] args){
 	import std.path: extension;
 	import std.process: spawnProcess, wait, environment;
 	Cli cli;
+	auto asked=args.dup;
 	static immutable styles=["compact","pretty"], coordinates=["cartesian","polar"];
 	bool unsupportedOption=false;
 	int flag(string name){
@@ -31066,6 +31192,8 @@ int main(string[] args){
 		return 0;
 	}
 	if(qasm) return runQasm(files,cli);
+	auto note=Note(asked,cli);
+	if(auto exe=note.program()) return become(exe,cli.programArgs);
 	version(linux){
 		int told=-1;
 		if(!cli.emit&&!cli.summary.length&&!cli.compile){
@@ -31078,6 +31206,7 @@ int main(string[] args){
 		}
 	}
 	version(linux){ CollectLate late; late.start(); scope(exit) late.end(); }
+	note.begin();
 	ErrorHandler err;
 	if(!cli.jsonOut.length) err=driverHandler=new DriverHandler();
 	else if(cli.jsonOut=="-") err=new JSONErrorHandler(stdout,false);
@@ -31373,6 +31502,7 @@ int main(string[] args){
 	translated.quick=quick;
 	if(unknown) translated.other="?"; // (it gets its name when it is written)
 	if(!writeProgram(Emitter.laidOut(program,true,3),em.globalDecls,cli,translated)) return 4; // (after three lines: see there)
+	note.write(translated);
 	version(linux) if(told!=-1) return tell(told,translated);
 	return buildAndRun(translated,cli);
 }

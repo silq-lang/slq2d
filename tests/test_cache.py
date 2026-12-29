@@ -85,6 +85,64 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(self.run_slq2d("program.slq"), (0, "8\n", ""))
         self.assertEqual(self.run_slq2d("--run=part()*2", "part.slq"), (0, "14\n", ""))
 
+    def test_a_program_that_has_not_changed_is_not_translated_again(self):
+        # What a program was made of is noted (that of a small one only if that is asked for). If all of it is what it
+        # was, the program starts at once: the note stays then. It is written anew where something has changed.
+        library = self.work / "library"
+        library.mkdir()
+        helper, nearer = library / "helper.slq", self.work / "helper.slq"
+        self.source.write_text("import helper;\ndef main()⇒two();\n", encoding="utf-8")
+
+        def run(*arguments, notes="1", **environment):
+            return self.run_slq2d(f"--library={library}", "program.slq", *arguments, SLQ2D_NOTES=notes, **environment)
+
+        def notes():
+            return {p.name: p.stat().st_ino for p in self.cache.glob("*.note")}
+        helper.write_text("def two()⇒2;\n", encoding="utf-8")
+        for off in ("0", None):
+            self.assertEqual(run(notes=off), (0, "2\n", ""))
+            self.assertEqual(notes(), {})
+        self.assertEqual(run(), (0, "2\n", ""))
+        first = notes()
+        self.assertEqual(len(first), 1)
+        self.assertRegex(next(iter(first)), "^[0-9A-F]{40}[.]note$")
+        # (Also with what only the program is told.)
+        for more in ([], ["--seed=5"], ["--style=compact", "--threads=1"]):
+            self.assertEqual(run(*more), (0, "2\n", ""))
+            self.assertEqual(notes(), first)
+        # An import has changed; one that is found before it is there, and is gone again.
+        for change, two in ((lambda: helper.write_text("def two()⇒3;\n", encoding="utf-8"), 3),
+                            (lambda: nearer.write_text("def two()⇒4;\n", encoding="utf-8"), 4), (nearer.unlink, 3)):
+            before = notes()
+            change()
+            for _ in range(2):
+                self.assertEqual(run(), (0, f"{two}\n", ""))
+                self.assertEqual(list(notes()), list(first))
+                self.assertNotEqual(notes(), before)
+        # Something else is asked for, or in another way.
+        before = notes()
+        self.assertEqual(run("--run=main()+4"), (0, "7\n", ""))
+        self.assertEqual(run(SLQ2D_GHOSTS="0"), (0, "3\n", ""))
+        self.assertEqual(len(notes()), 3)
+        self.assertLessEqual(before.items(), notes().items())
+        # The program is not there any more.
+        for program in self.programs():
+            (self.cache / program).unlink()
+        self.assertEqual(run(), (0, "3\n", ""))
+        self.assertNotEqual(notes()[next(iter(first))], before[next(iter(first))])
+        # What is said of a program is said each time, and that of one with an error as well.
+        for text, status, printed in (("def main(){ s:=0; for i in [0..2] { s+=i; } return s; }\n", 0, "3\n"),
+                                      ("def main()⇒two(;\n", 1, "")):
+            self.source.write_text(text, encoding="utf-8")
+            said = [run() for _ in range(2)]
+            self.assertEqual(said[0][:2], (status, printed))
+            self.assertIn("warning: deprecation" if not status else "error: ", said[0][2])
+            self.assertEqual(*said)
+        self.assertEqual(len(notes()), 3)
+        # They go with the builds.
+        self.assertEqual(self.run_slq2d("--clear-cache")[0], 0)
+        self.assertEqual(notes(), {})
+
     def test_what_does_little_is_not_optimized(self):
         # With the default flags: a program that is known to do little is built without optimization, and one of which that
         # cannot be told in both ways at the same time: what is there first runs until the other is, and what it writes is
@@ -105,7 +163,7 @@ class CacheTests(unittest.TestCase):
                 expected = run(self.tools.silq, "--run") if number < len(programs) else (0, f"50000000\n100000000\n{sum(range(100000000)) % 1000003}\n", "")
                 self.assertEqual([run(self.tools.slq2d) for _ in range(2)], [expected] * 2)
                 self.assertEqual(len(self.programs()), number)
-                self.assertEqual(sorted(p.name for p in self.cache.iterdir() if "." in p.name), [])
+                self.assertEqual(sorted(p.name for p in self.cache.iterdir() if "." in p.name and p.suffix != ".note"), [])
         with tempfile.TemporaryDirectory(prefix="slq2d-cache-") as other:
             self.source.write_text(programs[1] + "\n", encoding="utf-8")
             self.assertEqual(run(self.tools.slq2d, SLQ2D_QUICK="0", SLQ2D_LINKER="0", SLQ2D_CACHE=other), run(self.tools.silq, "--run"))
@@ -186,9 +244,12 @@ class CacheTests(unittest.TestCase):
         used = [runtime(2000 + i, (2 + i) * 3600) for i in range(5)]
         unused = runtime(6000, 31 * DAY)
         # What two builds left behind when they were interrupted, and one that may still be going on.
-        left = [self.cache / f"{name(3000)}.123.d", self.cache / f"{name(3000)}.123.tmp.o", self.cache / f"rt-{name(3001)}.77"]
-        left[0].write_text("left"), left[1].write_text("left"), left[2].mkdir()
-        (left[2] / "slqrt.d").write_text("left")
+        left = [self.cache / f"{name(3000)}.123.d", self.cache / f"{name(3000)}.123.tmp.o", self.cache / f"{name(3000)}.123.tmp.tmp45fa5c2",
+                self.cache / f"rt-{name(3001)}.77"]
+        for path in left[:3]:
+            path.write_text("left")
+        left[3].mkdir()
+        (left[3] / "slqrt.d").write_text("left")
         for path in left:
             self.age(path, 2 * 3600)
         going = self.cache / f"{name(3002)}.456.d"
@@ -219,7 +280,7 @@ class CacheTests(unittest.TestCase):
         # The runtime in use and the three that were used last before it.
         self.assertEqual(set(self.runtimes()), {real_runtime, *used[:3]})
         self.assertNotIn(unused, self.runtimes())
-        self.assertEqual([path.exists() for path in left], [False, False, False])
+        self.assertEqual([path.exists() for path in left], [False] * 4)
         self.assertTrue(going.exists())
         self.assertTrue(all(path.exists() or path.is_symlink() for path in others))
         self.assertEqual(outside.read_text(), "mine")
