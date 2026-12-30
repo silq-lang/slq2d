@@ -24960,7 +24960,8 @@ void qRealProduct(){
 	qLazy.on=false;
 	immutable st=qStride, half=qN0, cs=c.slot, ps=qPart.slot;
 	auto base=qBuf;
-	auto key=qKeySlots(qPart);
+	auto temps=qTemps();
+	auto key=qKeySlots(temps,qPart);
 	if(qFused&&c.isLive&&key.length&&half>=2){
 		// And in order at once: the products are dealt into the buckets
 		// of the sort as they are computed, which saves writing the run
@@ -26047,6 +26048,7 @@ size_t qPieces(size_t rows,size_t most,size_t thr=0){
 // overlap.
 void qShare(size_t units,size_t rows,scope void delegate(size_t,size_t) part,size_t most=0){
 	import core.time : MonoTime;
+	if(!qWide(rows)){ part(0,units); return; } // (a few rows, as most programs have most of the time)
 	immutable wide=qWide(rows)&&units>=2;
 	// The profile counts a loop that more threads would share, however many there are,
 	// also one that is a single piece because there is one thread (see `qGateBlocks`).
@@ -26081,17 +26083,38 @@ void qBlocks(size_t n,scope void delegate(size_t,size_t,size_t) part){
 double qSum(size_t n,scope double delegate(size_t) term){
 	immutable blocks=(n+qBlock-1)/qBlock;
 	if(blocks<=1){ double s=0; foreach(i;0..n) s+=term(i); return s; }
-	auto sums=new double[blocks];
+	auto temps=qTemps();
+	auto sums=temps.of!double(blocks);
 	qBlocks(n,(b,lo,hi){ double s=0; foreach(i;lo..hi) s+=term(i); sums[b]=s; });
 	double total=0;
 	foreach(s;sums) total+=s;
 	return total;
 }
+// Arrays that a step on the state needs for itself, and that are gone with it: they lie in a block, one behind the other,
+// as asking the garbage collector for four of them takes longer than a gate on a few rows. (Where the block is full, and in what
+// a thread does of a loop, they come from there after all. Nothing in them is seen by the collector.)
+align(64) __gshared ubyte[1<<16] qTempRoom;
+__gshared size_t qTempAt;
+struct QTemps{
+	size_t was;
+	@disable this(this);
+	~this(){ qTempAt=was; }
+	T[] of(T)(size_t n){
+		immutable bytes=(n*T.sizeof+15)&~size_t(15);
+		if(qInLoop||n>qTempRoom.length||bytes>qTempRoom.length-qTempAt) return new T[n];
+		auto r=(cast(T*)(qTempRoom.ptr+qTempAt))[0..n];
+		qTempAt+=bytes;
+		r[]=T.init;
+		return r;
+	}
+}
+QTemps qTemps(){ return QTemps(qTempAt); }
 // ---- Order ----
 // The places that tell rows apart, the one that counts most first; without
 // that of `skip`, a 0/1 column whose two values a gate is about to bring together.
-size_t[] qKeySlots(Col skip){
-	auto r=new size_t[qKey.length];
+size_t[] qKeySlots(Col skip){ return qKeyInto(new size_t[qKey.length],skip); }
+size_t[] qKeySlots(ref QTemps temps,Col skip){ return qKeyInto(temps.of!size_t(qKey.length),skip); }
+size_t[] qKeyInto(size_t[] r,Col skip){
 	size_t n=0;
 	foreach(c;qKey) if(c !is skip){
 		if(c.slot==size_t.max) slqFail("internal error: a column without a place tells rows apart");
@@ -26692,7 +26715,8 @@ void qSortRuns(){
 	if(!qDirty[0]&&!qDirty[1]) return;
 	auto outer=qCurrent;
 	qProfile("sorting rows");
-	auto key=qKeySlots(qPart !is null?qPart:qFix);
+	auto temps=qTemps();
+	auto key=qKeySlots(temps,qPart !is null?qPart:qFix);
 	if(key.length) foreach(r;0..2) if(qDirty[r]){
 		// (Without the qubit that tells the runs apart, as in `key`.)
 		size_t before=0;
@@ -26907,7 +26931,7 @@ void qSettle(){
 	qReal();
 	qVerify("before the runs are put in order",false);
 	qSortRuns();
-	if(qFix !is null) qDeal(qFix,qKeySlots(qFix));
+	if(qFix !is null){ auto temps=qTemps(); qDeal(qFix,qKeySlots(temps,qFix)); }
 	qVerify("the runs in order",false);
 }
 // Two runs that are in order, cut at the same places of the order into pieces
@@ -26916,10 +26940,10 @@ void qSettle(){
 // in the same piece. The pieces do not depend on the number of threads.
 struct Plan{ size_t[] b0, b1; @property size_t pieces(){ return b0.length-1; } }
 // (`cmp`: how a row of the first run compares with one of the second.)
-Plan qPlan(alias cmp=qCmp)(const(long)* r0,size_t n0,const(long)* r1,size_t n1,const(size_t)[] key){
+Plan qPlan(alias cmp=qCmp)(ref QTemps temps,const(long)* r0,size_t n0,const(long)* r1,size_t n1,const(size_t)[] key){
 	immutable st=qStride, n=n0+n1, pieces=n?(n+qBlock-1)/qBlock:1;
 	Plan p;
-	p.b0=new size_t[pieces+1]; p.b1=new size_t[pieces+1];
+	p.b0=temps.of!size_t(pieces+1); p.b1=temps.of!size_t(pieces+1);
 	p.b0[pieces]=n0; p.b1[pieces]=n1;
 	// Where the first t rows of both runs together end in each of them.
 	void cut(size_t k){
@@ -26963,7 +26987,8 @@ pragma(inline,true) void qJoin(alias one,alias both,alias cmp=qCmp)(const(long)*
 // them, at o0 and o1. Both times it must do the same.
 void qRewrite(ref Plan p,scope void delegate(size_t,bool,long**,long**) piece){
 	immutable st=qStride, pieces=p.pieces, n=qN;
-	auto at0=new size_t[pieces+1], at1=new size_t[pieces+1];
+	auto temps=qTemps();
+	auto at0=temps.of!size_t(pieces+1), at1=temps.of!size_t(pieces+1);
 	qCount(n,0);
 	qShare(pieces,n,(a,b){
 		foreach(k;a..b){
@@ -27001,7 +27026,8 @@ void qDealBy(size_t slot,uint shift,const(size_t)[] key){
 	immutable Amp[2] f=qScale;
 	immutable bool[2] plain=[qUnit(f[0]),qUnit(f[1])];
 	auto r0=qBuf, r1=qBuf+n0*st;
-	auto p=qPlan(r0,n0,r1,n1,key);
+	auto temps=qTemps();
+	auto p=qPlan(temps,r0,n0,r1,n1,key);
 	immutable past=false; // two runs are written at once: not past the cache
 	qRewrite(p,(k,w,o0,o1){
 		auto x0=*o0, x1=*o1;
@@ -27029,7 +27055,8 @@ void qSplitBy(Col c){
 	if(qPart is c) return;
 	// The runs are about to mix: the qubit that they stood for gets a place.
 	if(qPlaceless(qPart)&&qPart.isLive) qStore(qPart);
-	qDeal(c,qKeySlots(null));
+	auto temps=qTemps();
+	qDeal(c,qKeySlots(temps,null));
 }
 // SLQ_CHECK=1, for work on this runtime: wherever rows have been rearranged,
 // the state is held against what is claimed of it. A run that is not marked
@@ -27237,7 +27264,8 @@ void qFork(Col c,int where){
 	immutable n=qN, n0=qN0, st=qStride, blocks=(n+qBlock-1)/qBlock, one=f.one;
 	auto m=qRead(c);
 	// Per block of rows: those for the first and the second run of the one state, and of the other.
-	auto at=new size_t[4*(blocks+1)];
+	auto temps=qTemps();
+	auto at=temps.of!size_t(4*(blocks+1));
 	qCount(n,0);
 	qBlocks(n,(b,lo,hi){
 		size_t[4] k;
@@ -27339,7 +27367,7 @@ void qOneRun(Col c,bool second){
 	qSettle();
 	if(qPart !is c){
 		if(qPlaceless(qPart)&&qPart.isLive) qStore(qPart);
-		if(qN0!=0&&qN0!=qN) qDeal(c,qKeySlots(null));
+		if(qN0!=0&&qN0!=qN){ auto temps=qTemps(); qDeal(c,qKeySlots(temps,null)); }
 		else{ qPlain(); qPart=c; }
 	}else qPlain();
 	qN0=second?0:qN;
@@ -28300,7 +28328,8 @@ void qCompact(){
 	qReal();
 	immutable n=qN, n0=qN0, st=qStride, blocks=(n+qBlock-1)/qBlock;
 	immutable double[2] w=[qNorm(qScale[0]),qNorm(qScale[1])];
-	auto at0=new size_t[blocks+1], at1=new size_t[blocks+1];
+	auto temps=qTemps();
+	auto at0=temps.of!size_t(blocks+1), at1=temps.of!size_t(blocks+1);
 	qCount(n,0);
 	qBlocks(n,(b,lo,hi){
 		size_t x=0, y=0;
@@ -28394,7 +28423,8 @@ size_t qPickRow(out double total){
 	qGatesHere=0;
 	immutable n=qN, n0=qN0, blocks=(n+qBlock-1)/qBlock;
 	immutable double[2] w=[qNorm(qScale[0]),qNorm(qScale[1])];
-	auto sums=new double[blocks];
+	auto temps=qTemps();
+	auto sums=temps.of!double(blocks);
 	qCount(n,0);
 	qBlocks(n,(b,lo,hi){ double s=0; foreach(i;lo..hi) s+=qProb(i)*w[i>=n0?1:0]; sums[b]=s; });
 	total=0;
@@ -28422,9 +28452,10 @@ T qMeasureBy(T,alias at)(){
 	immutable pick=qPickRow(total);
 	immutable n=qN, n0=qN0, st=qStride, blocks=(n+qBlock-1)/qBlock;
 	immutable double[2] w=[qNorm(qScale[0]),qNorm(qScale[1])];
-	auto sums=new double[blocks];
+	auto temps=qTemps();
+	auto sums=temps.of!double(blocks);
 	T value=cast(T)at(pick);
-	auto at0=new size_t[blocks+1], at1=new size_t[blocks+1];
+	auto at0=temps.of!size_t(blocks+1), at1=temps.of!size_t(blocks+1);
 	qCount(n,0);
 	qBlocks(n,(bk,lo,hi){
 		double s=0;
@@ -28516,13 +28547,14 @@ void qMeasureCols(scope Col[] cs,bool on){
 		return;
 	}
 	if(byPart){ immutable r=qMeasurePart(); qConst=null; qOutcome(part,r); }
-	auto slots=new size_t[cs.length];
+	auto temps=qTemps();
+	auto slots=temps.of!size_t(cs.length);
 	size_t m=0;
 	foreach(c;cs) if(c !is part) slots[m++]=c.slot;
 	slots=slots[0..m];
 	auto rows=qBuf;
 	immutable st=qStride;
-	auto was=new long[m];
+	auto was=temps.of!long(m);
 	bool known=false;
 	qMeasureBy!(bool,(size_t i){
 		auto r=rows+i*st;
@@ -28566,7 +28598,8 @@ long qMeasureWhole(V)(V v){
 	qGatesHere=0;
 	immutable n=qN, st=qStride, blocks=(n+qBlock-1)/qBlock;
 	immutable w=qNorm(qScale[0]);
-	auto sums=new double[blocks];
+	auto temps=qTemps();
+	auto sums=temps.of!double(blocks);
 	qCount(n,0);
 	qBlocks(n,(b,lo,hi){ double s=0; foreach(i;lo..hi) s+=qProb(i)*w; sums[b]=s; });
 	double total=0;
@@ -28837,13 +28870,14 @@ void qGate(Col c,long tm,const double[8] m,Col mask){
 	qScale=[Amp(1,0),Amp(1,0)];
 	immutable st=qStride, slot=c.slot, as=qSlots, n0=qN0, n1=qN-qN0;
 	immutable ms=mask is null?size_t.max:mask.slot;
-	auto key=qKeySlots(c);
+	auto temps=qTemps();
+	auto key=qKeySlots(temps,c);
 	auto r0=qBuf, r1=qBuf+n0*st;
-	auto p=qPlan(r0,n0,r1,n1,key);
+	auto p=qPlan(temps,r0,n0,r1,n1,key);
 	immutable past=false; // two runs are written at once: not past the cache
 	const mat=QMatrix!4(em);
 	// Where the rows are, as long as every one of them has its partner and none goes (see `qGateInRun`).
-	auto steps=new size_t[p.pieces];
+	auto steps=temps.of!size_t(p.pieces);
 	if(qPairsThere(p.pieces,qN,steps,(size_t k){
 		const mat=mat;
 		size_t done=0;
@@ -28994,7 +29028,8 @@ void qRunsJoined(){
 		qPlain();
 	}else{
 		// (What tells the runs apart is in no row yet: it counts where it belongs.)
-		auto key=qKeySlots(null);
+		auto temps=qTemps();
+		auto key=qKeySlots(temps,null);
 		pragma(inline,true) int cmp(const(long)* a,const(long)* b,const(size_t)[] key){
 			foreach(s;key){
 				if(s==slot) return -1;
@@ -29003,7 +29038,7 @@ void qRunsJoined(){
 			}
 			return 0;
 		}
-		auto p=qPlan!cmp(r0,n0,r1,n1,key);
+		auto p=qPlan!cmp(temps,r0,n0,r1,n1,key);
 		qRoom(n);
 		auto dst=qOld;
 		qCount(n,n);
@@ -29144,16 +29179,17 @@ void qGateBlocks(bool single)(Col c,size_t at,uint shift,ulong flip,const double
 	qScale=[Amp(1,0),Amp(1,0)];
 	const mat=QMatrix!4(em);
 	QBlocks!single w;
-	auto key=qKeySlots(null);
+	auto temps=qTemps();
+	auto key=qKeySlots(temps,null);
 	immutable bit=1UL<<shift;
 	w.base=qBuf; w.st=st; w.n=n; w.slot=slot; w.bit=bit; w.flip=flip; w.above=~(flip|(bit-1));
 	w.before=key[0..at]; w.after=key[at+1..$];
 	// (One thread needs no pieces, and then no count of what each of them writes.)
 	immutable pieces=n>qBlock&&qPieces(n,qItemMax)>1?(n+qBlock-1)/qBlock:1;
-	auto cuts=new QCut[pieces+1];
+	auto cuts=temps.of!QCut(pieces+1);
 	qShare(pieces+1,n,(a,b){ foreach(k;a..b) cuts[k]=w.cut(k*qBlock); });
 	cuts[pieces]=QCut(n,n,n,n,n);
-	auto steps=new size_t[pieces];
+	auto steps=temps.of!size_t(pieces);
 	size_t first=0; // rows where the bit is 0, if all rows are one block
 	immutable whole=at==0&&qubit;
 	bool there=qPairsThere(pieces,n,steps,(size_t k){
@@ -29196,7 +29232,8 @@ bool qFindFull(){
 	immutable n=qN, st=qStride;
 	if(qNotFull||n<qFullFrom||n<2||(n&(n-1))!=0||qGhost||qN0!=n||qPart !is null||qFix !is null||qDirty[0]||qLoose||!qKey.length||qKey.length>64) return false;
 	immutable uint bits=bsr(n);
-	auto key=qKeySlots(null);
+	auto temps=qTemps();
+	auto key=qKeySlots(temps,null);
 	const(long)* first=qBuf;
 	bool no(){ qNotFull=true; return false; }
 	// If it is, these rows differ from the first one in one bit each (or in the sign of a number, with all bits above it).
@@ -32588,7 +32625,8 @@ void qGateRewrite(bool single)(ref QBlocks!single w,QCut[] cuts,size_t[] steps,r
 	// rows come first; those of a small one are kept until it is through.
 	static struct Part{ size_t[2] head, tail, headAt, tailAt; size_t mid, midAt; size_t[] zeros; }
 	enum small=1024; // words
-	auto parts=new Part[pieces];
+	Part[1] one;
+	auto parts=pieces==1?one[]:new Part[pieces];
 	immutable masked=ms!=size_t.max;
 	void piece(bool write)(size_t k,long* dst){
 		const v=w; const mat=mat;
@@ -32755,9 +32793,10 @@ void qFresh(Col c,long v,const double[8] m,Col mask){
 	Amp[2] e0=[qTimes(Amp(m[k0],m[k0+1]),qScale[0]),qTimes(Amp(m[k0],m[k0+1]),qScale[1])];
 	Amp[2] e1=[qTimes(Amp(m[k1],m[k1+1]),qScale[0]),qTimes(Amp(m[k1],m[k1+1]),qScale[1])];
 	qScale=[Amp(1,0),Amp(1,0)];
-	auto key=qKeySlots(null);
+	auto temps=qTemps();
+	auto key=qKeySlots(temps,null);
 	auto r0=qBuf, r1=qBuf+n0*st;
-	auto p=qPlan(r0,n0,r1,n1,key);
+	auto p=qPlan(temps,r0,n0,r1,n1,key);
 	qRewrite(p,(k,w,o0,o1){
 		auto x0=*o0, x1=*o1;
 		void make(const(long)* row,long bit,Amp a){
@@ -32868,7 +32907,8 @@ long qSortedGate(Col c,const double[8] m,const(size_t)[] key,bool owed){
 	auto r0=qBuf, r1=upper;
 	immutable q0=2*(2*o), q1=2*(2*o+1);
 	auto em=g.em;
-	auto at=new size_t[buckets+1];
+	auto temps=qTemps();
+	auto at=temps.of!size_t(buckets+1);
 	foreach(bk;0..buckets) at[bk+1]=at[bk]+g.counts[4*bk+2+o];
 	immutable total=at[buckets];
 	qRoom(total);
@@ -32973,16 +33013,17 @@ long qGateMeasure(Col c,long tm,const double[8] m,Col mask){
 		em[2*(2*t+side)]=x.re; em[2*(2*t+side)+1]=x.im;
 	}
 	immutable st=qStride, slot=c.slot, as=qSlots, n0=qN0, n1=qN-qN0, n=qN;
-	auto key=qKeySlots(c);
+	auto temps=qTemps();
+	auto key=qKeySlots(temps,c);
 	auto r0=qBuf, r1=qBuf+n0*st;
-	auto p=qPlan(r0,n0,r1,n1,key);
+	auto p=qPlan(temps,r0,n0,r1,n1,key);
 	immutable pieces=p.pieces;
 	// What each piece adds to the probabilities of the two outcomes, and how
 	// many rows each outcome would leave of it.
 	qProfile("measured gate: probabilities");
 	const mat=QMatrix!4(em);
-	auto sums=new double[2*pieces];
-	auto left=new size_t[2*pieces];
+	auto sums=temps.of!double(2*pieces);
+	auto left=temps.of!size_t(2*pieces);
 	qCount(n,0);
 	qShare(pieces,n,(lo,hi){
 		foreach(k;lo..hi){
@@ -33005,7 +33046,7 @@ long qGateMeasure(Col c,long tm,const double[8] m,Col mask){
 	immutable o=uniform01()*(p0+p1)<p0?0:1;
 	immutable scale=sqrt((p0+p1)/(o?p1:p0));
 	qProfile("measured gate: writing the rows of the outcome");
-	auto at=new size_t[pieces+1];
+	auto at=temps.of!size_t(pieces+1);
 	foreach(k;0..pieces) at[k+1]=at[k]+left[2*k+o];
 	immutable total=at[pieces];
 	qRoom(total);
@@ -33071,7 +33112,8 @@ void qCheckDistinct(){
 	immutable st=qStride, n0=qN0, n1=n-n0;
 	// Rows of different runs differ in the qubit that they are dealt out by, if it is a variable still.
 	immutable dealt=qPart !is null&&qPart.isLive;
-	auto key=qKeySlots(dealt?qPart:null);
+	auto temps=qTemps();
+	auto key=qKeySlots(temps,dealt?qPart:null);
 	auto base=qBuf;
 	shared bool clash=false;
 	qCount(n,0);
@@ -33079,7 +33121,7 @@ void qCheckDistinct(){
 		foreach(i;lo..hi) if(i+1<n&&i+1!=n0&&qCmp(base+i*st,base+(i+1)*st,key)==0){ atomicStore(clash,true); break; }
 	});
 	if(n0&&n1&&!dealt&&!atomicLoad(clash)){
-		auto p=qPlan(base,n0,base+n0*st,n1,key);
+		auto p=qPlan(temps,base,n0,base+n0*st,n1,key);
 		qCount(n,0);
 		qShare(p.pieces,n,(lo,hi){
 			foreach(k;lo..hi) qJoin!((side,row){},(a,b){ atomicStore(clash,true); })(base+p.b0[k]*st,p.b0[k+1]-p.b0[k],base+(n0+p.b1[k])*st,p.b1[k+1]-p.b1[k],st,key);
