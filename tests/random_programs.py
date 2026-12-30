@@ -1977,10 +1977,14 @@ def well_typed(silq, functions, work, library=()):
 def message(err):
     for line in err.splitlines():
         if "error: " in line:
-            said = line[line.index("error: ") + 7:]
-            # (Of `dup(x[1..0])` the simulator computes the type first, in which that is `0 sub 1`.)
-            return "slice lower bound exceeds slice upper bound" if said == "result of sub is negative" and "location missing" in line else said
+            return line[line.index("error: ") + 7:]
     return None
+
+
+def same_message(theirs, ours):
+    """Whether both say the same went wrong, or both say nothing. (Of `dup(x[1..0])` the simulator computes the type first, in which that is `0 sub 1`.)"""
+    return message(theirs) == message(ours) or (
+        "(location missing): error: result of sub is negative" in theirs and message(ours) == "slice lower bound exceeds slice upper bound")
 
 
 def plain(out):
@@ -2021,7 +2025,7 @@ def compare(silq, slq2d, number, keep, tally):
 
         def judge(name, ours):
             theirs = reference[name]
-            if message(theirs[1]) != message(ours[1]) or plain(theirs[0]) != plain(ours[0]) or theirs[2] != ours[2]:
+            if not same_message(theirs[1], ours[1]) or plain(theirs[0]) != plain(ours[0]) or theirs[2] != ours[2]:
                 different.append((name, theirs, ours))
                 tally["different"] += 1
             else:

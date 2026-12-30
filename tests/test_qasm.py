@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import differential  # noqa: E402
 import random_ands  # noqa: E402
 import random_coins  # noqa: E402
+import random_groups  # noqa: E402
 import random_qasm  # noqa: E402
 
 PROGRAMS = Path(__file__).resolve().parent / "qasm"
@@ -202,6 +203,46 @@ class QasmTests(unittest.TestCase):
         values = ",".join(str(1 - k % 2) for k in range(n)) + ",0" * n
         self.assertEqual((status, out), (0, "\n".join((" +"[k > 0] + f"√0.2500000 · |[{a},{b},{values}]⟩") for k, (a, b) in enumerate(((0, 0), (0, 1), (1, 0), (1, 1)))) + "\n"))
         self.assertLessEqual(int(re.search(r"largest state (\d+) rows", said)[1]), 1 << 14)
+
+    def test_ands_of_many_qubits(self):
+        # "Ands" of up to five qubits, and moves that such ones decide, in Cliffords and Ts: only the five that begin in a superposition make rows.
+        n = 5
+        for ways in (1, 2):
+            things = [random_ands.relative([(q, q % 2 == 1) for q in range(k)], [], n, False) for k in (3, 4, 5)]
+            things += [random_ands.move([(q, q % 3 == 0) for q in range(k)], n + 1, n + 2) for k in (1, 2, 3)]
+            # (And each taken back, at once or at the end: then the `h` between two of them that follow one another are left out.)
+            order = [gate for thing in things for gate in (thing + random_ands.back(thing) if ways == 1 else thing)]
+            if ways == 2:
+                order += [gate for thing in reversed(things) for gate in random_ands.back(thing)]
+            gates = random_ands.without_pairs(order)
+            text = f'OPENQASM 3.0;\ninclude "stdgates.inc";\nqubit[{n + 3}] q;\nx q[{n + 1}];\n' + "".join(f"h q[{q}];\n" for q in range(n)) + "\n".join(gates) + "\n"
+            with self.subTest(ways=ways):
+                status, out, said = self.run_slq2d(self.file("ands.qasm", text), SLQ_PROFILE="1", SLQ_QASM_BASES="0")
+                self.assertEqual((status, out.count("⟩"), out.count("√0.0312500 · |[") + out.count("-"), out.count(",0,1,0]")), (0, 1 << n, 1 << n, 1 << n))
+                self.assertLessEqual(int(re.search(r"largest state (\d+) rows", said)[1]), 1 << n)
+
+    def test_ands_with_the_same_conditions(self):
+        # An "and" after the other on one qubit, each used and taken back, while others ask for the same qubits in between: the `h` between two of them are left out.
+        n = 5
+        gates, plain = [], []
+        for k in range(8):
+            controls = [(k % n, k % 2 == 1), ((k + 1) % n, k % 3 == 0)]
+            thing = random_ands.relative(controls, [], n, False)
+            used = [f"cx q[{n}], q[{n + 1 + k}];", f"ccx q[{k % n}], q[{(k + 1) % n}], q[{n + 1 + (k + 3) % 8}];",
+                    f"negctrl @ ctrl @ x q[{(k + 1) % n}], q[{(k + 2) % n}], q[{n + 1 + (k + 5) % 8}];"]
+            gates += [*thing, *used, *random_ands.back(thing)]
+            plain += [random_ands.x(controls, n), *used, random_ands.x(controls, n)]
+        begin = f'OPENQASM 3.0;\ninclude "stdgates.inc";\nqubit[{n + 9}] q;\n' + "".join(f"h q[{q}];\n" for q in range(n))
+        right = self.run_slq2d(self.file("plain.qasm", begin + "\n".join(plain) + "\n"))[:2]
+        status, out, said = self.run_slq2d(self.file("ands.qasm", begin + "\n".join(random_ands.without_pairs(gates)) + "\n"), SLQ_PROFILE="1", SLQ_QASM_BASES="0")
+        self.assertEqual((status, out), right)
+        self.assertLessEqual(int(re.search(r"largest state (\d+) rows", said)[1]), 1 << n)
+
+    def test_gates_that_are_put_together(self):
+        # Circuits of few kinds of gates leave the same state as one gate after the other (see random_groups.py).
+        for number in range(100):
+            with self.subTest(number=number):
+                self.assertIsNone(random_groups.check(self.slq2d, number, self.work))
 
     def test_measurements_that_take_something_back(self):
         # The sum of two registers with a carry that is taken back bit by bit: the outcomes are coins, and the state is never larger than it is without them.

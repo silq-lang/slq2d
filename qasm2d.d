@@ -5710,6 +5710,9 @@ T qaNotTold(T)(lazy T v){ immutable was=qaTelling; qaTelling=false; scope(exit) 
 // larger and smaller again. So before a table runs, its gates are looked at in groups that touch three qubits. What stands
 // together there and only moves basis states, with factors, is written as that: a few `X` and factors under conditions. The
 // groups that a circuit has are mostly a few, again and again, on other qubits, and each is looked at once.
+// What an "and" of more qubits decides is made of such groups, and still has gates that make rows of rows around them. So as long as there are
+// two on one qubit that could be one that moves basis states, wide groups are looked at after that: they touch up to six qubits, and change
+// three of them.
 struct QaStep{ uint m; ubyte target, mask, value; } // of a group: a matrix, on one of its qubits, under conditions on others
 struct QaPart{ uint from, to; QaStep[] steps; }     // Some of its gates, and what is written in their place: the others stay as they are.
 // (An array that grows, and is used again from its start: one of the language looks up how large its block is each time.)
@@ -5721,34 +5724,47 @@ struct QaList(T){
 }
 struct QaFuser{
 	import std.array : Appender;
+	import core.bitop : bsf, popcnt;
+	import std.algorithm : sort;
 	enum uint many=48;             // gates of a group at once
+	enum uint most=6;              // qubits of a group, if it is a wide one: at most three of them are changed, and the others only asked for
 	Appender!(QaM[]) matrices;     // those of the table, and new ones
-	Appender!(uint[]) kinds;       // of the matrices: 0 for `X`, 0x10000 for one that makes rows of rows, 1 for others
+	Appender!(uint[]) kinds;       // of the matrices: 0 for `X`, 0x10000 for one that makes rows of rows, 1 for others,
+	Appender!(bool[]) factors;     // and whether one only gives factors
 	uint[QaM] matrixAt;
 	QaPart[][immutable(uint)[]] known;
-	QaStep[][uint] placesKnown; bool[uint] placesNot;
 	size_t budget;                 // of products of matrices
-	size_t betters;
 	QaList!uint to;
-	static struct Raw{ uint m, target, n; uint[2] c; uint item; bool done; } // a gate, on the qubits of the table, and the one of `items` that it is in, plus 1
-	static struct Group{ uint[3] q; uint k, n, kinds, rooms; uint[3] room; uint[] s; } // (`s`: its gates; `room`: qubits that it is about to need, up to a gate on the first of them)
-	static struct Item{ const(uint)[] s; const(QaStep)[] steps; uint[3] names; bool done; } // gates, and what is written in their place
+	static struct Raw{ uint m, target, n, c, item, changes; bool done, closes; } // a gate, on the qubits of the table (`c`: where its conditions stand in `asked`; `changes`: whether it changes its qubit), and the one of `items` that it is in, plus 1 (`closes`: see below)
+	QaList!uint asked;
+	const(uint)[] under(ref const Raw r){ return asked.a[r.c..r.c+r.n]; }
+	static struct Group{ uint[most] q; uint k, on, own, n, kinds, room; bool closed, ended; uint* s; } // (`s`: its gates, with room for `many`; `on`: which qubits are changed; `own`: which of them by a gate that makes rows of rows; `room`: which of `rooms`, plus 1; `closed`: it has a pair of those that `closes` tells; `ended`: something else than a gate has touched one of its qubits since)
+	static struct Room{ uint[most] q; uint k, on; } // qubits that a group is about to need, up to a gate on the first of them
+	QaList!Room rooms;
+	static struct Item{ const(uint)[] s; const(QaStep)[] steps; uint[most] names; bool done; } // gates, and what is written in their place
 	Item[] items; uint itemCount;
 	Raw[] raws; uint count;        // what stands there now, up to the next place where it has to be done,
-	QaList!(const(uint)[]) others; // what is not a gate on up to three qubits (`m` is `uint.max` then, and `target` says which),
-	QaList!uint before; uint[] beforeAt; // the ones before each on its qubits, plus 1,
-	uint[] latest;                 // and on each qubit (the last place is for measurements: they stay in their order).
+	QaList!(const(uint)[]) others; // what is not a gate on up to three qubits (`m` is `uint.max` then, `target` says which, and `c` where its qubits stand in `touched`: it changes the first ones),
+	// and the ones before each on its qubits, plus 1 (up to `beforeSeen` they are written): what has a qubit only as a condition, or gives it a factor,
+	// comes after what changed it last, and what changes it comes after all of those.
+	QaList!uint before; uint[] beforeAt, beforeSeen;
+	uint[] latest, readers;        // On each qubit what changed it last, and which of `reads` have it since (the last place is for measurements: they stay in their order).
+	static struct Read{ uint at, next; }
+	QaList!Read reads;
 	Group[] groups; uint used;
-	uint[] last;                   // the group that touched a qubit last, plus 1
+	uint[] last, changed;          // the last of the groups that touch a qubit, and of those that change it, plus 1
+	uint[] lastSpread;             // the last of `raws` on a qubit that makes rows of rows, plus 1 (or one that was there before `raws` began anew)
 	uint[] now;                    // which qubit is meant, after the exchanges before
 	bool moved;
+	bool wide;                     // the groups can be wide ones
+	uint looked, helped;           // how many that have such a pair were looked at, and how many are written in another way
 	bool measures;                 // a measurement stands there, or something that asks for the bits
 	uint gap;                      // So many others can stand between two gates of a group. (What is written as one is done where its last gate is; the state would be something in between for long.)
 	const(uint)[] code;
 	uint matrix(ref const QaM m){
 		if(auto k=m in matrixAt) return *k;
 		immutable k=cast(uint)matrices[].length;
-		matrices~=m; kinds~=kindOf(m);
+		matrices~=m; kinds~=kindOf(m); factors~=qaDiag(m);
 		return matrixAt[m]=k;
 	}
 	static uint kindOf(ref const QaM m){ return qaDiag(m)||qaAnti(m)?m!=qaX:0x10000; }
@@ -5757,192 +5773,450 @@ struct QaFuser{
 	// it is the same if it looks the same.)
 	static bool worth(uint kinds){ return kinds>>16?kinds>>16>1:kinds!=0; }
 	static uint kindCost(ref const QaM m){ return qaDiag(m)?2:qaAnti(m)?5:20; }
-	// The matrix of a group: rows of eight complex numbers.
-	alias Big=Amp[8][8];
-	static void apply(ref Big b,uint size,ref const QaM m,ref const QaStep s){
-		immutable one=1u<<s.target;
-		foreach(r;0..size){
-			if(r&one||(r&s.mask)!=s.value) continue;
-			auto x=&b[r], y=&b[r|one];
-			foreach(c;0..size){
-				immutable p=(*x)[c], q=(*y)[c];
-				(*x)[c]=Amp(m[0]*p.re-m[1]*p.im+m[2]*q.re-m[3]*q.im,m[0]*p.im+m[1]*p.re+m[2]*q.im+m[3]*q.re);
-				(*y)[c]=Amp(m[4]*p.re-m[5]*p.im+m[6]*q.re-m[7]*q.im,m[4]*p.im+m[5]*p.re+m[6]*q.im+m[7]*q.re);
+	// What a group does: for each value of the qubits that are only asked for (the later ones), a matrix of the first ones, `on` of them. (Or for
+	// the first few values: as many as `b` has.)
+	static void apply(Amp[] b,uint on,ref const QaM m,ref const QaStep s){
+		immutable size=1u<<on, one=1u<<s.target, mask=s.mask&size-1, value=s.value&size-1;
+		immutable diag=qaDiag(m), anti=qaAnti(m);
+		foreach(p;0..cast(uint)(b.length/(size*size))){
+			immutable high=p<<on;
+			if((high&s.mask)!=(s.value&~(size-1))) continue;
+			auto c=b.ptr+p*size*size;
+			void times(uint r,double re,double im){ if(re!=1||im!=0) foreach(ref x;c[r*size..(r+1)*size]) x=Amp(x.re*re-x.im*im,x.re*im+x.im*re); }
+			if(one>=size||diag){
+				foreach(r;0..size) if((r&mask)==value){ if((one>=size?high:r)&one) times(r,m[6],m[7]); else times(r,m[0],m[1]); }
+				continue;
+			}
+			foreach(r;0..size){
+				if(r&one||(r&mask)!=value) continue;
+				auto x=c+r*size, y=c+(r|one)*size;
+				if(anti){
+					foreach(j;0..size){ immutable u=x[j]; x[j]=y[j]; y[j]=u; }
+					times(r,m[2],m[3]); times(r|one,m[4],m[5]);
+				}else foreach(j;0..size){
+					immutable u=x[j], v=y[j];
+					x[j]=Amp(m[0]*u.re-m[1]*u.im+m[2]*v.re-m[3]*v.im,m[0]*u.im+m[1]*u.re+m[2]*v.im+m[3]*v.re);
+					y[j]=Amp(m[4]*u.re-m[5]*u.im+m[6]*v.re-m[7]*v.im,m[4]*u.im+m[5]*u.re+m[6]*v.im+m[7]*v.re);
+				}
 			}
 		}
 	}
+	// Whether a matrix only moves basis states (it has one number in each column then), or does if `h` stands on one qubit before it, and on one after it
+	// (`uint.max`: on none), with a factor between them where the qubit is 1. Of two things that stand one after the other, the `h` at the end of the
+	// first one and at the start of the second one are left out where both are on one qubit, and then the factors that take each other back. What each
+	// is by itself is seen again that way. The factor of the later one is found out if it is not `known` (a sign makes no difference), the other is 1.
+	static bool one(scope const(Amp)[] b,uint on,uint first,uint then,bool known,ref ulong angle){
+		immutable size=1u<<on;
+		static double square(Amp x){ return x.re*x.re+x.im*x.im; }
+		if(first==uint.max&&then==uint.max){
+			foreach(c;0..size){
+				uint n=0;
+				foreach(r;0..size) if(square(b[r*size+c])>1e-24&&n++) return false;
+			}
+			return true;
+		}
+		// Two numbers that `h` puts together: one of what comes out is 0, or it is not that.
+		Amp w=turn(angle);
+		immutable last=then!=uint.max?then:first, bit=1u<<last, both=first!=uint.max&&then!=uint.max;
+		foreach(x;0..size){
+			uint n=0;
+			foreach(y;0..size) if(!(y&bit)){
+				Amp at(uint y){
+					if(then==uint.max) return b[x*size+y];
+					if(!both) return b[y*size+x];
+					immutable other=1u<<first, u=b[y*size+(x&~other)], v=b[y*size+(x|other)];
+					enum half=0.70710678118654752440;
+					return x&other?Amp((u.re-v.re)*half,(u.im-v.im)*half):Amp((u.re+v.re)*half,(u.im+v.im)*half);
+				}
+				immutable u=at(y), v=at(y|bit);
+				immutable p=square(u), q=square(v);
+				if(p<1e-24&&q<1e-24) continue;
+				if(p<1e-24||q<1e-24||n++) return false;
+				if(!known){ angle=angleOf(Amp(u.re*v.re+u.im*v.im,u.im*v.re-u.re*v.im))&~(1UL<<63); w=turn(angle); known=true; }
+				immutable t=Amp(v.re*w.re-v.im*w.im,v.re*w.im+v.im*w.re);
+				if(square(Amp(u.re-t.re,u.im-t.im))>2e-24&&square(Amp(u.re+t.re,u.im+t.im))>2e-24) return false;
+			}
+		}
+		return true;
+	}
 	// What it is if it only moves basis states, with factors: as few steps as are found. Says how much these cost, 0 if it is not that.
-	uint moves(ref const Big b,uint size,uint k,ref QaStep[] steps){
-		uint[8] to; Amp[8] f;
-		foreach(c;0..size){
+	// (0 as well if that is not less than `limit`.)
+	uint moves(scope const(Amp)[] b,uint on,uint k,uint limit,ref QaStep[] steps){
+		immutable size=1u<<on, parts=1u<<(k-on);
+		uint[1<<most] to; Amp[1<<most] f;
+		foreach(p;0..parts) foreach(c;0..size){
 			uint found=size;
 			foreach(r;0..size){
-				immutable x=b[r][c], d=x.re*x.re+x.im*x.im;
+				immutable x=b[(p*size+r)*size+c], d=x.re*x.re+x.im*x.im;
 				if(d<1e-24) continue;
 				if(d<1-1e-12||found!=size) return 0;
-				found=r; f[r]=x;
+				found=r; f[p<<on|r]=x;
 			}
 			if(found==size) return 0;
-			to[c]=found;
+			to[p<<on|c]=found;
 		}
 		steps=null;
 		uint cost=1;
-		// The places: at most three `X` under conditions.
-		if(!places(to[0..size],k,steps)) return 0;
+		// The places: at most four `X` under conditions, where all of the others are, and four more for what is different for some values of them.
+		uint first=0, other=parts;
+		bool same(uint p,uint q){ return to[p<<on..(p<<on)+size]==to[q<<on..(q<<on)+size]; }
+		foreach(p;0..parts){ bool stays=true; foreach(c;0..size) if(to[p<<on|c]!=c) stays=false; if(stays){ first=p; break; } }
+		uint here=0; // (which are the other ones)
+		foreach(p;0..parts) if(!same(p,first)){ if(other==parts) other=p; if(!same(p,other)) return 0; here|=1u<<p; }
+		if(!places(to[first<<on..(first<<on)+size],on,(limit-1)/5,steps)) return 0;
 		cost+=5*cast(uint)steps.length;
-		// The factors, of what comes out: the same for all but the ones that agree on some qubits, or one for each set of qubits.
-		static bool same(Amp a,Amp b){ immutable x=a.re-b.re, y=a.im-b.im; return x*x+y*y<1e-24; }
-		static Amp over(Amp a,Amp b){ return qTimes(a,Amp(b.re,-b.im)); }
-		void factor(Amp x,uint mask,uint value){
-			if(same(x,Amp(1,0))) return;
-			// (Snapped to what it is if it is a multiple of π/4.)
-			import std.math : atan2;
-			immutable c=qaCis(atan2(x.im,x.re));
-			if(!mask){ immutable QaM m=[c.re,c.im, 0,0, 0,0, c.re,c.im]; steps~=QaStep(matrix(m),255,0,0); return; }
+		if(here){
+			uint[8] back, then;
+			foreach(c;0..size) back[to[first<<on|c]]=c;
+			foreach(c;0..size) then[c]=to[other<<on|back[c]];
+			QaStep[] more;
+			if(cost+5>=limit||!places(then[0..size],on,(limit-cost-1)/5,more)) return 0;
+			uint[2][8] when; uint n;
+			if(!sums(here,k-on,when,n)) return 0;
+			foreach(ref w;when[0..n]) foreach(x;more){ x.mask|=cast(ubyte)(w[0]<<on); x.value|=cast(ubyte)(w[1]<<on); steps~=x; }
+			cost+=5*n*cast(uint)more.length;
+		}
+		if(cost>=limit) return 0;
+		// The factors, of what comes out: a sum of angles, each where some qubits are what they have to be. (Of a qubit, that is 0 for all of them, or 1.)
+		import std.math : atan2, PI;
+		immutable all=parts*size;
+		ulong[1<<most] least; uint fewest=1, turned;
+		foreach(x;0..all) least[x]=cast(ulong)cast(long)(atan2(f[x].im,f[x].re)/PI*0x1p63*(1-0x1p-53));
+		foreach(t;0..k) for(uint x=0;x<all;x+=2u<<t) foreach(y;x..x+(1u<<t)) least[y+(1u<<t)]-=least[y];
+		static uint costOf(size_t x,ulong y){ return !y||!x?0:popcnt(x)>2?3:2; }
+		foreach(x,ref y;least[0..all]){ y=near(y); fewest+=costOf(x,y); }
+		// (All ways to count each qubit are looked at if there are few, and else the next better one, one qubit after the other.)
+		uint ifTurned(uint t){
+			immutable one=1u<<t;
+			uint n=1;
+			for(uint x=0;x<all;x+=2*one) foreach(y;x..x+one) if(immutable z=least[y|one]){ n+=costOf(y,near(least[y]+z))+costOf(y|one,z); }else n+=costOf(y,least[y]);
+			return n;
+		}
+		void turnOver(uint t){
+			immutable one=1u<<t;
+			for(uint x=0;x<all;x+=2*one) foreach(y;x..x+one) if(immutable z=least[y|one]){ least[y]=near(least[y]+z); least[y|one]=-z; }
+			turned^=one;
+		}
+		if(k<4){
+			uint best=0, cost_=fewest;
+			foreach(i;1..all){ turnOver(bsf(i)); uint n=1; foreach(x,y;least[0..all]) n+=costOf(x,y); if(n<cost_){ cost_=n; best=turned; } }
+			foreach(t;0..k) if((best^turned)>>t&1) turnOver(t);
+			fewest=cost_;
+		}else for(uint was=uint.max;fewest>1&&fewest<was;){
+			was=fewest;
+			foreach(t;0..k){ immutable n=ifTurned(t); if(n<fewest){ turnOver(t); fewest=n; } }
+		}
+		if(cost+--fewest>=limit) return 0;
+		foreach(x;0..all) if(least[x]!=0){
+			immutable c=turn(least[x]);
+			if(!x){ immutable QaM m=[c.re,c.im, 0,0, 0,0, c.re,c.im]; steps~=QaStep(matrix(m),255,0,0); continue; }
 			uint t=0;
-			while(!(mask>>t&1)) t++;
-			immutable QaM m=value>>t&1?[1.0,0, 0,0, 0,0, c.re,c.im]:[c.re,c.im, 0,0, 0,0, 1.0,0];
-			steps~=QaStep(matrix(m),cast(ubyte)t,cast(ubyte)(mask&~(1u<<t)),cast(ubyte)(value&~(1u<<t)));
-			cost+=2;
+			while(!(x>>t&1)) t++;
+			immutable QaM m=turned>>t&1?[c.re,c.im, 0,0, 0,0, 1.0,0]:[1.0,0, 0,0, 0,0, c.re,c.im];
+			immutable others=x&~(1u<<t);
+			steps~=QaStep(matrix(m),cast(ubyte)t,cast(ubyte)others,cast(ubyte)(others&~turned));
 		}
-		foreach(mask;0..size) foreach(value;0..size){
-			if(value&~mask) continue;
-			// The rest of them have one factor, and these another.
-			Amp rest=f[0], here=f[0]; bool r=false, h=false, good=true;
-			foreach(x;0..size){
-				if((x&mask)==value){ if(!h){ here=f[x]; h=true; } else if(!same(here,f[x])) good=false; }
-				else if(!r){ rest=f[x]; r=true; }else if(!same(rest,f[x])) good=false;
-			}
-			if(!good) continue;
-			if(!r) rest=Amp(1,0);
-			factor(rest,0,0);
-			factor(over(here,rest),mask,value);
-			return cost;
-		}
-		Amp[8] g=f;
-		foreach(t;0..k) foreach(x;0..size) if(x>>t&1) g[x]=over(g[x],g[x&~(1u<<t)]);
-		foreach(x;0..size) factor(g[x],x,x);
-		return cost;
+		return cost+fewest;
 	}
-	bool places(const(uint)[] to,uint k,ref QaStep[] steps){
-		uint[8] at;
-		at[0..to.length]=to[];
-		static bool done(const(uint)[] a){ foreach(c,x;a) if(x!=c) return false; return true; }
-		static immutable QaM flip=qaX;
-		immutable x=matrix(flip);
-		// (What comes out is put back, the last one first.)
-		bool look(uint depth){
-			auto a=at[0..to.length];
-			if(done(a)) return true;
-			if(!depth) return false;
-			foreach_reverse(count;0..k) foreach(t;0..k) foreach(mask;0..1u<<k){
-				import core.bitop : popcnt;
-				if(mask>>t&1||popcnt(mask)!=count) continue;
-				foreach(value;0..1u<<k){
-					if(value&~mask) continue;
-					immutable was=at;
-					foreach(ref y;a) if((y&mask)==value) y^=1u<<t;
-					if(look(depth-1)){ steps~=QaStep(x,cast(ubyte)t,cast(ubyte)mask,cast(ubyte)value); return true; }
-					at=was;
-				}
-			}
-			return false;
+	// Some values of up to five qubits, as an "xor" of a few "ands": which qubits, and what they have to be.
+	static bool sums(uint here,uint k,ref uint[2][8] r,ref uint n){
+		import core.bitop : popcnt;
+		uint fewest=uint.max, best, turned;
+		foreach(zero;0..1u<<k){
+			uint g=0;
+			foreach(x;0..1u<<k) if(here>>(x^zero)&1) g|=1u<<x;
+			foreach(t;0..k) foreach(x;0..1u<<k) if((x>>t&1)&&(g>>(x&~(1u<<t))&1)) g^=1u<<x;
+			if(popcnt(g)<fewest){ fewest=popcnt(g); best=g; turned=zero; }
 		}
-		uint key=k;
-		foreach(y;to) key=key<<3|y;
-		if(auto r=key in placesKnown){ steps=(*r).dup; return true; }
-		if(key in placesNot) return false;
-		foreach(depth;0..4){ at[0..to.length]=to[]; if(look(depth)){ placesKnown[key]=steps.dup; return true; } }
-		placesNot[key]=true;
+		if(fewest>r.length) return false;
+		n=0;
+		foreach(x;0..1u<<k) if(best>>x&1) r[n++]=[x,x&~turned];
+		return true;
+	}
+	// Some `X` under conditions that take the basis states of `k` qubits to these places: at most four. (All that two make are written down once,
+	// by where they take each state, and the others are ones that leave one of those.)
+	static struct Twos{
+		QaStep[] single;
+		uint ones;                             // (the lowest bit of each place, of three bits for each state)
+		uint[1<<11] keys; ubyte[2][1<<11] steps; ubyte[1<<11] count;
+		uint after(ref const QaStep s,uint key) const {
+			uint c=ones;
+			foreach(b;0..3) if(s.mask>>b&1) c&=s.value>>b&1?key>>b:~(key>>b);
+			return key^c<<s.target;
+		}
+		uint at(uint key) const { uint x=key*0x9e3779b1u>>21; while(keys[x]&&keys[x]!=key) x=(x+1)&(1u<<11)-1; return x; }
+		bool put(uint key,ref QaStep[] r) const {
+			immutable x=at(key);
+			if(!keys[x]) return false;
+			foreach(i;steps[x][0..count[x]]) r~=single[i];
+			return true;
+		}
+	}
+	Twos*[4] twos;
+	bool places(const(uint)[] to,uint k,uint most,ref QaStep[] steps){
+		auto t=twos[k];
+		if(!t){
+			twos[k]=t=new Twos;
+			static immutable QaM flip=qaX;
+			immutable x=matrix(flip);
+			foreach_reverse(count;0..k) foreach(target;0..k) foreach(mask;0..1u<<k) if(!(mask>>target&1)&&popcnt(mask)==count) foreach(value;0..1u<<k) if(!(value&~mask))
+				t.single~=QaStep(x,cast(ubyte)target,cast(ubyte)mask,cast(ubyte)value);
+			uint none=0;
+			foreach_reverse(c;0..1u<<k){ none=none<<3|c; t.ones=t.ones<<3|1; }
+			void there(uint key,ubyte n,size_t i,size_t j){ immutable x=t.at(key); if(!t.keys[x]){ t.keys[x]=key; t.count[x]=n; t.steps[x]=[cast(ubyte)i,cast(ubyte)j]; } }
+			there(none,0,0,0);
+			foreach(i,ref s;t.single) there(t.after(s,none),1,i,0);
+			foreach(i,ref s;t.single) foreach(j,ref u;t.single) there(t.after(u,t.after(s,none)),2,i,j);
+		}
+		uint key=0;
+		foreach_reverse(y;to) key=key<<3|y;
+		if(t.put(key,steps)) return true;
+		if(most>2) foreach(ref s;t.single) if(t.put(t.after(s,key),steps)){ steps~=s; return true; }
+		if(most>3) foreach(ref s;t.single){
+			immutable three=t.after(s,key);
+			foreach(ref u;t.single) if(t.put(t.after(u,three),steps)){ steps~=u; steps~=s; return true; }
+		}
 		return false;
 	}
+	// What it is then, in `c`.
+	static void beside(scope const(Amp)[] b,Amp[] c,uint on,uint t,bool after,ulong angle){
+		enum half=0.70710678118654752440;
+		// (What comes after is done to the rows of a matrix, what comes before to its columns.)
+		immutable one=after?1u<<on+t:1u<<t;
+		immutable w=turn(angle);
+		foreach(x;0..b.length) if(!(x&one)){
+			immutable u=b[x], y=b[x|one], v=angle?Amp(y.re*w.re-y.im*w.im,y.re*w.im+y.im*w.re):y;
+			c[x]=Amp((u.re+v.re)*half,(u.im+v.im)*half); c[x|one]=Amp((u.re-v.re)*half,(u.im-v.im)*half);
+		}
+	}
+	// Angles are parts of the full one, in 64 bits. What is next to an eighth of it is that.
+	static ulong angleOf(Amp x){ import std.math : atan2, PI; return near(cast(ulong)cast(long)(atan2(x.im,x.re)/PI*0x1p63*(1-0x1p-53))); }
+	static ulong near(ulong y){ enum eighth=1UL<<61, some=1UL<<26; immutable to=(y+eighth/2)&~(eighth-1); return y-to+some<2*some?to:y; }
+	static Amp turn(ulong angle){ import std.math : PI; immutable r=qaCis(cast(long)angle*0x1p-63*PI); return Amp(r.re,r.im); }
 	// The best way that is found to write some gates of a group.
-	QaPart[] best(const(QaStep)[] s,uint k){
-		immutable n=s.length, size=1u<<k;
+	QaPart[] best(const(QaStep)[] s,uint on,uint k){
+		immutable n=s.length, size=1u<<on, own=size*size, all=own<<(k-on);
 		static struct Part{ uint cost, next; QaStep[] steps; }
 		auto parts=new Part[n+1];
 		// (What has one gate that makes rows of rows, and no more, does not only move basis states.)
 		size_t last=0;
-		foreach(i;0..n) if(kinds[][s[i].m]>>16) last=i;
+		uint odd=0; // (the qubits with an odd number of these: one can have been left out)
+		foreach(i;0..n) if(kinds[][s[i].m]>>16){ last=i; odd^=1u<<s[i].target; }
+		immutable missed=odd;
+		Amp[(8*8)<<(most-3)] room=void, room2=void;
+		Amp[8*8] room3=void;
+		auto b=room[0..all], c=room2[0..all], some=room3[0..own];
+		void begin(Amp[] b){ b[]=Amp(0,0); foreach(x;0..b.length/size) b[x*size+(x&size-1)]=Amp(1,0); }
+		void uses(size_t numbers){ immutable x=numbers/64+1; budget-=x<budget?x:budget; }
 		foreach_reverse(i;0..n){
-			auto m=matrices[][s[i].m];
-			parts[i]=Part(kindCost(m)+parts[i+1].cost,cast(uint)i+1);
-			if(budget<n) continue;
+			parts[i]=Part(kindCost(matrices[][s[i].m])+parts[i+1].cost,cast(uint)i+1);
+			if(!budget||wide&&!(kinds[][s[i].m]>>16)&&!((1u<<s[i].target|s[i].mask)&missed)) continue;
 			bool open=false;
-			uint all=0;
-			Big b;
-			foreach(r;0..size){ foreach(ref x;b[r][0..size]) x=Amp(0,0); b[r][r]=Amp(1,0); }
+			uint sum=0;
+			odd=0;
+			// (With those that are only asked for as 0 first: that says it most of the time if it is not that. The rest comes after it, up to where it is needed.)
+			begin(some);
+			size_t upTo=i;
 			foreach(j;i..n){
-				if(kinds[][s[j].m]>>16){
+				if(wide&&j>last&&!odd) break;
+				immutable kind=kinds[][s[j].m];
+				if(kind>>16){
 					if(!open&&j==last) break;
 					open=true;
+					odd^=1u<<s[j].target;
 				}
-				apply(b,size,matrices[][s[j].m],s[j]);
-				budget--;
-				all+=kinds[][s[j].m];
-				if(j==i||!worth(all)) continue;
-				QaStep[] steps;
-				immutable c=moves(b,size,k,steps);
-				if(c&&c-1+parts[j+1].cost<parts[i].cost) parts[i]=Part(c-1+parts[j+1].cost,cast(uint)j+1,steps);
+				apply(some,on,matrices[][s[j].m],s[j]);
+				uses(own);
+				sum+=kind;
+				if(j==i||!worth(sum)||wide&&(sum>>16<2||odd&odd-1)) continue;
+				// (With `h` on this qubit before it, and on this one after it; or on none.)
+				void looks(uint first,uint then){
+					immutable least=parts[j+1].cost+(first!=uint.max?20:0)+(then!=uint.max?20:0);
+					if(least>=parts[i].cost) return;
+					ulong angle=0;
+					if(!one(some,on,first,then,false,angle)) return;
+					immutable before=then==uint.max?angle:0, after=then!=uint.max?angle:0;
+					if(all>own){
+						if(upTo==i) begin(b);
+						uses(all*(j+1-upTo));
+						foreach(ref y;s[upTo..j+1]) apply(b,on,matrices[][y.m],y);
+						upTo=j+1;
+						for(size_t p=own;p<all;p+=own) if(!one(b[p..p+own],on,first,then,true,angle)) return;
+					}
+					immutable phases=2*(angle!=0);
+					if(least+phases>=parts[i].cost) return;
+					const(Amp)[] all_=all>own?b:some;
+					if(first!=uint.max){ beside(all_,c[0..all_.length],on,first,false,before); all_=c[0..all_.length]; }
+					if(then!=uint.max){ beside(all_,c[0..all_.length],on,then,true,after); all_=c[0..all_.length]; }
+					QaStep[] found;
+					immutable cost=moves(all_,on,k,parts[i].cost-least-phases+1,found);
+					if(!cost) return;
+					// (Between two that are left, the qubit is in a superposition. If something else changes where it is 1, there are two rows of each then. Without
+					// that, it can wait for the second one.)
+					if(first==then&&first!=uint.max){
+						uint asks=0;
+						foreach(ref y;found) if(y.mask>>first&1&&!factors[][y.m]) asks++;
+						if(asks&&cost-1+least+phases+25*(asks+1)>=parts[i].cost) return;
+					}
+					QaStep h(uint t){ return QaStep(matrix(qH),cast(ubyte)t,0,0); }
+					QaStep back(ulong angle,uint t){ immutable x=turn(-angle); immutable QaM m=[1.0,0, 0,0, 0,0, x.re,x.im]; return QaStep(matrix(m),cast(ubyte)t,0,0); }
+					if(first!=uint.max) found=h(first)~found;
+					if(before) found=back(before,first)~found;
+					if(then!=uint.max) found~=h(then);
+					if(after) found~=back(after,then);
+					parts[i]=Part(cost-1+least+phases,cast(uint)j+1,found);
+				}
+				// (What comes after the last gate that makes rows of rows is with it as a whole or not at all, if the group is a wide one.)
+				immutable whole=!wide||kind>>16||j+1==n||kinds[][s[j+1].m]>>16;
+				if(whole&&(!wide||!odd)) looks(uint.max,uint.max);
+				if(sum>>16<3) continue;
+				if(!odd){ foreach(t;0..on) looks(t,t); }
+				else if(!(odd&odd-1)){ if(whole) looks(bsf(odd),uint.max); looks(uint.max,bsf(odd)); }
 			}
 		}
 		QaPart[] r;
 		for(uint i=0;i<n;i=parts[i].next) if(parts[i].next>i+1) r~=QaPart(i,parts[i].next,parts[i].steps);
-		if(r.length) betters++;
 		return r;
+	}
+	// The gates of a wide group as they are looked at: one that makes rows of rows stands after the last one that it has to come after if it closes
+	// something, and before the next one that has to come after it otherwise. (What stands between them can keep from seeing what the others are.)
+	void inOrder(ref Group g){
+		auto s=g.s[0..g.n];
+		bool touches(uint one,uint two){
+			auto a=&raws[one], b=&raws[two];
+			if(a.target==b.target) return true;
+			foreach(x;under(*a)) if((x&~qaZero)==b.target) return true;
+			if(b.n&&!qaDiag(matrices[][a.m])) foreach(x;under(*b)) if((x&~qaZero)==a.target) return true;
+			return false;
+		}
+		foreach(i;1..s.length) if(raws[s[i]].closes){
+			immutable at=s[i];
+			size_t to=i;
+			for(;to&&!touches(s[to-1],at);to--) s[to]=s[to-1];
+			s[to]=at;
+		}
+		foreach_reverse(i;0..s.length) if(kinds[][raws[s[i]].m]>>16&&!raws[s[i]].closes){
+			immutable at=s[i];
+			size_t next=i+1;
+			while(next<s.length&&!touches(s[next],at)) next++;
+			if(next==s.length) continue;
+			while(next>i+1&&kinds[][raws[s[next-1]].m]>>16) next--; // (several before the same one stay in their order)
+			foreach(j;i..next-1) s[j]=s[j+1];
+			s[next-1]=at;
+		}
 	}
 	// What is written better as something else is that, and everything else stays in its order as far as it can.
 	void writeAll(){
 		if(!count) return;
 		itemCount=0;
-		foreach(ref g;groups[0..used]) if(g.k&&(worth(g.kinds)||worth(g.kinds&0xffff))){
-			uint[3] names; uint k=0;
+		foreach(ref g;groups[0..used]) if(g.k&&(wide?g.kinds>>16>1:worth(g.kinds)||worth(g.kinds&0xffff))){
+			auto all=g.s[0..g.n];
+			if(wide){
+				inOrder(g);
+				// (No part begins with one before the first that makes rows of rows, but on a qubit with an odd number of those.)
+				uint odd=0;
+				uint of(uint x){ foreach(uint j;0..g.k) if(g.q[j]==x) return 1u<<j; assert(0); }
+				foreach(at;all) if(kinds[][raws[at].m]>>16) odd^=of(raws[at].target);
+				for(;;all=all[1..$]){
+					auto r=&raws[all[0]];
+					bool begins=kinds[][r.m]>>16||odd&&(of(r.target)&odd)!=0;
+					if(odd) foreach(x;under(*r)) if(of(x&~qaZero)&odd) begins=true;
+					if(begins) break;
+				}
+			}
+			uint[most] names; uint k=0;
 			uint local(uint x){ foreach(uint j;0..k) if(names[j]==x) return j; names[k]=x; return k++; }
-			QaStep[many] room; uint[many+1] keyRoom;
-			auto s=room[0..g.n]; auto key=keyRoom[0..g.n+1];
-			foreach(j,at;g.s[0..g.n]){
+			// (The ones that are changed come first.)
+			if(wide) foreach(at;all) if(raws[at].changes) local(raws[at].target);
+			uint on=k;
+			QaStep[many] room; uint[2*many+1] keyRoom;
+			auto s=room[0..all.length]; auto key=keyRoom[0..2*all.length+1];
+			foreach(j,at;all){
 				auto r=&raws[at];
 				s[j]=QaStep(r.m,cast(ubyte)local(r.target),0,0);
-				foreach(x;r.c[0..r.n]){ immutable l=local(x&~qaZero); s[j].mask|=1<<l; if(!(x&qaZero)) s[j].value|=1<<l; }
-				key[j]=s[j].m<<8|s[j].target|s[j].mask<<2|s[j].value<<5;
+				foreach(x;under(*r)){ immutable l=local(x&~qaZero); s[j].mask|=1<<l; if(!(x&qaZero)) s[j].value|=1<<l; }
+				key[2*j]=s[j].m; key[2*j+1]=s[j].target<<16|s[j].mask<<8|s[j].value;
 			}
-			key[$-1]=k;
-			auto f=cast(immutable)key in known;
-			if(!f){ auto own=key.idup; known[own]=best(s,k); f=own in known; }
-			foreach(ref x;*f){
+			if(!wide) on=k;
+			key[$-1]=on<<8|k;
+			QaPart[] parts;
+			if(auto f=cast(immutable)key in known) parts=*f;
+			else{ parts=best(s,on,k); if(budget||parts.length) known[key.idup]=parts; } // (What is not found can be later if there is more to spend then.)
+			looked+=g.closed; helped+=parts.length!=0;
+			foreach(ref x;parts){
 				if(items.length<=itemCount) items.length=items.length?2*items.length:64;
-				items[itemCount++]=Item(g.s[x.from..x.to],x.steps,names);
-				foreach(at;g.s[x.from..x.to]) raws[at].item=itemCount;
+				auto these=all[x.from..x.to];
+				if(wide) these.sort();
+				items[itemCount++]=Item(these,x.steps,names);
+				foreach(at;these) raws[at].item=itemCount;
 			}
 		}
-		foreach(uint i;0..count){
-			if(raws[i].done) continue;
-			if(raws[i].item){ auto x=&items[raws[i].item-1]; if(x.done||i!=x.s[$-1]) continue; }
-			if(itemCount) need(i); else write(i);
-		}
-		foreach(ref g;groups[0..used]) foreach(x;g.q[0..g.k]) last[x]=0;
-		foreach(x;alone[]) last[x]=0;
+		if(itemCount){
+			order();
+			foreach(uint i;0..count){
+				if(raws[i].done) continue;
+				if(raws[i].item){ auto x=&items[raws[i].item-1]; if(x.done||i!=x.s[$-1]) continue; }
+				need(i);
+			}
+		}else foreach(uint i;0..count) write(i);
+		foreach(ref g;groups[0..used]) foreach(x;g.q[0..g.k]) last[x]=changed[x]=0;
+		foreach(x;alone[]) last[x]=changed[x]=0;
 		alone.n=0;
-		foreach(at,ref r;raws[0..count]){
-			if(r.m==uint.max) continue;
-			latest[r.target]=0; foreach(x;r.c[0..r.n]) latest[x&~qaZero]=0;
-		}
-		foreach(w;touched[]) latest[w]=0;
 		touched.n=0;
 		used=count=0;
 		others.n=0;
-		before.n=0;
+		asked.n=rooms.n=0;
 		measures=false;
 	}
 	QaList!uint alone, touched; // qubits of others
+	// What each comes after.
+	void order(){
+		if(beforeAt.length<=count){ beforeAt.length=raws.length+1; beforeSeen.length=raws.length; }
+		// (Each that has a qubit only as a condition stands at most once before one that changes it, and comes after one at most.)
+		immutable all=asked.n+touched.n+count;
+		if(before.a.length<2*all) before.a.length=4*all;
+		if(reads.a.length<all) reads.a.length=2*all;
+		before.n=reads.n=0;
+		uint at;
+		auto b=before.a.ptr; auto r_=reads.a.ptr;
+		void on(uint x,bool changes){
+			immutable was=latest.ptr[x], some=readers.ptr[x];
+			if(!changes){
+				if(was) b[before.n++]=was;
+				r_[reads.n++]=Read(at,some);
+				readers.ptr[x]=cast(uint)reads.n;
+				return;
+			}
+			if(!some){ if(was) b[before.n++]=was; }
+			else{ for(uint y=some;y;y=r_[y-1].next) b[before.n++]=r_[y-1].at+1; readers.ptr[x]=0; }
+			latest.ptr[x]=at+1;
+		}
+		for(at=0;at<count;at++){
+			auto r=&raws[at];
+			beforeAt[at]=beforeSeen[at]=cast(uint)before.n;
+			if(r.m!=uint.max){ on(r.target,r.changes!=0); foreach(x;under(*r)) on(x&~qaZero,false); }
+			else foreach(k,x;touched.a[r.c..r.c+r.n]) on(x,k<r.changes);
+		}
+		beforeAt[count]=cast(uint)before.n;
+		foreach(ref r;raws[0..count]){
+			if(r.m!=uint.max){ latest[r.target]=readers[r.target]=0; foreach(x;under(r)) latest[x&~qaZero]=readers[x&~qaZero]=0; }
+			else foreach(x;touched.a[r.c..r.c+r.n]) latest[x]=readers[x]=0;
+		}
+	}
 	// It is written, after what has to come before it.
 	QaList!uint stack;
 	void need(uint i){
+		bool there(uint x){ return raws[x].item?items[raws[x].item-1].done:raws[x].done; }
+		if(!raws[i].item){
+			bool all=true;
+			foreach(b;before.a[beforeAt[i]..beforeAt[i+1]]) if(!there(b-1)){ all=false; break; }
+			if(all){ write(i); return; }
+		}
 		stack.n=0;
 		stack.put(i);
-		bool there(uint x){ return raws[x].item?items[raws[x].item-1].done:raws[x].done; }
 		uint missing(uint x,uint item){
-			foreach(b;before.a[beforeAt[x]..beforeAt[x+1]]) if(b&&(!item||raws[b-1].item!=item)&&!there(b-1)) return b;
+			foreach(k;beforeSeen[x]..beforeAt[x+1]){ immutable b=before.a[k]; if((!item||raws[b-1].item!=item)&&!there(b-1)){ beforeSeen[x]=k; return b; } }
+			beforeSeen[x]=beforeAt[x+1];
 			return 0;
 		}
 		while(stack.n){
@@ -5962,46 +6236,162 @@ struct QaFuser{
 		if(!r.item){
 			r.done=true;
 			if(r.m==uint.max){ to.put(others.a[r.target]); return; }
-			to.put(QaT.gate|r.n<<8); to.put(r.m); to.put(r.target);
-			foreach(x;r.c[0..r.n]) to.put(x);
+			if(to.n+3+r.n>to.a.length) to.a.length=2*(to.n+3+r.n);
+			auto w=to.a.ptr+to.n, u=asked.a.ptr+r.c;
+			w[0]=QaT.gate|r.n<<8; w[1]=r.m; w[2]=r.target;
+			foreach(k;0..r.n) w[3+k]=u[k];
+			to.n+=3+r.n;
 			return;
 		}
 		auto g=&items[r.item-1];
 		g.done=true;
+		if(wide) written.put(cast(uint)to.n);
+		scope(exit) if(wide) written.put(cast(uint)to.n);
 		foreach(ref x;g.steps){
 			if(x.target==255){ to.put(QaT.factor); to.put(x.m); continue; }
 			uint c=0;
-			foreach(l;0..3) if(x.mask>>l&1) c++;
+			foreach(l;0..most) if(x.mask>>l&1) c++;
 			to.put(QaT.gate|c<<8); to.put(x.m); to.put(g.names[x.target]);
-			foreach(l;0..3) if(x.mask>>l&1) to.put(g.names[l]|(x.value>>l&1?0:qaZero));
+			foreach(l;0..most) if(x.mask>>l&1) to.put(g.names[l]|(x.value>>l&1?0:qaZero));
 		}
 	}
 	ref Group another(){
-		if(used==groups.length) groups.length=groups.length?2*groups.length:256;
+		if(used==groups.length){
+			immutable before=groups.length;
+			groups.length=before?2*before:256;
+			auto room=new uint[many*(groups.length-before)];
+			foreach(k,ref g;groups[before..$]) g.s=room.ptr+many*k;
+		}
 		auto g=&groups[used++];
-		g.k=g.n=g.kinds=g.rooms=0;
+		g.k=g.on=g.own=g.n=g.kinds=g.room=0; g.closed=g.ended=false;
 		return *g;
 	}
-	// Something is next, on these qubits.
-	void next(ref const Raw r,scope const(uint)[] qubits){
-		if(raws.length<=count){ raws.length=raws.length?2*raws.length:1024; beforeAt.length=raws.length+1; }
-		raws[count]=r;
-		beforeAt[count]=cast(uint)before.n;
-		foreach(x;qubits){ before.put(latest[x]); latest[x]=count+1; }
-		beforeAt[++count]=cast(uint)before.n;
+	ref Raw another(uint m,uint target,uint n,uint c,uint changes){
+		if(raws.length<=count) raws.length=raws.length?2*raws.length:1024;
+		auto r=&raws[count++];
+		*r=Raw(m,target,n,c,0,changes);
+		return *r;
 	}
-	// Something else than a gate on up to three qubits.
-	void stands(const(uint)[] words,const(uint)[] qubits,bool random=false){
-		if(used>=1<<16||count>=1<<20) writeAll();
-		Raw r;
-		r.m=uint.max; r.target=cast(uint)others.n;
-		others.put(words);
+	// Something else than a gate on up to three qubits. (`changes`: so many of the qubits, the others are only asked for.)
+	void stands(const(uint)[] words,const(uint)[] qubits,bool random=false,size_t changes=size_t.max){
+		if(used>=1<<14||count>=1<<16) writeAll();
 		immutable from=touched.n;
 		foreach(x;qubits) touched.put(x&~qaZero);
 		if(random) touched.put(cast(uint)now.length);
-		next(r,touched.a[from..touched.n]);
+		immutable all=touched.n-from;
+		another(uint.max,cast(uint)others.n,cast(uint)all,cast(uint)from,cast(uint)(changes<all?changes:all));
+		others.put(words);
+		foreach(k,x;qubits) if(k<changes) if(auto l=last[x&~qaZero]) groups[l-1].ended=true;
 		another();
-		foreach(x;qubits){ last[x&~qaZero]=used; alone.put(x&~qaZero); }
+		foreach(k,x;qubits){
+			last[x&~qaZero]=used; alone.put(x&~qaZero);
+			if(k<changes){ changed[x&~qaZero]=used; none(x&~qaZero); }
+		}
+	}
+	// Of each qubit the last gate that makes rows of rows, and what is done to it after that, where all others are 0 and where they are 1. (`any`: for
+	// which of the two there is one, as bits.)
+	static struct Since{ QaM[2] m; uint any; }
+	Since[] since;
+	void none(size_t qubits){ if(since.length!=qubits) since=new Since[qubits]; else foreach(ref x;since) x.any=0; }
+	void none(uint q){ since[q].any=0; }
+	bool spreads;                  // one of the matrices makes rows of rows
+	void allKinds(){ foreach(k;kinds[].length..matrices[].length){ kinds~=kindOf(matrices[][k]); factors~=qaDiag(matrices[][k]); if(kinds[][k]>>16) spreads=true; } }
+	// A gate is next. Says whether it closes what the last such gate on its qubit began: where all others are 0, or where they are 1, both together and
+	// what stands between them move basis states. (An "and" in Cliffords and Ts does that everywhere, and an exchange under conditions where they do not hold.)
+	bool closes(uint m,uint target,scope const(uint)[] under){
+		immutable kind=kinds[][m];
+		auto s=&since[target];
+		if(!(kind>>16)&&!s.any) return false;
+		uint here=3; // (for which of them the conditions hold)
+		foreach(x;under) here&=x&qaZero?1:2;
+		auto a=&matrices[][m];
+		if(kind>>16) s.any&=here;
+		bool closed=false;
+		foreach(v,ref b;s.m) if(here>>v&1){
+			if(!(s.any>>v&1)){ if(kind>>16){ b=*a; s.any|=1u<<v; } continue; }
+			if(!kind){ immutable double[4] x=b[0..4]; b[0..4]=b[4..8]; b[4..8]=x[]; continue; }
+			if(factors[][m]){
+				static void times(double[] x,double re,double im){
+					if(re!=1||im!=0) foreach(j;0..2){ immutable y=x[2*j]; x[2*j]=y*re-x[2*j+1]*im; x[2*j+1]=y*im+x[2*j+1]*re; }
+				}
+				times(b[0..4],(*a)[0],(*a)[1]); times(b[4..8],(*a)[6],(*a)[7]);
+				continue;
+			}
+			QaM r;
+			foreach(i;0..2) foreach(j;0..2){
+				immutable p=4*i, q=2*j;
+				r[p+q]=(*a)[p]*b[q]-(*a)[p+1]*b[q+1]+(*a)[p+2]*b[4+q]-(*a)[p+3]*b[5+q];
+				r[p+q+1]=(*a)[p]*b[q+1]+(*a)[p+1]*b[q]+(*a)[p+2]*b[5+q]+(*a)[p+3]*b[4+q];
+			}
+			if(!(kind>>16)){ b=r; continue; }
+			b=*a;
+			immutable same=r[0]*r[0]+r[1]*r[1]+r[6]*r[6]+r[7]*r[7], other=r[2]*r[2]+r[3]*r[3]+r[4]*r[4]+r[5]*r[5];
+			if(same<1e-18||other<1e-18) closed=true;
+		}
+		return closed;
+	}
+	// Where there are such pairs in a table, with the gates that make rows of rows before and after one on the same qubit: these are the places for wide
+	// groups. If there were wide ones before, only near what came of them. (By parts of the table with 16 words, with a few more before and after. Says whether there is one.)
+	enum uint part=16;
+	bool[] cover;                  // the parts to look at (none: all)
+	QaList!uint written;           // where what comes of a group is, from and to
+	static struct Spread{ uint at, before; bool closed; } // the places of the last two such gates on a qubit, plus 1, and whether they are a pair
+	Spread[] spreadAt;
+	bool open(const(uint)[] c,size_t qubits,bool first=true){
+		allKinds();
+		if(!spreads) return false;
+		none(qubits);
+		if(spreadAt.length!=qubits) spreadAt=new Spread[qubits]; else spreadAt[]=Spread.init;
+		immutable parts=c.length/part+1, far=4*(64+2*qubits);
+		if(cover.length<parts) cover=new bool[parts]; else cover[]=false;
+		uint[] near; // (how many parts up to there are near something that was written)
+		if(!first){
+			near=new uint[parts+1];
+			immutable reach=4+qubits/16;
+			size_t done=0;
+			for(size_t k=0;k<written.n;k+=2){
+				auto from=written.a[k]/part, to=written.a[k+1]/part+reach+1;
+				from=from<reach?0:cast(uint)(from-reach);
+				if(from<done) from=cast(uint)done;
+				if(to>parts) to=parts;
+				foreach(x;from..to) near[x+1]=1;
+				if(to>done) done=to;
+			}
+			foreach(x;0..parts) near[x+1]+=near[x];
+		}
+		bool any=false;
+		void look(size_t from,size_t to){
+			from/=part; to/=part;
+			from=from<4?0:from-4;
+			to=to+5<parts?to+5:parts;
+			if(near.length&&near[to]==near[from]) return;
+			cover[from..to]=true;
+			any=true;
+		}
+		for(size_t p=0;p<c.length;p+=qaLength(c,p)){
+			immutable n=c[p]>>8;
+			switch(c[p]&255){
+				case QaT.gate:{
+					immutable closed=closes(c[p+1],c[p+2],c[p+3..p+3+n]);
+					if(!(kinds[][c[p+1]]>>16)) break;
+					auto s=&spreadAt[c[p+2]];
+					if(s.at&&p-s.at>far) *s=Spread.init;
+					if(closed&&s.at) look((s.before?s.before:s.at)-1,p);
+					else if(s.closed) look(s.at-1,p);
+					*s=Spread(cast(uint)p+1,s.at,closed&&s.at);
+					break;
+				}
+				case QaT.swap:{
+					immutable x=since[c[p+1]]; since[c[p+1]]=since[c[p+2]]; since[c[p+2]]=x;
+					immutable y=spreadAt[c[p+1]]; spreadAt[c[p+1]]=spreadAt[c[p+2]]; spreadAt[c[p+2]]=y;
+					break;
+				}
+				case QaT.call: foreach(q;c[p+3..p+3+n]){ none(q); spreadAt[q]=Spread.init; } break;
+				case QaT.measure, QaT.reset: foreach(q;c[p+1..p+1+n]){ none(q); spreadAt[q]=Spread.init; } break;
+				default: break;
+			}
+		}
+		return any;
 	}
 	bool[size_t] targets;          // where jumps go to: there a new part begins
 	// Where a short `if` ends that has nothing but gates in it. It stands in its place as something on these qubits. (0: this is not one.)
@@ -6011,99 +6401,236 @@ struct QaFuser{
 		for(p+=7;p<end;p+=qaLength(code,p)) if((code[p]&255)!=QaT.gate&&(code[p]&255)!=QaT.factor) return 0;
 		return end;
 	}
-	// The qubits of the gates on a qubit up to the next one that makes rows of rows, which it is the first of; none if there are more than three, or it is far.
-	uint lookAhead(size_t p,uint t,scope const(uint)[] q,ref uint[3] r){
-		uint k=0;
-		r[k++]=t;
-		bool has(uint x){ foreach(y;r[0..k]) if(x==y) return true; return false; }
-		foreach(x;q) if(!has(x)) r[k++]=x;
-		foreach(_;0..64){
-			if(p>=code.length||targets.length&&p in targets) return 0;
-			immutable n=code[p]>>8, kind=code[p]&255;
-			if(kind!=QaT.gate){
-				// (What does not ask for the qubit is no end of it.)
-				immutable end=kind==QaT.test?unit(p):kind==QaT.factor||kind==QaT.toss||kind==QaT.measure||kind==QaT.reset?p+qaLength(code,p):0;
-				if(!end) return 0;
-				if(kind==QaT.measure||kind==QaT.reset){ foreach(x;code[p+1..p+1+n]) if(now[x]==t) return 0; }
-				if(kind==QaT.test) for(auto j=p+7;j<end;j+=qaLength(code,j)) if((code[j]&255)==QaT.gate) foreach(x;code[j+2..j+qaLength(code,j)]) if(now[x&~qaZero]==t) return 0;
-				p=end;
-				continue;
-			}
-			immutable target=now[code[p+2]];
-			bool on=target==t;
-			foreach(x;code[p+3..p+3+n]) if(now[x&~qaZero]==t) on=true;
-			if(on){
-				if(n>2) return 0;
-				if(!has(target)){ if(k==3) return 0; r[k++]=target; }
-				foreach(x;code[p+3..p+3+n]) if(!has(now[x&~qaZero])){ if(k==3) return 0; r[k++]=now[x&~qaZero]; }
-				if(target==t&&kinds[][code[p+1]]>>16) return k;
-			}
-			p+=3+n;
+	// For each qubit of each thing in the table, where the next one is that has the qubit (0: none), and the places that no group goes beyond.
+	uint[] later; QaList!uint stops; size_t stop;
+	void link(size_t qubits){
+		if(later.length<code.length) later=new uint[code.length]; else later[0..code.length]=0;
+		auto at=new uint[qubits]; // (the last word with it, plus 1)
+		stops.n=0; stop=0;
+		bool within=true;
+		for(uint p=0;p<code.length;){
+			immutable start=p, kind=code[p]&255, n=code[p]>>8;
+			if(targets.length&&p in targets) stops.put(p);
+			void on(size_t from,size_t to){ foreach(w;from..to){ immutable x=code[w]&~qaZero; if(at[x]) later[at[x]-1]=start; at[x]=cast(uint)w+1; } }
+			if(wide&&!cover[p/part]){ if(within) stops.put(p); within=false; p+=qaLength(code,p); continue; }
+			within=true;
+			if(kind==QaT.gate){ on(p+2,p+3+n); p+=3+n; continue; }
+			immutable end=kind==QaT.test?unit(p):0;
+			if(end) for(size_t j=p+7;j<end;j+=qaLength(code,j)){ if((code[j]&255)==QaT.gate) on(j+2,j+qaLength(code,j)); }
+			else if(kind==QaT.measure||kind==QaT.reset) on(p+1,p+1+n);
+			else if(kind!=QaT.factor&&kind!=QaT.toss) stops.put(p);
+			p=end?cast(uint)end:p+cast(uint)qaLength(code,p);
 		}
-		return 0;
+	}
+	// The qubits of the gates on the qubit that the gate at `p` changes, up to the next one that makes rows of rows; none if there are too many, or it is far.
+	void lookAhead(uint p,ref Room r){
+		immutable room=wide?most:3, far=p+4*gap;
+		while(stop<stops.n&&stops.a[stop]<=p) stop++;
+		immutable limit=stop<stops.n?stops.a[stop]:cast(uint)code.length;
+		uint[most] from=void; // (the last word with each of them)
+		uint place(uint x){ uint at=0; while(at<r.k&&r.q[at]!=x) at++; return at; }
+		bool more(uint word,bool changed,bool on){
+			immutable x=code[word]&~qaZero, at=place(x);
+			if(at==room) return false;
+			if(at==r.k){ r.q[r.k++]=x; from[at]=word; }else if(on) from[at]=word;
+			if(changed) r.on|=1u<<at;
+			return true;
+		}
+		bool reaches(){
+			immutable t=code[p+2];
+			foreach(w;p+2..p+3+(code[p]>>8)) if(!more(w,w==p+2,true)) return false;
+			foreach(_;0..64){
+				immutable e=later[from[0]];
+				if(!e||e>=limit||e>far||(code[e]&255)!=QaT.gate) return false;
+				immutable end=e+3+(code[e]>>8);
+				if(end>e+2+room) return false;
+				// (What changes another one of them between two such gates stands between them, and is in it as well.)
+				foreach(w;e+2..end){
+					immutable x=code[w]&~qaZero, at=place(x);
+					if(!at||at==r.k) continue;
+					for(auto f=later[from[at]];f&&f<e;){
+						if((code[f]&255)!=QaT.gate) return false;
+						uint y=f+2;
+						while((code[y]&~qaZero)!=x) y++;
+						if(y==f+2&&!factors[][code[f+1]]){ r.on|=1u<<at; foreach(z;f+3..f+3+(code[f]>>8)) if(!more(z,false,false)) return false; }
+						from[at]=y; f=later[y];
+					}
+				}
+				foreach(w;e+2..end) if(!more(w,w==e+2&&!factors[][code[e+1]],true)) return false;
+				if(code[e+2]==t&&kinds[][code[e+1]]>>16) return !wide||popcnt(r.on)<=3;
+			}
+			return false;
+		}
+		if(!reaches()){ r.k=0; return; }
+		foreach(ref x;r.q[0..r.k]) x=now[x];
+	}
+	// Whether some qubits can be in a group as well, beside those that it is to have room for. (`on`: which of them are changed.)
+	bool fits(ref const Group g,scope const(uint)[] q,uint on,scope const(uint)[] more=null,uint moreOn=0){
+		if(!g.room&&!more.length){
+			uint k=g.k, ons=g.on;
+			foreach(j,x;q){
+				uint at=0;
+				while(at<g.k&&g.q[at]!=x) at++;
+				ons|=(on>>j&1)<<(at<g.k?at:k++);
+			}
+			return wide?k<=most&&popcnt(ons)<=3:k<=3;
+		}
+		uint[4*most] all=void;
+		uint n=g.k, changed=g.on;
+		foreach(k,x;g.q[0..n]) all[k]=x;
+		void add(scope const(uint)[] x,uint on){
+			foreach(j,y;x){
+				uint at=0;
+				while(at<n&&all[at]!=y) at++;
+				if(at==n) all[n++]=y;
+				if(on>>j&1) changed|=1u<<at;
+			}
+		}
+		add(q,on);
+		if(g.room){ auto r=&rooms.a[g.room-1]; add(r.q[0..r.k],r.on); }
+		if(more.length) add(more,moreOn);
+		return wide?n<=most&&popcnt(changed)<=3:n<=3;
+	}
+	// Whether what a wide group has begun goes on with a gate that makes rows of rows, on this qubit, or (`!spreads`) with another gate that touches it: if
+	// there are such gates in it, one of them has something to do with the qubit. If there are many gates in it already and nothing is left open, a
+	// new group is better. And if there are none, it is if the group has qubits that the gate and what comes after it have nothing to do with.
+	bool goesOn(ref const Group g,uint t,bool spreads,const Room ahead=Room.init){
+		uint reached=0, own=0, odd=0, into=0, which=0;
+		foreach(at;g.s[0..g.n]){
+			auto r=&raws[at];
+			uint on=0, from=0;
+			foreach(j,x;g.q[0..g.k]){ if(x==t) which=1u<<j; if(x==r.target) on=1u<<j; foreach(u;under(*r)) if((u&~qaZero)==x) from|=1u<<j; }
+			if(kinds[][r.m]>>16){ reached|=on; own|=on; odd^=on; }
+			else if(!qaDiag(matrices[][r.m])){ if(from&reached) reached|=on; if(from&which) into|=on; }
+		}
+		if(!reached){
+			if(spreads) foreach(x;g.q[0..g.k]){ bool there=x==t; foreach(y;ahead.q[0..ahead.k]) if(x==y) there=true; if(!there) return false; }
+			return true;
+		}
+		return (reached&which||spreads&&(into&own))&&(odd||!spreads||2*g.n<many);
+	}
+	static void put(ref Group g,scope const(uint)[] q,uint on,uint own){
+		foreach(j,x;q){
+			uint at=0;
+			while(at<g.k&&g.q[at]!=x) at++;
+			if(at==g.k) g.q[g.k++]=x;
+			if(on>>j&1) g.on|=1u<<at;
+			if(own>>j&1) g.own|=1u<<at;
+		}
+	}
+	// Whether nothing comes after what a group does. Then it can stand after all others, and what it is about to have can come after them.
+	bool free(uint b){
+		auto g=&groups[b-1];
+		foreach(j,y;g.q[0..g.k]) if((g.on>>j&1?last[y]:changed[y])>b) return false;
+		return true;
+	}
+	uint raised(uint b){
+		another();
+		auto g=&groups[b-1], r=&groups[used-1];
+		auto s=r.s;
+		*r=*g; g.s=s;
+		g.k=g.on=g.own=g.n=g.kinds=g.room=0; g.closed=g.ended=false;
+		foreach(j,y;r.q[0..r.k]){ last[y]=used; if(r.on>>j&1) changed[y]=used; }
+		return used;
 	}
 	void add(uint p,uint n){
-		if(used>=1<<16||count>=1<<20) writeAll();
-		Raw r;
-		r.m=code[p+1]; r.target=now[code[p+2]]; r.n=n;
-		foreach(j;0..n){ immutable x=code[p+3+j]; r.c[j]=now[x&~qaZero]|(x&qaZero); }
-		uint[3] q; uint k=0;
-		q[k++]=r.target;
-		foreach(x;r.c[0..n]) q[k++]=x&~qaZero;
-		immutable at=count, kind=kinds[][r.m];
-		next(r,q[0..k]);
-		// The last of the groups that touched one of them: nothing after it does.
-		uint b=0;
-		foreach(x;q[0..k]) if(last[x]>b) b=last[x];
-		// (With those that it is to have room for.)
-		static uint joined(ref const Group g,const(uint)[] q){
-			uint r=g.k;
-			foreach(j,x;g.room[0..g.rooms]){ bool has=false; foreach(y;g.q[0..g.k]) if(x==y) has=true; if(!has) r++; }
-			foreach(x;q){ bool has=false; foreach(y;g.q[0..g.k]) if(x==y) has=true; foreach(y;g.room[0..g.rooms]) if(x==y) has=true; if(!has) r++; }
-			return r;
+		if(used>=1<<14||count>=1<<16) writeAll();
+		immutable m=code[p+1], at=count, kind=kinds[][m], on=factors[][m]?0:1;
+		uint[most] q=void; immutable k=n+1;
+		q[0]=now[code[p+2]];
+		if(asked.n+n>asked.a.length) asked.a.length=2*(asked.n+n)+256;
+		auto conditions=asked.a[asked.n..asked.n+n];
+		foreach(j,ref x;conditions){ immutable w=code[p+3+j]; q[1+j]=now[w&~qaZero]; x=q[1+j]|(w&qaZero); }
+		auto r=&another(m,q[0],n,cast(uint)asked.n,on);
+		asked.n+=n;
+		// The groups that it can be in: not before one that changes something that it asks for, or that asks for what it changes. Of those that touched
+		// one of its qubits last, one with a gate that makes rows of rows on it is the best, then the one with the most of them, and else the later one.
+		bool same=true; // (Most of the time there is one that has all of them.)
+		foreach(j;1..k) if(last[q[j]]!=last[q[0]]) same=false;
+		uint least=0;
+		if(!same) foreach(j,x;q[0..k]){ immutable y=on>>j&1?last[x]:changed[x]; if(y>least) least=y; }
+		bool can(uint b){ auto g=&groups[b-1]; return g.k&&g.n<many&&at-g.s[g.n-1]<=gap&&fits(*g,q[0..k],on); }
+		uint b=0, common=0;
+		void look(uint x){
+			if(!x||x==b||x<least&&!free(x)) return;
+			uint n=0, open=0;
+			foreach(j,y;groups[x-1].q[0..groups[x-1].k]) foreach(z;q[0..k]) if(y==z){ n++; if(groups[x-1].own>>j&1) open=8; }
+			n+=open;
+			if((n>common||n==common&&x>b)&&can(x)){ b=x; common=n; }
 		}
-		static void room(ref Group g,uint n){ if(g.s.length<n) g.s.length=n<8?8:n<16?16:many; }
-		// What comes up to the next gate that makes rows of rows on the same qubit is to be in one group with both, if it is on three qubits.
-		uint[3] ahead; uint aheads=0;
+		uint place=0; // (of the qubit that it changes, among those of the group)
+		if(same){
+			if(immutable x=last[q[0]]){
+				auto g=&groups[x-1];
+				if(g.k&&g.n<many&&at-g.s[g.n-1]<=gap){
+					while(g.q[place]!=q[0]) place++;
+					if(!wide||!on||g.on>>place&1||fits(*g,q[0..k],on)) b=x;
+				}
+			}
+		}else{ look(least); foreach(x;q[0..k]) look(last[x]); }
+		// What comes up to the next gate that makes rows of rows on the same qubit is to be in one group with both, if it is on few qubits. That can
+		// only be this one if no later one has touched them.
+		Room ahead;
+		// (It closes something here if what began it can be in the same group.)
+		bool closed=false;
+		immutable closing=closes(m,q[0],conditions);
 		if(kind>>16){
-			immutable l=last[r.target];
-			if(l&&l==b&&groups[l-1].rooms&&groups[l-1].room[0]==r.target) groups[l-1].rooms=0; // (this is that)
-			else aheads=lookAhead(p+3+n,r.target,q[0..k],ahead);
+			immutable l=last[q[0]];
+			if(closing&&l&&lastSpread[q[0]]&&lastSpread[q[0]]<=at){
+				immutable x=lastSpread[q[0]]-1;
+				if(raws[x].m!=uint.max&&raws[x].target==q[0]&&kinds[][raws[x].m]>>16) foreach_reverse(y;groups[l-1].s[0..groups[l-1].n]) if(y==x){ closed=true; break; }
+			}
+			lastSpread[q[0]]=at+1;
+			r.closes=closed;
+			if(closed&&l==b&&groups[l-1].room&&rooms.a[groups[l-1].room-1].q[0]==q[0]) groups[l-1].room=0; // (this is that)
+			else lookAhead(p,ahead);
 		}
-		if(b&&groups[b-1].k&&groups[b-1].n<many&&at-groups[b-1].s[groups[b-1].n-1]<=gap&&joined(groups[b-1],q[0..k])<=3&&(!aheads||joined(groups[b-1],ahead[0..aheads])<=3)){
+		bool here=b!=0;
+		if(here&&ahead.k){
+			bool with_=fits(groups[b-1],ahead.q[0..ahead.k],ahead.on);
+			if(with_) foreach(j,x;ahead.q[0..ahead.k]) if((ahead.on>>j&1?last[x]:changed[x])>b){ if(free(b)) b=raised(b); else with_=false; break; }
+			if(!with_){ if(wide&&closed) ahead.k=0; else here=false; } // (or what it closes is there)
+		}
+		if(here&&wide&&(groups[b-1].ended||kind>>16&&!closed&&!goesOn(groups[b-1],q[0],true,ahead))) here=false;
+		if(here&&same&&!ahead.k){
 			auto g=&groups[b-1];
-			if(aheads){ g.room=ahead; g.rooms=aheads; }
+			g.on|=on<<place; g.own|=(kind>>16)<<place;
+			if(on) changed[q[0]]=b;
+			g.s[g.n++]=at;
+			g.kinds+=kind; g.closed|=closed;
+			return;
+		}
+		if(here){
+			if(b<least) b=raised(b);
+			auto g=&groups[b-1];
+			if(ahead.k){ rooms.put(ahead); g.room=cast(uint)rooms.n; }
 			// (Another one that touched one of them, and whose qubits nothing has touched since, comes before it.)
-			foreach(x;q[0..k]) if(last[x]&&last[x]!=b){
+			if(!same) foreach(x;q[0..k]) if(last[x]&&last[x]<b){
 				immutable a=last[x];
 				auto h=&groups[a-1];
 				bool free=h.k!=0&&g.n+h.n<many;
-				foreach(y;h.q[0..h.k]) if(last[y]!=a) free=false;
-				if(!free) continue;
-				uint[6] all; uint m=0;
-				foreach(y;q[0..k]) all[m++]=y;
-				foreach(y;h.q[0..h.k]){ bool has=false; foreach(z;all[0..m]) if(z==y) has=true; if(!has) all[m++]=y; }
-				if(joined(*g,all[0..m])>3) continue;
+				foreach(j,y;h.q[0..h.k]) if((h.on>>j&1?last[y]:changed[y])>a) free=false;
+				if(!free||!fits(*g,q[0..k],on,h.q[0..h.k],h.on)||wide&&!goesOn(*h,x,false)) continue;
 				// (Its gates and those of the other one stand in the order of the program.)
-				room(*g,g.n+h.n);
 				uint i=g.n, j=h.n;
 				foreach_reverse(t;0..g.n+h.n) if(j==0||i&&g.s[i-1]>h.s[j-1]){ i--; g.s[t]=g.s[i]; }else{ j--; g.s[t]=h.s[j]; }
-				g.n+=h.n; g.kinds+=h.kinds;
-				foreach(y;h.q[0..h.k]){ bool has=false; foreach(z;g.q[0..g.k]) if(z==y) has=true; if(!has) g.q[g.k++]=y; last[y]=b; }
-				h.k=0; h.n=0; h.kinds=0;
+				g.n+=h.n; g.kinds+=h.kinds; g.closed|=h.closed;
+				put(*g,h.q[0..h.k],h.on,h.own);
+				foreach(t,y;h.q[0..h.k]){ if(last[y]<b) last[y]=b; if(h.on>>t&1) changed[y]=b; }
+				h.k=h.on=h.own=h.n=h.kinds=0; h.closed=false;
 			}
-			foreach(x;q[0..k]){ bool has=false; foreach(y;g.q[0..g.k]) if(x==y) has=true; if(!has) g.q[g.k++]=x; last[x]=b; }
-			room(*g,g.n+1);
+			put(*g,q[0..k],on,kind>>16);
+			foreach(j,x;q[0..k]){ if(last[x]<b) last[x]=b; if(on>>j&1) changed[x]=b; }
 			g.s[g.n++]=at;
-			g.kinds+=kind;
+			g.kinds+=kind; g.closed|=closed;
 			return;
 		}
 		auto g=&another();
-		g.q=q; g.k=k; g.kinds=kind;
-		g.room=ahead; g.rooms=aheads;
-		room(*g,1);
+		put(*g,q[0..k],on,kind>>16);
+		g.kinds=kind;
+		if(ahead.k){ rooms.put(ahead); g.room=cast(uint)rooms.n; }
 		g.s[g.n++]=at;
-		foreach(x;q[0..k]) last[x]=used;
+		foreach(j,x;q[0..k]){ last[x]=used; if(on>>j&1) changed[x]=used; }
 	}
 	void drop(uint[] qubits){
 		auto w=new uint[qubits.length+1];
@@ -6146,16 +6673,31 @@ struct QaFuser{
 			if(key !in qaCalledParts) qaCalledParts[key]=fuse(qaCalled[c[p+1]..c[p+2]],c[p]>>8);
 		}
 	}
+	// The table with groups on three qubits first, and then wide ones, as long as something comes of it: an "and" of many is made of others.
+	const(uint)[] together(const(uint)[] c,size_t qubits){
+		c=fuse(c,qubits);
+		foreach(k;0..16){
+			// (What is made of others that are made of others needs one pass for each. After a few, only as long as there is something in many places.)
+			if(k>3&&helped*4096UL<c.length||!open(c,qubits,!k)) break;
+			if(!k) budget+=(1<<14)+c.length/2; else if(2*helped>=looked) budget+=1<<14;
+			c=fuse(c,qubits,false,true,!k);
+			if(!helped) break;
+		}
+		return c;
+	}
 	// The table with its gates put together, without a change of what it does.
 	// (`drops`: the qubits are not looked at after it. So each is let go after what is done to it last.)
-	const(uint)[] fuse(const(uint)[] c,size_t qubits,bool drops=false){
-		foreach(k;kinds[].length..matrices[].length) kinds~=kindOf(matrices[][k]);
-		immutable before=betters;
+	const(uint)[] fuse(const(uint)[] c,size_t qubits,bool drops=false,bool wide=false,bool first=false){
+		this.wide=wide; looked=helped=0;
+		allKinds();
+		written.n=0;
 		to=typeof(to).init; to.a=new uint[c.length+64];
 		code=c;
-		last=new uint[qubits];
-		latest=new uint[qubits+1];
+		last=new uint[qubits]; changed=new uint[qubits];
+		lastSpread=new uint[qubits];
+		latest=new uint[qubits+1]; readers=new uint[qubits+1];
 		now=new uint[qubits];
+		none(qubits);
 		foreach(k,ref x;now) x=cast(uint)k;
 		moved=false;
 		gap=64+2*cast(uint)qubits;
@@ -6180,16 +6722,31 @@ struct QaFuser{
 			}
 			moved=false;
 		}
+		if(spreads) link(qubits);
+		bool within=true; // (a part to look at)
 		for(uint p=0;p<c.length;){
-			if(p in targets){ end(); placeOf[p]=to[].length; }
-			if(auto g=p in letGo) drop(*g);
+			if(wide&&!cover[p/part]){
+				if(within){ end(); within=false; }
+				immutable kind=c[p]&255;
+				if(kind!=QaT.jump&&(kind!=QaT.test||unit(p))){
+					if(targets.length&&p in targets) placeOf[p]=to[].length;
+					immutable next=kind==QaT.test?unit(p):p+qaLength(c,p);
+					to.put(c[p..next]);
+					p=cast(uint)next;
+					continue;
+				}
+			}else within=true;
+			// (Where nothing comes of the first few, the others are not looked at. But if there was something before, it is further on now.)
+			if(first&&!helped&&count>=4096){ writeAll(); if(looked>=64&&!helped) return c; }
+			if(targets.length&&p in targets){ end(); placeOf[p]=to[].length; }
+			if(letGo.length) if(auto g=p in letGo) drop(*g);
 			immutable n=c[p]>>8;
 			switch(c[p]&255){
 				case QaT.gate:
-					if(n>2){
+					if(n>=(wide?most:3)){
 						auto w=c[p..p+3+n].dup;
 						foreach(ref x;w[2..$]) x=now[x&~qaZero]|(x&qaZero);
-						stands(w,w[2..$]);
+						stands(w,w[2..$],false,qaDiag(matrices[][w[1]])?0:1);
 					}else add(p,n);
 					p+=3+n;
 					break;
@@ -6242,7 +6799,7 @@ struct QaFuser{
 		}
 		if(auto g=c.length in letGo) drop(*g);
 		end();
-		if(betters==before&&!letGo.length) return c;
+		if(!helped&&!letGo.length) return c;
 		placeOf[c.length]=to[].length;
 		foreach(ref j;jumps) to[][j.at]=cast(uint)(placeOf[j.target]-j.from);
 		return to[];
@@ -6266,13 +6823,20 @@ struct QaTaker{
 	QaList!(uint[2]) functions;    // by number: of an "and" the smaller one first, of an "xor" the larger one, and 0 and 0 for a variable
 	QaList!uint first;             // by number: a qubit that is that, or that is 1 where that is 0, plus 1;
 	uint[] after, before;          // and of each qubit the next such one, and the one before
-	uint[ulong] functionAt;
+	uint[] numberAt;               // of the functions, by what they are made of
 	uint made(uint a,uint b){ functions.put([a,b]); first.put(0u); return 2*cast(uint)(functions.n-1); }
 	uint variable(){ return made(0,0); }
 	uint function_(uint a,uint b){
-		immutable key=cast(ulong)a<<32|b;
-		if(auto r=key in functionAt) return *r;
-		return functionAt[key]=made(a,b);
+		size_t place(uint a,uint b){ return cast(size_t)((cast(ulong)a<<32|b)*0x9e37_79b9_7f4a_7c15>>32)&numberAt.length-1; }
+		if(numberAt.length<=2*functions.n){
+			numberAt=new uint[numberAt.length?2*numberAt.length:1024];
+			foreach(k,f;functions[]) if(f[0]!=f[1]){ auto p=place(f[0],f[1]); while(numberAt[p]) p=p+1&numberAt.length-1; numberAt[p]=cast(uint)k; }
+		}
+		auto p=place(a,b);
+		for(;numberAt[p];p=p+1&numberAt.length-1) if(functions.a[numberAt[p]]==[a,b]) return 2*numberAt[p];
+		immutable r=made(a,b);
+		numberAt[p]=r/2;
+		return r;
 	}
 	bool isAnd(uint a){ immutable f=functions.a[a>>1]; return f[0]<f[1]; }
 	bool isXor(uint a){ immutable f=functions.a[a>>1]; return f[0]>f[1]; }
@@ -6729,9 +7293,13 @@ void qaFuse(){
 		foreach(ref x;qaPieces){
 			QaTaker taker;
 			taker.of=&f;
-			// (What a group of gates does has to be known for that. And without the tests there can be larger ones.)
-			if(taker.any(x,qaQubits)) x=taker.take(f.fuse(x,qaQubits),qaQubits,qaAllTable);
-			x=f.fuse(x,qaQubits,qaOnlyBits);
+			x=f.together(x,qaQubits);
+			// (What the groups do has to be known for that. And without the tests there can be more of them.)
+			if(f.spreads&&taker.any(x,qaQubits)){
+				x=taker.take(x,qaQubits,qaAllTable);
+				if(taker.taken&&f.open(x,qaQubits)) x=f.together(x,qaQubits);
+			}
+			if(qaOnlyBits) x=f.fuse(x,qaQubits,true);
 		}
 		// (And the gates that the program defines, which the table calls.)
 		qaCalledParts=null;
