@@ -7611,7 +7611,7 @@ final class Emitter{
 	// a superposition) is performed first, into a temporary that then stands
 	// for the node. The same table holds classical operands that are computed
 	// once, ahead of a statement that runs per row.
-	static struct Lifted{ string code; bool column; CTy t; bool tree; }
+	static struct Lifted{ string code; bool column; CTy t; bool tree; bool lent; } // lent: this is (a part of) a variable, which stays (see `lentAs`)
 	Lifted[void*] lifted;
 	// As `walk`, but what has been lifted is a leaf.
 	void walkLive(Expression e,scope void delegate(Expression) visit){
@@ -8881,6 +8881,7 @@ final class Emitter{
 			keys~=key; live~=on;
 		}
 		void temporary(Lifted* l,bool on){
+			if(l.lent) return;
 			if(l.tree) treeKeys[l.code]=true;
 			if(l.column||l.tree){ keys~=l.code; live~=on; }
 		}
@@ -8894,7 +8895,8 @@ final class Emitter{
 			variable(x,on);
 		}
 		if(!e) return;
-		if(auto l=cast(void*)e in lifted){ temporary(l,false); return; }
+		// (What is only lent stays. Of a tuple that was put together to be lent, what was computed for it goes.)
+		if(auto l=cast(void*)e in lifted) if(!l.lent){ temporary(l,false); return; }
 		if(auto ls=loweredReverse(e)){ foreach(x;ls) events(x,keys,live); return; }
 		if(auto we=cast(WithExp)e){ events(we.trans,keys,live); events(we.bdy,keys,live); events(we.itrans,keys,live); return; }
 		// A block that gives a value: its statements, the value, and then
@@ -9048,6 +9050,7 @@ final class Emitter{
 	// A variable that ends: its column is no longer among what tells rows
 	// apart; the columns of a variable of more than one go.
 	string ended(string key){
+		if(key in looksOnly) return "";
 		if(key !in treeKeys&&key !in trees) return key~".live=false;";
 		// (What would have held a variable of more than one column that nothing has made yet holds nothing: the
 		// variables that a loop with no rounds makes and ends, in a block under a quantum condition, as the
@@ -11069,7 +11072,7 @@ final class Emitter{
 		if(isColumn(lhs)&&freshRegister(columnOf(lhs),rhs,cty(ty(lhs),lhs))) return;
 		lift(rhs);
 		liftPlaces(lhs);
-		if(goesOn(lhs,rhs)) return;
+		if(looksOn(lhs,rhs)||goesOn(lhs,rhs)) return;
 		if(!mentionsQuantum(lhs)) hoistOnce(rhs);
 		// (The value as it is given, as in `sstmt`, unless the definition opens a union.)
 		auto given=cast(DefineExp)at&&(cast(DefineExp)at).witnesses.length?null:rhs;
@@ -11133,6 +11136,50 @@ final class Emitter{
 		if(!t.word()) return false;
 		try return sameWord(cty(type,e),t);
 		catch(Exception) return false;
+	}
+	// The columns that have the value of `e`, laid out as `t`, for a function that is only to look at it: variables, components of
+	// tuples, and tuples that are made of such, `(x,p[1])`. Null if it has to be made.
+	string lentAs(Expression e,CTy t){
+		if(t.kind==K.sum||t.kind==K.array||t.pair||t.kind==K.mod) return null;
+		static bool same(CTy a,CTy b){ return a.key()==b.key()&&(a.kind!=K.wide||a.param is b.param||a.param&&b.param&&a.param==b.param); }
+		if(auto l=cast(void*)e in lifted) return (l.tree||l.column)&&same(l.t,t)?l.column&&t.kind==K.wide?format("%s(%s)",t.signed?"QS":"QU",l.code):l.code:null;
+		if(!e.type||cast(TypeAnnotationExp)e) return null;
+		if(t.kind==K.fn&&!fnQ(t)&&!mentionsQuantum(e)) return cast(Identifier)e&&same(cty(ty(e),e),t)?expr(e):null;
+		if(cast(Identifier)e){
+			if(!isQVar(e)||!same(cty(ty(e),e),t)) return null;
+			if(isColumn(e)) return t.kind==K.wide?format("%s(%s)",t.signed?"QS":"QU",columnOf(e)):columnOf(e);
+			return isTree(e)?treeOf(e):null;
+		}
+		if(auto ie=cast(IndexExp)e){
+			BigInt k;
+			if(!ie.e.type||!placeValue(ie.a,k)) return null;
+			auto of=cty(ty(ie.e),ie.e);
+			if(of.kind!=K.tuple||of.pair||k<0||k>=of.elems.length||!same(of.elems[k.toInt()],t)) return null;
+			auto held=lentAs(ie.e,of);
+			return held?format("(%s).f%s",held,k):null;
+		}
+		auto parts=cast(TupleExp)e?(cast(TupleExp)e).e:cast(VectorExp)e?(cast(VectorExp)e).e:null;
+		if(!parts.length||t.kind!=K.tuple||t.elems.length!=parts.length) return null;
+		string[] held;
+		foreach(i,x;parts){
+			// (What is classical in it would need a column.)
+			if(t.elems[i].kind!=K.fn&&(!x.type||!isQuantum(ty(x)))) return null;
+			auto h=lentAs(x,t.elems[i]);
+			if(!h) return null;
+			held~=h;
+		}
+		return format("%s(%s)",qrep(t),held.join(","));
+	}
+	// Whether what is given for a parameter can be lent to the function like that: nothing else in the call changes it.
+	bool lends(Target t,size_t i){
+		if(!t.params[i].isConst||mask!="null"||kernel !is null||trace||t.packed) return false;
+		bool given=true;
+		walk(t.args[i],(x){
+			auto id=cast(Identifier)x;
+			if(!given||!id||!id.meaning) return;
+			foreach(j,b;t.args) if(j!=i&&!t.params[j].isConst) walk(b,(y){ if(auto o=cast(Identifier)y) if(o.meaning&&o.meaning.getName==id.meaning.getName) given=false; });
+		});
+		return given;
 	}
 	private string heldAs(Expression e,CTy t,ref string[] given){
 		if(t.kind==K.fn||t.kind==K.sum||t.kind==K.bits&&!cast(Identifier)bare(e)&&cast(void*)e !in lifted) return null;
@@ -11242,6 +11289,72 @@ final class Emitter{
 		rebound(var);
 		flags(ce);
 		return true;
+	}
+	// `(x,y) := dup(p)` for a `const` parameter `p`, where the function does nothing but look at `x` and `y` until they end: they
+	// are the columns that `p` has, and no row is touched. The frontend has that at the start of a function that it has run
+	// backwards, for all that is `const` in the function itself, so that functions that call each other would have as many copies.
+	bool[string] looksOnly; // such columns, which are not this function's to end
+	bool looksOn(Expression lhs,Expression rhs){
+		if(mask!="null"||kernel !is null||!rhs.type||trace||cast(void*)rhs in lifted) return false;
+		Expression of=bare(rhs);
+		if(auto ce=cast(CallExp)of){
+			auto fd=calleeFd(ce);
+			if(!fd||preludeBuiltin(fd)!="dup") return false;
+			of=bare(ce.arg);
+		}else if(auto id=cast(Identifier)of){ if(!id.implicitDup) return false; }
+		auto id=cast(Identifier)of;
+		auto p=id?cast(Parameter)id.meaning:null;
+		auto fd=bodyOf(cur);
+		if(!p||!p.isConst||!fd||!fd.body_||!fd.params.canFind!(q=>q is p)||effect(cur)&8||!isQuantum(ty(id))||isFunTy(ty(id))) return false;
+		auto t=cty(ty(id),id);
+		if(t.pair||t.kind==K.sum) return false;
+		Expression[] to;
+		string[] from;
+		CTy[] ts;
+		auto tpl=cast(TupleExp)lhs;
+		if(tpl){
+			if(t.kind!=K.tuple||!isTree(id)||t.elems.length!=tpl.e.length||!tpl.e.length) return false;
+			foreach(i,x;tpl.e){ to~=x; ts~=t.elems[i]; from~=format("%s.f%s",treeOf(id),i); }
+		}else{
+			if(!isColumn(id)) return false;
+			to=[lhs]; ts=[t]; from=[columnOf(id)];
+		}
+		foreach(i,x;to){
+			auto xid=cast(Identifier)x;
+			if(!xid||!xid.type||!xid.meaning) return false;
+			// (A function that holds nothing quantum is there as it is.)
+			if(ts[i].kind==K.fn&&!fnQ(ts[i])){ if(cty(ty(xid),xid).key()!=ts[i].key()) return false; continue; }
+			if(!isQuantum(ty(xid))||isFunTy(ty(xid))||!columnar(ts[i])||!isColumn(xid)||!sameLayout(ty(xid),xid,ts[i])||ts[i].kind==K.wide) return false;
+			immutable key="q_"~mangle(xid.meaning.getName);
+			if(key in columns&&key !in looksOnly||!lookedAt(xid.meaning.getName,xid,fd.body_)) return false;
+		}
+		foreach(i,x;to){
+			auto xid=cast(Identifier)x;
+			if(ts[i].kind==K.fn){ line(local(xid.meaning.getName,ts[i],true)~" = "~from[i]~";"); continue; }
+			immutable key="q_"~mangle(xid.meaning.getName);
+			columns[key]="="~from[i];
+			looksOnly[key]=true;
+		}
+		return true;
+	}
+	// Whether a variable that is defined at `at` is only looked at, all through the body, and by no function that is made there.
+	bool lookedAt(string name,Identifier at,Expression body_){
+		bool only=true;
+		Expression[] ends;
+		walk(body_,(x){
+			if(!only) return;
+			if(auto fe=cast(ForgetExp)x) if(!fe.val) walk(fe.var,(y){ if(cast(Identifier)y) ends~=y; });
+			if(cast(LambdaExp)x||cast(FunctionDef)x||cast(VectorForExp)x){
+				auto f=cast(FunctionDef)x?cast(FunctionDef)x:cast(LambdaExp)x?(cast(LambdaExp)x).fd:(cast(VectorForExp)x).fd;
+				if(!f||f.capturedDecls.any!(d=>d.getName==name)||f.params.any!(q=>q.getName==name)) only=false;
+				return;
+			}
+			auto id=cast(Identifier)x;
+			if(!id||(id.meaning?id.meaning.getName:id.name)!=name) return;
+			if(id is at||id.constLookup||id.implicitDup||ends.canFind!(y=>y is id)) return;
+			only=false;
+		});
+		return only;
 	}
 	// `lhs := rhs` where what holds the right side holds the variables on the
 	// left from there on: `y := x`, `(x,y) := t`, `(x,y) := f(…)`.
@@ -11596,8 +11709,11 @@ final class Emitter{
 			}
 			if(columns&&isQuantum(rtIn(inst.env,t.params[i].vtype))&&(ct.kind!=K.fn||fnQ(ct))){
 				scope(success) if(shown&&t.params[i].isConst) sameValues(rtIn(inst.env,t.params[i].vtype),ct,cargs[$-1],a);
-				if(columnar(ct)){ cargs~=columnOf(a); passedColumns~=cargs[$-1]; }
-				else{
+				if(columnar(ct)){
+					cargs~=columnOf(a);
+					auto held=cast(void*)a in lifted;
+					if(!held||!held.lent) passedColumns~=cargs[$-1];
+				}else{
 					// What holds the variable is handed over: to be read, or for good.
 					auto var=treeOf(cast(void*)a in lifted?a:bare(a));
 					if(t.params[i].isConst) cargs~=var;
@@ -11897,7 +12013,10 @@ final class Emitter{
 				auto id=cast(Identifier)a;
 				immutable dup=id&&id.implicitDup;
 				auto l=cast(void*)a in lifted;
-				if(columnar(ct)){
+				// (What the function only looks at, it looks at where it is.)
+				auto lentCode=!l&&(dup||!id)&&lends(t,i)?lentAs(a,ct):null;
+				if(lentCode) lifted[cast(void*)a]=Lifted(columnar(ct)&&ct.kind==K.wide?lentCode~".c":lentCode,columnar(ct),ct,!columnar(ct),true);
+				else if(columnar(ct)){
 					// (A variable of a type that is one of several, as one of them.)
 					immutable several=!l&&isTree(a)&&!columnar(cty(ty(a),a));
 					if(!l&&!several&&(!isColumn(a)||dup)&&columnar(cty(ty(a),a))) materialise(a);
@@ -20853,7 +20972,7 @@ final class Emitter{
 		moved=null;
 		scope(exit) moved=savedMoved;
 		locals=null; lines=null; indent=1; tmpCounter=0; lifted=null; replaced=null; performed=null;
-		branch=needsBranch(inst); columns=null; mask="null"; kernel=null; enclosing=null; kernelCounter=0;
+		branch=needsBranch(inst); columns=null; looksOnly=null; mask="null"; kernel=null; enclosing=null; kernelCounter=0;
 		auto savedNames=quantumNames, savedLost=lostClassical, savedRowLocal=rowLocal, savedBorn=quantumBorn, savedTrees=trees, savedLent=lent, savedTreeKeys=treeKeys, savedTreeDefined=treeDefined;
 		quantumNames=null; lostClassical=null; rowLocal=null; quantumBorn=null; holds=null; trees=null; lent=null; treeKeys=null; treeDefined=null; sizes=null;
 		auto savedMade=madeAs, savedTaken=takenOut;

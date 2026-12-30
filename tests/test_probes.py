@@ -1841,6 +1841,24 @@ class ProbeTests(unittest.TestCase):
                 wrong, refused = random_vectors.compare(silq, slq2d, number)
                 self.assertTrue(refused or not wrong, wrong)
 
+    def test_what_a_function_only_looks_at_is_lent_to_it(self):
+        # Without copies of variables, of components, or of tuples that are made of them for a call.
+        calls = [f"t{k}()" for k in range(1, 15)]
+        self.superposed("lentparts.slq", calls, "lentparts")
+        differential.compare_dumps(self, self.tools, self.work, PROBES, ["lentparts.slq"], ["t15()"], "lentpartsdump")
+        emitted = subprocess.run([self.tools.slq2d, "--emit-d", f"--run={calls[0]}", *(f"--and-run={call}" for call in calls[1:]), "lentparts.slq"],
+                                 cwd=PROBES, text=True, capture_output=True, check=True).stdout
+        self.assertNotRegex(emitted[emitted.index("slq__x60_main() {"):], r"qDupAll|qCopyCol")
+
+    def test_random_functions_that_look_at_what_they_are_lent(self):
+        # Programs that tests/random_lending.py makes up.
+        import random_lending
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number in range(1, 17):
+            with self.subTest(program=number):
+                wrong, refused = random_lending.compare(silq, slq2d, number)
+                self.assertTrue(refused or not wrong, wrong)
+
     def test_random_widths_that_are_computed(self):
         # Programs that tests/random_sizes.py makes up.
         import random_sizes

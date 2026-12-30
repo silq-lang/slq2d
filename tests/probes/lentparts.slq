@@ -1,0 +1,24 @@
+// What a function only looks at is lent to it: a variable, a component of one, or a tuple that is made of such, is the
+// function's parameter, and no row is touched for the call. It stays when the call is over, what was computed for the call goes.
+def g(x:𝔹,const c:𝔹)mfree{ if c { x:=H(x); } return x; }
+def h(const p:𝔹×uint[2],const q:𝔹)mfree{ x:=p[0]:𝔹; x:=H(x); y:=p[1]+(q as uint[2]); return (x,y); }
+def k(const p:(𝔹×uint[2])^2,x:uint[2])mfree{ (a,b):=dup(p); (c,d):=dup(a); if c { x+=d; } x[0]:=H(x[0]); if b[0] { x+=b[1]; } return x; }
+def l(const p:(𝔹×uint[2])^2,const q:𝔹×uint[2],x:uint[2])mfree{ x:=k([q,p[0]],x); if q[0] { x:=k(p,x); } x:=reverse(k)([(X(dup(q[0])),q[1]+1),p[1]],x); return x; }
+def m(const p:(𝔹×uint[2])^2,const q:𝔹×uint[2],x:uint[2])mfree{ x:=l(p,q,x); x[1]:=H(x[1]); x:=reverse(l)(p,q,x); return x; }
+def two()mfree{ a:=(H(0:𝔹),2:uint[2]); b:=(1:𝔹,1:uint[2]); b[1][1]:=H(b[1][1]); return [a,b]; }
+def t1(){ v:=((H(0:𝔹),2:uint[2]),1:𝔹); q:=H(0:𝔹); if q { v[1]:=g(v[1],v[0][0]); }else{ v[1]:=X(v[1]); } q:=H(q); return (v,q); }
+def t2(){ v:=(H(0:𝔹),2:uint[2]); q:=H(0:𝔹); if q { r:=g(0:𝔹,v[0]); } else { r:=0:𝔹; } q:=H(q); return (v,q,r); }
+def t3(){ v:=(H(0:𝔹),2:uint[2]); w:=H(0:𝔹); r:=g(0:𝔹,v[0]); w:=H(w); v[1][0]:=H(v[1][0]); return (v,w,r); }
+def t4(){ v:=(H(0:𝔹),2:uint[2]); w:=h(v,v[0]); v[1][1]:=H(v[1][1]); w[0]:=H(w[0]); return (v,w); }
+def t5(){ v:=(H(0:𝔹),2:uint[2]); w:=h((v[0],v[1]),v[0]); v[0]:=H(v[0]); return (v,w); }
+def t6(){ v:=(H(0:𝔹),2:uint[2]); w:=h((X(dup(v[0])),v[1]+1),¬v[0]); v[0]:=H(v[0]); w[0]:=H(w[0]); return (v,w); }
+def t7(){ v:=two(); x:=k(v,1:uint[2]); v[0][0]:=H(v[0][0]); return (v,x); }
+def t8(){ v:=two(); x:=k([v[1],v[0]],1:uint[2]); v[1][1][1]:=H(v[1][1][1]); return (v,x); }
+def t9(){ v:=two(); x:=k([(v[1][0],v[0][1]),(v[0][0],v[1][1])],1:uint[2]); v[1][1][1]:=H(v[1][1][1]); return (v,x); }
+def t10(){ v:=two(); x:=l(v,v[1],1:uint[2]); v[0][0]:=H(v[0][0]); return (v,x); }
+def t11(){ v:=two(); x:=l(v,v[1],1:uint[2]); x:=reverse(l)(v,v[1],x); v[0][0]:=H(v[0][0]); return (v,x); }
+def t12(){ v:=two(); q:=H(0:𝔹); x:=0:uint[2]; if q { x:=l(v,v[1],x); } else { x:=reverse(k)(v,x); } q:=H(q); return (v,x,q); }
+def t13(){ v:=two(); x:=m(v,(v[0][0],v[1][1]),2:uint[2]); v[0][0]:=H(v[0][0]); return (v,x); }
+def t14(){ v:=two(); y:=vector(2,1:uint[2]); y[0]:=k(v,y[0]); y[1]:=k([(v[0][0],y[0]),v[1]],y[1]); y[0][0]:=H(y[0][0]); return (v,y); }
+def d(const p:𝔹×uint[2],x:𝔹)mfree{ (a,b):=dup(p); if a { x:=H(x); } dump(); return x; }
+def t15(){ v:=(H(0:𝔹),2:uint[2]); x:=d(v,0:𝔹); x:=d((v[0],v[1]),x); return (v,x); }
