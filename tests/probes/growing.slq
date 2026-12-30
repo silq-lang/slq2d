@@ -1,0 +1,47 @@
+// Arrays, tuples and numbers without a quantum type that change in the block of a quantum condition, there also in classical conditions, loops and
+// calls: each basis state that gets there has its own, and starts with what there was before the block.
+def total(xs:!ℕ[]){ s:=0; for x in xs { s+=x; } return s; }
+def grown(xs:!ℕ[],k:!ℕ){ xs~=[k]; xs[0]+=1; return xs; }
+def set(xs:!ℕ[],k:!ℕ){ xs[0]+=k; return total(xs); }
+def a1(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; g:=[3,0,0]:!ℕ[]; if ¬c { g~=[3]; r+=g.length; } return (c,d,r); }
+def a2(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; g:=[3,0,0]:!ℕ[]; if ¬c { if g.length=3 { g~=[3]; } r+=g.length; } return (c,d,r); }
+def a3(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; g:=[[3],[0]]:!ℕ[][]; if ¬c { g~=[[3]]; r+=g.length; } return (c,d,r); }
+def a4(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; g:=[[3],[0]]:!ℕ[][]; if ¬c { if g.length=2 { g~=[[3]]; } r+=g.length; } return (c,d,r); }
+def a5(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; g:=[3,0,0]:!ℕ[]; if d { r-=1; } else { if g.length=3 { g~=[3]; } r+=g.length; } return (c,d,r); }
+def a6(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; g:=[3,0,0]:!ℕ[]; k:=1; if ¬c { if g.length=3 { k+=3; } r+=g[0]+k; } return (c,d,r); }
+def a7(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; g:=[3,0,0]:!ℕ[]; if ¬c { if g.length=3 { g[0]+=3; } r+=g[0]; } return (c,d,r); }
+def a8(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; g:=[3,0,0]; if ¬c { if g[1]=0 { g~=[3]; r+=g[3]; } } return (c,d,r); }
+def a9(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; t:=([1]:!ℕ[],2); if ¬c { if t[1]=2 { t[0]~=[3]; } r+=t[0].length; } return (c,d,r); }
+def a10(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; m:=3; g:=[3,0,0]:!ℕ[]; if ¬c { if g.length=3 { m=-m; } r+=(m·m) coerce !ℕ; } return (c,d,r); }
+def a11(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; m:=3; g:=[3,0,0]:!ℕ[]; if ¬c { while g.length<5 { g~=[1]; } r+=g.length; } return (c,d,r); }
+def a12(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; w:=[1,2]:!ℕ[]; if ¬c { if w.length=2 { r+=w[0]; r+=total(grown(w,1)); } } return (c,d,r); }
+def a13(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; w:=[1,2]:!ℕ[]; if ¬c { if w.length=2 { r+=set(w,2); } } return (c,d,r); }
+def a14(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; w:=[1,2]:!ℕ[]; if ¬c { r+=set(w,2); } return (c,d,r); }
+def a15(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; w:=[1,2]:!ℕ[]; if ¬c { if d { r+=set(w,2); } else { r+=w[0]; } } return (c,d,r); }
+def a16(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; w:=[1,2]:!ℕ[]; for i in 0..2 { if ¬c { if d { r+=set(w,2); } else { r+=w[0]; } } } return (c,d,r); }
+def a17(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; w:=[1,2]:!ℕ[]; if ¬c { if d { if r[0]=0 { r[1]:=X(r[1]); phase(0.1·set(w,2)); } } } return (c,d,r); }
+def a18(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; w:=[1,2]:!ℕ[]; if ¬c { w=grown(w,3); if d { r+=w[0]; } r+=w.length; } return (c,d,r); }
+def a19(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; w:=[1,2]:!ℕ[]; if ¬c { if w[1]=2 { w=grown(w,3); } r+=total(w); } return (c,d,r); }
+def a20(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; g:=[[1,2],[3]]:!ℕ[][]; if ¬c { if g[1][0]=3 { g[0]=grown(g[0],3); } r+=total(g[0]); } return (c,d,r); }
+def a21(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; w:=[1,2]:!ℕ[]; if ¬c { if w[1]=2 { (a,b):=(grown(w,3),5); r+=total(a)+b; } } return (c,d,r); }
+def a22(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; w:=[1,2]:!ℕ[]; if ¬c { if w[1]=2 { v:=w; v[0]=3; r+=v[0]; } } return (c,d,r); }
+def a23(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; w:=[1,2]:!ℕ[]; if ¬c { if w[1]=2 { for i in 0..2 { w[i]+=i+1; r+=w[i]; } } } return (c,d,r); }
+def a24(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; w:=[1,2]:!ℕ[]; if ¬c { if w[1]=2 { (w[0],w[1])=(w[1],w[0]); r+=w[0]; } } return (c,d,r); }
+def a25(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; w:=[1,2]:!ℕ[]; if ¬c { if w[1]=2 { w=w[1..2]~w[0..1]~[4]; r+=w[0]; } r+=w.length; } return (c,d,r); }
+def a26(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; k:=5; if ¬c { if k%2=1 { while k%2=1 { k=k/2 coerce !ℕ; r+=1; } } } return (c,d,r); }
+def a27(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; w:=[1,2]:!ℕ[]; if ¬c { w=grown(w,3); if d { r+=w[0]; } r+=w.length; } return (c,d,r); }
+def a28(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; w:=[1,2]:!ℕ[]; if ¬c { w=grown(w,3); r+=w.length; } return (c,d,r); }
+def a29(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; w:=[1,2]:!ℕ[]; w=grown(w,3); if d { r+=w[0]; } r+=w.length; return (c,d,r); }
+def a30(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; w:=[1,2]:!ℕ[]; if ¬c { w=grown(w,3); if d { r+=1; } r+=w.length; } return (c,d,r); }
+def a31(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; w:=[1,2]:!ℕ[]; if ¬c { w=grown(w,3); if d { r+=w[0]; } phase(0.1·w.length); } return (c,d,r); }
+def a32(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; w:=[1,2]:!ℕ[]; if ¬c { w=grown(w,3); if d { r+=w[0]; } else { r+=2; } d:=H(d); r+=w.length; } return (c,d,r); }
+def a33(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; w:=[1,2]:!ℕ[]; if ¬c { v:=grown(w,3); if d { r+=v[0]; } r+=v.length; } return (c,d,r); }
+def a34(){ c:=H(0:𝔹); r:=0:uint[4]; g:=[3,0,0]:!ℕ[]; if ¬c { g~=[3]; r+=g.length; } return (c,r); }
+def a35(){ c:=H(0:𝔹); d:=H(1:𝔹); r:=0:uint[4]; g:=[3,0,0]:!ℕ[]; if ¬c { if d { g~=[3]; r+=g.length; } else { r+=1; } } return (c,d,r); }
+def a36(){ c:=H(0:𝔹); r:=0:uint[4]; g:=[3,0,0]:!ℕ[]; if ¬c { if r[0]=0 { g~=[3]; r+=g.length; } else { r-=1; } } return (c,r); }
+def a37(){ c:=H(0:𝔹); r:=0:uint[4]; g:=[3,0,0]:!ℕ[]; if ¬c { if g.length=3 { g~=[3]; } r+=g.length; } return (c,r); }
+def a38(){ c:=H(0:𝔹); r:=0:uint[4]; g:=[[3],[0]]:!ℕ[][]; if ¬c { g~=[[3]]; r+=g.length; } return (c,r); }
+def a39(){ c:=H(0:𝔹); r:=0:uint[4]; g:=[[3],[0]]:!ℕ[][]; if ¬c { if g.length=2 { g~=[[3]]; } r+=g.length; } return (c,r); }
+def a40(){ c:=H(0:𝔹); r:=0:uint[4]; e:=[0:𝔹,1:𝔹,0:𝔹]; g:=[[3],[0]]:!ℕ[][]; if ¬c { if g.length=2 { g~=[[3]]; } e[g.length-1]:=X(e[g.length-1]); } return (c,e); }
+def a41(){ c:=H(0:𝔹); r:=0:uint[4]; e:=[0:𝔹,1:𝔹,0:𝔹]; g:=[3,0]:!ℕ[]; if ¬c { if g.length=2 { g~=[3]; } e[g.length-1]:=X(e[g.length-1]); } return (c,e); }
+def a42(){ c:=H(0:𝔹); r:=0:uint[4]; e:=[0:𝔹,1:𝔹,0:𝔹]; g:=[3,0]:!ℕ[]; if ¬c { g~=[3]; e[g.length-1]:=X(e[g.length-1]); } return (c,e); }

@@ -1655,6 +1655,34 @@ class ProbeTests(unittest.TestCase):
             with self.subTest(batch=number):
                 self.assertEqual(random_components.compare(silq, slq2d, number)[0], [])
 
+    def test_what_the_other_block_starts_with(self):
+        # Numbers and arrays that the first block of a quantum condition changes are what they were for the second one.
+        self.superposed("otherblock.slq", ["b1(H(0:𝔹),3)", "b2(H(0:𝔹),0:𝔹,3)", "b3(H(0:𝔹),2)", "b4(H(0:𝔹),2)", "b5(H(0:𝔹),H(0:𝔹),1)", "b6(H(0:𝔹),H(0:𝔹))",
+                                          "b7(H(0:𝔹),bits(),2)", "b8(H(0:𝔹),2)", "c1(H(0:𝔹),H(0:𝔹),bits(),2)", *(f"c{k}(H(0:𝔹),H(0:𝔹),3)" for k in (2, 3, 4)),
+                                          "d1()", *(f"d{k}([2,7]:!ℕ[])" for k in (2, 3, 4)), "d5([[1,2],[0]]:!ℕ[][])"], "otherblock")
+
+    def test_what_the_rounds_inside_of_a_condition_compute(self):
+        # Powers, places and numbers in the rounds of a loop inside of a quantum condition; numbers that a block changes as others.
+        self.superposed("ownrounds.slq", ["d1()", "d2(3)", *(f"d{k}()" for k in range(3, 10)), *(f"e{k}()" for k in range(1, 7))], "ownrounds")
+
+    def test_components_that_get_other_types_in_a_condition(self):
+        # `t:=(0,3); if b { t[0]=3; t[1]=0; … }`: the variable is laid out in another way for the rows of the block.
+        self.superposed("othertypes.slq", [*(f"g{k}()" for k in range(1, 29)), *(f"g{k}(2)" for k in range(29, 52)), *(f"g{k}(1)" for k in range(29, 38)),
+                                          *(f"k{k}()" for k in range(1, 7)), "k7(2)", "k8(2)", "k9(2)", "k9(1)"], "othertypes")
+
+    def test_what_each_basis_state_changes_in_a_block(self):
+        # `if c { if n=2 { w~=[3]; } … }`: the array of the function is what it was for the next row, and for the next block.
+        self.superposed("growing.slq", [f"a{k}()" for k in range(1, 43)], "growing")
+
+    def test_random_blocks_that_change_numbers(self):
+        # Programs that tests/random_blocks.py makes up.
+        import random_blocks
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number in range(1, 13):
+            with self.subTest(program=number):
+                wrong, refused = random_blocks.compare(silq, slq2d, number)
+                self.assertTrue(refused or not wrong, wrong)
+
     def test_random_changes_match_the_interpreter(self):
         import random_changes
         silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))

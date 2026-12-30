@@ -472,6 +472,18 @@ private:
 		if(auto id=cast(Identifier)lhs){ whole=whole.or(numbersOf(id,null)); return; }
 		rest=rest.or(occ(lhs));
 	}
+	// The blocks of a condition on qubits run one after the other. For the frontend, each has the variables for itself: what the
+	// first one uses up, the second one still needs as it was, if it reads it.
+	static bool bothRun(IteExp ie){ return !ie.cond.type||!ie.cond.type.isClassical(); }
+	void usedInFirst(Expression e,Names other){
+		if(!e||!marking||cast(Type)e||cast(FunctionDef)e||cast(LambdaExp)e) return;
+		long[] path;
+		if(!e.constLookup&&!e.implicitDup&&e.type&&mayStore(e.type)) if(auto id=root(e,path)) if(id.meaning&&!cast(FunctionDef)id.meaning)
+			if(id.meaning.getName in barred||numbersOf(id,path).meets(other)) besides[cast(void*)e]=true;
+		if(auto le=cast(LetExp)e){ usedInFirst(le.s,other); usedInFirst(le.e,other); return; }
+		if(auto we=cast(WithExp)e) usedInFirst(we.itrans,other);
+		foreach(x;e.components) usedInFirst(x,other);
+	}
 	static bool calls(Expression lhs){
 		while(auto ta=cast(TypeAnnotationExp)lhs) lhs=ta.e;
 		if(auto tpl=cast(TupleExp)lhs) return tpl.e.any!(x=>calls(x));
@@ -482,7 +494,12 @@ private:
 		if(!e) return after;
 		if(auto ce=cast(CompoundExp)e){ foreach_reverse(x;ce.s) after=flow(x,after); return after; }
 		if(auto ce=cast(CommaExp)e) return flow(ce.e1,flow(ce.e2,after));
-		if(auto ie=cast(IteExp)e) return value(ie.cond,flow(ie.then,after).or(flow(ie.othw,after)));
+		if(auto ie=cast(IteExp)e){
+			auto other=flow(ie.othw,after);
+			if(!bothRun(ie)) return value(ie.cond,flow(ie.then,after).or(other));
+			usedInFirst(ie.then,other);
+			return value(ie.cond,flow(ie.then,after.or(other)).or(other));
+		}
 		if(auto fe=cast(ForExp)e){
 			auto at=rounds(after,(Names n)=>flow(fe.bdy,n));
 			Names r=at;
@@ -568,7 +585,10 @@ private:
 		if(auto ie=cast(IteExp)e){
 			// The condition is computed before one of the blocks, and only one of them.
 			visit(ie.cond,outside.or(occ(ie.then)).or(occ(ie.othw)),after);
-			foreach(b;[ie.then,ie.othw]) if(b&&b.s.length==1) visit(b.s[0],outside,after);
+			immutable both=bothRun(ie);
+			auto other=both?occ(ie.othw):Names.init;
+			if(both) usedInFirst(ie.then,other);
+			foreach(b;[ie.then,ie.othw]) if(b&&b.s.length==1) visit(b.s[0],b is ie.then?outside.or(other):outside,after);
 			return;
 		}
 		if(cast(AndThenExp)e||cast(OrElseExp)e){
@@ -4344,14 +4364,16 @@ final class Emitter{
 		return look(p);
 	}
 	// What is around the statement per row that is being emitted, for what is done before its rows.
-	static struct Around{ string[string] locals, enclosing; string[] before; int indent; }
+	static struct Around{ string[string] locals, enclosing; string[] before; int indent; CTy[string] holds; }
 	Around kernelAround;
 	T outside(T)(T delegate() dg){
-		auto k=kernel, inner=locals, innerLines=lines, innerEnclosing=enclosing, innerIndent=indent;
+		auto k=kernel, inner=locals, innerLines=lines, innerEnclosing=enclosing, innerIndent=indent, innerHolds=holds;
 		immutable kernels=kernelCounter;
+		holds=kernelAround.holds;
 		kernel=null; locals=kernelAround.locals; enclosing=kernelAround.enclosing; lines=kernelAround.before; indent=kernelAround.indent-2;
 		scope(exit){
 			kernelAround.locals=locals; kernelAround.before=lines;
+			holds=innerHolds;
 			kernel=k; locals=inner; lines=innerLines; enclosing=innerEnclosing; indent=innerIndent;
 			enforce(kernels==kernelCounter,"slq2d: internal error: a statement per row before another one");
 		}
@@ -5475,6 +5497,8 @@ final class Emitter{
 		// (A vector without components: nothing is stored of it. Whoever asks for a component finds that out, see `slqNeverOf`.)
 		if(!define&&key !in locals&&!(kernel !is null&&key in enclosing)&&t.kind==K.tuple&&!t.elems.length&&!t.typeVal&&!t.never) return t.cname()~"()";
 		if(kernel!is null){
+			// (What it is held in from here on, up to the end of the statement: see `kernelBlock`.)
+			if(define) holds[name]=t;
 			// A per-row statement may read the function's classical variables
 			// and define its own, nothing else: a classical variable that a
 			// quantum condition would turn quantum is not supported.
@@ -5604,16 +5628,21 @@ final class Emitter{
 	// Of two blocks, one runs, or each on a state of its own: the second starts
 	// with the variables in what they were in before the first, and after
 	// them they are in what the blocks that go on have left them in.
-	static struct Turns{ CTy[string] before, first; bool gone; }
-	Turns turns(){ Turns r; r.before=holds.dup; return r; }
-	void nextTurn(ref Turns r){ r.first=holds; r.gone=failed; holds=r.before.dup; }
+	// (So do the copies that a block has which runs as a ghost, see `ghostCopy`.)
+	static struct Turns{ CTy[string] before, first, ghostBefore, ghostFirst; bool gone; }
+	Turns turns(){ Turns r; r.before=holds.dup; r.ghostBefore=ghostTypes.dup; return r; }
+	void nextTurn(ref Turns r){ r.first=holds; r.ghostFirst=ghostTypes; r.gone=failed; holds=r.before.dup; ghostTypes=r.ghostBefore.dup; }
 	void endTurns(ref Turns r){
 		if(r.gone) return;
-		if(failed){ holds=r.first; return; }
-		foreach(name,t;r.first){
-			auto was=name in r.before;
-			if(!was||was.key()!=t.key()) holds[name]=t;
+		if(failed){ holds=r.first; ghostTypes=r.ghostFirst; return; }
+		static void changed(CTy[string] before,CTy[string] first,ref CTy[string] now){
+			foreach(name,t;first){
+				auto was=name in before;
+				if(!was||was.key()!=t.key()) now[name]=t;
+			}
 		}
+		changed(r.before,r.first,holds);
+		changed(r.ghostBefore,r.ghostFirst,ghostTypes);
 	}
 	bool[string] quantumNames; // per function: names that are quantum variables somewhere in it
 	bool[string] quantumBorn;  // per function: names defined as a quantum variable as a whole
@@ -6650,7 +6679,11 @@ final class Emitter{
 	// own, if a component is written). False where only some rows run the
 	// statement.
 	bool ownWrite(string name,CTy t,bool component=false){
-		if(!outer(slotKey(name,t))) return true;
+		if(!outer(slotKey(name,t))){
+			// (The other block may have given it a value as a whole, and here it is still what it was: `if q { w=v; } else { w[0]=1; }`.)
+			if(component&&stored(t)) if(auto own=slotKey(name,t) in kernelClassical) own.copied=true;
+			return true;
+		}
 		if(mask!="null"||declaring) return false;
 		local(name,t,true);
 		if(component&&stored(t)) kernelClassical[slotKey(name,t)].copied=true;
@@ -7799,6 +7832,10 @@ final class Emitter{
 				if(hasEffect(ab.e1)){ stop=true; return; }
 				value(ab.e2);
 				target(ab.e1);
+				// (And the lengths that it defines on the way: `if q { v := f(w); if p { … } r += v.length; }`.)
+				if(auto de=cast(DefineExp)e) foreach(w;de.witnesses) here[w.getName]=true;
+				if(auto ae=cast(AssignExp)e) foreach(w;ae.witnesses) here[w.getName]=true;
+				walk(ab.e2,(x){ if(auto oe=cast(OpenExp)x) if(oe.declares) foreach(w;oe.witnesses) here[w.getName]=true; });
 				return;
 			}
 			stop=true;
@@ -7897,12 +7934,16 @@ final class Emitter{
 		auto name=format("k%s",kernelCounter++);
 		auto outerLocals=locals, outerLines=lines, outerEnclosing=enclosing;
 		auto outerAround=kernelAround;
-		kernelAround=Around(outerLocals,outerEnclosing,null,indent+2); kernelSizes=null;
+		auto outerHolds=holds;
+		kernelAround=Around(outerLocals,outerEnclosing,null,indent+2,outerHolds); kernelSizes=null;
 		scope(exit) kernelAround=outerAround;
+		scope(failure) holds=outerHolds;
+		holds=holds.dup;
 		locals=null; lines=null; enclosing=outerLocals; kernel="qi"; indent+=2; kernelWrites=null; kernelTurns=null; kernelTrees=null; kernelTreeTurns=null; kernelClassical=null; kernelNowClassical=null; kernelProbes=false; kernelAnyRow=false; kernelGone=null; kernelScratch=null; kernelNumbers=null; kernelModuli=null; kernelWidths=null;
 		scope(failure){ kernel=null; }
 		immutable sitesBefore=rowSites;
 		emitBody();
+		holds=outerHolds;
 		auto numbers=kernelNumbers;
 		auto inner=locals, bodyLines=lines, used=kernelTrees, classical=kernelClassical, gone=kernelGone;
 		bool probes=kernelProbes, anyRow=kernelAnyRow;
@@ -8012,7 +8053,7 @@ final class Emitter{
 		immutable blends=stretch&&mask in stretchOwn&&(masksItself||!bodyLines.any!(l=>l.canFind("slq_")||l.canFind("qTurn")));
 		string leave=mask!="null"&&!(blends&&masksItself)?"\t\tif("~(anyRow?"!qProbing&&":"")~"!"~mask~".v[qi]) continue;":null;
 		string[] taken, given;
-		auto head=ownCopies(bodyLines,leave,outerLocals,taken,given,blends?mask:null);
+		auto head=ownCopies(bodyLines,leave,outerLocals,inner,taken,given,blends?mask:null);
 		if(blends) leave=null;
 		masksItself=false;
 		// (Marked for `settleGhosts`, which finds out whether it needs a ghost pass: see `slqRows`.)
@@ -8063,7 +8104,7 @@ final class Emitter{
 	// (`taken` and `given`: what a row takes out of the columns at its start
 	// and puts back at its end, if it is one of a stretch.)
 	bool masksItself; // the statement per row that is emitted has the mask in its own conditions (see `turnRows`)
-	string[] ownCopies(ref string[] body_,ref string leave,string[string] outer,out string[] taken,out string[] given,string blend=null){
+	string[] ownCopies(ref string[] body_,ref string leave,string[string] outer,string[string] inner,out string[] taken,out string[] given,string blend=null){
 		import std.string : indexOf;
 		static bool part(char c){ return c=='_'||c>='0'&&c<='9'||c>='a'&&c<='z'||c>='A'&&c<='Z'||c>=0x80; }
 		string[] head;
@@ -8105,7 +8146,9 @@ final class Emitter{
 			});
 			return found;
 		}
-		foreach(n;names.keys.sort()) if(auto d=n in outer){
+		// (Not one that the statement has a copy of already, as it does if it changes it, be it as a number of another type:
+		// `k:=1; if q { k+=1; }`.)
+		foreach(n;names.keys.sort()) if(n !in inner) if(auto d=n in outer){
 			if(![ "long","uint","Z","Amp","double" ].canFind!(t=>*d==t~" "~n~";")) continue;
 			if(body_.any!(l=>changes(l,n))) continue;
 			head~=format("auto z_%s = %s;",n,n);
@@ -8524,12 +8567,18 @@ final class Emitter{
 				kernelBlock((){ line(m~".v[qi] = ("~expr(ie.cond)~")!=0;"); });
 				flags(ie.cond);
 			}
+			immutable more=ie.othw&&(ie.othw.s.length||needsClose(ie.othw.blscope_));
+			// (What the first block assigns of the classical variables is not what the second starts with.)
+			string keep, back;
+			if(more) keepAssigned([ie.then],format("c%s",apartCounter++),keep,back);
+			if(keep.length) line(keep.stripRight);
 			auto held=turns();
 			mask=m; bstmt(ie.then); if(!failed) closeScope(ie.then.blscope_);
 			nextTurn(held);
 			scope(exit) endTurns(held);
 			failed=false;
-			if(ie.othw&&(ie.othw.s.length||needsClose(ie.othw.blscope_))){
+			if(back.length) line(back.stripRight);
+			if(more){
 				auto m2=format("qm%s",kernelCounter++);
 				masks~=m2;
 				line(format("%s = qClear(%s);",m2,m2~"s"));
@@ -9750,7 +9799,13 @@ final class Emitter{
 		if(auto ce=cast(CompoundExp)e) return !(ce.blscope_&&needsClose(ce.blscope_))&&ce.s.all!(x=>sure(x));
 		// (`let t := x ⊕ y in t`, as the frontend makes a value that is defined of an expression.)
 		if(auto le=cast(LetExp)e) return le.s&&sure(le.s)&&le.e&&le.e.type&&sure(le.e)&&word(le.e);
-		if(auto fe=cast(ForExp)e) return withCounter(fe,()=>sure(fe.bdy));
+		if(auto fe=cast(ForExp)e){
+			// (A loop inside of a statement: what its rounds compute is not one value, so none of it can come before the rows.)
+			immutable was=tabling;
+			tabling=false;
+			scope(exit) tabling=was;
+			return withCounter(fe,()=>sure(fe.bdy));
+		}
 		if(auto re=cast(RepeatExp)e) return !mentionsQuantum(re.num)&&span(re.num).known&&sure(re.num)&&sure(re.bdy);
 		if(auto fe=cast(ForgetExp)e) return !fe.val;
 		if(auto ie=cast(IteExp)e) return sure(ie.cond)&&word(ie.cond)&&sure(ie.then)&&sure(ie.othw);
@@ -18272,7 +18327,7 @@ final class Emitter{
 	string ghostCopy(string name,CTy t,bool define){
 		auto key=slotKey(name,t);
 		if(key !in locals){ locals[key]=t.cname()~" "~key~";"; rowLocal[key]=true; }
-		if(define){ ghostTypes[name]=t; return key; }
+		if(define){ ghostTypes[name]=holds[name]=t; return key; }
 		if(auto h=name in ghostTypes) if(slotClass(*h)!=slotClass(t)) return coerce(slotKey(name,*h),*h,t,null);
 		return key;
 	}
@@ -19454,6 +19509,8 @@ final class Emitter{
 				line(local(name,t,true,isQuantum(newType))~" = "~longer~";");
 				return;
 			}
+			// (In a statement per row it is the array of the row that grows.)
+			if(!ownWrite(name,old)) unsupported(e,"classical variable updated by a statement that runs once per branch");
 			if(slotClass(old)==slotClass(t)) line(local(name,t,false)~" ~= "~rhs~";");
 			else{
 				auto cur=coerce(local(name,old,false),old,t,e);
