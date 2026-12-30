@@ -4664,7 +4664,15 @@ bool hbPromote(HV f,HV[] items,HT t,ref HB r){
 		}
 	}
 	auto bits=hbRoom(n*t.n);
+	// (Most of these functions make a number of so many bits of what they get, and nothing else.)
+	size_t width;
+	immutable plain=n>1&&hqMakesUint(f,onState?hqFnOf(f).v[1]:hqFnOf(f).v[5],width)&&width==t.n&&t.eq(hqUintType(width));
 	foreach(j,ref x;items){
+		if(plain&&x.k==HK.int_){
+			if(x.i.small&&width<=64) hbPut(bits,j*width,width,cast(ulong)x.i.val);
+			else{ auto v=hbUint(width,x.i); hbInto(v,0,width,bits,j*width); }
+			continue;
+		}
 		HV[] rc; HB[] rq;
 		if(!onState) hqCallAsCRev(f,[x],null,null,rc,rq,1);
 		else{
@@ -4679,6 +4687,20 @@ bool hbPromote(HV f,HV[] items,HT t,ref HB r){
 	r=hbOfWords(HT.vector(n,t),bits);
 	if(keep){ hbDrop(kept.v); *kept=HbPromoted(items,f.items,f.tag,t,r); hbShare(r); }
 	return true;
+}
+// Whether a function (`fi`: as it is lowered) gives `silq_builtin.alloc_uint` of its one argument, for numbers of `width` bits.
+private bool hqMakesUint(HV f,uint fi,out size_t width){
+	if(fi==vmNone) return false;
+	auto g=&hqVFns[fi];
+	if(g.kind!=VKind.code||g.mode==VMode.cls||g.cargs.length!=f.items.length+1) return false;
+	if(!g.read) hqVmRead(g);
+	if(g.stated.length!=1) return false;
+	auto s=&g.stated[0];
+	if(s.op!=VOp.callQ||s.aux!=VTarget.builtin||hqVIds[s.more[0]]!=hqBuiltinId("silq_builtin.alloc_uint")||s.more[2]||s.more[3]||s.more[4]) return false;
+	if(s.cc.length||s.qc.length||s.ca.length!=2||s.qrt.length!=1||g.qouts.length!=1||g.qouts[0]!=s.qrt[0]||s.ca[1]!=g.cargs[$-1]) return false;
+	foreach(ref x;g.fixed) if(x.r==s.ca[0]) return hvSize(x.v,width);
+	foreach(j,r;g.cargs[0..$-1]) if(r==s.ca[0]) return hvSize(f.items[j],width);
+	return false;
 }
 private bool hvSize(ref const HV v,out size_t n){ if(v.k!=HK.int_||!v.i.small||v.i.val<0) return false; n=cast(size_t)v.i.val; return true; }
 // A value many times. (It stays.)
@@ -6352,6 +6374,13 @@ __gshared bool hqVmProfiling;
 shared static this(){ import core.stdc.stdlib : getenv; auto e=getenv("SLQ_HQ_PROFILE"); hqVmProfiling=e !is null; if(e !is null&&e[0]>'1'&&e[1]) hqVmNextDump=1UL<<((e[0]-'0')*10+e[1]-'0')%64; }
 __gshared ulong hqVmVisits, hqVmNextDump=1UL<<28; // (SLQ_HQ_PROFILE=20: also after 2^20 statements, and each time that there are twice as many)
 __gshared ulong[ulong] hqVmCalls; // (caller·2^32 + callee: how often)
+__gshared ulong[ulong] hqVmKinds; // (what kinds of statements ran, those whose conditions hold)
+private void hqVmRan(ref VS s){
+	ulong key=s.op;
+	if(s.op==VOp.cb) key|=cast(ulong)s.aux<<8;
+	else if(s.op==VOp.callCls||s.op==VOp.callAsC||s.op==VOp.callQ) key|=cast(ulong)s.aux<<8|(s.aux==VTarget.builtin?(cast(ulong)s.more[0]<<32|cast(ulong)(s.more[2]!=0)<<24):0);
+	hqVmKinds[key]++;
+}
 __gshared uint hqVmCur=uint.max;
 __gshared uint[] hqVmStack; // (the functions that are running, the first first)
 shared static ~this(){ if(hqVmProfiling) hqVmDump(); }
@@ -6382,6 +6411,21 @@ void hqVmDump(){
 		string name(uint f){ return f==uint.max?"(the program)":hqVFns[f].name; }
 		int how(uint f){ return f==uint.max?-1:cast(int)hqVFns[f].mode; }
 		fprintf(stderr,"%12llu %.*s (%d) <- %.*s (%d)\n",hqVmCalls[key],cast(int)name(to).length,name(to).ptr,how(to),cast(int)name(from).length,name(from).ptr,how(from));
+	}
+	ulong[] kinds=hqVmKinds.keys;
+	kinds.sort!((a,b)=>hqVmKinds[a]>hqVmKinds[b]);
+	fprintf(stderr,"kinds of statements:\n");
+	foreach(key;kinds[0..kinds.length<40?kinds.length:40]){
+		import std.conv : to;
+		immutable op=cast(VOp)(key&0xff);
+		string what=to!string(op);
+		if(op==VOp.cb) what~=" "~to!string(cast(CB)(key>>8));
+		else if(op==VOp.callCls||op==VOp.callAsC||op==VOp.callQ){
+			immutable t=cast(VTarget)(key>>8&0xff);
+			what~=" "~to!string(t);
+			if(t==VTarget.builtin) what~=" "~hqVStrs[cast(size_t)(key>>32)]~(key>>24&1?" (rev)":"");
+		}
+		fprintf(stderr,"%12llu %.*s\n",hqVmKinds[key],cast(int)what.length,what.ptr);
 	}
 	// (What is running now: the functions that are, each with how many times it is there in a row.)
 	fprintf(stderr,"running:\n");
@@ -6418,7 +6462,15 @@ void hqVmRun(VMode mode,Q)(VFn* f,HV[] cv,Q[] qv,Q[][] sv,HC ctl,uint fi=uint.ma
 	hqFrame=&here;
 	scope(exit){ if(hqVmProfiling&&fi!=uint.max){ hqVmStack=hqVmStack[0..$-1]; hqVmStack.assumeSafeAppend(); } hqVmCur=outer; hqFrame=here.up; }
 	foreach(ref x;f.fixed) cv[x.r]=x.v;
-	foreach(k,ref s;f.stated){ here.at=k; hqVmStmt!mode(s,cv,qv,sv,ctl); }
+	auto stated=f.stated;
+	for(size_t k=0;k<stated.length;){
+		auto s=&stated[k];
+		here.at=k;
+		if(!hqVmHolds!mode(*s,cv,qv,k)) continue;
+		if(hqVmProfiling) hqVmRan(*s);
+		hqVmStmt!mode(*s,cv,qv,sv,ctl);
+		k++;
+	}
 	ulong gave=0;
 	if(here.own) foreach(j,x;f.retOwn) if(j<64&&x!=255&&(here.own>>x&1)) gave|=1UL<<j;
 	hqGaveOwn=gave;
@@ -6434,6 +6486,22 @@ void hqVmRead(VFn* f){
 		else r[k++]=s;
 	}
 	f.stated=r[0..k];
+	// (Where a condition does not hold, it does not for the statements after this one that have it as well.)
+	size_t facts=0;
+	foreach(ref s;f.stated) facts+=s.cc.length+s.qc.length;
+	auto room=new uint[facts];
+	foreach_reverse(j,ref s;f.stated){
+		immutable m=s.cc.length+s.qc.length;
+		auto to=room[$-m..$]; room=room[0..$-m];
+		auto t=j+1<k?&f.stated[j+1]:null;
+		foreach(i,ref x;to){
+			immutable q=i>=s.cc.length, fact=q?s.qc[i-s.cc.length]:s.cc[i];
+			x=cast(uint)(j+1);
+			// (Of a whole call the classical part runs, whatever the qubits are.)
+			if(t !is null&&!(q&&t.fl&VFl.whole)) foreach(l,y;q?t.qc:t.cc) if(y==fact){ x=t.skip[(q?t.cc.length:0)+l]; break; }
+		}
+		s.skip=to;
+	}
 	f.read=true;
 }
 // The functions that are running, each at one of its statements, the innermost first. (`node`: that as a number, see `hqNode`.)
@@ -6543,6 +6611,7 @@ void hqWhere(SlqError e){
 private struct VS{
 	VOp op; uint fl, aux, where;
 	const(uint)[] cc, qc, ca, qca, qia, crt, qrt, more, given, made;
+	const(uint)[] skip; // for each of its conditions, `cc` and then `qc`: which statement is next if that does not hold
 }
 private VS hqVmParse(const(uint)[] s){
 	VS r;
@@ -6554,10 +6623,14 @@ private VS hqVmParse(const(uint)[] s){
 	r.more=s[at..$];
 	return r;
 }
+// Whether the conditions of a statement hold: the classical ones, and on classical values for the qubits the others as well. If not,
+// `next` is the statement where the program goes on.
+pragma(inline,true) private bool hqVmHolds(VMode mode,Q)(ref VS s,HV[] cv,Q[] qv,ref size_t next){
+	foreach(j,x;s.cc) if(hvB(cv[x>>1])!=((x&1)!=0)){ next=s.skip[j]; return false; }
+	static if(mode==VMode.bits) foreach(j,x;s.qc) if(hbBit(qv[x>>1])!=((x&1)!=0)){ next=s.skip[s.cc.length+j]; if(s.fl&VFl.whole) hqVmWholeCls(s,cv); return false; }
+	return true;
+}
 private void hqVmStmt(VMode mode,Q)(ref VS s,HV[] cv,Q[] qv,Q[][] sv,HC ctl){
-	// The classical part of the condition, and on classical values for the qubits the quantum part as well.
-	foreach(x;s.cc) if(hvB(cv[x>>1])!=((x&1)!=0)) return;
-	static if(mode==VMode.bits) foreach(x;s.qc) if(hbBit(qv[x>>1])!=((x&1)!=0)){ if(s.fl&VFl.whole) hqVmWholeCls(s,cv); return; }
 	// On the state, the quantum part makes the control: the rows where its qubits are what it says.
 	static if(mode==VMode.state){
 		HC k=s.qc.length?hcFor(ctl,s.qc,qv):ctl;
@@ -6618,6 +6691,17 @@ private void hqVmStmt(VMode mode,Q)(ref VS s,HV[] cv,Q[] qv,Q[][] sv,HC ctl){
 			static if(mode==VMode.state) hqForget(qv[s.qia[0]],k); else static if(mode==VMode.bits) hbDrop(qv[s.qia[0]]);
 			return;
 		case VOp.callCls, VOp.callAsC, VOp.callQ:
+			// (Most calls: of a function, from the registers of this one, or of a builtin on bits. The others go through lists of arguments.)
+			if(!s.more[3]&&!s.more[4]){
+				if(s.op==VOp.callCls&&s.aux==VTarget.fn){ hqVmClsAt(s.more[0],s,cv); return; }
+				static if(mode!=VMode.cls) if(s.op==VOp.callQ){
+					if(s.aux==VTarget.fn&&hqVFns[s.more[0]].kind==VKind.code){ hqVmFnAt!mode(s,s.more[0],cv,qv,k); return; }
+					static if(mode==VMode.bits) if(s.aux==VTarget.builtin&&!hqFollowing&&s.ca.length<=hqFew&&s.qca.length<=hqFew&&s.qia.length<=hqFew){
+						hqVmBuiltinOnBits(s,hqVIds[s.more[0]],hqVStrs[s.more[0]],s.more[2]!=0,cv,qv);
+						return;
+					}
+				}
+			}
 			hqVmCall!mode(s,cv,qv,sv,k);
 			return;
 	}
@@ -6651,6 +6735,23 @@ private void hqVmWholeCls(ref VS s,HV[] cv){
 	hqCallCls(c[0],c[1..$],rc);
 	if(rc.length<s.crt.length) slqFail("slq2d: a call that gives back fewer classical results than it has; this is a bug in slq2d");
 	foreach(j,r;s.crt) cv[r]=rc[j];
+}
+// A builtin with few arguments on classical values for its qubits, from the registers and back.
+enum hqFew=6;
+private void hqVmBuiltinOnBits(ref VS s,uint id,string name,bool rev,HV[] cv,HB[] qv){
+	enum of(string name)=hqBuiltinId(name);
+	// (Those that a program is full of.)
+	if(id==of!"qbuiltin.alloc_unit"&&s.qia.length==rev&&!s.ca.length&&!s.qca.length){ if(!rev) qv[s.qrt[0]]=hbUnit(); return; }
+	if(id==of!"qbuiltin.dup"&&!rev&&s.qca.length==1&&!s.qia.length&&!s.ca.length){ auto v=qv[s.qca[0]]; hbShare(v); qv[s.qrt[0]]=v; return; }
+	HV[hqFew] c=void; HB[hqFew] qc=void, qi=void;
+	foreach(j,r;s.ca) c[j]=cv[r];
+	foreach(j,r;s.qca) qc[j]=qv[r];
+	foreach(j,r;s.qia) qi[j]=qv[r];
+	HV[] rc; HB[] rq;
+	hqBuiltinAsCDir(id,name,rev,c[0..s.ca.length],qc[0..s.qca.length],qi[0..s.qia.length],rc,rq);
+	if(rc.length<s.crt.length||rq.length<s.qrt.length) slqFail("slq2d: a call that gives back fewer results than it has; this is a bug in slq2d");
+	foreach(j,r;s.crt) cv[r]=rc[j];
+	foreach(j,r;s.qrt) qv[r]=rq[j];
 }
 private void hqVmCall(VMode mode,Q)(ref VS s,HV[] cv,Q[] qv,Q[][] sv,HC k){
 	immutable target=cast(VTarget)s.aux, what=s.more[0], how=s.more[1], rev=s.more[2]!=0, save=s.more[3], restore=s.more[4];
