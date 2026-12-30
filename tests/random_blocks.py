@@ -7,7 +7,8 @@
 makes up COUNT programs, numbered from FIRST. In the blocks of conditions on qubits, one in the other, they change numbers
 (`k+=1`), arrays of numbers and of arrays, components of them and of tuples, by themselves and in calls that change what
 they are given, and use them there, as a function does that holds what they were before: in phases, sums, powers,
-conditions, bounds of loops, rounds of loops and calls. The block for the other basis states has them as they were before
+conditions, indices, bounds of loops, rounds of loops and calls, and in what is done to a register, an array of qubits, a
+tuple and an array of arrays. The block for the other basis states has them as they were before
 the condition, whichever way the blocks are done, and nothing has them after it (Silq does not allow it): then they are
 defined anew. slq2d has to end in the state that the simulator ends in: as it is, when no gate waits and when they do (see
 SMALL in random_walks.py).
@@ -133,7 +134,13 @@ class Blocks:
             at, k = rng.randint(0, 2), rng.randint(1, 2)
             ways += [f"e[({number})%3]:={rng.choice(['X', 'H'])}(e[({number})%3]);", f"for i in 0..{rng.randint(2, 3)} {{ e[i]:=turn(e[i],{number}); }}",
                      f"if e[{at}] {{ e[{(at + k) % 3}]:=rotY(0.1·({number}),e[{(at + k) % 3}]); }}", f"with {{ e[{at}]⊕=e[{(at + k) % 3}]; }} do {{ if e[{at}] {{ phase(0.1·{number}); }} }}"]
-        bits = sorted(free - {"r", "e"})
+        if "p" in free:
+            ways += [f"p[1]+={number};", f"p[0]:={rng.choice(['X', 'H'])}(p[0]);", f"if p[0] {{ p[1]-={number}; }}", f"p[1][({number})%2]:=X(p[1][({number})%2]);", "(p[0],p[1]):=(X(p[0]),p[1]);"]
+        if "d" in free:
+            at = rng.randint(0, 1)
+            ways += [f"d[({number})%2][0]:={rng.choice(['X', 'H'])}(d[({number})%2][0]);", f"d[{at}][1]⊕=d[{1 - at}][0];", f"for i in 0..2 {{ d[i][({number})%2]:=X(d[i][({number})%2]); }}",
+                     f"if d[{at}][0] {{ phase(0.1·{number}); }}", f"if d[{at}][1] {{ d[{1 - at}][0]:=rotY(0.1·({number}),d[{1 - at}][0]); }}"]
+        bits = sorted(free - set("repd"))
         if bits:
             q = rng.choice(bits)
             ways += [f"{q}:=turn({q},{number});", f"{q}:=rotY(0.2·({number}),{q});", f"if ({number})%2=1 {{ {q}:=X({q}); }}"]
@@ -149,12 +156,12 @@ class Blocks:
                 text, name = self.change(alive)
                 parts.append(text)
                 changed.add(name)
-            elif kind == "gate" and free - {"r", "e"}:
-                q = rng.choice(sorted(free - {"r", "e"}))
+            elif kind == "gate" and free - set("repd"):
+                q = rng.choice(sorted(free - set("repd")))
                 parts.append(f"{q}:={rng.choice(['H', 'H', 'X', 'T'])}({q});")
             elif kind == "if" and depth < 3 and free:
                 asked = rng.sample(sorted(free), rng.randint(1, min(2, len(free))))
-                condition = rng.choice(["&&", "||"]).join(rng.choice(["", "", "¬"]) + (q if q not in ("r", "e") else f"{q}[{rng.randint(0, 1)}]") for q in asked)
+                condition = rng.choice(["&&", "||"]).join(rng.choice(["", "", "¬"]) + ({"r": f"r[{rng.randint(0, 1)}]", "e": f"e[{rng.randint(0, 1)}]", "p": "p[0]", "d": f"d[{rng.randint(0, 1)}][{rng.randint(0, 1)}]"}.get(q, q)) for q in asked)
                 inside = free - set(asked)
                 before = self.plain, self.about
                 if not self.plain and rng.random() < 0.7:
@@ -189,12 +196,17 @@ class Blocks:
         rng = self.rng
         qubits = ["a", "b", "c"][:rng.randint(2, 3)]
         free = set(qubits) | {"r"} | ({"e"} if rng.random() < 0.6 else set())
+        free |= {kind for kind in "pd" if rng.random() < 0.35}
         alive = set(KINDS)
         width = rng.choice(["uint[2]", "uint[2]", "int[3]", "uint[n]", "uint[61]", "int[64]", "uint[70]"])
         lines = [f"\t{q}:=H({rng.randint(0, 1)}:𝔹);" for q in qubits]
         lines += [f"\tn:={rng.randint(2, 4)};", f"\tr:=0:{width};", "\tr[0]:=H(r[0]);" if rng.random() < 0.5 else ""]
         if "e" in free:
             lines += [f"\te:={rng.choice(['[0:𝔹,1:𝔹,0:𝔹]', 'vector(3,0:𝔹) coerce 𝔹[]', '[]:𝔹[]; e~=[1:𝔹]; e~=[0:𝔹,1:𝔹]'])};", "\te[1]:=H(e[1]);" if rng.random() < 0.7 else ""]
+        if "p" in free:
+            lines += [f"\tp:=(0:𝔹,{rng.randint(0, 3)}:uint[2]);", rng.choice(["", "\tp[0]:=H(p[0]);", "\tp[1][0]:=H(p[1][0]);"])]
+        if "d" in free:
+            lines += [f"\td:={rng.choice(['[[0:𝔹,1:𝔹],[0:𝔹,0:𝔹]]', '[[0:𝔹,1:𝔹],[1:𝔹,0:𝔹]]:𝔹[][]'])};", rng.choice(["", "\td[0][0]:=H(d[0][0]);", "\td[1][1]:=H(d[1][1]);"])]
         lines += [f"\t{name}:={KINDS[name](rng)};" for name in sorted(KINDS)]
         if rng.random() < 0.4:
             self.held = True

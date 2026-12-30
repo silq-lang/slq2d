@@ -4,14 +4,15 @@
     python3 tests/random_hqir.py SILQ HQIR SLQ2D FIRST COUNT [KIND…]
 
 takes COUNT programs, numbered from FIRST, of random_conditions.py (KIND `conditions`: gates, calls and loops under
-quantum conditions), of random_rounds.py (KIND `rounds`: sums, products, divisions and residues on a register in
-superposition) and of its own (KIND `words`: registers of 2 to 130 qubits, added, compared, shifted and copied, under
-conditions on themselves; KIND `looks`: tables and vectors that are read, written and exchanged at indices in a superposition;
-KIND `arrays`: classical arrays, arrays of these and tuples of them that change while other variables have them), or of some of
-these, or of any of them with `X` for every `H` (`conditions-x`, `rounds-x`, `words-x`:
-nothing is in superposition, and slq2d runs such a program on the bits of its qubits), compiles each with `silq --compile` and with `hqir -O3 --dump`, and has
-slq2d run both. They have to print what `silq --run` prints for the program, but for the rounding of phases, and fail where it fails.
-HQIR is the program of that name; `-` leaves its form out. With HQ_QASM=1 in the environment, slq2d also runs the circuit that `hqir -O3 --qasm` writes."""
+quantum conditions), of random_blocks.py (KIND `blocks`: numbers and arrays that change in such blocks), of random_rounds.py
+(KIND `rounds`: sums, products, divisions and residues on a register in superposition) and of its own (KIND `words`: registers
+of 2 to 130 qubits, added, compared, shifted and copied, under conditions on themselves; KIND `looks`: tables and vectors that
+are read, written and exchanged at indices in a superposition; KIND `arrays`: classical arrays, arrays of these and tuples of
+them that change while other variables have them), or of some of these, or of any of them with `X` for every `H`
+(`conditions-x`, `rounds-x`, `words-x`: nothing is in superposition, and slq2d runs such a program on the bits of its qubits),
+compiles each with `silq --compile` and with `hqir -O3 --dump`, and has slq2d run both. They have to print what `silq --run`
+prints for the program, but for the rounding of phases, and fail where it fails. HQIR is the program of that name; `-` leaves
+its form out. With HQ_QASM=1 in the environment, slq2d also runs the circuit that `hqir -O3 --qasm` writes."""
 from __future__ import annotations
 
 import os
@@ -23,6 +24,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import random_blocks
 import random_conditions
 import random_rounds
 
@@ -344,7 +346,7 @@ def twice(moved a:!ℕ[],x:!ℕ)qfree:!ℕ[]{ b:=put(a,x); c:=put(b,x+1); c[0]=b
     return helpers + "def main(){\n" + "\n".join(lines) + "\n\treturn (a,b,c,d,v,t,x,y,q);\n}\n"
 
 
-KINDS = {"conditions": random_conditions.program, "rounds": random_rounds.program, "words": words, "looks": looks, "arrays": arrays}
+KINDS = {"blocks": random_blocks.program, "conditions": random_conditions.program, "rounds": random_rounds.program, "words": words, "looks": looks, "arrays": arrays}
 KINDS.update({f"{kind}-x": lambda number, program=program: program(number).replace("H(", "X(") for kind, program in list(KINDS.items())})
 # (Silq's library computes the bits that residues need as ceil(log₂(N)) with floating-point numbers: that is one bit too
 # few for numbers a little above a power of two, from 2⁴⁹+1 on. In HQIR the residue has only these.)

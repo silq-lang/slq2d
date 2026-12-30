@@ -1730,6 +1730,10 @@ class ProbeTests(unittest.TestCase):
                 wrong, refused = random_blocks.compare(silq, slq2d, number)
                 self.assertTrue(refused or not wrong, wrong)
 
+    def test_loops_inside_of_conditions(self):
+        # Their rounds go over the rows one after the other: the powers and the numbers of each round are computed before.
+        self.superposed("loopsinside.slq", [*(f"a{k}(3)" for k in range(1, 7)), "a7(0)", "a8(2)", "a8(0)"], "loopsinside")
+
     def test_what_nothing_has_after_a_condition(self):
         h = "H(0:𝔹)"
         self.superposed("nolonger.slq", [f"n1({h},{h},{h})", f"n2({h},{h})", f"n3({h},{h})", f"n4({h},{h},{h})", f"n5({h},{h})", f"n6({h},{h},{h})", f"n7({h},{h},{h})", f"n8({h},{h},{h})",

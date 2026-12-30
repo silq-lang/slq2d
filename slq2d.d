@@ -10312,6 +10312,19 @@ final class Emitter{
 		if(auto ie=cast(IteExp)e) if(!isQuantum(ty(ie.cond))) return rounds(ie.then)+(ie.othw?rounds(ie.othw):0);
 		return 1;
 	}
+	// Whether the blocks of a condition have a loop, in themselves and not in what they call.
+	bool loopsInside(IteExp ie){
+		bool found=false;
+		void look(Expression e){
+			if(found||!e) return;
+			if(cast(ForExp)e||cast(RepeatExp)e){ found=true; return; }
+			if(auto ce=cast(CompoundExp)e) foreach(x;ce.s) look(x);
+			if(auto x=cast(IteExp)e){ look(x.then); look(x.othw); }
+			if(auto we=cast(WithExp)e){ look(we.trans); look(we.bdy); }
+		}
+		look(ie);
+		return found;
+	}
 	// Whether `x`, all that a statement computes for a row, is sure, with what is computed for it before the rows.
 	bool sureTabled(Expression statement,Expression x){
 		immutable was=tabling, mark=tabledOrder.length;
@@ -10365,8 +10378,16 @@ final class Emitter{
 			if(!hasEffect(ie.cond)&&phasesOnly(ie,angles)){ phases++; return sureTabled(ie,ie.cond); }
 			// (Several such statements in its blocks, phases among them: they go over the rows as the others do, those of the
 			// block, see `inBlocks`.)
-			if(!rowwise(ie)&&!hasEffect(ie.cond)&&sure(ie.cond)&&blocksBy(ie.othw?[ie.then,ie.othw]:[ie.then])){ maskedIfs[cast(void*)ie]=true; return true; }
-			if(!rowwise(ie)) return false;
+			// (So does a loop inside of it, which would go round and round for each row otherwise: its values are in a table then.)
+			immutable alone=rowwise(ie);
+			if((!alone||loopsInside(ie))&&!hasEffect(ie.cond)&&sure(ie.cond)){
+				immutable p=phases, o=others, births=runBirths;
+				auto born=runBorn.dup; auto first=runFirst.dup, now=runNow.dup; auto made=runMade.dup;
+				if(blocksBy(ie.othw?[ie.then,ie.othw]:[ie.then])){ maskedIfs[cast(void*)ie]=true; return true; }
+				phases=p; others=o; runBirths=births;
+				runBorn=born; runFirst=first; runNow=now; runMade=made;
+			}
+			if(!alone) return false;
 		}
 		if(plainPhase(e)){ phases++; return true; }
 		// (`with … do …`: its three parts, one after the other. If they are not all of this kind, it can still be a statement per

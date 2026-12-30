@@ -1,0 +1,35 @@
+// Loops inside of the blocks of quantum conditions: their rounds go over the rows one after the other, under the condition.
+def bits[n:!ℕ](){ x:=0:uint[n]; for i in 0..n { x[i]:=H(x[i]); } return x; }
+def a1(n:!ℕ){ c:=H(0:𝔹); x:=bits[3](); y:=0:uint[4]; if c { for i in 0..3 { if x[i] { y+=n^i; } } } return (c,x,y); }
+def a2(n:!ℕ){ c:=H(0:𝔹); x:=bits[3](); y:=0:uint[4]; if c { for i in 0..3 { if x[i] { y+=n^i; } } } else { for i in 0..2 { if x[1] { y-=i^2; } } y+=1; } return (c,x,y); }
+def a3(n:!ℕ){
+	x:=bits[3](); y:=0:uint[4];
+	if x[0]||x[1] { for i in 0..3 { t:=y+i:uint[4]; if t<n { x[2]:=X(x[2]); } forget(t=y+i:uint[4]); } }
+	return (x,y);
+}
+def a4(n:!ℕ){
+	c:=H(0:𝔹); x:=bits[3](); y:=0:uint[4]; z:=1:uint[3];
+	for k in 0..2 {
+		if c {
+			for i in 0..3 { if x[i] { y+=n^i; for j in 0..i { z+=2^j+k; } } else { z-=i; } }
+			repeat 2 { y+=1; if x[2] { y+=2; } }
+			phase(0.1·k);
+		} else { if x[1] { repeat 3 { if y[1] { z-=2; } y+=1; } } }
+		c:=H(c);
+	}
+	return (c,x,y,z);
+}
+def a5(n:!ℕ){
+	c:=H(0:𝔹); x:=vector(4,0:uint[3]);
+	for i in 0..4 { x[i][0]:=H(x[i][0]); x[i]+=i; }
+	if c { for i in 0..3 { if x[i][0] { x[i][1]:=X(x[i][1]); x[i+1]+=1; } } } else { for i in 1..4 { x[i]+=x[i-1]·n; } }
+	return (c,x);
+}
+def a6(n:!ℕ){
+	c:=H(0:𝔹); x:=bits[3](); u:=[0:𝔹,0:𝔹,0:𝔹];
+	if c { for i in 0..3 { u[i]:=X(u[i]); if x[i] { phase(0.1·n^i); } } } else { for i in 0..2 { if x[i] { u[i+1]:=X(u[i+1]); } } }
+	return (c,x,u);
+}
+// (A round that can fail, and one that nothing needs.)
+def a7(n:!ℕ){ c:=H(0:𝔹); x:=bits[2](); y:=0:uint[4]; if c { for i in 0..3 { y+=[1,2,3][i+n]; } } return (c,x,y); }
+def a8(n:!ℕ){ c:=H(0:𝔹); x:=bits[2](); y:=0:uint[4]; if c { for i in n..3 { if x[1] { y+=i; } } for i in 0..n { if x[0] { y-=i; } } } return (c,x,y); }
