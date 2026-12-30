@@ -7904,6 +7904,7 @@ final class Emitter{
 	bool[string] kernelEnds;    // what holds the variables that are gone after it
 	bool[string] kernelBorn;    // and those that it defines before anything else happens to them
 	bool kernelMoves;           // it does nothing but change variables that are there
+	bool kernelKeeps;           // (and as far as it says what becomes of them)
 	// A statement that runs per row as a whole. What it leaves behind of a
 	// variable that it ends is not written back. One that it also defines (the
 	// two that hold components that change places) is a value of the row and
@@ -7918,8 +7919,15 @@ final class Emitter{
 		foreach_reverse(i,k;keys) if(k !in seen){ seen[k]=true; if(!live[i]) kernelEnds[k]=true; }
 		kernelBorn=eventsBorn;
 		kernelMoves=!stretch&&mask=="null"&&changesOnly(e);
+		// (Or one after which every variable is there that was there before, and no other, as `q[j]⊕=q[i]`: if it cannot fail.)
+		kernelKeeps=!stretch&&mask=="null"&&keys.length&&{
+			bool[string] first, last;
+			foreach(i,k;keys){ if(k !in first) first[k]=live[i]; last[k]=live[i]; }
+			foreach(k,f;first) if(f==last[k]) return false;
+			return true;
+		}();
 		kernelBlock((){ sstmt(e); });
-		kernelEnds=null; kernelBorn=null; kernelMoves=false;
+		kernelEnds=null; kernelBorn=null; kernelMoves=kernelKeeps=false;
 		if(!stretch) flags(e,kernelWrites);
 	}
 	static bool onlyWrites(string l,string column){
@@ -7972,12 +7980,21 @@ final class Emitter{
 			inner[now]="long "~now~";";
 			kernelWrites.remove(k);
 		}
+		// (What an array holds beside the components that the statement reads or writes stays where it is.)
+		InPlace[string] inPlace;
+		foreach(key;used.keys.sort()){
+			auto c=componentsOf(key,used[key],bodyLines,inner,outerLocals);
+			if(c.ok){ inPlace[key]=c; inner.remove(key); }
+		}
 		// A column gets its rows when it is first written.
 		// A classical vector that gets a quantum component is a quantum
 		// variable from here on, with what it held in every row.
 		foreach(k;kernelTurns.keys.sort()) line(format("if(!%s.isLive){ qFill(%s,%s,null); %s.live=true; }",k,k,kernelTurns[k],k));
 		// (In a full state it moves the rows, as a rule: see `qMovedRows`.)
-		immutable moves=kernelMoves&&!once&&!used.length&&!probes&&!classical.length&&kernelWrites.length;
+		// (Whether nothing can fail in it but that one of the components is not there: if all are, no ghost finds anything either.)
+		immutable parts=!once&&!probes&&!classical.length&&used.byKey.all!(k=>k in inPlace&&inPlace[k].fixed);
+		immutable sure=parts&&!stretch&&onlyComponents(bodyLines);
+		immutable moves=parts&&(kernelMoves||kernelKeeps&&sure)&&(kernelWrites.length||used.byValue.any!(u=>u.written));
 		if(!once&&!moves) foreach(k;kernelWrites.keys.sort()){
 			if(stretch) (undoable?stretchUndone:stretchWrites)[k]=true;
 			else line("qNeed("~k~","~mask~");");
@@ -7994,6 +8011,7 @@ final class Emitter{
 		immutable anew=used.byValue.any!(u=>u.written&&nested(u.t));
 		foreach(key;used.keys.sort()){
 			auto u=used[key];
+			if(auto c=key in inPlace){ if(!once&&!moves) before~=c.before; continue; }
 			if(u.read) start~=(anew&&hasArrays(u.t)?format("b%s = typeof(b%s).init; ",key,key):"")~format("qGather(b%s,%s,qi); %s = b%s; o%s = true;",key,u.var,key,key,key);
 			if(u.defined) start~=format("w%s = false;",key);
 			// The variable went on in another layout (see `relaid`): what
@@ -8050,12 +8068,16 @@ final class Emitter{
 		foreach(l;before) line(l);
 		// (Of a block in a stretch: nothing here can fail, so it is done for all rows, several at a time, and what comes of it
 		// is kept for those of the block. But not what calls a function of the program, which can take long.)
-		immutable blends=stretch&&mask in stretchOwn&&(masksItself||!bodyLines.any!(l=>l.canFind("slq_")||l.canFind("qTurn")));
+		// (Nor one that writes a component of an array, which it does where that is.)
+		immutable blends=stretch&&mask in stretchOwn&&(masksItself||!bodyLines.any!(l=>l.canFind("slq_")||l.canFind("qTurn")||stretchParts.byKey.any!(c=>assigns(l,c~".v[qi]"))));
 		string leave=mask!="null"&&!(blends&&masksItself)?"\t\tif("~(anyRow?"!qProbing&&":"")~"!"~mask~".v[qi]) continue;":null;
 		string[] taken, given;
+		bool[string] lookedAt;
+		foreach(l;bodyLines) columnsIn(l,lookedAt);
 		auto head=ownCopies(bodyLines,leave,outerLocals,inner,taken,given,blends?mask:null);
 		if(blends) leave=null;
 		masksItself=false;
+		foreach(key;inPlace.keys.sort()) head~=inPlace[key].head;
 		// (Marked for `settleGhosts`, which finds out whether it needs a ghost pass: see `slqRows`.)
 		immutable kid=ghostCounter++;
 		if(!stretch) line(format("// slqK%s{",kid));
@@ -8085,17 +8107,157 @@ final class Emitter{
 			line(name~"(0,qn);");
 			return;
 		}
+		string needs, tried;
+		auto components=inPlace.keys.sort().map!(k=>inPlace[k].columns).join;
 		if(moves){
-			auto written=kernelWrites.keys.sort(), needs=format("%-(%s %)",written.map!(k=>"qNeed("~k~",null);"));
+			auto written=kernelWrites.keys.sort().array;
+			needs=format("%-(%s %)",written.map!(k=>"qNeed("~k~",null);").array~inPlace.keys.sort().map!(k=>inPlace[k].before).join)~" ";
+			// (The columns that it looks at, those that it writes first.)
+			written~=components.filter!(c=>c[0]!='\0').array;
+			auto looked=written~lookedAt.keys.sort().filter!(c=>!written.canFind(c)).array~components.filter!(c=>c[0]=='\0').map!(c=>c[1..$]).array;
 			line(format("static ubyte m%s;",kid));
-			auto alone=asks?format("%s(&%s,null,false,{ qRows(&%s,null); });",first,name,name):format("qRows(&%s,null);",name), ghosts=asks?"!("~first~")":"";
-			line(format("static if (slqK%s) { %s qRowsAndGhost%s(&%s,null); } else if(!qMovedRows(m%s,&%s%-(%s%))) { %s %s }",kid,needs,ghosts,name,kid,name,written.map!(k=>","~k),needs,alone));
-		}else if(asks) line(format("static if (slqK%s) qRowsAndGhost!(%s)(&%s,%s); else %s(&%s,%s,false,{ qRows(&%s,%s); });",kid,first,name,mask,first,name,mask,name,mask));
-		else if(!once) line(format("static if (slqK%s) qRowsAndGhost(&%s,%s); else qRows(&%s,%s);",kid,name,mask,name,mask));
-		else line(format("static if (slqK%s) qGhostRows(&%s,%s);",kid,name,mask));
+			tried=format("if(!qMovedRows(m%s,&%s,%s%-(%s%))) ",kid,name,written.length,looked.map!(k=>","~k));
+		}
+		immutable there=sure&&components.length;
+		if(there){
+			line(format("if(qThere(%-(%s,%))) { %s{ %sqRows(&%s,%s); } }else{",components.map!(c=>c[0]=='\0'?c[1..$]:c),tried,needs,name,mask)); indent++;
+			tried=null;
+		}
+		string alone=asks?format("%s(&%s,%s,false,{ qRows(&%s,%s); });",first,name,mask,name,mask):format("qRows(&%s,%s);",name,mask), ghosts=asks?"!("~first~")":"";
+		if(once) line(format("static if (slqK%s) qGhostRows(&%s,%s);",kid,name,mask));
+		else line(format(moves?"static if (slqK%s) { %sqRowsAndGhost%s(&%s,%s); } else %s{ %s%s }":"static if (slqK%s) %sqRowsAndGhost%s(&%s,%s); else %s%s%s",kid,needs,ghosts,name,mask,tried,needs,alone));
+		if(there){ indent--; line("}"); }
 		foreach(l;after) line(l);
 		foreach(c;gone.keys.sort()){ line(c~".live=false;"); kernelWrites.remove(c); }
 		foreach(n;defined){ auto said=numbers.get(n,["0",null]); valueHas(n,said[0],said[1]); }
+	}
+	// ---- Components of arrays in a statement per row ----
+	static bool onlyComponents(string[] body_){
+		size_t ghosts=0;
+		foreach(l;body_){
+			if(l.canFind("static if (slqG")) ghosts++;
+			if(!ghosts){
+				if(l.canFind("slq_")||l.canFind("qTurn")) return false;
+				for(size_t i=0;;){
+					immutable k=l.indexOf(placedMark,i);
+					if(k<0) break;
+					if(!l[0..k].endsWith("Col")) return false;
+					i=k+1;
+				}
+			}
+			if(l.canFind("}} // slqG")) ghosts--;
+		}
+		return true;
+	}
+	// `q[j+1]⊕=q[j]` on an array of qubits needs two of its columns, however many there are. So where all that a statement does
+	// with an array is that it reads or writes single components, it has none of the others: each component is read and written in
+	// the rows, where it is, and one whose index is the same in every row is found before them. (What fails, or what a ghost goes on
+	// with, where there is no such component, is what it would be for the array as a value: see `QOne` in the runtime.)
+	static struct InPlace{ string[] head, before, columns; bool ok, fixed=true; }
+	bool componentsKnown=true; // (SLQ2D_COMPONENTS=0, for tests of the other way)
+	InPlace componentsOf(string key,ref TreeUse u,ref string[] body_,string[string] inner,string[string] outer){
+		InPlace r;
+		if(!componentsKnown||stretch||!u.read||u.defined||u.gone||u.t.kind!=K.array||!u.t.elems[0].word()||u.written&&u.var in kernelEnds) return r;
+		static bool part(char c){ return c=='_'||c>='0'&&c<='9'||c>='a'&&c<='z'||c>='A'&&c<='Z'||c>=0x80; }
+		auto whole="a_"~key;
+		bool failed=false, everywhere=false;
+		string[string] places; // by index
+		string[] indices, writes;
+		// An index that is computed from numbers and variables that no row changes, and that is there to compute before them.
+		bool fixed(string index){
+			for(size_t i=0;i<index.length;){
+				if(!part(index[i])){ if(index[i]=='"'||index[i]=='\''||index[i]=='='||index[i]=='?'||index[i]=='[') return false; i++; continue; }
+				immutable a=i;
+				while(i<index.length&&part(index[i])) i++;
+				auto n=index[a..i];
+				if(a&&index[a-1]=='.'){ if(n!="tiny"&&n!="tinyVal") return false; continue; }
+				if(n[0]>='0'&&n[0]<='9'||n=="Z"||n=="slqAdd"||n=="slqSub"||n=="slqMul") continue;
+				auto d=n in outer;
+				if(!d||n in inner||*d!="long "~n~";"&&*d!="Z "~n~";"&&!((*d).length==0&&(n.endsWith("__Z")||n.endsWith("__L")))) return false;
+				if(body_.any!(l=>altered(l,n))) return false;
+			}
+			return true;
+		}
+		static string[] arguments(string code){
+			string[] r;
+			int depth=0;
+			size_t from=0;
+			for(size_t i=0;i<code.length;i++){
+				immutable c=code[i];
+				if(c=='"'||c=='\''){ for(i++;i<code.length&&code[i]!=c;i++) if(code[i]=='\\') i++; }
+				else if(c=='('||c=='['||c=='{') depth++;
+				else if(c==')'||c==']'||c=='}') depth--;
+				else if(c==','&&!depth){ r~=code[from..i]; from=i+1; }
+			}
+			return r~code[from..$];
+		}
+		string rewritten(string l){
+			size_t at=size_t.max;
+			eachOf(l,key,(size_t k){ if(at==size_t.max) at=k; });
+			if(at==size_t.max||failed) return l;
+			immutable after=at+key.length;
+			if(l[after..$].startsWith(".length")) return l[0..at]~whole~rewritten(l[after..$]);
+			failed=true; // (until it is known to be one of these)
+			if(!at||l[at-1]!='(') return l;
+			size_t e=at-1;
+			if(e&&l[e-1]==placedMark) e--;
+			size_t b=e;
+			while(b&&part(l[b-1])) b--;
+			auto f=l[b..e];
+			immutable end=pastCall(l,at-1);
+			if(end==size_t.max) return l;
+			auto args=arguments(l[at..end-1]);
+			if(args[0]!=key) return l;
+			string call;
+			switch(f){
+				case "slqDup": if(args.length!=1) return l; call=format("qRowOf(%s,qi)",whole); break;
+				case "slqAt","slqAtAny","slqAtMoved","slqRef","slqRefQ": if(args.length!=3) return l; goto case;
+				case "slqSet","slqSetQ":
+					immutable sets=f.startsWith("slqSet"), writing=sets||f.startsWith("slqRef");
+					if(args.length!=(sets?4:3)||writing&&!u.written) return l;
+					failed=false;
+					auto rest=args[2..$].map!(x=>rewritten(x)).array;
+					if(failed) return l;
+					failed=true;
+					auto index=args[1];
+					if(index.startsWith("Z.tiny(")&&pastCall(index,6)==index.length) index=index[7..$-1];
+					if(fixed(index)){
+						auto place=index in places;
+						if(!place){ places[index]=format("p%s_%s",places.length,key); indices~=index; place=index in places; }
+						if(writing&&!writes.canFind(index)) writes~=index;
+						call=format("%sCol%s(%s,qi,%-(%s,%))",f,placedMark,*place,rest);
+					}else{
+						failed=false;
+						auto now=rewritten(index);
+						if(failed) return l;
+						failed=true;
+						r.fixed=false;
+						if(writing) everywhere=true;
+						call=format("%sIn%s(%s,%s,qi,%-(%s,%))",f,placedMark,whole,now,rest);
+					}
+					break;
+				default: return l;
+			}
+			failed=false;
+			return l[0..b]~call~rewritten(l[end..$]);
+		}
+		// (Nothing is copied before it is written, as it is written where it is.)
+		auto own=format("if(!o%s){ %s = slqDup(%s); o%s = true; } w%s = true;",key,key,key,key,key);
+		string[] now;
+		foreach(l;body_){
+			if(l.strip==own) continue;
+			if(mentions(l,"o"~key)||mentions(l,"w"~key)||mentions(l,"b"~key)) return r;
+			now~=rewritten(l);
+			if(failed) return r;
+		}
+		body_=now;
+		r.ok=true;
+		r.head~=format("auto %s = %s;",whole,u.var);
+		foreach(x;indices) r.head~=format("auto %s = qOne(%s,%s);",places[x],u.var,x);
+		if(everywhere) r.before~=format("qNeedAll(%s,%s);",u.var,mask);
+		else foreach(x;writes) r.before~=format("qNeedAt(%s,%s,%s);",u.var,x,mask);
+		foreach(x;indices) r.columns~=format("%sqColumnAt(%s,%s)",writes.canFind(x)?"":"\0",u.var,x);
+		return r;
 	}
 	// What the loop over the rows would read from the frame of the function
 	// around it, it would read again for every row, as a store to a row might
@@ -8111,20 +8273,19 @@ final class Emitter{
 		bool[string] columns, names;
 		bool amplitudes=false;
 		foreach(l;body_~leave){
-			for(size_t i=0;;){
-				auto k=l[i..$].indexOf(".v[qi]");
-				if(k<0) break;
-				size_t b=i+k, a=b;
-				while(a>0&&part(l[a-1])) a--;
-				if(a<b&&(a==0||l[a-1]!='.'&&l[a-1]!=']')) columns[l[a..b]]=true;
-				i=b+1;
-			}
+			columnsIn(l,columns);
 			namesIn(l,names);
 			if(l.canFind("qTurnRow")||l.canFind("qTurnParts")) amplitudes=true;
 		}
 		void replace(string what,string now){ foreach(ref l;body_) l=exchanged(l,what,now); leave=exchanged(leave,what,now); }
 		foreach(c;columns.keys.sort()){
 			if(!stretch){ head~=format("auto y_%s = %s.v;",c,c); replace(c~".v[qi]",format("y_%s[qi]",c)); continue; }
+			if(c in stretchParts){
+				// (Two of these can be the same component, for all that the translator knows: each is read and written where it is.)
+				head~=format("auto y_%s = b_%s;",c,c);
+				replace(c~".v[qi]",format("y_%s[qi]",c));
+				continue;
+			}
 			stretchColumns[c]=true;
 			head~=format("auto y_%s = b_%s.ptr;",c,c);
 			leave=exchanged(leave,c~".v[qi]",format("y_%s[qi]",c));
@@ -8134,28 +8295,42 @@ final class Emitter{
 			if(body_.any!(l=>assigns(l,"w_"~c)||l.canFind("&w_"~c))) given~=blend.length?format("y_%s[qi] = y_%s[qi] ? w_%s : y_%s[qi];",c,blend,c,c):format("y_%s[qi] = w_%s;",c,c);
 		}
 		// (Of the classical variables those that are words, and that the loop only reads.)
-		static bool changes(string l,string n){
-			bool found=false;
-			eachOf(l,n,(size_t at){
-				auto r=l[at+n.length..$].stripLeft;
-				if(r.startsWith("++")||r.startsWith("--")||r.startsWith("=")&&!r.startsWith("==")) found=true;
-				if(r.length>1&&r[1]=='='&&"+-*/%&|^~".canFind(r[0])||r.startsWith("<<=")||r.startsWith(">>=")||r.startsWith(">>>=")) found=true;
-				if(r.startsWith(".")&&r.canFind('=')) found=true;
-				auto b=l[0..at].stripRight;
-				if(b.endsWith("++")||b.endsWith("--")||b.endsWith("&")&&!b.endsWith("&&")) found=true;
-			});
-			return found;
-		}
 		// (Not one that the statement has a copy of already, as it does if it changes it, be it as a number of another type:
 		// `k:=1; if q { k+=1; }`.)
 		foreach(n;names.keys.sort()) if(n !in inner) if(auto d=n in outer){
 			if(![ "long","uint","Z","Amp","double" ].canFind!(t=>*d==t~" "~n~";")) continue;
-			if(body_.any!(l=>changes(l,n))) continue;
+			if(body_.any!(l=>altered(l,n))) continue;
 			head~=format("auto z_%s = %s;",n,n);
 			replace(n,"z_"~n);
 		}
 		if(amplitudes) head~=stretch?"auto y_re = b_re, y_im = b_im;":"auto y_A = qAmpsNow();";
 		return head;
+	}
+	// The columns that a line of a statement per row has by their names.
+	static void columnsIn(string l,ref bool[string] columns){
+		import std.string : indexOf;
+		static bool part(char c){ return c=='_'||c>='0'&&c<='9'||c>='a'&&c<='z'||c>='A'&&c<='Z'||c>=0x80; }
+		for(size_t i=0;;){
+			auto k=l[i..$].indexOf(".v[qi]");
+			if(k<0) break;
+			size_t b=i+k, a=b;
+			while(a>0&&part(l[a-1])) a--;
+			if(a<b&&(a==0||l[a-1]!='.'&&l[a-1]!=']')) columns[l[a..b]]=true;
+			i=b+1;
+		}
+	}
+	// Whether a line can change a variable: gives it a value, a component of it one, or says where it is.
+	static bool altered(string l,string n){
+		bool found=false;
+		eachOf(l,n,(size_t at){
+			auto r=l[at+n.length..$].stripLeft;
+			if(r.startsWith("++")||r.startsWith("--")||r.startsWith("=")&&!r.startsWith("==")) found=true;
+			if(r.length>1&&r[1]=='='&&"+-*/%&|^~".canFind(r[0])||r.startsWith("<<=")||r.startsWith(">>=")||r.startsWith(">>>=")) found=true;
+			if(r.startsWith(".")&&r.canFind('=')) found=true;
+			auto b=l[0..at].stripRight;
+			if(b.endsWith("++")||b.endsWith("--")||b.endsWith("&")&&!b.endsWith("&&")) found=true;
+		});
+		return found;
 	}
 	// How often a line of code has a name, or what starts with one, and the line with something else for it.
 	static size_t mentions(string l,string what){ size_t n=0; eachOf(l,what,(size_t at){ n++; }); return n; }
@@ -8533,7 +8708,7 @@ final class Emitter{
 				kernelBlock((){ string message; auto differs=forgotten(fe,message); line(format("if (%s%s) slqFailQ\x02(%s,%s);",effect(cur)&8?"!qPhantom&&":"",differs,message,bad)); });
 			}
 			flags(e);
-			line("qCheckDistinct();");
+			line(tellsAll(fe)?"qDistinct();":"qCheckDistinct();");
 			return;
 		}
 		if(auto re=cast(ReturnExp)e){ breturn(re); return; }
@@ -8631,6 +8806,7 @@ final class Emitter{
 			return;
 		}
 		if(choiceAssign(e)) return;
+		if(auto ce=cast(CatAssignExp)e) if(appends(ce)) return;
 		// Assignments: the value's effects first, then once or per row.
 		Expression rhs=null, lhs=null;
 		if(auto ab=cast(ABinaryExp)e){ lhs=ab.e1; rhs=ab.e2; }
@@ -8824,6 +9000,7 @@ final class Emitter{
 	static struct Circuit{ Place at; string matrix; string[] when; string there; bool phase; string turns; }
 	// An index, an angle or the like that is computed from classical values by itself.
 	bool plainly(Expression e){ return !mentionsQuantum(e)&&!hasEffect(e)&&!any(e,z=>cast(LetExp)z||cast(CallExp)z||cast(IteExp)z||cast(VectorForExp)z); }
+	bool placesFail; // where there is no such component the program fails right there, as for a statement by itself
 	bool placeOf(Expression x,ref Place p){
 		x=bare(x);
 		if(cast(void*)x in lifted||!x.type||!isQuantum(ty(x))) return false;
@@ -8837,6 +9014,16 @@ final class Emitter{
 		auto v=ie?cast(Identifier)ie.e:null;
 		if(!v||!ie.a||!v.meaning||!isQVar(v)||cast(void*)v in lifted||!plainly(ie.a)||!isInteger(ie.a)) return false;
 		auto t=cty(ty(v),v), et=cty(ty(ie),ie);
+		// (A component of an array of qubits is in a column of its own, if there is one with that index.)
+		if(componentsKnown&&t.kind==K.array&&et.kind==K.scalar&&et.bits==1&&t.elems[0].key()==et.key()&&isTree(v)&&sure(ie.a)){
+			if(placesFail){
+				p=Place(format("slqRef%s(%s,%s,%s)",placedMark,treeOf(v),expr(ie.a),siteCode(ie.loc,failsClassically(ie,"slqRef"))),null,1);
+				return true;
+			}
+			p=Place(format("qColumnAt(%s,%s)",treeOf(v),expr(ie.a)),null,1);
+			p.there=format("qThere(%s)",p.column);
+			return true;
+		}
 		if(!isColumn(v)||et.kind!=K.scalar||et.bits!=1||!(t.kind==K.scalar||t.kind==K.bits)||t.bits<2||!sure(ie.a)) return false;
 		auto w=smallWord(ie.a);
 		if(!w) return false;
@@ -8988,17 +9175,31 @@ final class Emitter{
 			return true;
 		}
 		static string nameOf(Expression x){ auto id=cast(Identifier)bare(x); return id&&id.meaning?id.meaning.getName:null; }
+		// (What `⊕=` flips it with.)
+		bool flipped(Expression by){
+			BigInt v;
+			if(constValue(by,v)) return v==1;
+			Place first;
+			return isQuantum(ty(by))&&bitsOf(by,true,c.when,c.there,first);
+		}
 		string g; Expression angle, operand;
 		if(auto we=cast(WithExp)e){
-			// `x[i] := G(x[i])`, as the frontend takes it apart.
+			// `x[i] := G(x[i])` or `x[i] ⊕= y`, as the frontend takes it apart.
 			auto take=cast(DefineExp)only(we.trans), act=cast(DefineExp)only(we.bdy), back=cast(DefineExp)only(we.itrans);
-			if(!take||!act||!back||take.isSwap||act.isSwap||back.isSwap||take.witnesses.length||act.witnesses.length||back.witnesses.length) return false;
+			// (Such an update of a bit of a word goes over the rows with those next to it, see `roundsPerStretch`.)
+			auto flip=cast(BitXorAssignExp)only(we.bdy);
+			if(flip&&!(take&&cast(IndexExp)take.e2&&isTree((cast(IndexExp)take.e2).e))) flip=null;
+			if(!take||!act&&!flip||!back||take.isSwap||act&&act.isSwap||back.isSwap||take.witnesses.length||act&&act.witnesses.length||back.witnesses.length) return false;
 			auto ie=cast(IndexExp)take.e2, je=cast(IndexExp)back.e1;
 			auto tmp=nameOf(take.e1);
-			if(!ie||!je||!tmp||!nameOf(ie.e)||nameOf(ie.e)!=nameOf(je.e)||!call(act.e2,g,angle,operand)) return false;
-			if(nameOf(operand)!=tmp||nameOf(act.e1)!=tmp||nameOf(back.e2)!=tmp) return false;
+			if(!ie||!je||!tmp||!nameOf(ie.e)||nameOf(ie.e)!=nameOf(je.e)||act&&!call(act.e2,g,angle,operand)) return false;
+			if(act&&nameOf(operand)!=tmp||nameOf(act?act.e1:flip.e1)!=tmp||nameOf(back.e2)!=tmp) return false;
 			if(!isQVar(cast(Identifier)bare(je.e))||cty(ty(ie.e),ie.e).key()!=cty(ty(je.e),je.e).key()) return false;
-			if(!placeOf(ie,c.at)||!gate(g,angle)) return false;
+			if(!placeOf(ie,c.at)||act&&!gate(g,angle)) return false;
+			if(flip){
+				if(!isBoolTy(unclassical(ty(flip.e1)))||!flipped(flip.e2)) return false;
+				c.matrix="qX";
+			}
 		}else if(auto de=cast(DefineExp)e){
 			// `x := G(x)`.
 			if(de.isSwap||de.witnesses.length||!call(de.e2,g,angle,operand)) return false;
@@ -9006,10 +9207,7 @@ final class Emitter{
 			if(!placeOf(operand,c.at)||!gate(g,angle)) return false;
 		}else if(auto ae=cast(XorAssignExp)e){
 			// `x[i] ⊕= y`, where `y` is a bit or a condition on bits.
-			if(!isBoolTy(unclassical(ty(ae.e1)))||!placeOf(ae.e1,c.at)) return false;
-			BigInt v;
-			if(constValue(ae.e2,v)){ if(v!=1) return false; }
-			else{ Place first; if(!isQuantum(ty(ae.e2))||!bitsOf(ae.e2,true,c.when,c.there,first)) return false; }
+			if(!isBoolTy(unclassical(ty(ae.e1)))||!placeOf(ae.e1,c.at)||!flipped(ae.e2)) return false;
 			c.matrix="qX";
 		}else return false;
 		if(c.at.there) c.there~=(c.there.length?" && ":"")~c.at.there;
@@ -9044,11 +9242,13 @@ final class Emitter{
 		// (Whether all of them are X on one qubit under conditions, as an oracle that flips a qubit has it: see `qFlipsAsFactors`.)
 		string flips=null;
 		bool others=false;
+		placesFail=!skipDead;
+		scope(exit) placesFail=false;
 		void each(Expression e){
 			if(!all||roundsOf(e,&each)) return;
 			Circuit c;
 			if(!gateOf(e,c)||c.there.length){ all=false; return; }
-			if(c.matrix=="qX"&&!c.at.word&&c.when.length&&!c.turns&&(!flips||flips==c.at.column)) flips=c.at.column; else others=true;
+			if(c.matrix=="qX"&&!c.at.word&&c.when.length&&!c.turns&&(!flips||flips==c.at.column)&&!c.at.column.startsWith("slqRef")) flips=c.at.column; else others=true;
 			line(c.turns?"qTurnBits"~c.turns~";":circuitCode("qGateIf",c)~";");
 			if(c.phase) line("qTurned();");
 		}
@@ -9184,7 +9384,18 @@ final class Emitter{
 			auto key="q_"~mangle(d.getName);
 			if(runBorn.get(key,0)==1&&!(re.e&&any(re.e,(x){ auto id=cast(Identifier)x; return id&&id.meaning&&id.meaning.getName==d.getName; }))) runBorn[key]=2;
 		}
-		auto tabled=tabledOrder[markT..$].dup;
+		// (Two places of one statement that are written in the same way are one component: `x[i]⊕=y` reads it and writes it.)
+		Expression[void*] placeOfAnother;
+		foreach(e;tabledStatements[markS..$]){
+			Expression[] places;
+			foreach(x;stmtTables[cast(void*)e]) if(cast(void*)x in tabledPlaces){
+				auto ie=cast(IndexExp)x;
+				bool other(Expression y){ auto je=cast(IndexExp)y; return treeOf(je.e)==treeOf(ie.e)&&sameValue(je.a,ie.a); }
+				auto k=places.countUntil!(y=>other(y));
+				if(k>=0) placeOfAnother[cast(void*)x]=places[k]; else places~=x;
+			}
+		}
+		auto tabled=tabledOrder[markT..$].filter!(x=>cast(void*)x !in placeOfAnother).array;
 		if(!fits||(phases||tabled.length)&&rounds(loop)>1<<16) return forget();
 		scope(exit) forget();
 		loopEntered=before;
@@ -9203,7 +9414,7 @@ final class Emitter{
 			line(format("%s = %s[0..0]; %s.assumeSafeAppend();",table,table,table));
 		}
 		foreach(x;tabled){
-			auto t=cty(ty(x),x), tbl=format("t%s",tmpCounter++);
+			auto t=cast(void*)x in tabledPlaces?CTy(K.scalar,64,true):cty(ty(x),x), tbl=format("t%s",tmpCounter++);
 			locals[tbl]=t.cname()~"[] "~tbl~";";
 			line(format("%s = %s[0..0]; %s.assumeSafeAppend();",tbl,tbl,tbl));
 			tableOf[cast(void*)x]=tbl; tableTy[cast(void*)x]=t;
@@ -9212,10 +9423,18 @@ final class Emitter{
 			void angles(Expression e){
 				if(roundsOf(e,&angles)) return;
 				Expression[2] as;
-				if(auto ie=cast(IteExp)e) if(isQuantum(ty(ie.cond))&&phasesOnly(ie,as)){ foreach(a;as) if(a) line(format("%s ~= qTurn(%s);",table,realCode(a))); return; }
+				void values(){
+					if(auto p=cast(void*)e in stmtTables) foreach(x;*p) if(cast(void*)x !in placeOfAnother){
+						if(cast(void*)x in tabledPlaces){
+							auto ie=cast(IndexExp)x;
+							line(format("%s ~= qPlaceIn%s(%s,%s.length,%s);",tableOf[cast(void*)x],placedMark,exprAs(ie.a,CTy(K.big,0,true)),treeOf(ie.e),siteCode(ie.loc,failsClassically(ie,"slqAt"))));
+						}else line(format("%s ~= qTabled(%s);",tableOf[cast(void*)x],exprAs(x,tableTy[cast(void*)x])));
+					}
+				}
+				if(auto ie=cast(IteExp)e) if(isQuantum(ty(ie.cond))&&phasesOnly(ie,as)){ values(); foreach(a;as) if(a) line(format("%s ~= qTurn(%s);",table,realCode(a))); return; }
 				if(cast(void*)e in maskedIfs){ auto ie=cast(IteExp)e; angles(ie.then); if(ie.othw) angles(ie.othw); return; }
 				if(auto a=plainPhase(e)){ line(format("%s ~= qTurn(%s);",table,realCode(a))); return; }
-				if(auto p=cast(void*)e in stmtTables) foreach(x;*p) line(format("%s ~= qTabled(%s);",tableOf[cast(void*)x],exprAs(x,tableTy[cast(void*)x])));
+				values();
 			}
 			angles(loop);
 			// (A statement per row here cannot fail: what failed of what is computed before the rows is said before them.)
@@ -9251,19 +9470,32 @@ final class Emitter{
 					return;
 				}
 				Expression[2] as;
+				Expression[] bound;
+				string[void*] placeNow; // which component each place is in this round
+				scope(exit) foreach(x;bound) lifted.remove(cast(void*)x);
 				if(auto p=cast(void*)e in stmtTables){
 					// (Each round's values, in the order in which they were computed.)
-					Expression[] bound;
+					bool[void*] written;
+					foreach(x;*p) if(cast(void*)x in tabledPlaces) if(isWritten(cast(IndexExp)x,e)||usedUp(cast(IndexExp)x)) written[cast(void*)placeOfAnother.get(cast(void*)x,x)]=true;
 					foreach(x;*p){
+						if(auto y=cast(void*)x in placeOfAnother){ lifted[cast(void*)x]=lifted[cast(void*)*y]; bound~=x; continue; }
 						auto t=tableTy[cast(void*)x], tmp=format("t%s",tmpCounter++);
 						locals[tmp]=t.cname()~" "~tmp~";";
 						line(format("%s = %s[%s++];",tmp,tableOf[cast(void*)x],indexOf[cast(void*)x]));
-						lifted[cast(void*)x]=Lifted(tmp,false,t);
+						if(cast(void*)x in tabledPlaces){
+							auto ie=cast(IndexExp)x;
+							auto of=treeOf(ie.e), part=format("cp%s",kernelCounter++);
+							immutable writes=(cast(void*)x in written)!is null;
+							if(writes) stretchArrays[of]~=tableOf[cast(void*)x];
+							else if(of !in stretchArrays) stretchArrays[of]=null;
+							locals["b_"~part]="long* b_"~part~";";
+							line(format("b_%s = a_%s.%s(%s);",part,of,writes?"to":"at",tmp));
+							stretchParts[part]=true;
+							placeNow[cast(void*)x]=tmp;
+							lifted[cast(void*)x]=Lifted(part,true,cty(ty(ie),ie));
+						}else lifted[cast(void*)x]=Lifted(tmp,false,t);
 						bound~=x;
 					}
-					perRow(e);
-					foreach(x;bound) lifted.remove(cast(void*)x);
-					return;
 				}
 				if(auto ie=cast(IteExp)e) if(isQuantum(ty(ie.cond))&&phasesOnly(ie,as)){
 					string[2] factors;
@@ -9277,11 +9509,40 @@ final class Emitter{
 					return;
 				}
 				perRow(e);
+				// (`t := x[i]`: a component that is used up leaves a 0 behind, unless the statement puts something else there.)
+				if(auto p=cast(void*)e in stmtTables) foreach(x;*p) if(cast(void*)x in tabledPlaces&&usedUp(cast(IndexExp)x)){
+					auto one=placeOfAnother.get(cast(void*)x,x);
+					if((*p).any!(y=>cast(void*)y in tabledPlaces&&placeOfAnother.get(cast(void*)y,y) is one&&isWritten(cast(IndexExp)y,e))) continue;
+					auto part=lifted[cast(void*)x];
+					// (Two places that are written in different ways can be the same component: what the statement puts there stays.)
+					string[] others;
+					foreach(y;*p) if(cast(void*)y in tabledPlaces&&cast(void*)y !in placeOfAnother&&y !is one&&treeOf((cast(IndexExp)y).e)==treeOf((cast(IndexExp)x).e)&&isWritten(cast(IndexExp)y,e))
+						others~=format("%s != %s",placeNow[cast(void*)one],placeNow[cast(void*)y]);
+					if(others.length){ line("if ("~others.join(" && ")~") {"); indent++; }
+					kernelBlock((){ line(colWrite(part.code,part.t,"0L")); });
+					if(others.length){ indent--; line("}"); }
+				}
 			}
 			emit(loop);
 		},phases!=0,phases!=0,some,tables);
 		if(phases) line("qTurned();");
 		return true;
+	}
+	// Whether an expression takes a component out of a variable, rather than look at it.
+	bool usedUp(IndexExp ie){ return isQuantum(ty(ie))&&!ie.constLookup&&!ie.implicitDup; }
+	// Whether a statement gives a component of a variable a value.
+	bool isWritten(IndexExp ie,Expression statement){
+		bool found=false;
+		void target(Expression x){
+			x=bare(x);
+			if(auto tpl=cast(TupleExp)x){ foreach(y;tpl.e) target(y); return; }
+			if(x is ie) found=true;
+		}
+		walk(statement,(x){
+			if(auto de=cast(DefineExp)x) target(de.e1);
+			else if(auto ae=cast(AAssignExp)x) target(ae.e1);
+		});
+		return found;
 	}
 	// The blocks of a condition on qubits in a stretch: which rows are in one is worked out before the first of its
 	// statements, into an array that the stretch has for it.
@@ -9316,7 +9577,7 @@ final class Emitter{
 		// (Variables that begin and end in it: no row has them.)
 		bool[string] passing;
 		foreach(k,v;runBorn) if(v==2) passing[k]=true;
-		stretchOwn=null; stretchUndone=null;
+		stretchOwn=null; stretchUndone=null; stretchArrays=null; stretchParts=null;
 		auto outerLocals=locals, outerLines=lines;
 		locals=outerLocals.dup; lines=null; indent++; stretch=true; stretchWrites=null; stretchColumns=null;
 		{
@@ -9329,14 +9590,22 @@ final class Emitter{
 		foreach(k;stretchUndone.byKey) if(k in runFirst&&!staysAsItWas(k)) stretchWrites[k]=true;
 		foreach(k;passing.byKey) stretchWrites.remove(k);
 		// (In a full state, what changes columns that are there makes other rows of the same state, as a rule: see `qMoved`.)
-		bool moves=stretchWrites.length&&mask=="null";
+		// (And the components of arrays that it writes, by what the tables say.)
+		string[] arrays=stretchArrays.keys.sort().release, given;
+		foreach(k;arrays) if(stretchArrays[k].length) given~=format("qWritesOf(%s,%-(%s,%));",k,stretchArrays[k]);
+		bool moves=(stretchWrites.length||given.length)&&mask=="null";
 		foreach(k;stretchWrites.byKey) if(k !in stretchColumns||k in runBorn) moves=false;
 		if(moves){
 			bool[string] names;
 			foreach(l;body_) namesIn(l,names);
 			foreach(k;names.byKey) if(k in columns&&k !in stretchColumns) moves=false;
 		}
-		auto needs=stretchWrites.keys.sort().map!(k=>"qNeed("~k~","~mask~");");
+		auto needs=stretchWrites.keys.sort().map!(k=>"qNeed("~k~","~mask~");").array;
+		if(given.length){
+			line(format("qWritesFirst(%-(%s,%));",stretchWrites.keys.sort()));
+			foreach(l;given) line(l);
+			needs=["qNeedThose("~mask~");"];
+		}
 		if(!moves) foreach(l;needs) line(l);
 		// (Marked for `settleGhosts`, which finds out whether it needs a ghost pass: see `slqRows`.)
 		immutable kid=ghostCounter++;
@@ -9347,7 +9616,7 @@ final class Emitter{
 		string[] uses;
 		// (One that writes a column, as a condition that defines a quantum value with `let` does, does not wait:
 		// the gates that do are applied first, see `qNeed`.)
-		if(stretchWrites.length) waits=false;
+		if(stretchWrites.length||arrays.length) waits=false;
 		if(waits){
 			bool[string] names;
 			foreach(l;body_) namesIn(l,names);
@@ -9359,9 +9628,11 @@ final class Emitter{
 		foreach(k;own) line("\t"~inner[k]);
 		line("\timmutable qn = qhi-qlo;");
 		foreach(k;stretchColumns.keys.sort()) line(format("\talign(64) long[qMost] b_%s = void;",k)~(k in passing?"":format(" qTake(b_%s.ptr,%s,qlo,qn);",k,k)));
+		foreach(k,a;arrays) line(format("\tauto a_%s = qPartsOf(%s,qlo,qn,%s);",a,a,k));
 		if(phases) line("\talign(64) double[qMost] a_re = void, a_im = void; double* b_re = a_re.ptr, b_im = a_im.ptr; qTakeAmps(b_re,b_im,qlo,qn);");
 		lines~=body_;
 		foreach(k;stretchWrites.keys.sort()) if(k in stretchColumns) line(format("\tqGiveBack(b_%s.ptr,%s,qlo,qn);",k,k));
+		foreach(a;arrays) if(stretchArrays[a].length) line(format("\ta_%s.back();",a));
 		if(phases) line("\tqGiveAmps(b_re,b_im,qlo,qn);");
 		line("}");
 		line(format("// slqK%s}",kid));
@@ -9370,7 +9641,8 @@ final class Emitter{
 			if(moves){
 				auto misses=format("m%s",kid);
 				line("static ubyte "~misses~";");
-				line(format("%s%sif(!qMoved(%s,&%s%-(%s%))) { %-(%s %) qRowsByStretch(&%s,null); }%s",when,some?"{ ":"",misses,name,stretchWrites.keys.sort().map!(k=>","~k),needs,name,some?" }":""));
+				auto written=given.length?",qWritten":stretchWrites.keys.sort().map!(k=>","~k).join;
+				line(format("%s%sif(!qMoved(%s,&%s%s)) { %-(%s %) qRowsByStretch(&%s,null); }%s",when,some?"{ ":"",misses,name,written,needs,name,some?" }":""));
 			}else line(when~"qRowsByStretch(&"~name~","~mask~");");
 			line(format("static if (slqK%s) %sqGhostRows(&%s,%s);",kid,when,name,mask));
 		}else{
@@ -9412,6 +9684,8 @@ final class Emitter{
 	bool undoable;               // (one of these updates is emitted)
 	bool[string] stretchColumns; // and all that it looks at,
 	bool[string] stretchOwn;     // and those that are no columns but its own: which rows are in a block
+	string[][string] stretchArrays; // the arrays of which it has components, and the tables of the indices that it writes at,
+	bool[string] stretchParts;      // and these components, by the names that the statements have for them (see `arrayPlace`)
 	static bool assigns(string l,string n){
 		bool found=false;
 		eachOf(l,n,(size_t at){ auto r=l[at+n.length..$].stripLeft; if(r.startsWith("=")&&!r.startsWith("==")) found=true; });
@@ -9430,6 +9704,16 @@ final class Emitter{
 		if(auto re=cast(RepeatExp)e){ auto n=span(re.num); return (n.hi>0?cast(double)n.hi:0)*rounds(re.bdy); }
 		if(auto ie=cast(IteExp)e) if(!isQuantum(ty(ie.cond))) return rounds(ie.then)+(ie.othw?rounds(ie.othw):0);
 		return 1;
+	}
+	// Whether `x`, all that a statement computes for a row, is sure, with what is computed for it before the rows.
+	bool sureTabled(Expression statement,Expression x){
+		immutable was=tabling, mark=tabledOrder.length;
+		tabling=tablesAllowed;
+		immutable ok=sure(x);
+		tabling=was;
+		if(!ok) return false;
+		if(tabledOrder.length>mark){ stmtTables[cast(void*)statement]=tabledOrder[mark..$].dup; tabledStatements~=statement; }
+		return true;
 	}
 	bool inRounds(Expression e,ref size_t phases,ref size_t others){
 		if(auto ce=cast(CompoundExp)e){
@@ -9471,7 +9755,7 @@ final class Emitter{
 		if(auto ie=cast(IteExp)e) if(!isQuantum(ty(ie.cond))) return !mentionsQuantum(ie.cond)&&sure(ie.cond)&&blocksBy(ie.othw?[ie.then,ie.othw]:[ie.then]);
 		if(auto ie=cast(IteExp)e) if(isQuantum(ty(ie.cond))){
 			Expression[2] angles;
-			if(!hasEffect(ie.cond)&&phasesOnly(ie,angles)){ phases++; return sure(ie.cond); }
+			if(!hasEffect(ie.cond)&&phasesOnly(ie,angles)){ phases++; return sureTabled(ie,ie.cond); }
 			// (Several such statements in its blocks, phases among them: they go over the rows as the others do, those of the
 			// block, see `inBlocks`.)
 			if(!rowwise(ie)&&!hasEffect(ie.cond)&&sure(ie.cond)&&blocksBy(ie.othw?[ie.then,ie.othw]:[ie.then])){ maskedIfs[cast(void*)ie]=true; return true; }
@@ -9492,14 +9776,7 @@ final class Emitter{
 			runBorn=born; runFirst=first; runNow=now; runMade=made;
 		}
 		if(!mentionsQuantum(e)||!rowwise(e)||closesInside(e)||failsHere(e)) return false;
-		{
-			immutable was=tabling, mark=tabledOrder.length;
-			tabling=tablesAllowed;
-			immutable ok=sure(e);
-			tabling=was;
-			if(!ok) return false;
-			if(tabledOrder.length>mark){ stmtTables[cast(void*)e]=tabledOrder[mark..$].dup; tabledStatements~=e; }
-		}
+		if(!sureTabled(e,e)) return false;
 		// (It makes no variable but for itself, and ends none.)
 		string[] keys; bool[] live;
 		events(e,keys,live);
@@ -9616,6 +9893,23 @@ final class Emitter{
 		}
 		note(de.e1,de.e2);
 	}
+	// Whether what a `forget` lets go of is told by what stays: variables, with a value that every row has been found to have for them,
+	// or is known to have, and that uses nothing up. Then rows that were different still are.
+	bool tellsAll(ForgetExp fe){
+		if(!fe.val||projectForget||!fe.var||!fe.var.type) return false;
+		static bool plain(CTy t){ return t.kind!=K.real_&&t.kind!=K.cplx&&t.kind!=K.fn&&t.kind!=K.sum&&!t.typeVal&&t.elems.all!(x=>plain(x)); }
+		bool variables(Expression x){
+			x=bare(x);
+			if(auto tpl=cast(TupleExp)x) return tpl.e.all!(y=>variables(y));
+			return cast(Identifier)x!is null&&cast(void*)x !in lifted;
+		}
+		if(!variables(fe.var)||!plain(cty(ty(fe.var),fe.var))) return false;
+		string[] keys; bool[] live;
+		auto seen=eventsSeen.dup, born=eventsBorn.dup;
+		events(fe.val,keys,live);
+		eventsSeen=seen; eventsBorn=born;
+		return !keys.length;
+	}
 	bool isWhatWasMade(ForgetExp fe,Made[void*] made){
 		if(tracing||!fe.var||!fe.var.type) return false;
 		// (Numbers that need not be equal to themselves, and functions, which are compared in another way.)
@@ -9663,6 +9957,7 @@ final class Emitter{
 			if(auto ca=cast(CallExp)a){ auto cb=cast(CallExp)b; return ca.isSquare==cb.isSquare&&ca.isClassical_==cb.isClassical_&&same(ca.e,cb.e)&&same(ca.arg,cb.arg); }
 			if(auto ta=cast(TupleExp)a){ auto tb=cast(TupleExp)b; return ta.length==tb.length&&iota(ta.length).all!(i=>same(ta.e[i],tb.e[i])); }
 			if(auto xa=cast(IndexExp)a){ auto xb=cast(IndexExp)b; return same(xa.e,xb.e)&&same(xa.a,xb.a); }
+			if(auto fa=cast(FieldExp)a){ auto fb=cast(FieldExp)b; return fa.f.name==fb.f.name&&same(fa.e,fb.e); }
 			if(auto sa=cast(SliceExp)a){ auto sb=cast(SliceExp)b; return same(sa.e,sb.e)&&same(sa.l,sb.l)&&same(sa.r,sb.r); }
 			if(auto oa=cast(ABinaryExp)a){ auto ob=cast(ABinaryExp)b; return same(oa.e1,ob.e1)&&same(oa.e2,ob.e2); }
 			if(auto ua=cast(AUnaryExp)a){ auto ub=cast(AUnaryExp)b; return same(ua.e,ub.e); }
@@ -9681,7 +9976,7 @@ final class Emitter{
 	Expression[] tabledOrder, tabledStatements;
 	Expression[][void*] stmtTables;
 	void forgetTables(size_t markT,size_t markS){
-		foreach(x;tabledOrder[markT..$]) tabledNodes.remove(cast(void*)x);
+		foreach(x;tabledOrder[markT..$]){ tabledNodes.remove(cast(void*)x); tabledPlaces.remove(cast(void*)x); }
 		foreach(x;tabledStatements[markS..$]) stmtTables.remove(cast(void*)x);
 		tabledOrder.length=markT; tabledStatements.length=markS;
 	}
@@ -9724,12 +10019,30 @@ final class Emitter{
 		loopsAround[Definitions.counterName(fe)]=fe;
 		return holds();
 	}
+	// A component of an array of columns, at a classical index: of a loop whose rounds go over a stretch of rows one after the
+	// other, `for i in 0..x.length-1 { x[i+1]⊕=x[i]; }`. How long the array is only the running program knows. So the index is
+	// computed, and found to be in range, for every round before the rows, as other values that are not sure (see
+	// `tableable`), and a stretch takes the components that its statements name out of the rows as it gets to them (see
+	// `QParts` in the runtime).
+	bool arrayPlace(Expression e){
+		auto ie=cast(IndexExp)e;
+		auto v=ie?cast(Identifier)ie.e:null;
+		if(!v||!componentsKnown||skipDead||insideCalls||kernel!is null||!v.meaning||!ie.a||!ie.type||cast(void*)v in lifted||cast(void*)ie in lifted||!isQuantum(ty(ie))||!isTree(v)) return false;
+		auto t=cty(ty(v),v), et=cty(ty(ie),ie);
+		return t.kind==K.array&&et.word()&&t.elems[0].key()==et.key()&&(treeKey(v.meaning.getName,t) in treeDefined)!is null&&plainly(ie.a)&&isInteger(ie.a);
+	}
+	bool[void*] tabledPlaces; // those of `tabledOrder` that are such components
 	// Whether an expression or a statement always has a result, and has it from
 	// words by a few operations: bits of words at places that are there,
 	// arithmetic that wraps around or stays small, comparisons.
 	bool sure(Expression e){
 		if(!e) return true;
 		if(cast(void*)e in tabledNodes) return true;
+		if(tabling&&arrayPlace(e)){
+			tabledNodes[cast(void*)e]=true; tabledPlaces[cast(void*)e]=true;
+			tabledOrder~=e;
+			return true;
+		}
 		if(tabling&&tableable(e)){
 			tabling=false;
 			immutable plain=sure(e);
@@ -10325,7 +10638,64 @@ final class Emitter{
 			}
 			return t.kind==K.tuple?format("%s(%s)",qrep(t),held.join(",")):"["~held.join(",")~"]";
 		}
+		if(componentsKnown&&t.kind==K.array&&cast(CatExp)e) return partHeld(e,t,given);
 		return null;
+	}
+	// What holds `x`, one of the arrays that another one is joined of: a variable that is used up, or components that are written
+	// out, each of which something holds. `t`: the array.
+	string partHeld(Expression x,CTy t,ref string[] given){
+		if(cast(void*)x !in lifted){
+			auto y=bare(x);
+			auto parts=cast(TupleExp)y?(cast(TupleExp)y).e:cast(VectorExp)y?(cast(VectorExp)y).e:null;
+			if((cast(TupleExp)y||cast(VectorExp)y)&&(y is x||x.type&&y.type&&x.type==y.type)){
+				string[] held;
+				foreach(z;parts){
+					auto h=heldAs(z,t.elems[0],given);
+					if(!h) return null;
+					held~=h;
+				}
+				return held.length?"["~held.join(",")~"]":format("(%s[]).init",qrep(t.elems[0]));
+			}
+			if(auto ce=cast(CatExp)y) if(y is x){
+				auto a=partHeld(ce.e1,t,given), b=a?partHeld(ce.e2,t,given):null;
+				return b?format("qJoined(%s,%s)",a,b):null;
+			}
+		}
+		return heldAs(x,t,given);
+	}
+	// Components that are written out there and that nothing holds get columns of their own: no other row is touched for them.
+	void holdParts(Expression x,CTy t){
+		if(cast(void*)x in lifted) return;
+		auto y=bare(x);
+		if(auto ce=cast(CatExp)y){ holdParts(ce.e1,t); holdParts(ce.e2,t); return; }
+		auto parts=cast(TupleExp)y?(cast(TupleExp)y).e:cast(VectorExp)y?(cast(VectorExp)y).e:null;
+		foreach(z;parts){
+			string[] given;
+			if(!z.type||!isQuantum(ty(z))||cty(ty(z),z).key()!=t.elems[0].key()||!columnar(t.elems[0])||t.elems[0].kind==K.mod||heldAs(z,t.elems[0],given)) continue;
+			if(rowwise(z)&&!unlifted(z)) materialise(z);
+		}
+	}
+	// `xs ~= [H(0:𝔹)];`: what holds what is appended holds components of the array from there on, and no row is touched.
+	bool appends(CatAssignExp ce){
+		auto id=cast(Identifier)ce.e1;
+		if(!componentsKnown||mask!="null"||kernel !is null||tracing||!id||!id.meaning||!isTree(id)||!ce.e2.type||cast(BottomTy)unclassical(ty(ce.e2))) return false;
+		Expression now=ty(id);
+		foreach(r;ce.replacements) if(r.previous is id.meaning) if(auto nd=cast(VarDecl)r.new_) if(nd.vtype) now=vty(nd);
+		if(!isQuantum(now)||holdsFunctions(now)) return false;
+		auto t=cty(ty(id),id);
+		if(t.kind!=K.array||cty(now,id).key()!=t.key()||callingSizes(now).length) return false;
+		auto var=treeOf(id);
+		if(var !in treeDefined||var in lent) return false;
+		lift(ce.e2);
+		holdParts(ce.e2,t);
+		string[] given;
+		auto more=partHeld(ce.e2,t,given);
+		if(!more) return false;
+		line(format("qRebind(%s,qJoined(qTake(%s),%s));",var,var,more));
+		foreach(k;given) rebound(k);
+		rebound(var);
+		flags(ce);
+		return true;
 	}
 	// `lhs := rhs` where what holds the right side holds the variables on the
 	// left from there on: `y := x`, `(x,y) := t`, `(x,y) := f(…)`.
@@ -10348,6 +10718,7 @@ final class Emitter{
 			return true;
 		}
 		if(!fits(lhs,t,false)) return false;
+		if(componentsKnown&&t.kind==K.array&&cast(CatExp)bare(rhs)&&cast(void*)rhs !in lifted) holdParts(rhs,t);
 		auto held=heldBy(rhs,t);
 		if(!held) return false;
 		void spread(Expression x,CTy t,string part,bool within){
@@ -16550,6 +16921,11 @@ final class Emitter{
 			assign(ta.e,coerce(value,vt,it,lhs,true),it,define);
 			return;
 		}
+		if(stretch&&cast(IndexExp)lhs) if(auto l=cast(void*)lhs in lifted) if(l.column){
+			// (In a stretch, where the component is: see `arrayPlace`.)
+			line(format("%s.v[qi] = %s;",l.code,coerce(value,vt,l.t,lhs)));
+			return;
+		}
 		if(kernel !is null&&(cast(IndexExp)lhs||cast(SliceExp)lhs)&&lhs.type&&!isQuantum(ty(lhs))&&oneValue(ty(lhs))){
 			// A component of a classical variable whose type has one value (`⊥[]`), in a statement
 			// that the rows run: there is nothing to write.
@@ -17584,7 +17960,7 @@ final class Emitter{
 			return false;
 		}
 		if(!s.type||cast(BottomTy)unclassical(s.type)||returnsInside(s)) return false;
-		if(cast(ForgetExp)s||cast(CallExp)s&&!plainPhase(s)||cast(WithExp)s&&takenBy((cast(WithExp)s).trans).length||cast(AndThenAssignExp)s||cast(OrElseAssignExp)s||cast(FailExp)s||cast(SameExp)s) return false;
+		if(cast(ForgetExp)s||cast(CallExp)s&&!plainPhase(s)||cast(WithExp)s&&takenBy((cast(WithExp)s).trans).any!(c=>!arrayPlace(c))||cast(AndThenAssignExp)s||cast(OrElseAssignExp)s||cast(FailExp)s||cast(SameExp)s) return false;
 		if(cast(ForExp)s||cast(RepeatExp)s||cast(WhileExp)s||cast(DoWhileExp)s||cast(CompoundExp)s) return false;
 		if(auto de=cast(DefineExp)s){
 			if(de.isSwap||de.witnesses.length) return false;
@@ -18020,7 +18396,8 @@ final class Emitter{
 	// whose value is computed too.
 	void ghostBlock(CompoundExp c,CTy* value=null,string[string] from=null,string fell=null,Way way=Way.init){
 		// (A function that works on a superposition runs such a block apart, on a row that is there for nothing else, see `qPhantom`.)
-		if(!c||skipDead||branch&&kernel is null||ghosting||!c.s.length&&!(c.blscope_&&needsClose(c.blscope_))){
+		// (Nor does what goes over the rows stretch by stretch need one: nothing can fail in it, see `sure`.)
+		if(!c||skipDead||stretch||branch&&kernel is null||ghosting||!c.s.length&&!(c.blscope_&&needsClose(c.blscope_))){
 			if(fell.length) line(fell~" = true;"); // (it gets to its end)
 			return;
 		}
@@ -27180,6 +27557,46 @@ void qScatter(V,R)(R q,ref V v,size_t i){
 		}
 	}
 }
+// A component of an array of columns, for a statement per row that reads or writes it where it is: found before the rows, if its
+// index is the same in all of them. If there is none, the values of the row are taken together after all, for what fails then,
+// or what a ghost goes on with.
+struct QOne{ long* p; size_t stride; Col[] of; long i; }
+QOne qOne(I)(Col[] q,I index){
+	immutable i=slqIdx(index);
+	auto r=QOne(null,0,q,i);
+	if(auto c=qColumnAt(q,i)){ auto v=c.v; r.p=v.p; r.stride=v.stride; }
+	return r;
+}
+bool qThere(scope Col[] cols...){ foreach(c;cols) if(c is null) return false; return true; }
+Col qColumnAt(I)(Col[] q,I index){ immutable i=slqIdx(index); return i>=0&&i<q.length?q[cast(size_t)i]:null; }
+void qNeedAt(I)(Col[] q,I index,Col mask){ if(auto c=qColumnAt(q,index)) qNeed(c,mask); }
+long[] qRowOf(Col[] q,size_t qi){ long[] v; qGather(v,q,qi); return v; }
+pragma(inline,true){
+	long slqAtCol(QOne c,size_t qi,uint at=0){ return c.p !is null?c.p[qi*c.stride]:slqAt(qRowOf(c.of,qi),c.i,at); }
+	long slqAtAnyCol(QOne c,size_t qi,uint at=0){ return c.p !is null?c.p[qi*c.stride]:slqAtAny(qRowOf(c.of,qi),c.i,at); }
+	long slqAtMovedCol(QOne c,size_t qi,uint at=0){ return c.p !is null?c.p[qi*c.stride]:slqAtMoved(qRowOf(c.of,qi),c.i,at); }
+	ref long slqRefCol(QOne c,size_t qi,uint at=0){ if(c.p is null) return slqRef(qRowOf(c.of,qi),c.i,at); return c.p[qi*c.stride]; }
+	ref long slqRefQCol(QOne c,size_t qi,uint at=0){
+		if(c.p is null) return slqRefQ(qRowOf(c.of,qi),c.i,at);
+		if(slqGhost) return slqGhostPlace(c.p[qi*c.stride]);
+		return c.p[qi*c.stride];
+	}
+	void slqSetCol(QOne c,size_t qi,long v,uint at=0){ if(c.p !is null) c.p[qi*c.stride]=v; else slqSet(qRowOf(c.of,qi),c.i,v,at); }
+	void slqSetQCol(QOne c,size_t qi,long v,uint at=0){ if(c.p is null) slqSetQ(qRowOf(c.of,qi),c.i,v,at); else if(!slqGhost) c.p[qi*c.stride]=v; }
+	// (And with an index that the row computes.)
+	long slqAtIn(I)(Col[] q,I index,size_t qi,uint at=0){ if(auto c=qColumnAt(q,index)) return c.v[qi]; return slqAt(qRowOf(q,qi),index,at); }
+	long slqAtAnyIn(I)(Col[] q,I index,size_t qi,uint at=0){ if(auto c=qColumnAt(q,index)) return c.v[qi]; return slqAtAny(qRowOf(q,qi),index,at); }
+	long slqAtMovedIn(I)(Col[] q,I index,size_t qi,uint at=0){ if(auto c=qColumnAt(q,index)) return c.v[qi]; return slqAtMoved(qRowOf(q,qi),index,at); }
+	ref long slqRefIn(I)(Col[] q,I index,size_t qi,uint at=0){ if(auto c=qColumnAt(q,index)) return c.v[qi]; return slqRef(qRowOf(q,qi),index,at); }
+	ref long slqRefQIn(I)(Col[] q,I index,size_t qi,uint at=0){
+		auto c=qColumnAt(q,index);
+		if(c is null) return slqRefQ(qRowOf(q,qi),index,at);
+		if(slqGhost) return slqGhostPlace(c.v[qi]);
+		return c.v[qi];
+	}
+	void slqSetIn(I)(Col[] q,I index,size_t qi,long v,uint at=0){ if(auto c=qColumnAt(q,index)) c.v[qi]=v; else slqSet(qRowOf(q,qi),index,v,at); }
+	void slqSetQIn(I)(Col[] q,I index,size_t qi,long v,uint at=0){ auto c=qColumnAt(q,index); if(c is null) slqSetQ(qRowOf(q,qi),index,v,at); else if(!slqGhost) c.v[qi]=v; }
+}
 // What holds values laid out like v: the columns of q where q is laid out
 // that way, columns of its own elsewhere, and the classical parts of v.
 R qShaped(V,R)(R q,ref V v){
@@ -27268,6 +27685,8 @@ R qOf(R,V)(V v){
 		return r;
 	}else return v;
 }
+// What holds two arrays holds the one that they are joined to.
+E[] qJoined(E)(E[] a,E[] b){ auto r=qArray!E(a.length+b.length); r[0..a.length]=a[]; r[a.length..$]=b[]; return r; }
 // The variable is held in `next` from here on; what it was held in before
 // and is not part of that goes.
 void qRebind(R)(ref R var,R next){
@@ -29905,6 +30324,47 @@ void qGiveBack(const(long)* from,Col c,size_t lo,size_t n){
 	auto to=c.v;
 	foreach(i;0..n) to[lo+i]=from[i];
 }
+// What a statement writes components of arrays at, `x[i]⊕=y`, is known when it runs: these columns, each once.
+Col[] qWritten;
+void qWritesFirst(scope Col[] cols...){ qWritten=qWritten[0..0]; qWritten.assumeSafeAppend(); foreach(c;cols) qWritten~=c; }
+void qWritesOf(Col[] of,scope const(long)[][] tables...){
+	static bool[] seen;
+	if(seen.length<of.length) seen.length=of.length;
+	seen[0..of.length]=false;
+	foreach(t;tables) foreach(k;t) if(!seen[cast(size_t)k]){ seen[cast(size_t)k]=true; qWritten~=of[cast(size_t)k]; }
+}
+void qNeedThose(Col mask){ foreach(c;qWritten) qNeed(c,mask); }
+// The index of such a component, computed before the rows: it has to be one.
+long qPlaceIn(I)(I index,size_t length,uint at=0){
+	immutable i=slqIdx(index);
+	if(i<0||i>=length) slqIndexFail(i,length,at);
+	return i;
+}
+// The components of an array in a stretch of rows: each is taken out of the rows when a statement asks for it for the first
+// time, and those that were written go back at the end. (Up to so many rows; `number`: which array of the stretch it is.)
+struct QParts{
+	Col[] of;
+	size_t lo, n;
+	long* words;
+	ubyte* state; // 1: it is there, 2: and was written
+	long* at(long k){
+		auto w=words+cast(size_t)k*qMost;
+		if(!state[cast(size_t)k]){ qTake(w,of[cast(size_t)k],lo,n); state[cast(size_t)k]=1; }
+		return w;
+	}
+	long* to(long k){ auto w=at(k); state[cast(size_t)k]=2; return w; }
+	void back(){ foreach(k,c;of) if(state[k]==2) qGiveBack(words+k*qMost,c,lo,n); }
+}
+QParts qPartsOf(Col[] of,size_t lo,size_t n,size_t number){
+	static long[][] words;
+	static ubyte[][] states;
+	if(words.length<=number){ words.length=number+1; states.length=number+1; }
+	if(states[number].length<of.length){ states[number]=new ubyte[of.length]; words[number]=new long[of.length*qMost+8]; }
+	states[number][0..of.length]=0;
+	auto p=words[number].ptr;
+	while(cast(size_t)p&63) p++;
+	return QParts(of,lo,n,p,states[number].ptr);
+}
 // (`re` and `im` have room for them, but are elsewhere if they are arrays already.)
 void qTakeAmps(ref double* re,ref double* im,size_t lo,size_t n){
 	if(qInBlock){ re=qHere.re+lo; im=qHere.im+lo; return; }
@@ -30184,9 +30644,13 @@ void qMovesDone(){
 }
 // A statement that does not take its columns as arrays (one on residues, or one that can fail) gets rows that are made up for
 // it, up to 512 at a time, of those that there are.
-bool qMovedRows(ref ubyte misses,scope void delegate(size_t,size_t) rows,scope Col[] written...){
+// (Of their columns, those that it looks at: `cols`, of which it writes the first so many. None if one of them is not there, as a
+// component of an array at an index that is out of its range.)
+bool qMovedRows(ref ubyte misses,scope void delegate(size_t,size_t) rows,size_t writes,scope Col[] cols...){
 	if(misses&&misses!=qWentWell){ misses--; return false; }
 	if(!qDense&&!qRun.on&&!qMayWait()) return false; // (as below)
+	foreach(c;cols) if(c is null||c.slot==size_t.max) return false;
+	auto written=cols[0..writes];
 	return qMovedBy(misses,(size_t lo,size_t hi){
 		auto h=qMovesHere;
 		h.amps();
@@ -30198,12 +30662,12 @@ bool qMovedRows(ref ubyte misses,scope void delegate(size_t,size_t) rows,scope C
 		if(!qHoles){ foreach(i;0..n) which[i]=cast(ushort)i; m=n; }
 		else foreach(i;0..n) if(h.re[i]!=0||h.im[i]!=0) which[m++]=cast(ushort)i;
 		align(64) long[qMost] words=void;
-		if(qDense) foreach(s;0..as){
-			auto c=qOwner[s];
-			if(c is null){ foreach(k;0..m) made[k*st+s]=0; continue; }
+		foreach(c;cols){
+			immutable s=c.slot;
+			if(!qDense){ foreach(k;0..m) made[k*st+s]=qBuf[(lo+which[k])*st+s]; continue; }
 			qMovesTake(words.ptr,c,lo,n);
 			foreach(k;0..m) made[k*st+s]=words[which[k]];
-		}else foreach(k;0..m) qPut(made+k*st,qBuf+(lo+which[k])*st,st);
+		}
 		foreach(k;0..m) *cast(Amp*)(made+k*st+as)=Amp(h.re[which[k]],h.im[which[k]]);
 		qRowsHere=made-lo*st;
 		{
@@ -32463,6 +32927,8 @@ long qFreshMeasure(long v,const double[8] m){
 	qScale[0]=qTimes(qScale[0],f); qScale[1]=qTimes(qScale[1],f);
 	return o;
 }
+// A variable was dropped whose values the others tell: rows that were told apart still are.
+void qDistinct(){ qLoose=false; }
 // A variable was dropped: no two rows may have become the same basis state.
 // In order, two such rows are neighbours in a run or meet between the runs.
 void qCheckDistinct(){
@@ -34782,6 +35248,7 @@ int main(string[] args){
 
 	auto em=new Emitter;
 	em.knownWidths=environment.get("SLQ2D_WIDTHS","1")!="0";
+	em.componentsKnown=environment.get("SLQ2D_COMPONENTS","1")!="0";
 	em.roundsKnown=em.knownWidths;
 	em.projectForget=cli.projectForget;
 	em.skipDead=cli.noGhosts;

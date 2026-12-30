@@ -1712,6 +1712,26 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual(reference.returncode, 0, reference.stderr)
                 self.assertEqual((ours.returncode, ours.stdout, ours.stderr), (reference.returncode, reference.stdout, reference.stderr))
 
+    def test_components_of_arrays_in_place(self):
+        # Statements that read and write single components, where these are in the rows; and with arrays as values of each row.
+        text = (PROBES / "inplace.slq").read_text(encoding="utf-8")
+        calls = [f"{name}()" for name in re.findall(r"(?m)^def ([a-egh]\d)\(\)", text)] + ["c7(3)", "h4(1)", "h5(0)", "h6(1)"]
+        self.assertGreater(len(calls), 20)
+        for ways in ({}, {"SLQ2D_COMPONENTS": "0"}):
+            with self.subTest(ways=ways), mock.patch.dict(os.environ, ways):
+                self.superposed("inplace.slq", calls, "inplace" + "".join(ways))
+                differential.compare_failures(self, self.tools, PROBES, "inplace.slq",
+                                              [(call, "index out of bounds") for call in ("c7(4)", "c7(9)", *(f"f{k}()" for k in range(1, 8)))])
+
+    def test_random_statements_on_components_of_arrays(self):
+        # Programs that tests/random_arrays.py makes up.
+        import random_arrays
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number in range(1, 21):
+            with self.subTest(program=number):
+                wrong, refused = random_arrays.compare(silq, slq2d, number)
+                self.assertTrue(refused or not wrong, wrong)
+
     def test_random_circuits_have_the_same_amplitudes(self):
         # Circuits that tests/random_circuits.py makes up: whatever waits, on one thread or several, they are those of the
         # simulator, or, in larger states, those when every gate is done at once.

@@ -1,0 +1,55 @@
+// Statements that read and write single components of arrays of qubits, whose lengths only the running program knows: these
+// are read and written where they are in the rows, waited with as gates, or taken out of a stretch of rows.
+def zeros(n:!ℕ){ r:=[]:𝔹[]; for i in 0..n{ r~=[0:𝔹]; } return r; }
+def spread(n:!ℕ){ r:=zeros(n); for i in 0..n{ r[i]:=H(r[i]); } return r; }
+def some(n:!ℕ){ r:=zeros(n); for i in 0..n{ if i%2=0{ r[i]:=H(r[i]); } } return r; }
+def both(const x:𝔹,const y:𝔹)lifted ⇒ x∧y;
+// By themselves.
+def a1(){ q:=some(5); q[1]⊕=q[0]; q[3]⊕=q[2]∧¬q[1]; q[4]:=X(q[4]); return q; }
+def a2(){ q:=some(5); if q[0]{ q[1]:=X(q[1]); } else { q[3]⊕=q[2]; } (q[0],q[4]):=(q[4],q[0]); return q; }
+def a3(){ q:=some(4); i:=q.length-1; q[i]⊕=both(q[i-1],q[i-3]); q[i-2]⊕=q[i]; return q; }
+def a4(){ q:=some(4); t:=[3,0,1]:!ℕ[]; q[t[0]]:=X(q[t[0]]); if q[t[1]]{ phase(0.3); } c:=0:𝔹; c⊕=q[t[2]]; return (q,c); }
+def a5(){ q:=some(4); with { t:=q[0]∧q[2]; } do { q[3]⊕=t; if t{ phase(0.7); } } return q; }
+def a6(){ q:=some(4); t:=dup(q[0]); q[1]⊕=t; forget(t=q[0]); return q; }
+def a7(){ q:=some(4); r:=[1,2]:uint[2][]; r[0]+=1; if q[0]{ r[1]+=r[0]; } r[1][0]⊕=q[2]; return (q,r); }
+// At an index that the row computes.
+def b1(){ q:=some(4); i:=H(0:𝔹) as uint[1]; t:=dup(q[i]); q[3]⊕=t; forget(t=q[i]); return (q,i); }
+def b2(){ q:=some(4); i:=0:uint[2]; i[1]:=H(i[1]); c:=0:𝔹; c⊕=q[i]; return (q,i,c); }
+// In loops.
+def c1(){ q:=some(6); for i in 0..q.length-1{ q[i+1]⊕=q[i]; } return q; }
+def c2(){ q:=spread(5); for i in 0..q.length-1{ if q[i]{ q[i+1]:=X(q[i+1]); } if q[i]∧q[i+1]{ phase(0.1·i); } } return q; }
+def c3(){ q:=some(6); for i in 0..q.length-1{ q[i+1]⊕=q[i]; } for k in 0..q.length-1{ i:=q.length-2-k; q[i+1]⊕=q[i]; } return q; }
+def c4(){ q:=some(5); c:=H(0:𝔹); for i in 0..q.length{ if c{ q[i]:=X(q[i]); } } return (q,c); }
+def c5(){ q:=some(5); for i in 0..q.length-2{ q[i+2]⊕=q[i]∧q[i+1]; q[i]⊕=q[i+2]; } return q; }
+def c6(){ x:=some(3); y:=spread(3); c:=0:𝔹; for i in 0..x.length{ c⊕=x[i]∧y[i]; y[i]⊕=x[i]; } return (x,y,c); }
+def c7(n:!ℕ){ q:=some(4); for i in 0..n{ q[0]⊕=q[i+1]; } return q; }
+// With gates that wait.
+def d1(){ q:=spread(5); q[1]⊕=q[0]; q[2]:=H(q[2]); if q[3]{ q[4]:=H(q[4]); } if q[0]∧q[1]{ phase(0.4); } return q; }
+def d2(){ q:=spread(4); for i in 0..q.length{ q[i]:=H(q[i]); for j in i+1..q.length{ if q[i]∧q[j]{ phase(π/2^(j-i)); } } } return q; }
+// Arrays that are joined, and components that come behind them.
+def e1(){ q:=some(2); q~=[H(0:𝔹)]; q[1]⊕=q[2]; p:=some(2)~q; p[0]⊕=p[4]; return p; }
+def e2(){ q:=some(2); b:=H(0:𝔹); q~=[b,1:𝔹]; q[3]⊕=q[2]; return q; }
+def e3(){ q:=some(2); b:=H(0:𝔹); r:=[b]~q~[0:𝔹]; r[3]⊕=r[0]; return r; }
+// A component that is not there: where it is asked for, also in a block that no basis state takes.
+def f1(){ q:=some(3); q[3]⊕=q[0]; return q; }
+def f2(){ q:=some(3); q[0]⊕=q[4]; return q; }
+def f3(){ q:=some(3); if q[0]∧¬q[0]{ q[5]⊕=q[1]; } return q; }
+def f4(){ q:=some(3); for i in 0..q.length{ q[i+1]⊕=q[i]; } return q; }
+def f5(){ q:=some(3); i:=0:uint[2]; i[1]:=H(i[1]); i[0]:=H(i[0]); c:=0:𝔹; c⊕=q[i]; return (q,i,c); }
+def f6(){ q:=some(3); i:=q.length-4; q[i]:=X(q[i]); return q; }
+def f7(){ q:=spread(3); if q[0]{ phase(0.2); } if q[1]{ q[3]:=H(q[3]); } return q; }
+// Components that are taken out by one statement, `(x[i],x[j]) := (H(x[i]),H(x[j]))`: they leave a 0 behind.
+def g1(){ q:=some(3); i:=q.length-3; (q[i],q[i+1]):=(H(q[i]),H(q[i+1])); return q; }
+def g2(){ q:=some(3); i:=q.length-3; (q[i],q[i+1],q[i+2]):=(H(q[i+1]),X(q[i+2]),H(q[i])); return q; }
+def g3(){ q:=some(3); i:=q.length-3; with { s:=q[i]; t:=q[i+2]; } do { s:=H(s); t:=H(t); if s { t:=X(t); } } return q; }
+def g4(){ q:=some(3); c:=H(0:𝔹); i:=q.length-3; if c { (q[i],q[i+1]):=(H(q[i]),H(q[i+1])); } return (q,c); }
+def g5(){ q:=some(4); for i in 0..q.length-1 { (q[i],q[i+1]):=(H(q[i+1]),H(q[i])); } return q; }
+// (The same component twice in a statement, by an index that takes a length to compute, and with loops around and beside it.)
+def h1(){ b:=H(1:𝔹); e:=vector(3,0:𝔹) coerce 𝔹[]; g:=[[3,0],[1],[3]]:!ℕ[][]; if ¬b { for i in 0..2 {} e[(g[1].length+g.length)%3]:=X(e[(g[1].length+g.length)%3]); } return (b,e); }
+def h2(){ b:=H(1:𝔹); e:=vector(3,0:𝔹) coerce 𝔹[]; w:=[1,2]:!ℕ[]; if ¬b { e[w.length]:=X(e[w.length]); e[w[0]]⊕=e[w[1]]; } return (b,e); }
+def h3(){ b:=H(1:𝔹); e:=vector(3,0:𝔹) coerce 𝔹[]; w:=[1,2]:!ℕ[]; if ¬b { for i in 0..2 { e[w.length-i]:=X(e[w.length-i]); } } return (b,e); }
+def h4(k:!ℕ){ b:=H(1:𝔹); e:=vector(3,0:𝔹) coerce 𝔹[]; w:=[1,2]:!ℕ[]; for i in 0..2 { if ¬b { e[(w.length+k)%3]:=X(e[(w.length+k)%3]); } } if b { e[w.length]:=X(e[w.length]); } return (b,e); }
+def h5(k:!ℕ){ b:=H(1:𝔹); e:=vector(3,0:𝔹) coerce 𝔹[]; w:=[1,2]:!ℕ[]; for i in 0..2 { e[(w.length+k)%3]:=X(e[(w.length+k)%3]); if b { e[(w.length+i)%3]:=X(e[(w.length+i)%3]); } } return (b,e); }
+def h6(k:!ℕ){ b:=H(1:𝔹); e:=vector(3,0:uint[2]) coerce uint[2][]; w:=[1,2]:!ℕ[]; for i in 0..2 { if b { e[(w.length+k)%3]+=1; e[w[0]]-=e[w[1]]; } } return (b,e); }
+def h7(){ return (h1(),h2(),h3()); }
+def h8(){ return (h4(0),h4(1),h5(1),h6(0)); }
