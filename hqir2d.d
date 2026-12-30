@@ -3759,6 +3759,157 @@ final class HpAny: QaWide{
 	override void planes(QaPlane* p,QaPlane on){ done(p,on); }
 	override void planes(ulong* p,ulong on){ done(p,on); }
 }
+// A look into an array at an index that is not the same in all rows: each row looks for itself, and what it finds changes the
+// qubits `to`. The bits of the components are in a table, or somewhere in the rows.
+class HpLook: QaWide{
+	const(uint)[] from, to; // the places of the index, the lowest bit first, and of what changes (`uint.max`: nothing there)
+	ulong turned_;          // what the index is, where the rows have 0
+	const(ulong)[] which;   // the components that are here, in order (none: all of them, from 0 on),
+	const(ulong)[] table;   // `limbs` words of bits for each,
+	const(uint)[] cells;    // and, if any of them are in the rows, where: a place for each bit, or `uint.max`
+	size_t limbs;
+	ulong number;           // of what is in the table, and which it is
+	HpRun[] rf;
+	HpRun[][] rt, rc;       // for each 64 bits; and for each 64 of each component
+	uint[] many;            // the places that change
+	this(const(uint)[] from,ulong turned_,const(uint)[] to,const(ulong)[] which,const(ulong)[] table,const(uint)[] cells){
+		this.from=from; this.turned_=turned_; this.to=to; this.which=which; this.table=table; this.cells=cells;
+		limbs=hqWords(to.length);
+		rf=hpRuns(from);
+		HpRun[][] cut(const(uint)[] places){
+			auto r=new HpRun[][limbs*(places.length/to.length)];
+			foreach(l,ref x;r){
+				immutable e=l/limbs*to.length, lo=e+l%limbs*64, hi=lo+64<e+to.length?lo+64:e+to.length;
+				x=hpRuns(places[lo..hi]);
+			}
+			return r;
+		}
+		rt=cut(to);
+		if(cells.length) rc=cut(cells);
+		number=hashOf(table,hashOf(which));
+		reads=hpBits(from,cells); writes=hpBits(to);
+		foreach(at;to) if(at!=uint.max) many~=at;
+	}
+	override const(uint)[] changed()const{ return many; }
+	override bool flips()const{ return true; }
+	override ulong told(const(ulong)[] numbers)const{
+		ulong h=number;
+		foreach(j,at;from) h=qaMix(h+(at==uint.max?0:numbers[at])+j);
+		foreach(at;cells) h=qaMix(h+(at==uint.max?0:numbers[at]));
+		return qaMix(h^turned_);
+	}
+	bool alike(const HpLook o)const{ return o.number==number&&o.turned_==turned_&&o.from==from&&o.to==to&&o.cells==cells&&o.which==which&&o.table==table; }
+	// (Only if what it changes is not what it asks for.)
+	override bool undoes(const QaWide other)const{
+		auto o=cast(const HpLook)other;
+		if(o is null||cast(const HpTrade)other||!alike(o)) return false;
+		foreach(ref w;writes) foreach(ref r;reads) if(r.w==w.w&&(r.mask&w.mask)) return false;
+		return true;
+	}
+	pragma(inline,true) final size_t find(ulong x)const{
+		if(!which.length) return cast(size_t)x;
+		size_t lo=0, n=which.length;
+		while(n>1){ immutable h=n/2; if(which[lo+h]<=x) lo+=h; n-=h; }
+		return lo;
+	}
+	// The component of each row, by its number here. (0 for a row that is not `on`.)
+	final void finds(ref const QaRoom words,size_t m,const(ulong)* on,ulong* x){
+		hpGather(rf,turned_,words,x,m);
+		if(which.length) foreach(i;0..m) x[i]=on[i]?find(x[i]):0;
+		else foreach(i;0..m) x[i]&=on[i];
+	}
+	// 64 bits of it.
+	final void bits(ref const QaRoom words,size_t m,const(ulong)* on,const(ulong)* x,size_t l,ulong* y){
+		import core.bitop : bitswap;
+		foreach(i;0..m) y[i]=table[cast(size_t)x[i]*limbs+l]&on[i];
+		if(cells.length) foreach(i;0..m) if(on[i]) foreach(ref r;rc[cast(size_t)x[i]*limbs+l]){
+			immutable v=(words[r.w][i]>>r.shift)&hpMask(r.len);
+			y[i]^=(r.down?bitswap(v)>>(64-r.len):v)<<r.to;
+		}
+	}
+	override void rows(ref const QaRoom words,size_t m,const(ulong)* on){
+		align(64) ulong[qMost] x=void, y=void;
+		finds(words,m,on,x.ptr);
+		foreach(l;0..limbs) if(rt[l].length){ bits(words,m,on,x.ptr,l,y.ptr); hpScatter(rt[l],y.ptr,words,m); }
+	}
+	uint[] pf, pt, pc; // the planes of the qubits
+	override void turned(const(uint)[] place){
+		uint[] planes(const(uint)[] a){ auto r=hpArray(a.length); foreach(j,at;a) r[j]=at==uint.max?uint.max:place[at>>6]*64+(at&63); return r; }
+		pf=planes(from); pt=planes(to); pc=planes(cells);
+	}
+	// (64 rows at a time: which component each has, from the planes of the index.)
+	final void finds(size_t groups,size_t g,const(ulong)* w,ulong on,ref ulong[64] x)const{
+		import core.bitop : bsf;
+		x[]=turned_;
+		foreach(j,k;pf) if(k!=uint.max){ immutable b=w[k*groups+g]; foreach(i,ref y;x) y^=(b>>i&1)<<j; }
+		for(ulong left=on;left;left&=left-1){ immutable i=bsf(left); x[i]=find(x[i]); }
+	}
+	final bool has(size_t groups,size_t g,const(ulong)* w,size_t e,size_t j,size_t i)const{
+		immutable k=pc.length?pc[e*pt.length+j]:uint.max, b=table[e*limbs+(j>>6)]>>(j&63)&1;
+		return (b^(k==uint.max?0:w[k*groups+g]>>i&1))!=0;
+	}
+	void done(size_t groups,ulong* w,const(ulong)* o){
+		import core.bitop : bsf;
+		ulong[64] x=void;
+		foreach(g;0..groups) if(o[g]){
+			finds(groups,g,w,o[g],x);
+			foreach(j,k;pt) if(k!=uint.max){
+				ulong r=0;
+				for(ulong left=o[g];left;left&=left-1){ immutable i=bsf(left); r|=cast(ulong)has(groups,g,w,cast(size_t)x[i],j,i)<<i; }
+				w[k*groups+g]^=r;
+			}
+		}
+	}
+	override void planes(QaPlane* p,QaPlane on){ done(8,cast(ulong*)p,cast(const(ulong)*)&on); }
+	override void planes(ulong* p,ulong on){ done(1,p,&on); }
+}
+// Another value and the component of the array at such an index change places. (All of the components are in the rows, but for bits
+// that are the same in all of them and in the other value.)
+final class HpTrade: HpLook{
+	this(const(uint)[] from,ulong turned_,const(uint)[] other,const(ulong)[] which,const(ulong)[] table,const(uint)[] cells){
+		super(from,turned_,other,which,table,cells);
+		foreach(at;cells) if(at!=uint.max) many~=at;
+		writes=hpBits(other,cells);
+		reads=hpBits(from.dup~other,cells);
+	}
+	override bool flips()const{ return false; }
+	override ulong told(const(ulong)[] numbers)const{
+		ulong h=number;
+		foreach(j,at;from) h=qaMix(h+(at==uint.max?0:numbers[at])+j);
+		return qaMix(h^turned_^qaTrue);
+	}
+	override bool inverse(const QaWide other)const{ auto o=cast(const HpTrade)other; return o !is null&&alike(o); }
+	override bool undoes(const QaWide other)const{ return inverse(other); }
+	override void rows(ref const QaRoom words,size_t m,const(ulong)* on){
+		import core.bitop : bitswap;
+		align(64) ulong[qMost] x=void, y=void, z=void;
+		finds(words,m,on,x.ptr);
+		foreach(l;0..limbs) if(rt[l].length){
+			// (What differs changes on both sides.)
+			bits(words,m,on,x.ptr,l,y.ptr);
+			hpGather(rt[l],0,words,z.ptr,m);
+			ulong all=0;
+			foreach(ref r;rt[l]) all|=hpMask(r.len)<<r.to;
+			foreach(i;0..m) y[i]=(y[i]^z[i])&all&on[i];
+			hpScatter(rt[l],y.ptr,words,m);
+			foreach(i;0..m) if(y[i]) foreach(ref r;rc[cast(size_t)x[i]*limbs+l]){
+				immutable d=(y[i]>>r.to)&hpMask(r.len);
+				words[r.w][i]^=(r.down?bitswap(d)>>(64-r.len):d)<<r.shift;
+			}
+		}
+	}
+	override void done(size_t groups,ulong* w,const(ulong)* o){
+		import core.bitop : bsf;
+		ulong[64] x=void;
+		foreach(g;0..groups) if(o[g]){
+			finds(groups,g,w,o[g],x);
+			foreach(j,k;pt) if(k!=uint.max) for(ulong left=o[g];left;left&=left-1){
+				immutable i=bsf(left), e=cast(size_t)x[i];
+				if(has(groups,g,w,e,j,i)!=((w[k*groups+g]>>i&1)!=0)){ w[k*groups+g]^=1UL<<i; w[pc[e*pt.length+j]*groups+g]^=1UL<<i; }
+			}
+		}
+	}
+}
 // Numbers of more bits than a word has, as words, the least significant first.
 pragma(inline,true) size_t hqWords(size_t n){ return (n+63)/64; }
 void hqWAdd(ulong[] x,const(ulong)[] y,size_t n,bool sub){
@@ -4506,6 +4657,246 @@ bool hqNumber(ref const HQ v,out ulong i){
 	for(size_t at=64;at<b.t.n;at+=64) if(hbAt(b,at,b.t.n-at<64?b.t.n-at:64)) return false;
 	return true;
 }
+// ---- Components at an index that is in a superposition ----
+// `arr[i]` is a tree of copies in HQIR, under conditions on each bit of `i`, over all components that there are. Here it is one
+// step of the list (`HpLook`): each row looks for itself. Which components the rows ask for is found out before, if that is worth
+// it: a program that is in few basis states at a time asks for few, however long its arrays are.
+struct HqAsked{
+	ulong[] numbers; // what the index is where the condition holds, in order;
+	bool all;        // or there is too much of that,
+	bool any;        // or none;
+	ulong most;      // and the greatest of these
+	// (In a table by what they are, plus 1.)
+	void put(ref ulong[] at,ref size_t n,ulong x,size_t limit){
+		any=true;
+		if(x>most) most=x;
+		if(all) return;
+		if(!at.length) at=new ulong[64];
+		static void into(ulong[] at,ulong y,ref size_t n){
+			size_t k=cast(size_t)(qaMix(y)&(at.length-1));
+			while(at[k]){ if(at[k]==y) return; k=(k+1)&(at.length-1); }
+			at[k]=y; n++;
+		}
+		into(at,x+1,n);
+		if(n>limit){ all=true; at=null; return; }
+		if(2*n>at.length){ auto old=at; at=new ulong[4*old.length]; n=0; foreach(y;old) if(y) into(at,y,n); }
+	}
+}
+struct HqPick{
+	const(uint)[] ids;           // the qubits of the index,
+	uint[] from; ulong turned;   // their places (`uint.max`: it is the same in all rows), and what it is where the rows have 0
+	const(ulong)[] which; size_t count; // the components (see `HpLook`), and how many
+	size_t at(size_t e)const{ return which.length?cast(size_t)which[e]:e; }
+	// (Before a qubit changes, its copies get another place.)
+	void places(){
+		foreach(j,ref at;from) if(at!=uint.max){
+			at=hpAt(ids[j]);
+			if(qaHas[at]==2) qaPendOut(at);
+			turned=turned&~(1UL<<j)|cast(ulong)qaOther(at)<<j;
+		}
+	}
+	// What the index is in the rows where conditions hold: at most `limit` numbers.
+	HqAsked asked(HC h,size_t limit){
+		import core.bitop : bitswap;
+		HqAsked r;
+		uint[24] room=void;
+		auto c=hcAnd(h,null,room[]);
+		if(c is null) return r;
+		places();
+		foreach(u;c) if(qaHas[u&~qaZero]==2) qaPendOut(u&~qaZero);
+		qaQueueOut();
+		if(qOwed||qDense) qPay();
+		qReal();
+		static struct Word{ Read v; ulong same; bool live; pragma(inline,true) ulong opIndex(size_t i){ return live?cast(ulong)v[i]:same; } }
+		static Word word(uint w){ Word r; r.live=qaWords[w].isLive; if(r.live) r.v=qRead(qaWords[w]); else r.same=qaFill[w]; return r; }
+		auto runs=hpRuns(from);
+		auto parts=new Word[runs.length];
+		foreach(k,ref x;runs) parts[k]=word(x.w);
+		QaCond[] conds;
+		next: foreach(u;c){
+			immutable at=u&~qaZero, one=1UL<<(at&63), want=((u&qaZero)!=0)==qaOther(at)?one:0;
+			foreach(ref x;conds) if(x.w==at>>6){ x.mask|=one; x.value|=want; continue next; }
+			conds~=QaCond(at>>6,one,want);
+		}
+		auto asks=new Word[conds.length];
+		foreach(k,ref x;conds) asks[k]=word(x.w);
+		immutable n=qN;
+		auto seen=new HqAsked[(n+qBlock-1)/qBlock];
+		void look(size_t b,size_t lo,size_t hi){
+			HqAsked r;
+			ulong[] at;
+			size_t k=0;
+			ulong last=0;
+			rows: foreach(i;lo..hi){
+				foreach(j,ref x;conds) if((asks[j][i]^x.value)&x.mask) continue rows;
+				ulong x=turned;
+				foreach(j,ref y;runs){ immutable v=(parts[j][i]>>y.shift)&hpMask(y.len); x^=(y.down?bitswap(v)>>(64-y.len):v)<<y.to; }
+				if(!r.any||x!=last) r.put(at,k,x,limit);
+				last=x;
+			}
+			foreach(y;at) if(y) r.numbers~=y-1;
+			seen[b]=r;
+		}
+		if(n>qBlock) qBlocks(n,&look); else look(0,0,n);
+		ulong[] at;
+		size_t k=0;
+		foreach(ref x;seen){
+			if(x.all){ r.all=r.any=true; if(x.most>r.most) r.most=x.most; }
+			else foreach(y;x.numbers) r.put(at,k,y,limit);
+		}
+		if(!r.all){
+			import std.algorithm.sorting : sort;
+			foreach(y;at) if(y) r.numbers~=y-1;
+			sort(r.numbers);
+		}
+		return r;
+	}
+}
+enum HqPicked: ubyte{ no, none, one, some }
+// What the rows ask of an array of `n` components at an index: nothing (`none`: no row is there), the same component `i` (`one`),
+// or several. (`no`: what the function is in HQIR has to do it, as for a row that asks for a component that there is not.) `whole`: the
+// bits of the array, if it is not known, or changes.
+HqPicked hqPick(ref HqPick p,ref const HQ ix,size_t n,size_t whole,HC h,ref ulong i){
+	if(qaStateless||h&&h.err) return HqPicked.no;
+	p.ids=hqSee(ix);
+	p.from=hpArray(p.ids.length<62?p.ids.length:62);
+	p.from[]=uint.max;
+	ulong varies=0; // (the bits that are not the same in all rows)
+	foreach(j,id;p.ids){
+		bool v;
+		immutable at=hpAt(id), knows=qaKnows(at,v);
+		if(knows&&!v) continue;
+		if(j>=62) return HqPicked.no;
+		if(knows) p.turned|=1UL<<j; else{ p.from[j]=at; varies|=1UL<<j; }
+	}
+	if(!varies){ i=p.turned; return HqPicked.one; }
+	p.count=n;
+	if(p.turned+varies<n&&qN>256){
+		import core.bitop : popcnt;
+		if(!whole&&n/4<=qN) return HqPicked.some;
+		if(popcnt(varies)<=12&&(whole/n<<popcnt(varies))<=1<<16){
+			// (All that these bits can be: that needs no look at the rows, which would have to be up to date for it.)
+			auto numbers=new ulong[size_t(1)<<popcnt(varies)];
+			ulong x=0;
+			foreach(ref y;numbers){ y=p.turned|x; x=(x-varies)&varies; }
+			p.which=numbers; p.count=numbers.length;
+			return HqPicked.some;
+		}
+	}
+	auto asked=p.asked(h,4096);
+	if(!asked.any) return HqPicked.none;
+	if(asked.most>=n||asked.all&&whole>1<<20) return HqPicked.no;
+	if(asked.all) return HqPicked.some;
+	if(asked.numbers.length==1){ i=asked.numbers[0]; return HqPicked.one; }
+	p.which=asked.numbers; p.count=p.which.length;
+	return HqPicked.some;
+}
+// The bits of these components.
+struct HqCells{
+	size_t bits, limbs;
+	ulong[] table; // those that are known, `limbs` words for each component,
+	uint[] ids;    // or all of them, as qubits,
+	uint[] same;   // and what is the same in all components, by bits (`uint.max`: nothing)
+	this(ref const HqPick p,ref const HQ arr,size_t bits){
+		this.bits=bits; limbs=hqWords(bits);
+		table=new ulong[p.count*limbs];
+		same=hpArray(bits);
+		if(arr.form==HQForm.known){
+			auto b=arr.bits, differs=new ulong[limbs];
+			foreach(e;0..p.count) foreach(l;0..limbs){
+				immutable x=hbAt(b,p.at(e)*bits+64*l,l+1<limbs?64:bits-64*l);
+				table[e*limbs+l]=x; differs[l]|=x^table[l];
+			}
+			foreach(j,ref s;same) s=differs[j>>6]>>(j&63)&1?uint.max:hpAlways((table[j>>6]>>(j&63)&1)!=0);
+			return;
+		}
+		ids=new uint[p.count*bits];
+		foreach(e;0..p.count) hqSeeInto(arr,p.at(e)*bits,ids[e*bits..(e+1)*bits]);
+		foreach(j,ref s;same){ s=ids[j]; foreach(e;1..p.count) if(ids[e*bits+j]!=s){ s=uint.max; break; } }
+	}
+	// For a step that asks for the bits that `to` has places for: where they are, if any are in the rows. The others are in the table.
+	const(uint)[] places(const(uint)[] to,bool trade){
+		if(!ids.length) return null;
+		bool any=false;
+		auto r=new uint[ids.length];
+		foreach(k,id;ids){
+			immutable j=k%bits, l=k/bits*limbs+(j>>6), one=1UL<<(j&63);
+			r[k]=uint.max;
+			if(to[j]==uint.max) continue;
+			if(hpIsAlways(id)){ if(id==hpYes) table[l]|=one; continue; }
+			immutable at=hpAt(id);
+			if(qaHas[at]==2||trade&&qaHas[at]) qaPendOut(at);
+			if(qaOther(at)!=(trade&&qaOther(to[j]))) table[l]|=one;
+			r[k]=at; any=true;
+		}
+		return any?r:null;
+	}
+}
+void hqPutLook(ref HqPick p,ref HqCells c,const(uint)[] to,HC h,bool trade=false){
+	uint[24] room=void;
+	auto conds=hcAnd(h,null,room[]);
+	if(conds is null) return;
+	foreach(at;to) if(at!=uint.max&&qaHas[at]) qaPendOut(at);
+	p.places();
+	auto cells=c.places(to,trade);
+	qaPutWide(conds,(ref const QaWait x)=>cast(QaWide)(trade?new HpTrade(p.from,p.turned,to,p.which,c.table,cells):new HpLook(p.from,p.turned,to,p.which,c.table,cells)));
+}
+// `arr[ix]`, for components of the type `t`. What is the same in all that the rows ask for is known, or a copy of that.
+HQ hqLook(ref HqPick p,ref const HQ arr,HT t,HC h){
+	auto c=HqCells(p,arr,t.n);
+	auto r=hpArray(t.n), to=hpArray(t.n);
+	bool any=false;
+	foreach(j,s;c.same){
+		to[j]=uint.max;
+		if(s==uint.max){ r[j]=to[j]=hpNew(); any=true; }
+		else r[j]=hpIsAlways(s)?s:hpCopyOf(s,hcKept(h),hcNever(h));
+	}
+	if(any) hqPutLook(p,c,to,h);
+	return hqList(t,r,true);
+}
+// The same turned around: a value that is `arr[ix]` goes.
+void hqUnlook(ref HqPick p,ref const HQ arr,HQ v,HC h){
+	auto c=HqCells(p,arr,v.t.n);
+	auto q=hpKept(hqTake(v)), to=hpArray(q.length);
+	bool any=false;
+	foreach(j,ref id;q){
+		if(c.same[j]!=uint.max) continue;
+		if(hpIsAlways(id)){ immutable one=id==hpYes; id=hpNew(); if(one) hpXWhere(id,h); }
+		hpOwn(id); any=true;
+	}
+	foreach(j,id;q) to[j]=c.same[j]==uint.max?hpAt(id):uint.max;
+	if(any) hqPutLook(p,c,to,h);
+	foreach_reverse(j,id;q){
+		if(c.same[j]==uint.max) hpGo(id,h);
+		else hqUndup(c.same[j..j+1],q[j..j+1],h);
+	}
+}
+// `arr[ix]` and `v` change places. What is known, and the same everywhere, stays that.
+void hqTrade(ref HqPick p,ref HQ arr,ref HQ v,HC h){
+	auto t=v.t;
+	immutable n=t.n;
+	auto c=HqCells(p,arr,n);
+	auto has=hqSee(v);
+	auto varies=new bool[n];
+	bool any=false;
+	foreach(j,ref x;varies){ x=c.same[j]!=has[j]||!hpIsAlways(has[j]); any|=x; }
+	if(!any) return;
+	// (Everything else gets places of its own.)
+	void own(HQ x,uint[] r){
+		hqTakeInto(x,r);
+		foreach(j,ref id;r) if(varies[j]&&hpIsAlways(id)){ immutable one=id==hpYes; id=hpNew(); if(one) hpXWhere(id,h); }
+	}
+	c.ids=new uint[p.count*n]; c.table[]=0;
+	foreach(e;0..p.count) own(hqSwapAt(arr,p.at(e)*n,HQ(hbOfWords(t,hbRoom(n)))),c.ids[e*n..(e+1)*n]);
+	auto q=hpArray(n), to=hpArray(n);
+	own(v,q);
+	foreach(j,id;q) if(varies[j]) hpOwn(id);
+	foreach(k,id;c.ids) if(varies[k%n]) hpOwn(id);
+	foreach(j,id;q) to[j]=varies[j]?hpAt(id):uint.max;
+	hqPutLook(p,c,to,h,true);
+	v=hqList(t,q,true);
+	foreach(e;0..p.count) cast(void)hqSwapAt(arr,p.at(e)*n,hqList(t,hpKept(c.ids[e*n..(e+1)*n]),true));
+}
 // The same functions of Silq's library as `hbNative` does, on the state.
 bool hqNativeQ(VFn* f,ref VS s,HV[] cv,HQ[] qv,HC h){
 	size_t n, k;
@@ -4519,7 +4910,26 @@ bool hqNativeQ(VFn* f,ref VS s,HV[] cv,HQ[] qv,HC h){
 			immutable swap=f.native==HqNative.qswap;
 			auto arr=swap?&qv[s.qia[0]]:&qv[s.qca[0]], ix=&qv[s.qca[swap?0:1]];
 			ulong i;
-			if(ix.t is null||ix.err||ix.t.n!=k||!fine(*arr,HT.vector(n,t))||!hqNumber(*ix,i)||i>=n) return false;
+			if(ix.t is null||ix.err||ix.t.n!=k||!fine(*arr,HT.vector(n,t))) return false;
+			if(!hqNumber(*ix,i)){
+				if(!n||!t.n||(swap||f.rev)&&!fine(qv[s.qia[swap?1:0]],t)) return false;
+				if(ix.form==HQForm.known) return false; // (too large)
+				HqPick p;
+				immutable picked=hqPick(p,*ix,n,swap||arr.form!=HQForm.known?n*t.n:0,h,i);
+				if(picked==HqPicked.no) return false;
+				if(picked!=HqPicked.one){
+					immutable none=picked==HqPicked.none;
+					if(swap){
+						auto v=qv[s.qia[1]], a=*arr;
+						v.t=t;
+						if(!none) hqTrade(p,a,v,h);
+						qv[s.qrt[0]]=a; qv[s.qrt[1]]=v;
+					}else if(!f.rev) qv[s.qrt[0]]=none?HQ(hbOfWords(t,hbRoom(t.n))):hqLook(p,*arr,t,h);
+					else{ auto q=qv[s.qia[0]]; if(none) hqGo(q,h); else hqUnlook(p,*arr,q,h); }
+					return true;
+				}
+			}
+			if(i>=n) return false;
 			if(swap){
 				auto v=qv[s.qia[1]], a=*arr;
 				if(!fine(v,t)) return false;

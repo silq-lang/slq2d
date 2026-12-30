@@ -6,7 +6,8 @@
 takes COUNT programs, numbered from FIRST, of random_conditions.py (KIND `conditions`: gates, calls and loops under
 quantum conditions), of random_rounds.py (KIND `rounds`: sums, products, divisions and residues on a register in
 superposition) and of its own (KIND `words`: registers of 2 to 130 qubits, added, compared, shifted and copied, under
-conditions on themselves), or of some of these, or of any of them with `X` for every `H` (`conditions-x`, `rounds-x`, `words-x`:
+conditions on themselves; KIND `looks`: tables and vectors that are read, written and exchanged at indices in a superposition), or
+of some of these, or of any of them with `X` for every `H` (`conditions-x`, `rounds-x`, `words-x`:
 nothing is in superposition, and slq2d runs such a program on the bits of its qubits), compiles each with `silq --compile` and with `hqir -O3 --dump`, and has
 slq2d run both. They have to print what `silq --run` prints for the program, but for the rounding of phases, and fail where it fails.
 HQIR is the program of that name; `-` leaves its form out."""
@@ -133,7 +134,86 @@ def mixed[n:!ℕ](const x:uint[n],const y:uint[n])lifted:uint[n]{ z:=dup(x); for
     return helpers + "def main(){\n" + "\n".join(lines) + "\n\treturn (x,y,z);\n}\n"
 
 
-KINDS = {"conditions": random_conditions.program, "rounds": random_rounds.program, "words": words}
+def looks(number: int) -> str:
+    """Tables, vectors of registers and of qubits, and indices in superposition: components are read, written and exchanged there."""
+    rng = random.Random(f"looks {number}")
+    w = rng.choice([1, 2, 2, 3, 3, 4])
+    n = 2**w if rng.random() < 0.8 else rng.randint(2, 2**w + 3)
+    m = rng.choice([1, 2, 3, 5, 8, 33, 64, 70]) if rng.random() < 0.8 else rng.randint(1, 9)
+    lines, loops = [], 0
+    vectors = ["a", "b"][:rng.randint(1, 2)]
+    indices = ["i", "j"][:rng.randint(1, 2)]
+    lines.append(f"\tt:=[{','.join(str(rng.getrandbits(m)) for _ in range(n))}]:{rng.choice([f'!uint[{m}]^{n}', f'!uint[{m}][]'])};")
+    lines.append(f"\tu:=[{','.join(str(rng.randrange(2**w)) for _ in range(n))}]:!uint[{w}]^{n};")
+    for v in vectors:
+        lines.append(f"\t{v}:=[{','.join(str(rng.getrandbits(m)) for _ in range(n))}]:uint[{m}]^{n};")
+    lines.append(f"\tc:={rng.randrange(2)}:𝔹; y:={rng.getrandbits(m)}:uint[{m}]; q:=vector({n},{rng.randrange(2)}:𝔹);")
+    for x in indices:
+        lines.append(f"\t{x}:={rng.randrange(2**w)}:uint[{w}];")
+        for k in range(w):
+            if rng.random() < 0.6:
+                lines.append(f"\t{x}[{k}]:=H({x}[{k}]);")
+    if rng.random() < 0.4:
+        lines.append(f"\t{vectors[0]}[{rng.randrange(n)}][{rng.randrange(m)}]:=H({vectors[0]}[{rng.randrange(n)}][{rng.randrange(m)}]);" if False else "\tc:=H(c);")
+    if rng.random() < 0.3:
+        k = rng.randrange(n)
+        lines.append(f"\t{vectors[0]}[{k}][{rng.randrange(m)}]⊕=c;")
+
+    def value(x, without=()):
+        """A number of `m` bits that is found there."""
+        v = rng.choice([v for v in ["t", "t", *vectors] if v not in without])
+        k = f"u[{x}]" if rng.random() < 0.2 and v == "t" else x
+        return rng.choice([f"{v}[{k}]", f"{v}[{k}]", f"{v}[{k}]", f"({v}[{k}]+{rng.getrandbits(m)})", f"({v}[{k}]⊕t[{x}])"])
+
+    def statement(depth, fixed, indent):
+        nonlocal loops
+        tab = "\t" * indent
+        x, v = rng.choice(indices), rng.choice(vectors)
+        kind = rng.randrange(16)
+        if kind <= 3:
+            lines.append(f"{tab}y{rng.choice(['⊕', '+', '-'])}={value(x)};")
+        elif kind <= 5:
+            lines.append(f"{tab}{v}[{x}]{rng.choice(['⊕', '+', '-'])}={rng.choice(['y', str(rng.getrandbits(m)), f't[{x}]'])};")
+        elif kind == 6:
+            lines.append(f"{tab}({v}[{x}],y):=(y,{v}[{x}]);")
+        elif kind == 7:
+            lines.append(f"{tab}q[{x}]:=X(q[{x}]);")
+        elif kind == 8 and "c" not in fixed:
+            lines.append(f"{tab}c⊕={rng.choice([f'q[{x}]', f't[{x}]<t[0]', f'{v}[{x}][{rng.randrange(m)}]', f'{v}[{x}]=y'])};")
+        elif kind == 9 and x not in fixed:
+            lines.append(f"{tab}{x}{rng.choice([f'+={rng.randrange(1, 2**w)}', f'⊕={rng.randrange(1, 2**w)}'] + [f'⊕={o}' for o in indices if o != x])};")
+        elif kind == 10 and depth < 2:
+            c = rng.choice(["c", f"q[{rng.randrange(n)}]", f"{x}[{rng.randrange(w)}]", f"{x}={rng.randrange(2**w)}"])
+            lines.append(f"{tab}if {c}{{")
+            for _ in range(rng.randint(1, 2)):
+                statement(depth + 1, [*fixed, c[0]], indent + 1)
+            if rng.random() < 0.4:
+                lines.append(f"{tab}}}else{{")
+                statement(depth + 1, [*fixed, c[0]], indent + 1)
+            lines.append(f"{tab}}}")
+        elif kind == 11 and depth < 2:
+            loops += 1
+            t = f"s{loops}"
+            text = value(x)
+            lines.append(f"{tab}{t}:={text};")
+            lines.append(f"{tab}y{rng.choice(['+', '⊕'])}={t};" if "y" not in text else f"{tab}c⊕={t}[0];" if "c" not in fixed else f"{tab}if {t}=1{{ phase(0.3); }}")
+            lines.append(f"{tab}forget({t}={text});")
+        elif kind == 12:
+            lines.append(f"{tab}if {rng.choice([f'q[{x}]', f't[{x}]>1', f'{v}[{x}]=y'])}{{ phase({rng.choice(['π', 'π/2', '0.7'])}); }}")
+        elif kind == 13:
+            k = rng.randrange(n)
+            lines.append(f"{tab}{v}[{k}]{rng.choice(['⊕', '+'])}={rng.choice(['y', str(rng.getrandbits(m)), f't[{x}]'])};")
+        elif kind == 14 and len(vectors) > 1:
+            lines.append(f"{tab}(a[{x}],b[{x}]):=(b[{x}],a[{x}]);")
+        else:
+            lines.append(f"{tab}{v}[{x}][{rng.randrange(m)}]⊕={rng.choice(['c', '1', f'q[{x}]'])};")
+
+    for _ in range(rng.randrange(2, 9)):
+        statement(0, [], 1)
+    return "def main(){\n" + "\n".join(lines) + f"\n\treturn ({','.join([*vectors, *indices, 'c', 'y', 'q'])});\n}}\n"
+
+
+KINDS = {"conditions": random_conditions.program, "rounds": random_rounds.program, "words": words, "looks": looks}
 KINDS.update({f"{kind}-x": lambda number, program=program: program(number).replace("H(", "X(") for kind, program in list(KINDS.items())})
 # (Silq's library computes the bits that residues need as ceil(log₂(N)) with floating-point numbers: that is one bit too
 # few for numbers a little above a power of two, from 2⁴⁹+1 on. In HQIR the residue has only these.)
@@ -172,7 +252,7 @@ def compare(silq: str, hqir: str, slq2d: str, kind: str, number: int, work: Path
         text = text.replace(known, other)
     source.write_text(text, encoding="utf-8")
     expected = run([silq, "--run", "p.slq"], work)
-    if expected[0] == "timeout" or "p.slq:" in expected[2] and not expected[1] and "bad forget" not in expected[2]:
+    if expected[0] == "timeout" or "p.slq:" in expected[2] and not expected[1] and "bad forget" not in expected[2] and "out of bounds" not in expected[2]:
         return ["skipped"] # (it takes too long, or Silq refuses the program)
     forms = {"silq --compile": [silq, "--compile", "--", "p.slq"]}
     if hqir != "-":
