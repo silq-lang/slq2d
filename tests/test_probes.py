@@ -554,6 +554,29 @@ class ProbeTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SLQ2D_WIDTHS": "0"}):
             differential.compare_expressions(self, self.tools, self.work, PROBES, ["computed.slq"], calls, "computedunknown")
 
+    def test_what_functions_give_for_numbers_that_are_known(self):
+        # Computed when the program is translated, and, for the same numbers, when it runs.
+        from unittest import mock
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["calcs.slq"], ["m1()", "m2()"], "calcs")
+        with mock.patch.dict(os.environ, {"SLQ2D_WIDTHS": "0"}):
+            differential.compare_expressions(self, self.tools, self.work, PROBES, ["calcs.slq"], ["m1()", "m2()"], "calcsatruntime")
+
+    def test_widths_that_are_computed_on_the_way(self):
+        # By way of quotients and real numbers, from one variable to the next, from the parameters in brackets, in functions that
+        # run backwards, and in functions that these are handed on to: the code has only words for such integers.
+        from unittest import mock
+        known = [f"a1({n})" for n in (9, 10)] + ["a2(17)", "a3(4)", "a3(5)", "a3(8)", "a4(4)", "a4(1)", "a5(5)", "a6(4)", "a6(5)", "a7(10)", "a8(4)", "b1(9)", "b2(16)", "b2(20)",
+                 "b3(6)", "b4(5)", "b5(6)", "b6(5)", "b6(6)", "b7(3)", "b8(4)", *(f"h{k}(4)" for k in range(1, 5)), "h5(2)", "h6(1)", *(f"r{k}()" for k in range(1, 9)), "r9(2)"]
+        others = ["b9(5)", "h7(4)", "h8(3)", "h9(2)", "h10(3)"]
+        self.superposed("computedwidths.slq", known + others, "computedwidths")
+        with mock.patch.dict(os.environ, {"SLQ2D_WIDTHS": "0"}):
+            self.superposed("computedwidths.slq", known + others, "computedwidthsunknown")
+        for call in known + ["h9(2)"]:
+            with self.subTest(call=call):
+                emitted = subprocess.run([self.tools.slq2d, "--emit-d", f"--run={call}", "computedwidths.slq"], cwd=PROBES, text=True, capture_output=True, check=True).stdout
+                wide = re.search(r"slqWide|slqWrapZ|slqZToBits|\[\] rv_|QU |QS ", emitted[emitted.index("slq__x60_main() {"):])
+                self.assertEqual(wide is not None, call == "h9(2)")
+
     def test_powers_of_a_residue_per_row(self):
         # `a^t` for a classical residue and a quantum exponent: digits of 4 bits in a state of 16 rows, of 8 in
         # one of 1,024 rows or more; a signed exponent, which can be below 0, as any other power.
@@ -1816,6 +1839,15 @@ class ProbeTests(unittest.TestCase):
         for number in range(1, 21):
             with self.subTest(program=number):
                 wrong, refused = random_vectors.compare(silq, slq2d, number)
+                self.assertTrue(refused or not wrong, wrong)
+
+    def test_random_widths_that_are_computed(self):
+        # Programs that tests/random_sizes.py makes up.
+        import random_sizes
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number in range(1, 9):
+            with self.subTest(program=number):
+                wrong, refused = random_sizes.compare(silq, slq2d, number)
                 self.assertTrue(refused or not wrong, wrong)
 
     def test_random_circuits_have_the_same_amplitudes(self):

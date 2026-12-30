@@ -23,6 +23,7 @@ import ast.scope_, ast.modules, ast.semantic_;
 import ast.reverse: reverseFunction, reverseCallRewriter, constForReversedCall;
 import astopt, options;
 import util;
+static import std.math;
 static import hqir2d; // the frontend for HQIR, and the part of the runtime that it uses
 static import qasm2d; // that for OpenQASM
 
@@ -1477,6 +1478,8 @@ final class Emitter{
 	// where another variable of that name is around: a type mentions names.)
 	bool[Id][FunctionDef] pickers;
 	bool[Id][FunctionDef] sizers; // those that are nothing but a width or a length
+	bool[Id][FunctionDef] sizing; // and those that only widths and lengths are computed from, here or in a function that is called
+	bool[Declaration][FunctionDef] sizedFrom; // parameters of a function around that sizes are computed from: `n` in the inner one of `def f[n:!ℕ](x:𝔹){ m:=2·n; … }`
 	// The block that a loop runs, if it is one.
 	static CompoundExp loopBody(Expression x){
 		if(auto fe=cast(ForExp)x) return fe.bdy;
@@ -1492,7 +1495,7 @@ final class Emitter{
 	bool picks(FunctionDef fd,Parameter p){
 		auto have=fd in pickers;
 		if(!have){
-			pickers[fd]=null; sizers[fd]=null;
+			pickers[fd]=null; sizers[fd]=null; sizing[fd]=null;
 			DefineExp[] defines;
 			int[Id] times;
 			bool[Id] names, written, sized, twice;
@@ -1596,6 +1599,16 @@ final class Emitter{
 				if(auto ie=cast(IndexExp)x) return assigned(ie.e);
 				if(auto se=cast(SliceExp)x) return assigned(se.e);
 				if(auto ta=cast(TypeAnnotationExp)x) return assigned(ta.e);
+				// (A call on the left, `g[n](k,q) := q`, gives back what it is not only given to look at.)
+				if(auto ce=cast(CallExp)x){
+					if(ce.isSquare) return;
+					auto ft=ce.e.type?cast(ProductTy)unclassical(ce.e.type):null;
+					bool[] looks=ft?ft.isConstForReverse.array:null;
+					auto tpl=cast(TupleExp)ce.arg;
+					if(tpl&&ft&&ft.isTuple&&looks.length==tpl.e.length){ foreach(i,y;tpl.e) if(!looks[i]) assigned(y); }
+					else if(!looks.length||!looks.all!(b=>b)) assigned(ce.arg);
+					return;
+				}
 				foreach(y;x.components) assigned(y);
 			}
 			// (As it is written: what the calls in it call is not known here.)
@@ -1626,48 +1639,89 @@ final class Emitter{
 				}
 			}
 			look(fd);
-			// (The type of a variable from around the function says it with the names from there.)
-			foreach(d;fd.capturedDecls) if(auto vd=cast(VarDecl)d) if(vd.vtype) foreach(id;vd.vtype.freeIdentifiers) twice[id.id]=true;
-			foreach(n,_;sized) if(n !in twice&&n !in names) names[n]=sizers[fd][n]=true;
-			foreach(p2;fd.params) if(p2.name) times[p2.name.id]=times.get(p2.name.id,0)+1;
-			foreach(de;defines){
-				auto id=cast(Identifier)de.e1;
-				if(!(id.id in sized&&id.id !in twice&&id.id !in unsafe&&cast(void*)de in top&&times.get(id.id,0)==1)) continue;
-				if(auto loop=cast(void*)de in definedIn) if(!mentions.get(id.id,null).all!(m=>m.canFind!(b=>b is *loop))) continue;
-				localSizes[fd]~=de;
-				// (A parameter that it is computed from picks a type, too: `n := 2·N+1; x := 0:uint[n];`. Also through the
-				// copy that a loop has of it, see `constantOf`.)
-				foreach(x;de.e2.freeIdentifiers){
-					bool given=false;
-					for(auto d=x.meaning;d&&!given;d=d.splitFrom) foreach(q;fd.params) if(cast(Declaration)q is d&&q.name){ given=true; names[q.name.id]=true; }
-					if(!given) if(auto vd=cast(VarDecl)x.meaning) if(!vd.initializer&&!vd.definition&&!vd.splitFrom)
-						foreach(q;fd.params) if(q.name&&q.getName==vd.getName) names[q.name.id]=true;
-				}
-			}
 			// A parameter that the function hands on as it is to a width, a length or a modulus of the function it calls
 			// picks one, too: `def main(n:!ℕ) ⇒ order(n,7);` for an `order` in which `n` is a modulus, so that the numbers
 			// of `--run-on` get there. (Not through a function that calls this one, which is still being looked at; not to
 			// one that picks a type otherwise; and not to a function with a type that statements compute, as `!ℕ^(let {
 			// t:=dup(n); t+=c; } in t)`, whose instances for numbers are not all right: `t := dup(1)` makes a word of an
 			// integer there.)
+			// Whether it is a parameter, which picks a type then: of this function, or of one around it.
+			bool computedFrom(Identifier id){
+				for(auto d=id.meaning;d;d=d.splitFrom) if(auto p=cast(Parameter)d){
+					if(!p.name) return true;
+					foreach(q;fd.params) if(q is p){ names[q.name.id]=sizing[fd][q.name.id]=true; return true; }
+					sizedFrom[fd][p]=true;
+					return true;
+				}
+				return false;
+			}
+			void handTo(FunctionDef g,Expression arg){
+				if(!g||g is fd||!g.body_||inPrelude(g)||!g.params.length||g.isTuple&&g.params.length!=1&&!cast(TupleExp)arg) return;
+				Expression[] args;
+				try args=splitArgs(g,arg); catch(Exception) args=null;
+				foreach(i,a;args){
+					if(!a.type||!isInteger(a)||!a.type.isClassical()) continue;
+					// (Also one that is computed from it, `g(2·n)`, or by way of a variable that is defined once.)
+					Identifier[] from;
+					walk(a,(x){ if(auto id=cast(Identifier)x) if(id.meaning&&!cast(FunctionDef)id.meaning) from~=id; });
+					if(!from.length||!picks(g,g.params[i])||statementTypes.get(g,false)||!g.params[i].name) continue;
+					bool of(bool[Id] ids){ return g.params[i].name.id in ids||Id.intern(g.params[i].getName) in ids; }
+					if(!of(sizers[g])&&!of(sizing[g])) continue;
+					foreach(id;from) if(!computedFrom(id)) sized[id.id]=true;
+				}
+			}
 			void handed(Expression x){
 				if(!x) return;
-				if(auto ce=cast(CallExp)x) if(!ce.isSquare) if(auto cid=cast(Identifier)bare(ce.e)) if(auto g=cast(FunctionDef)cid.meaning)
-				if(g !is fd&&g.body_&&!inPrelude(g)&&g.params.length&&!g.isSquare&&(!g.isTuple||g.params.length==1||cast(TupleExp)ce.arg)){
-					Expression[] args;
-					try args=splitArgs(g,ce.arg); catch(Exception) args=null;
-					foreach(i,a;args) if(auto aid=cast(Identifier)bare(a)) for(auto d=aid.meaning;d;d=d.splitFrom){
-						bool given=false;
-						foreach(q;fd.params) if(cast(Declaration)q is d&&q.name){ given=true; if(picks(g,g.params[i])&&!statementTypes.get(g,false)&&g.params[i].name&&(g.params[i].name.id in sizers[g]||Id.intern(g.params[i].getName) in sizers[g])) names[q.name.id]=true; }
-						if(given) break;
+				if(auto ce=cast(CallExp)x) if(!ce.isSquare){
+					auto callee=bare(ce.e);
+					if(auto cid=cast(Identifier)callee){ if(auto g=cast(FunctionDef)cid.meaning) if(!g.isSquare) handTo(g,ce.arg); }
+					// (`g[n](r)`: to the function of the numbers in brackets, and to the one that it gives.)
+					else if(auto sq=cast(CallExp)callee) if(sq.isSquare) if(auto sid=cast(Identifier)bare(sq.e)) if(auto g=cast(FunctionDef)sid.meaning) if(g.isSquare){
+						handTo(g,sq.arg);
+						handTo(templateBody(g),ce.arg);
 					}
 				}
 				if(cast(FunctionDef)x||cast(LambdaExp)x) return;
 				foreach(y;x.components) handed(y);
 			}
 			if(knownWidths&&fd.body_) handed(fd.body_);
+			// (The type of a variable from around the function says it with the names from there.)
+			foreach(d;fd.capturedDecls) if(auto vd=cast(VarDecl)d) if(vd.vtype) foreach(id;vd.vtype.freeIdentifiers) twice[id.id]=true;
+			foreach(n,_;sized) if(n !in twice&&n !in names) names[n]=sizers[fd][n]=true;
+			foreach(p2;fd.params) if(p2.name) times[p2.name.id]=times.get(p2.name.id,0)+1;
+			bool isSize(DefineExp de){
+				auto id=cast(Identifier)de.e1;
+				if(!(id.id in sized&&id.id !in twice&&id.id !in unsafe&&cast(void*)de in top&&times.get(id.id,0)==1)) return false;
+				if(auto loop=cast(void*)de in definedIn) if(!mentions.get(id.id,null).all!(m=>m.canFind!(b=>b is *loop))) return false;
+				return true;
+			}
+			// (`k := …; n := 2·k; x := 0:uint[n];`: `k` is one as well.)
+			foreach_reverse(de;defines) if(isSize(de)) foreach(x;de.e2.freeIdentifiers) if(x.type&&isInteger(x)&&x.type.isClassical()) sized[x.id]=true;
+			foreach(de;defines){
+				if(!isSize(de)) continue;
+				localSizes[fd]~=de;
+				// (A parameter that it is computed from picks a type, too: `n := 2·N+1; x := 0:uint[n];`. Also through the
+				// copy that a loop has of it, see `constantOf`.)
+				foreach(x;de.e2.freeIdentifiers){
+					if(!computedFrom(x)) if(auto vd=cast(VarDecl)x.meaning) if(!vd.initializer&&!vd.definition&&!vd.splitFrom)
+						foreach(q;fd.params) if(q.name&&q.getName==vd.getName) names[q.name.id]=sizing[fd][q.name.id]=true;
+				}
+			}
+			// (And what sizes in the function that `def f[n:!ℕ](x:𝔹){ m:=2·n; … }` gives are computed from.)
+			if(auto inner=templateBody(fd)){
+				picks(inner,null);
+				foreach(d,_;sizedFrom.get(inner,null)) foreach(q;fd.params) if(cast(Declaration)q is d&&q.name) names[q.name.id]=sizing[fd][q.name.id]=true;
+			}
 			// (What the function changes is not the constant that it was given.)
 			foreach(n;written.keys) names.remove(n);
+			{
+				import std.process: environment;
+				if(environment.get("SLQ2D_SHOW","")=="sizes"){
+					static string of(bool[Id] ids){ return ids.byKey.map!(x=>x.str).array.sort.release.join(" "); }
+					stderr.writeln("// ",fd.name?fd.name.name:"(function)"," at ",fd.loc.line,": picks [",of(names),"] sizes [",of(sizing[fd]),"] nothing else [",of(sizers[fd]),"] sized [",of(sized),"] defined [",
+					               localSizes.get(fd,null).map!(d=>d.toString()).join("; "),"] not [",of(unsafe),"] [",of(twice),"] times ",times.byKeyValue.map!(k=>text(k.key.str,"=",k.value)).join(" "));
+				}
+			}
 			pickers[fd]=names;
 			have=fd in pickers;
 		}
@@ -1742,9 +1796,62 @@ final class Emitter{
 	// known, and it is made of integers and truth values, definitions, assignments, conditionals, loops and calls of
 	// functions that are, too. What takes many steps, or fails, or needs anything else is left to the running program.
 	static class Beyond: Exception{ this(){ super("slq2d: left to the program"); } }
-	static struct Calculation{ BigInt[string] vars; bool returned; BigInt result; }
+	// On the way there can be numbers that are no integers (`floor(sqrt(n))`, `ceil(log(n)/log(2))`, `floor(max(2·r/3,1))`):
+	// quotients of integers, which the running program has as they are in a `!ℚ`, and doubles. A `!ℝ` that is a quotient of
+	// integers is either there, from one way that it is written to another: where that is no double (8/3) and what is to come
+	// of it could depend on which of the two it is, as at an integer or in a comparison of numbers that are nearly the same, it
+	// is left to the program (`unsure`). The functions of real numbers are the program's, which computes with the same doubles.
+	static struct Num{
+		BigInt n, d;       // n/d, if it is not `flt`
+		double f=0;
+		bool flt, unsure;
+		static Num of(BigInt n){ Num r; r.n=n; r.d=BigInt(1); return r; }
+		static Num of(BigInt n,BigInt d){
+			if(d==0) beyond();
+			if(d<0){ n=-n; d=-d; }
+			auto a=n<0?-n:n, b=d;
+			while(b!=0){ auto c=a%b; a=b; b=c; }
+			if(a>1){ n/=a; d/=a; }
+			if(n.uintLength>64||d.uintLength>64) beyond();
+			Num r; r.n=n; r.d=d; return r;
+		}
+		static Num of(double f){ if(!(f-f==0)) beyond(); Num r; r.f=f; r.flt=true; return r; }
+		bool whole()const{ return !flt&&d==1; }
+		// The double next to it.
+		double value()const{
+			enum most=1L<<53;
+			if(flt) return f;
+			if(n>=-most&&n<=most&&d<=most) return cast(double)n.toLong()/cast(double)d.toLong();
+			beyond();
+			assert(0);
+		}
+		Num real_()const{
+			Num r=cast(Num)this;
+			if(!flt&&!((d&(d-1))==0&&n>=-(1L<<53)&&n<=1L<<53)) r.unsure=true;
+			return r;
+		}
+		int opCmp(const Num b)const{
+			if(!flt&&!b.flt&&!unsure&&!b.unsure){ auto x=n*b.d, y=b.n*d; return x<y?-1:x>y; }
+			immutable x=value(), y=b.value();
+			if((unsure||b.unsure)&&std.math.fabs(x-y)<=1e-9*(std.math.fabs(x)+std.math.fabs(y))) beyond();
+			return (x>y)-(x<y);
+		}
+		// The integer below it, or above.
+		Num toWhole(bool up)const{
+			if(!flt&&!unsure){
+				auto q=n/d; // (towards 0)
+				if(q*d!=n&&(n>0)==up) q+=up?1:-1;
+				return of(q);
+			}
+			immutable v=value(), r=up?std.math.ceil(v):std.math.floor(v);
+			if(std.math.fabs(v)>=1e15||unsure&&std.math.fabs(v-std.math.rint(v))<=1e-9*(1+std.math.fabs(v))) beyond();
+			return of(BigInt(cast(long)r));
+		}
+		string toString()const{ return (flt?format("%a",f):format("%s/%s",n,d))~(unsure?"?":""); }
+	}
+	static struct Calculation{ Num[string] vars; bool returned; Num result; }
 	int calcSteps, calcDepth;
-	BigInt[string] calcDone;
+	Num[string] calcDone;
 	bool[string] calcNot;
 	bool calculated(Expression e,ref BigInt v){
 		calcSteps=0; calcDepth=0;
@@ -1753,39 +1860,70 @@ final class Emitter{
 	}
 	static void beyond(){ throw new Beyond; }
 	// An integer that is made of numbers that are known, as that number: `12345%2^n` in a function that is emitted for
-	// this `n`, which would find it out for every row, if it is called for each.
-	Expression foldedOf(ABinaryExp e){
-		if(!knownWidths||!e.type||!e.type.isClassical()||!isInteger(e)||cast(AAssignExp)e||cty(ty(e),e).word()) return null;
+	// this `n`, which would find it out for every row, if it is called for each. So is what a function gives for such
+	// numbers: `for i in 0..log₂(n)`.
+	Expression foldedOf(Expression e){
+		if(!knownWidths||!e.type||!e.type.isClassical()||!isInteger(e)) return null;
+		if(auto ce=cast(CallExp)e){ if(ce.isSquare||trace) return null; }
+		else if(!cast(ABinaryExp)e||cast(AAssignExp)e) return null;
+		if(cty(ty(e),e).word()) return null;
 		BigInt v;
 		if(any(e,x=>cast(Identifier)x&&!cast(FunctionDef)(cast(Identifier)x).meaning&&!constantOf(x)||cast(LetExp)x)||!calculated(e,v)) return null;
 		return v<=-(BigInt(1)<<62)||v>=(BigInt(1)<<62)?null:numberExp(v,e);
 	}
-	// A number as a value of the type, if that is one of integers or truth values.
-	BigInt calcAs(Expression t,BigInt v){
+	// A number as a value of the type, if that is one of numbers or truth values.
+	Num calcAs(Expression t,Num v){
 		t=t?unclassical(t):null;
-		if(!t||!(isBoolTy(t)||t==ℕt(true)||t==ℤt(true)||t==ℕt(false)||t==ℤt(false)||isFixedIntTy(t))||!constAs(t,v)) beyond();
-		return v;
+		if(!t) beyond();
+		immutable num=isNumericTy(t);
+		if(num==NumericType.ℝ) return v.real_();
+		if(num==NumericType.ℚt){ if(v.flt||v.unsure) beyond(); return v; }
+		auto it=isFixedIntTy(t);
+		if(!(isBoolTy(t)||num==NumericType.ℕt||num==NumericType.ℤt||it)) beyond();
+		// (A width that is computed is not found out here: that could go on for ever, for a function whose width it is.)
+		if(it&&!cast(LiteralExp)it.bits) beyond();
+		// (`r coerce !ℕ` for a double that is a whole number.)
+		if(v.flt){ if(v.unsure||v.f!=std.math.rint(v.f)||std.math.fabs(v.f)>=1e15) beyond(); v=Num.of(BigInt(cast(long)v.f)); }
+		if(!v.whole||v.unsure||!constAs(t,v.n)) beyond();
+		return Num.of(v.n);
 	}
+	// What has to be an integer or a truth value. (The types are what the program says, whatever they are known to be: nothing is asked
+	// here that asks for a calculation.)
+	static bool isTruth(Expression e){ return e.type&&isBoolTy(unclassical(e.type)); }
 	BigInt calc(Expression e,ref Calculation c){
+		if(!e||!e.type||!isInteger(e)&&!isTruth(e)) beyond();
+		auto v=calcNum(e,c);
+		if(!v.whole||v.unsure) beyond();
+		return v.n;
+	}
+	Num calcNum(Expression e,ref Calculation c){
 		if(!e||++calcSteps>20000) beyond();
-		if(auto ta=cast(TypeAnnotationExp)e) return calcAs(ta.type,calc(ta.e,c));
-		if(!e.type||!isInteger(e)&&!isBoolTy(ty(e))) beyond();
+		if(auto ta=cast(TypeAnnotationExp)e) return calcAs(ta.type,calcNum(ta.e,c));
+		if(!e.type) beyond();
+		immutable num=isNumericTy(unclassical(e.type));
+		immutable fraction=num==NumericType.ℚt||num==NumericType.ℝ;
+		if(!fraction&&!isInteger(e)&&!isTruth(e)) beyond();
 		BigInt v;
 		if(cast(LiteralExp)e){
-			if(isBoolTy(ty(e))&&e.toString()=="true") return BigInt(1);
-			if(isBoolTy(ty(e))&&e.toString()=="false") return BigInt(0);
-			if(!constValue(e,v)) beyond();
-			return v;
+			if(isTruth(e)&&e.toString()=="true") return Num.of(BigInt(1));
+			if(isTruth(e)&&e.toString()=="false") return Num.of(BigInt(0));
+			if(constValue(e,v)) return Num.of(v);
+			// (`0.25`)
+			auto s=e.toString(), p=s.indexOf('.');
+			import std.ascii : isDigit;
+			if(!fraction||p<=0||s.length>18||!(s[0..p]~s[p+1..$]).representation.all!(x=>isDigit(x))) beyond();
+			auto r=Num.of(BigInt(s[0..p]~s[p+1..$]),BigInt(10)^^(s.length-p-1));
+			return num==NumericType.ℝ?r.real_():r;
 		}
 		if(auto id=cast(Identifier)e){
-			if(!id.meaning) beyond();
+			if(!id.meaning){ if(id.name=="π"||id.name=="pi") return Num.of(cast(double)std.math.PI); beyond(); }
 			if(auto p=id.meaning.getName in c.vars) return *p;
 			auto k=constantOf(id);
 			if(!k||!constValue(k,v)) beyond();
-			return v;
+			return Num.of(v);
 		}
-		static BigInt truth(bool b){ return BigInt(b?1:0); }
-		if(auto x=cast(UMinusExp)e) return calcAs(ty(e),-calc(x.e,c));
+		static Num truth(bool b){ return Num.of(BigInt(b?1:0)); }
+		if(auto x=cast(UMinusExp)e){ auto r=calcNum(x.e,c); if(r.flt) r.f=-r.f; else r.n=-r.n; return calcAs(e.type,r); }
 		if(auto x=cast(UNotExp)e) return truth(calc(x.e,c)==0);
 		if(auto x=cast(AndThenExp)e) return truth(calc(x.e1,c)!=0&&calc(x.e2,c)!=0);
 		if(auto x=cast(OrElseExp)e) return truth(calc(x.e1,c)!=0||calc(x.e2,c)!=0);
@@ -1793,28 +1931,62 @@ final class Emitter{
 			auto b=calc(ie.cond,c)!=0?ie.then:ie.othw;
 			if(!b||!b.s.length) beyond();
 			foreach(x;b.s[0..$-1]){ calcRun(x,c); if(c.returned) beyond(); }
-			return calc(b.s[$-1],c);
+			return calcNum(b.s[$-1],c);
 		}
 		if(auto le=cast(LetExp)e){
 			foreach(x;le.s.s){ calcRun(x,c); if(c.returned) beyond(); }
-			return calc(le.e,c);
+			return calcNum(le.e,c);
 		}
 		if(auto x=cast(ABinaryExp)e){
 			if(cast(AAssignExp)e) beyond();
-			auto a=calc(x.e1,c), b=calc(x.e2,c);
-			if(cast(EqExp)e) return truth(a==b);
-			if(cast(NeqExp)e) return truth(a!=b);
+			auto a=calcNum(x.e1,c), b=calcNum(x.e2,c);
+			if(cast(EqExp)e) return truth(a.opCmp(b)==0);
+			if(cast(NeqExp)e) return truth(a.opCmp(b)!=0);
 			if(cast(LtExp)e) return truth(a<b);
 			if(cast(LeExp)e) return truth(a<=b);
 			if(cast(GtExp)e) return truth(a>b);
 			if(cast(GeExp)e) return truth(a>=b);
-			if(cast(AndExp)e) return truth(a!=0&&b!=0);
-			if(cast(OrExp)e) return truth(a!=0||b!=0);
-			return calcAs(ty(e),calcOp(e,a,b));
+			if(cast(AndExp)e||cast(OrExp)e){
+				if(!a.whole||!b.whole) beyond();
+				return truth(cast(AndExp)e?a.n!=0&&b.n!=0:a.n!=0||b.n!=0);
+			}
+			return calcAs(e.type,calcWith(e,e.type,a,b));
 		}
 		if(auto ce=cast(CallExp)e) return calcCall(ce,c);
 		beyond();
 		assert(0);
+	}
+	// `a + b` and the like, as a number of the type `t`.
+	Num calcWith(Expression e,Expression t,Num a,Num b){
+		immutable num=isNumericTy(unclassical(t));
+		if(num!=NumericType.ℚt&&num!=NumericType.ℝ){
+			if(!a.whole||!b.whole||a.unsure||b.unsure) beyond();
+			return Num.of(calcOp(e,a.n,b.n));
+		}
+		immutable add=cast(AddExp)e||cast(AddAssignExp)e, sub=cast(SubExp)e||cast(SubAssignExp)e, mul=cast(MulExp)e||cast(MulAssignExp)e;
+		immutable div=cast(DivExp)e||cast(DivAssignExp)e, pow_=cast(PowExp)e||cast(PowAssignExp)e;
+		if(!(add||sub||mul||div||pow_)) beyond();
+		Num r;
+		if(!a.flt&&!b.flt&&!(pow_&&!b.whole)){
+			if(add) r=Num.of(a.n*b.d+b.n*a.d,a.d*b.d);
+			else if(sub) r=Num.of(a.n*b.d-b.n*a.d,a.d*b.d);
+			else if(mul) r=Num.of(a.n*b.n,a.d*b.d);
+			else if(div) r=Num.of(a.n*b.d,a.d*b.n);
+			else{
+				if(b.n>1024||b.n<-1024||(a.n.uintLength>1||a.d.uintLength>1)&&(b.n>32||b.n<-32)) beyond();
+				immutable k=b.n.toLong(), m=k<0?-k:k;
+				auto x=a.n^^m, y=a.d^^m;
+				r=k<0?Num.of(y,x):Num.of(x,y);
+			}
+		}else{
+			immutable x=a.value(), y=b.value();
+			if(div&&y==0||pow_&&x==0&&y<0) beyond();
+			r=Num.of(add?x+y:sub?x-y:mul?x*y:div?x/y:std.math.pow(x,y));
+		}
+		r.unsure=a.unsure||b.unsure;
+		// (The difference of numbers that are nearly the same says little about either.)
+		if(r.unsure&&(add||sub)&&std.math.fabs(r.value())<=1e-4*(std.math.fabs(a.value())+std.math.fabs(b.value()))) beyond();
+		return r;
 	}
 	static BigInt calcOp(Expression e,BigInt a,BigInt b){
 		if(cast(AddExp)e||cast(AddAssignExp)e) return a+b;
@@ -1827,16 +1999,43 @@ final class Emitter{
 		beyond();
 		assert(0);
 	}
-	BigInt calcCall(CallExp ce,ref Calculation c){
-		// (`dup(n)`, which the frontend writes `dup[!ℕ](n)`: the number.)
-		if(auto sq=cast(CallExp)bare(ce.e)) if(sq.isSquare&&!ce.isSquare) if(auto sid=cast(Identifier)bare(sq.e)) if(auto sfd=cast(FunctionDef)sid.meaning) if(preludeBuiltin(sfd)=="dup") return calc(ce.arg,c);
+	Num calcCall(CallExp ce,ref Calculation c){
+		if(auto sq=cast(CallExp)bare(ce.e)) if(sq.isSquare&&!ce.isSquare) if(auto sid=cast(Identifier)bare(sq.e)) if(auto sfd=cast(FunctionDef)sid.meaning){
+			// (`dup(n)`, which the frontend writes `dup[!ℕ](n)`: the number.)
+			if(preludeBuiltin(sfd)=="dup") return calcNum(ce.arg,c);
+			// (`max(x,y)` is `max[2]((x,y))`.)
+			if(inPrelude(sfd)&&(sfd.getName=="max"||sfd.getName=="min")){
+				Expression of=ce.arg;
+				while(auto ta=cast(TypeAnnotationExp)of) of=ta.e;
+				auto parts=cast(TupleExp)of?(cast(TupleExp)of).e:cast(VectorExp)of?(cast(VectorExp)of).e:null;
+				if(!parts.length) beyond();
+				auto r=calcNum(parts[0],c).real_();
+				foreach(x;parts[1..$]){ auto y=calcNum(x,c).real_(); if(sfd.getName=="max"?y>r:y<r) r=y; }
+				return r;
+			}
+		}
 		auto id=cast(Identifier)bare(ce.e);
 		auto fd=id?cast(FunctionDef)id.meaning:null;
 		if(!fd||ce.isSquare) beyond();
 		if(auto prim=preludeBuiltin(fd)){
-			if(prim=="real.ceil"||prim=="real.floor") return calcLog2(ce.arg,prim=="real.ceil",c);
-			if(prim!="dup") beyond();
-			return calc(ce.arg,c);
+			if(prim=="dup") return calcNum(ce.arg,c);
+			if(prim=="real.ceil"||prim=="real.floor"){
+				if(ofLog2(ce.arg)) return Num.of(calcLog2(ce.arg,prim=="real.ceil",c));
+				return calcNum(ce.arg,c).real_().toWhole(prim=="real.ceil");
+			}
+			static foreach(name;["sqrt","exp","exp2","log","log2","log10","sin","cos","tan"]) if(prim=="real."~name){
+				auto x=calcNum(ce.arg,c).real_();
+				auto r=Num.of(cast(double)__traits(getMember,std.math,name)(x.value()));
+				r.unsure=x.unsure;
+				return r;
+			}
+			beyond();
+		}
+		if(inPrelude(fd)) switch(fd.getName){
+			case "round": return calcWithHalf(calcNum(ce.arg,c).real_()).toWhole(false);
+			case "abs": auto x=calcNum(ce.arg,c).real_(); if(x<Num.of(BigInt(0))){ if(x.flt) x.f=-x.f; else x.n=-x.n; } return x;
+			case "log₂": auto x=calcNum(ce.arg,c).real_(); auto r=Num.of(cast(double)std.math.log2(x.value())); r.unsure=x.unsure; return r;
+			default: beyond();
 		}
 		if(fd.isSquare||!fd.body_||fd.isNested||inPrelude(fd)||!fd.ftype||saysCalls(fd)) beyond();
 		auto args=cast(TupleExp)ce.arg&&fd.isTuple?(cast(TupleExp)ce.arg).e:[ce.arg];
@@ -1844,9 +2043,9 @@ final class Emitter{
 		Calculation d;
 		string key=format("%s",cast(void*)fd);
 		foreach(i,p;fd.params){
-			auto v=calcAs(p.vtype,calc(args[i],c));
+			auto v=calcAs(p.vtype,calcNum(args[i],c));
 			d.vars[p.getName]=v;
-			key~=","~text(v);
+			key~=","~v.toString();
 		}
 		if(auto r=key in calcDone) return *r;
 		if(key in calcNot||++calcDepth>300) beyond();
@@ -1862,11 +2061,23 @@ final class Emitter{
 	// program computes the logarithm as a double, and for an `n` from 1 to 2⁴⁰ that is never as close to a whole number as
 	// to have another ceiling or floor than the exact one: where `n` is a power of two it is exact, and otherwise at least
 	// 2⁻⁴⁰/ln 2 away from one, a thousand times what a double can be off there. (Other numbers are left to the program.)
-	BigInt calcLog2(Expression arg,bool up,ref Calculation c){
+	static bool ofLog2(Expression arg){
 		auto lc=cast(CallExp)bare(arg);
 		auto lid=lc?cast(Identifier)bare(lc.e):null;
 		auto lfd=lid?cast(FunctionDef)lid.meaning:null;
-		if(!lfd||lc.isSquare||!inPrelude(lfd)||preludeBuiltin(lfd)!="real.log2"&&lfd.getName!="log₂") beyond();
+		if(!lfd||lc.isSquare||!inPrelude(lfd)||preludeBuiltin(lfd)!="real.log2"&&lfd.getName!="log₂") return false;
+		auto x=lc.arg;
+		while(auto ta=cast(TypeAnnotationExp)x){ if(ta.e.type&&isInteger(ta.e)) return true; x=ta.e; }
+		return x&&x.type&&isInteger(x);
+	}
+	static Num calcWithHalf(Num x){
+		if(x.flt) return Num.of(x.f+0.5);
+		auto r=Num.of(2*x.n+x.d,2*x.d);
+		r.unsure=x.unsure;
+		return r.real_();
+	}
+	BigInt calcLog2(Expression arg,bool up,ref Calculation c){
+		auto lc=cast(CallExp)bare(arg);
 		auto x=lc.arg;
 		while(auto ta=cast(TypeAnnotationExp)x){ if(ta.e.type&&isInteger(ta.e)){ x=ta.e; break; } x=ta.e; }
 		if(!x||!x.type||!isInteger(x)) beyond();
@@ -1879,7 +2090,7 @@ final class Emitter{
 	}
 	void calcRun(Expression e,ref Calculation c){
 		if(!e||++calcSteps>20000) beyond();
-		void put(Expression to,BigInt v){
+		void put(Expression to,Num v){
 			to=bare(to);
 			if(cast(WildcardExp)to) return;
 			auto id=cast(Identifier)to;
@@ -1888,21 +2099,25 @@ final class Emitter{
 		}
 		void define(Expression to,Expression from){
 			auto a=cast(TupleExp)bare(to), b=cast(TupleExp)bare(from);
-			if(!a){ put(to,calc(from,c)); return; }
+			if(!a){ put(to,calcNum(from,c)); return; }
 			if(!b||a.e.length!=b.e.length) beyond();
-			auto vs=b.e.map!(x=>calc(x,c)).array;
+			auto vs=b.e.map!(x=>calcNum(x,c)).array;
 			foreach(i,x;a.e) put(x,vs[i]);
 		}
 		if(auto ce=cast(CompoundExp)e){ foreach(x;ce.s){ calcRun(x,c); if(c.returned) return; } return; }
 		if(auto ce=cast(CommaExp)e){ calcRun(ce.e1,c); if(!c.returned) calcRun(ce.e2,c); return; }
-		if(auto re=cast(ReturnExp)e){ c.result=calc(re.e,c); c.returned=true; return; }
+		if(auto re=cast(ReturnExp)e){ c.result=calcNum(re.e,c); c.returned=true; return; }
 		if(auto de=cast(DefineExp)e){ if(de.isSwap||de.witnesses.length) beyond(); define(de.e1,de.e2); return; }
 		if(auto ae=cast(AssignExp)e){ if(ae.witnesses.length) beyond(); define(ae.e1,ae.e2); return; }
 		if(auto ae=cast(AAssignExp)e){
 			auto id=cast(Identifier)bare(ae.e1);
 			if(!id||!id.type) beyond();
-			auto a=calc(id,c), b=calc(ae.e2,c);
-			c.vars[id.meaning.getName]=calcAs(ty(id),calcOp(e,a,b));
+			auto a=calcNum(id,c), b=calcNum(ae.e2,c);
+			// (What it is from here on: a truth value to which a number is added is a number.)
+			Expression now=null;
+			foreach(r;ae.replacements) if(r.previous is id.meaning) if(auto nd=cast(VarDecl)r.new_) now=nd.vtype;
+			if(!now) beyond();
+			c.vars[id.meaning.getName]=calcAs(now,calcWith(e,now,a,b));
 			return;
 		}
 		if(auto ie=cast(IteExp)e){ if(calc(ie.cond,c)!=0) calcRun(ie.then,c); else if(ie.othw) calcRun(ie.othw,c); return; }
@@ -1916,7 +2131,7 @@ final class Emitter{
 			if(r.leftExclusive) lo+=by;
 			if(r.rightExclusive) hi-=by;
 			auto name=fe.loopVar?fe.loopVar.getName:null;
-			for(auto i=lo;by>0?i<=hi:i>=hi;i+=by){ if(name.length) c.vars[name]=i; calcRun(fe.bdy,c); if(c.returned) return; }
+			for(auto i=lo;by>0?i<=hi:i>=hi;i+=by){ if(name.length) c.vars[name]=Num.of(i); calcRun(fe.bdy,c); if(c.returned) return; }
 			return;
 		}
 		if(auto we=cast(WithExp)e){ foreach(x;[we.trans,we.bdy,we.itrans]) if(x&&!c.returned) calcRun(x,c); return; }
@@ -10448,7 +10663,7 @@ final class Emitter{
 		if(auto fe=cast(ForgetExp)e) return !fe.val;
 		if(auto ie=cast(IteExp)e) return sure(ie.cond)&&word(ie.cond)&&sure(ie.then)&&sure(ie.othw);
 		if(auto be=cast(ABinaryExp)e){
-			if(foldedOf(be)) return true;
+			if(foldedOf(e)) return true;
 			if(!sure(be.e1)||!sure(be.e2)||!word(be.e1)||!word(be.e2)) return false;
 			if(cast(AddExp)e||cast(SubExp)e||cast(MulExp)e||cast(BitOrExp)e||cast(BitXorExp)e||cast(BitAndExp)e) return word(e);
 			if(cast(NSubExp)e){ auto a=span(be.e1), b=span(be.e2); return a.known&&b.known&&a.lo>=b.hi&&word(e); }
@@ -13329,7 +13544,7 @@ final class Emitter{
 	Span newSpan(Expression e){
 		BigInt v;
 		if(cast(TypeAnnotationExp)e is null&&constValue(e,v)) return spanOf(v,v);
-		if(auto be=cast(ABinaryExp)e) if(auto known=foldedOf(be)) if(constValue(known,v)) return spanOf(v,v);
+		if(cast(ABinaryExp)e||cast(CallExp)e) if(auto known=foldedOf(e)) if(constValue(known,v)) return spanOf(v,v);
 		auto t=ty(e);
 		while(auto ct=cast(ClassicalTy)t) t=ct.inner;
 		if(isBoolTy(t)||isFixedIntTy(t)){
@@ -16155,7 +16370,7 @@ final class Emitter{
 			}
 			return code;
 		}
-		if(auto be=cast(ABinaryExp)e) if(auto known=foldedOf(be)) return expr(known);
+		if(cast(ABinaryExp)e||cast(CallExp)e) if(auto known=foldedOf(e)) return expr(known);
 		if(auto x=cast(AddExp)e) return binop(e,"slqAdd",x.e1,x.e2);
 		if(auto x=cast(SubExp)e) return binop(e,"slqSub",x.e1,x.e2);
 		if(auto x=cast(MulExp)e) return binop(e,"slqMul",x.e1,x.e2);

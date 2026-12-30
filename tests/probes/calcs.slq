@@ -1,0 +1,35 @@
+// What functions give for numbers that are known, which is computed when the program is translated: with the types that their
+// variables have at each place, step by step as the program does it.
+def g1(n:!ℕ){ s:=0; with { a:=n,b:=2*n; c:=a+b; } do { s+=c; } return s; }
+def g2(n:!ℕ){ s:=0; for i in 0..n { s+=i; } return s; }
+def g3(n:!ℕ){ s:=1; repeat n { s*=2; } return s; }
+def g4(n:!ℕ){ s:=true; s+=n; s+=true; return s; }
+def g5(n:!ℕ){ s:=1; t:=0; while s<n { s+=s; t+=1; } return (s,t)[1]; }
+def g6(n:!ℕ){ (a,b):=(0,1); for i in 0..n { (a,b)=(b,a+b); } return a; }
+def g7(n:!ℕ){ s:=n; s-=1; s-=n; return s+2; }
+def g8(n:!ℕ){ s:=n; s/=2; s+=1/2; return floor(s) coerce !ℕ; }
+def g9(n:!ℕ){ s:=0; if n>2 { s=n; } else { s=1; } s+=1; return s; }
+def h1(n:!ℕ){ s:=0; if n>2 { s+=n; } return s; }
+def h2(n:!ℕ){ s:=0; s⊕=1; return s+n; }
+def h3(n:!ℕ){ s:=7; s%=n; s div=2; return s; }
+def h4(n:!ℕ){ s:=2; s^=n; return s; }
+def h5(n:!ℕ){ x:=250:!uint[8]; x+=n; return x as !ℕ; }
+def h6(n:!ℕ){ x:=3:!int[4]; x+=n; x+=n; return x as !ℤ; }
+def h7(n:!ℕ){ x:=n:!ℝ; x+=0.5; x*=2; return floor(x) coerce !ℕ; }
+def h8(n:!ℕ):!ℕ{ if n=0 { return 1; } s:=h8(n sub 1); s+=n; return s; }
+def k1(n:!ℕ){ return n=3&&n<5||false; }
+def k2(n:!ℕ){ s:=n sub 5; s sub=1; return s+1; }
+def m1(){
+	z:=measure(0:𝔹):!ℕ;
+	r:=[]:(!ℤ×!ℤ)[];
+	for i in 0..1 {
+		r~=[(g1(2),g1(2+z)),(g2(4),g2(4+z)),(g3(3),g3(3+z)),(g4(3),g4(3+z)),(g5(9),g5(9+z)),(g6(9),g6(9+z)),(g7(3),g7(3+z)),(g8(5),g8(5+z))];
+		r~=[(g9(5),g9(5+z)),(g9(1),g9(1+z)),(h1(5),h1(5+z)),(h1(1),h1(1+z)),(h2(5),h2(5+z)),(h3(4),h3(4+z)),(h4(6),h4(6+z)),(h5(9),h5(9+z)),(h6(3),h6(3+z))];
+		r~=[(h7(3),h7(3+z)),(h8(5),h8(5+z)),(k1(3),k1(3+z)),(k2(9),k2(9+z)),(k2(6),k2(6+z))];
+	}
+	return r;
+}
+// (A function that is asked for the width of its own variable goes round and round if it is computed with the types that are known.)
+def bits(const n:!ℕ):!ℕ ⇒ if n=0 then 2 else converted(n-1);
+def converted(const n:!ℕ):!ℕ { x:=1:uint[bits(n)]; forget(x=1); return 2; }
+def m2(){ return (bits(12),converted(3)); }
