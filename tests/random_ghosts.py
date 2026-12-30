@@ -45,6 +45,7 @@ def broad(const x:int[8],const q:𝔹)lifted:int[8]^20{ v:=vector(20,dup(x)); if
 def total(const x:int[8],const y:int[8])lifted:int[8]{ return x+y; }
 def shared(const x:int[8],const y:int[8])lifted:int[8]{ z:=x div y; return z+1; }
 def among(const a:int[8][],const x:int[8])lifted:int[8]{ return dup(a[x]); }
+def up(x:int[8],const y:int[8])qfree:int[8]{ x+=y; return x; }
 """
 
 
@@ -209,6 +210,10 @@ class Function:
         # (Under a quantum condition, both blocks have to give an array the same length: see `conditional`.)
         if kind == "L" and self.depth == self.born[name] and r.random() < 0.3:
             return f"{name}~=[{self.quantum(1)}];"
+        if r.random() < 0.3:
+            # (Components that are replaced, or change places: which ones is read on both sides.)
+            i, j = self.index(), self.index()
+            return r.choice([f"{name}[{i}]:=up({name}[{i}],{self.classical(0)});", f"({name}[{i}],{name}[{j}]):=({name}[{j}],{name}[{i}]);"])
         new = self.quantum(1)
         return f"{name}[{self.index()}]{r.choice(['=', '+='])}{new};" if f"({name}," not in new and f"({name}[" not in new else None
 

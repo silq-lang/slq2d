@@ -677,6 +677,8 @@ final class Definitions{
 	static struct Given{ Expression value; Identifier[] targets; bool whole; }
 	Given[] givens;
 	bool[string] written;  // something is written into them, or they get what they are in another way
+	bool[string] promoted; // … under a quantum condition, after which nothing in them is classical: they have the type that says so
+	private int underQuantum;
 	bool[string] captured; // a function that is made here uses them up
 	bool[string] held;     // … or holds copies of them
 	private ForExp[string] around;
@@ -724,7 +726,7 @@ final class Definitions{
 private:
 	void into(Expression lhs){
 		if(!lhs) return;
-		if(auto id=cast(Identifier)lhs){ written[id.meaning?id.meaning.getName:id.name]=true; return; }
+		if(auto id=cast(Identifier)lhs){ immutable name=id.meaning?id.meaning.getName:id.name; written[name]=true; if(underQuantum) promoted[name]=true; return; }
 		if(auto ie=cast(IndexExp)lhs) return into(ie.e);
 		if(auto se=cast(SliceExp)lhs) return into(se.e);
 		if(auto ta=cast(TypeAnnotationExp)lhs) return into(ta.e);
@@ -823,6 +825,13 @@ private:
 			immutable before=givens.length;
 			foreach(k,x;le.s.s){ visit(x); if(!k&&le.isForward(true)) givens.length=before; }
 			visit(le.e);
+			return;
+		}
+		if(auto ie=cast(IteExp)e) if(ie.cond&&ie.cond.type&&!ie.cond.type.isClassical()){
+			visit(ie.cond);
+			underQuantum++;
+			visit(ie.then); visit(ie.othw);
+			underQuantum--;
 			return;
 		}
 		immutable loop=cast(WhileExp)e||cast(RepeatExp)e||cast(DoWhileExp)e;
@@ -6440,7 +6449,22 @@ final class Emitter{
 		auto tb=cty(ty(ie.e),ie.e);
 		return tb.kind!=K.array||tb.elems[0].key()==cty(ty(ie),ie).key();
 	}
+	// While what holds `e` is looked for, a component of which another component, or a part, is what is being translated: whether
+	// there is an `e` is as classical as its own index (see `failsClassically`), and is said of all of it (see `wholeIndex`).
+	bool enter(Expression e){
+		if(!translating.length) return false;
+		auto ie=cast(IndexExp)translating[$-1]; auto se=cast(SliceExp)translating[$-1];
+		if(!(ie&&ie.e is e||se&&se.e is e)) return false;
+		translating~=e;
+		return true;
+	}
+	void leave(){ translating.length-=1; translating.assumeSafeAppend(); }
 	string place(Expression e){
+		if(!enter(e)) return placeIn(e);
+		scope(exit) leave();
+		return placed(placeIn(e));
+	}
+	string placeIn(Expression e){
 		if(auto ie=cast(IndexExp)e){
 			auto tb=cty(ty(ie.e),ie.e);
 			if(tb.kind!=K.array&&tb.kind!=K.tuple||!sharedType(ie)) return null;
@@ -6657,6 +6681,9 @@ final class Emitter{
 	// a bit of a word.
 	void writeAt(string p,CTy tb,Expression index,string value,CTy vt,Expression lhs,Expression given=null,Expression base=null){
 		BigInt k;
+		auto savedTarget=bitTarget;
+		if(auto ie=cast(IndexExp)lhs) if(ie.a is index) bitTarget=ie;
+		scope(exit) bitTarget=savedTarget;
 		if(tb.kind==K.array) line(format("%s(%s,%s,%s);",setOf(base),base&&canBeEmpty(base,index)?"slqSome(*"~p~")":"*"~p,expr(index),coerceGiven(value,vt,tb.elems[0],lhs,given)));
 		else if(tb.kind==K.tuple&&placeValue(index,k)&&k>=0&&k<tb.elems.length) line(format("(*%s).f%s = %s;",p,k,coerceGiven(value,vt,tb.elems[cast(size_t)k.toLong()],lhs,given)));
 		else if(tb.kind==K.tuple&&tb.elems.length&&tb.elems.all!(x=>x.key()==tb.elems[0].key())) line(format("slqSet((&(*%s).f0)[0..%s],%s,%s);",p,tb.elems.length,expr(index),coerceGiven(value,vt,tb.elems[0],lhs,given)));
@@ -18442,6 +18469,24 @@ final class Emitter{
 			else if(auto fe=cast(ForExp)x){ if(fe.loopVar) defined[fe.loopVar.getName]=true; }
 		});
 	}
+	// What a block defines, as such: the variables, but not those that say which component of one it is (`x[i]:=…`), or that a
+	// call which runs backwards is given. These are read there.
+	bool[void*] madeIn(Expression b){
+		bool[void*] r;
+		void target(Expression l){
+			l=unwrap(l);
+			if(auto id=cast(Identifier)l){ if(id.meaning) r[cast(void*)id.meaning]=true; return; }
+			if(auto te=cast(TupleExp)l){ foreach(x;te.e) target(x); return; }
+			if(auto ve=cast(VectorExp)l){ foreach(x;ve.e) target(x); return; }
+			if(auto ce=cast(CatExp)l){ target(ce.e1); target(ce.e2); return; }
+			if(auto ta=cast(TypeAnnotationExp)l){ target(ta.e); return; }
+			if(auto ie=cast(IndexExp)l){ target(ie.e); return; }
+			if(auto se=cast(SliceExp)l){ target(se.e); return; }
+			if(auto ce=cast(CallExp)l) walk(ce.arg,(y){ if(auto id=cast(Identifier)y) if(id.meaning&&!id.constLookup) r[cast(void*)id.meaning]=true; });
+		}
+		walk(b,(x){ if(auto de=cast(DefineExp)x) target(de.e1); });
+		return r;
+	}
 	// The block `c` as a ghost run, where the state does not take it (see
 	// above). `value`: it is the block of a conditional value of that type,
 	// whose value is computed too.
@@ -18520,8 +18565,7 @@ final class Emitter{
 	// that it reads, classical ones by their values and quantum ones by the lengths of their arrays (see `slqKeyShape`).
 	// (`from`: what the ghost starts with where the block that ran before changed it, see `changedForOther`.)
 	string[] ghostKey(CompoundExp c,string[string] from=null){
-		bool[void*] inner;
-		walk(c,(x){ if(auto de=cast(DefineExp)x) walk(de.e1,(y){ if(auto i=cast(Identifier)y) if(i.meaning) inner[cast(void*)i.meaning]=true; }); });
+		auto inner=madeIn(c);
 		bool[string] said;
 		string[] r;
 		walk(c,(x){
@@ -18631,8 +18675,7 @@ final class Emitter{
 	// rows is not touched. (One of more than one column is copied as a whole.)
 	void rowCopies(CompoundExp c,bool[string] changed,size_t id){
 		static struct Read{ CTy t; bool quantum; }
-		bool[void*] inner;
-		walk(c,(x){ if(auto de=cast(DefineExp)x) walk(de.e1,(y){ if(auto i=cast(Identifier)y) if(i.meaning) inner[cast(void*)i.meaning]=true; }); });
+		auto inner=madeIn(c);
 		Read[string] reads;
 		walk(c,(x){
 			auto i=cast(Identifier)x;
@@ -21867,7 +21910,7 @@ final class Emitter{
 	Expression madeAsWhole(Declaration d,Expression type){
 		auto defs=definitions();
 		auto name=d.getName;
-		if(!defs||name in defs.remade||name !in defs.unclear&&name !in defs.written) return null;
+		if(!defs||name in defs.remade||name in defs.promoted&&!hasClassicalPart(type)||name !in defs.unclear&&name !in defs.written) return null;
 		auto of=name in defs.of;
 		if(!of||!(*of).length) return null;
 		Expression r;

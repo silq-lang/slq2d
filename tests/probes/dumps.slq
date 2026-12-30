@@ -74,3 +74,11 @@ def u7(){ v:=[H(0:𝔹),1:𝔹,0:𝔹]:𝔹[]; n:=1; v[n]:=(λ(x:𝔹){ dump(); 
 def u8(){ q:=H(0:𝔹); return (q,[(λ(k:!ℕ){ dump(); return k; })(i) for i in 0..2]); }
 def u9(){ q:=H(0:𝔹); for i in 0..3 { if i==1 { dump(); return (q,i); } } return (q,7); }
 def u10(){ q:=H(0:𝔹); fs:=(λ(k:!ℕ){ dump(); return k; },λ(k:!ℕ){ return k+1; }); i:=measure(0:𝔹); return (q,fs[0](1),fs[1](2),i); }
+// After a quantum condition nothing is classical any more in a variable of which a component was changed there: it is written as that.
+def v1(){ q:=H(0:𝔹); x:=[1,2]:!uint[2]^2; x[0]:=x[0]:uint[2]; x[0][0]:=H(x[0][0]); dump(); if q{ x[0]+=1; } dump(); return (x,q); }
+def v2(){ q:=H(0:𝔹); x:=(1:!uint[2],2:uint[2]); if q{ x[1]+=1; } dump(); return (x,q); }
+def v3(){ q:=H(0:𝔹); x:=(1:!uint[2],[2:uint[2],3:!uint[2]]); if q{ x[1][0]+=1; } dump(); return (x,q); }
+def v4(){ q:=H(0:𝔹); x:=(1:!uint[2],2:uint[2]); c:=measure(0:𝔹); if c{ x[1]+=1; } dump(); return (x,q); }
+def v5(){ q:=H(0:𝔹); x:=(1:!uint[2],2:uint[2]); if q{ y:=x[1]+1; dump(); } dump(); return (x,q); }
+def v6(){ q:=H(0:𝔹); x:=(0:!𝔹,0:𝔹); if q{ x[1]:=X(x[1]); dump(); } dump(); return (x,q); }
+def v7(){ q:=H(0:𝔹); x:=(0:!𝔹,0:𝔹,1:!𝔹); if q{ x[1]:=H(x[1]); } dump(); return (x,q); }

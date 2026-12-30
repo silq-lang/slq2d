@@ -11,7 +11,7 @@ KIND `arrays`: classical arrays, arrays of these and tuples of them that change 
 these, or of any of them with `X` for every `H` (`conditions-x`, `rounds-x`, `words-x`:
 nothing is in superposition, and slq2d runs such a program on the bits of its qubits), compiles each with `silq --compile` and with `hqir -O3 --dump`, and has
 slq2d run both. They have to print what `silq --run` prints for the program, but for the rounding of phases, and fail where it fails.
-HQIR is the program of that name; `-` leaves its form out."""
+HQIR is the program of that name; `-` leaves its form out. With HQ_QASM=1 in the environment, slq2d also runs the circuit that `hqir -O3 --qasm` writes."""
 from __future__ import annotations
 
 import os
@@ -388,6 +388,8 @@ def compare(silq: str, hqir: str, slq2d: str, kind: str, number: int, work: Path
     forms = {"silq --compile": [silq, "--compile", "--", "p.slq"]}
     if hqir != "-":
         forms["hqir -O3"] = [hqir, "--silq-compiler", silq, "-O3", "--dump", "p.slq"]
+        if os.environ.get("HQ_QASM"):
+            forms["hqir -O3 --qasm"] = [hqir, "--silq-compiler", silq, "-O3", "--qasm", "p.slq"]
     different = []
     for form, command in forms.items():
         code, text, said = run(command, work)
@@ -395,8 +397,11 @@ def compare(silq: str, hqir: str, slq2d: str, kind: str, number: int, work: Path
             if expected[0] == 0:
                 different.append(f"{form} refuses it: {said[-200:]}")
             continue
-        (work / "p.hqir").write_text(text, encoding="utf-8")
-        got = run([slq2d, "--run", "--match-silq", "p.hqir"], work)
+        circuit = form.endswith("--qasm")
+        if circuit and expected[0] != 0: # (there is no failure in a circuit)
+            continue
+        (work / ("p.qasm" if circuit else "p.hqir")).write_text(text, encoding="utf-8")
+        got = run([slq2d, "--run", *(["--match-silq=p.slq", "p.qasm"] if circuit else ["--match-silq", "p.hqir"])], work)
         if not same(got[1], expected[1]) or (got[0] == 0) != (expected[0] == 0):
             different.append(f"{form}: {got[0]}, {got[1][-300:]!r}, {got[2][-200:]!r} for {expected[0]}, {expected[1][-300:]!r}, {expected[2][-200:]!r}")
     return different

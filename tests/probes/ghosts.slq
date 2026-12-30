@@ -245,3 +245,27 @@ def measured(q:𝔹,const p:𝔹,n:!ℕ){ m:=measure(q); if p{ y:=1:int[8]; } el
 def more(q:𝔹,const p:𝔹,n:!ℕ){ return measured(q,p,n)+1; }
 def ag5(){ p:=1:𝔹; r:=[]:!int[8][]; for i in 0..6{ r~=[more(i%2=1,p,1)]; } return (measure(p),r); }
 def ge5(){ p:=1:𝔹; r:=[]:!int[8][]; for i in 0..5{ r~=[more(i=4,p,0)]; } return (measure(p),r); }
+// Components that a block replaces or lets change places: which ones they are is read there, on the left side as well, and
+// that is no variable of the block. (In `fh1` to `fh4` it is another component in the second call, which is not there; in the
+// others all of it is one statement per row. A bit of a number that is not there is no failure where no basis state is.)
+def turned1(t:!ℕ){ x:=vector(2,0:𝔹); if x[0]{ x[t]:=X(x[t]); } return x; }
+def turned2(t:!ℕ){ x:=vector(2,0:𝔹):𝔹[]; if x[0]{ x[t]:=X(x[t]); } return x; }
+def turned3(t:!ℕ){ x:=vector(2,0:uint[3]):uint[3][]; if x[0]=1{ x[t]+=1; } return x; }
+def turned4(t:!ℕ[]){ x:=vector(2,0:uint[3]):uint[3][]; if x[0]=1{ (x[0],x[t[0]]):=(x[t[0]],x[0]); } return x; }
+def fh1(){ a:=turned1(1); b:=turned1(5); return (a,b); }
+def fh2(){ a:=turned2(1); b:=turned2(5); return (a,b); }
+def fh3(){ a:=turned3(1); b:=turned3(5); return (a,b); }
+def fh4(){ a:=turned4([1]:!ℕ[]); b:=turned4([5]:!ℕ[]); return (a,b); }
+def ah1(){ return (turned1(0),turned1(1),turned2(1),turned2(0),turned3(1),turned3(0),turned4([1]:!ℕ[]),turned4([0]:!ℕ[])); }
+def two()mfree{ x:=vector(2,(0:!int[3])) as (int[3])^2; x[0][0]:=H(x[0][0]); return x; }
+def bits2()mfree{ x:=vector(2,0:𝔹); x[0]:=H(x[0]); return x; }
+def fh5(){ x:=two(); t:=[1,1]:!ℕ[]; if x[0][0]∧¬x[0][0] { x[t[0]+1][0]:=X(x[t[0]+1][0]); } return x; }
+def fh6(){ x:=two(); t:=[1,1]:!ℕ[]; if x[0][0]∧¬x[0][0] { x[t[0]+1][0]:=H(x[t[0]+1][0]); } return x; }
+def fh7(){ x:=two(); t:=[1,1]:!ℕ[]; if x[0][0]∧¬x[0][0] { x[t[0]+1]+=1; } return x; }
+def fh8(){ x:=bits2(); t:=[1,1]:!ℕ[]; if x[0]∧¬x[0] { x[t[0]+1]:=X(x[t[0]+1]); } return x; }
+def fh9(){ x:=bits2():𝔹[]; t:=[1,1]:!ℕ[]; if x[0]∧¬x[0] { x[t[0]+1]:=X(x[t[0]+1]); } return x; }
+def fh10(){ x:=two():int[3][]; t:=[1,1]:!ℕ[]; if x[0][0]∧¬x[0][0] { x[t[0]+1][1]:=X(x[t[0]+1][1]); } return x; }
+def ah2(){ x:=two(); t:=[1,1]:!ℕ[]; if x[0][0]∧¬x[0][0] { x[0][t[0]+2]:=X(x[0][t[0]+2]); } return x; }
+def ah3(){ x:=two(); t:=[1,1]:!ℕ[]; if x[0][0]∧¬x[0][0] { x[0][t[0]+2]:=H(x[0][t[0]+2]); } return x; }
+def ah4(){ x:=vector(2,(0:!int[3])) as (int[3])^2; t:=[1,1]:!ℕ[]; if x[0][0] { x[0][t[0]+2]:=X(x[0][t[0]+2]); } return x; }
+def ah5(){ x:=two():int[3][]; t:=[1,1]:!ℕ[]; if x[0][0]∧¬x[0][0] { x[0][t[0]+2]:=X(x[0][t[0]+2]); } return x; }

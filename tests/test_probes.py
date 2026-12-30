@@ -104,6 +104,7 @@ class ProbeTests(unittest.TestCase):
         failing += [("fg1()", "division by zero"), ("fg2()", "index out of bounds"), ("fg3()", "index out of bounds"), ("fg4()", message)]
         failing += [(f"fg{k}()", "division by zero") for k in (5, 6, 7)]
         failing += [("ge1()", "index out of bounds"), ("ge2()", "index out of bounds"), ("ge3()", message), ("ge4()", "index out of bounds"), ("ge5()", message)]
+        failing += [(f"fh{k}()", "index out of bounds") for k in range(1, 11)]
         differential.compare_failures(self, self.tools, PROBES, "ghosts.slq", failing)
         calls = ["ok1()", "ok2()", "ok3(4)", "ok4()", "ok6()", "ok8()", "ok9()", "ok10()", "ok11()", "ok12()", "ok13()", "ok14()", "ok15()", "ok16()", "ok17()", "ok18()", "ok19()", "ok20()", "ok21()", "ok22()", "ok23()",
                  "ok24()", "ok25()", "ok26()", "ok27()", "ok28()", "ok29()", "ok30()"]
@@ -116,6 +117,8 @@ class ProbeTests(unittest.TestCase):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["ghosts.slq"], [f"cv{k}()" for k in range(1, 10)], "ghosts-values")
         # Functions that are called again with the same classical arguments, which run without ghosts then.
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["ghosts.slq"], [f"ag{k}()" for k in range(1, 6)], "ghosts-again")
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["ghosts.slq"], ["ah1()", "ah4()"], "ghosts-replaced")
+        self.superposed("ghosts.slq", ["ah2()", "ah3()", "ah5()"], "ghosts-bits")
 
     def test_places_that_cannot_fail_make_no_ghosts(self):
         # A vector of a known length, an index that the counters of the loops around, the arguments of the calls and the
@@ -1395,7 +1398,7 @@ class ProbeTests(unittest.TestCase):
         # that wait for it, up to the numbers of the references.
         calls = ["p1()", "p2()", "p3(1)", "p5()", "a1()", "a2()", "a3()", "a4()", "a5(2)", "a6()", "a7()", "a8()",
                  "s1()", "s2()", "s3(3)", "s4()", "s5()", "s6()", "s7()",
-                 "t1(1)", "t1(0)", "t2()", "t3()", "t4()", "t5()", "t6()", "t7()", "t8()", *(f"u{k}()" for k in range(1, 11))]
+                 "t1(1)", "t1(0)", "t2()", "t3()", "t4()", "t5()", "t6()", "t7()", "t8()", *(f"u{k}()" for k in range(1, 11)), *(f"v{k}()" for k in range(1, 8))]
         differential.compare_dumps(self, self.tools, self.work, PROBES, ["dumps.slq"], calls, "dumps")
 
     def test_printing_happens_once_wherever_the_statement_runs(self):
