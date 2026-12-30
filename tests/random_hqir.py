@@ -12,7 +12,8 @@ them that change while other variables have them), or of some of these, or of an
 (`conditions-x`, `rounds-x`, `words-x`: nothing is in superposition, and slq2d runs such a program on the bits of its qubits),
 compiles each with `silq --compile` and with `hqir -O3 --dump`, and has slq2d run both. They have to print what `silq --run`
 prints for the program, but for the rounding of phases, and fail where it fails. HQIR is the program of that name; `-` leaves
-its form out. With HQ_QASM=1 in the environment, slq2d also runs the circuit that `hqir -O3 --qasm` writes."""
+its form out. With HQ_QASM=1 in the environment, slq2d also runs the circuit that `hqir -O3 --qasm` writes; and with options in it,
+as in HQ_QASM="1;--use-rccx;--use-mbu --lower-mcx", the circuits that it writes with these."""
 from __future__ import annotations
 
 import os
@@ -361,8 +362,9 @@ def run(command: list[str], work: Path, timeout: int = 120) -> tuple[int | str, 
     return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
 
 
-def same(a: str, b: str) -> bool:
-    """Whether two states are printed as the same, but for the last digits of the numbers and the width of their columns."""
+def same(a: str, b: str, circuit: bool = False) -> bool:
+    """Whether two states are printed as the same, but for the last digits of the numbers and the width of their columns. (Of a circuit,
+    no one says what the phase of the whole state is.)"""
     if a == b:
         return True
     term = re.compile(r"([+-]? ?)√([0-9.e-]+)(?:∠ ?(-?[0-9.]+))? · \|(.*)⟩")
@@ -374,7 +376,8 @@ def same(a: str, b: str) -> bool:
         import cmath
         import math
         return (-1 if "-" in t[0] else 1) * math.sqrt(float(t[1])) * cmath.exp(1j * float(t[2] or 0))
-    return all(s[3].strip() == t[3].strip() and abs(number(s) - number(t)) < 1e-5 for s, t in zip(x, y))
+    phase = number(y[0]) / number(x[0]) if circuit else 1
+    return abs(abs(phase) - 1) < 1e-4 and all(s[3].strip() == t[3].strip() and abs(number(s) * phase - number(t)) < 1e-5 for s, t in zip(x, y))
 
 
 def compare(silq: str, hqir: str, slq2d: str, kind: str, number: int, work: Path) -> list[str]:
@@ -390,8 +393,9 @@ def compare(silq: str, hqir: str, slq2d: str, kind: str, number: int, work: Path
     forms = {"silq --compile": [silq, "--compile", "--", "p.slq"]}
     if hqir != "-":
         forms["hqir -O3"] = [hqir, "--silq-compiler", silq, "-O3", "--dump", "p.slq"]
-        if os.environ.get("HQ_QASM"):
-            forms["hqir -O3 --qasm"] = [hqir, "--silq-compiler", silq, "-O3", "--qasm", "p.slq"]
+        for options in filter(None, os.environ.get("HQ_QASM", "").split(";")):
+            options = [] if options == "1" else options.split()
+            forms[" ".join(["hqir -O3 --qasm", *options])] = [hqir, "--silq-compiler", silq, "-O3", "--qasm", *options, "p.slq"]
     different = []
     for form, command in forms.items():
         code, text, said = run(command, work)
@@ -399,12 +403,12 @@ def compare(silq: str, hqir: str, slq2d: str, kind: str, number: int, work: Path
             if expected[0] == 0:
                 different.append(f"{form} refuses it: {said[-200:]}")
             continue
-        circuit = form.endswith("--qasm")
+        circuit = "--qasm" in form
         if circuit and expected[0] != 0: # (there is no failure in a circuit)
             continue
         (work / ("p.qasm" if circuit else "p.hqir")).write_text(text, encoding="utf-8")
         got = run([slq2d, "--run", *(["--match-silq=p.slq", "p.qasm"] if circuit else ["--match-silq", "p.hqir"])], work)
-        if not same(got[1], expected[1]) or (got[0] == 0) != (expected[0] == 0):
+        if not same(got[1], expected[1], circuit) or (got[0] == 0) != (expected[0] == 0):
             different.append(f"{form}: {got[0]}, {got[1][-300:]!r}, {got[2][-200:]!r} for {expected[0]}, {expected[1][-300:]!r}, {expected[2][-200:]!r}")
     return different
 

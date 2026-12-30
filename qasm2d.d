@@ -1152,7 +1152,7 @@ void qaApply(uint g,const(QaUse)[] mods,const(double)[] p,const(uint)[] q,const(
 
 // The operations of the table that a program is (see `qaRun`).
 enum uint qaMagic=0x31514151;
-enum QaT: uint{ gate=1, factor, swap, call, measure, reset, test, jump, end, set, drop }
+enum QaT: uint{ gate=1, factor, swap, call, measure, reset, test, jump, end, set, drop, toss }
 // As what the table has: a matrix, under conditions or not, a factor on all rows, an exchange of two qubits.
 void qaSimple(ref const QaPrim r,scope QaPut put){
 	if(!r.under.length||r.kind==0){ put(r); return; }
@@ -3397,8 +3397,8 @@ final class Translator{
 		return r;
 	}
 	private const(ubyte)[] blob(uint[] show,uint shown){
-		// (The last one: whether all of the program is this, and its qubits are not printed.)
-		uint[] r=[qaMagic,qubits,words,cast(uint)matrices.length,cast(uint)main_.length,cast(uint)called.length,shown,cast(uint)show.length,cast(uint)pieces.length,!dynamic&&onlyBits];
+		// (The last one: 1 if all of the program is this and its qubits are not printed, and 2 if it is all of the program.)
+		uint[] r=[qaMagic,qubits,words,cast(uint)matrices.length,cast(uint)main_.length,cast(uint)called.length,shown,cast(uint)show.length,cast(uint)pieces.length,(!dynamic&&onlyBits?1:0)|(dynamic?0:2)];
 		auto a=appender!(ubyte[])();
 		a.put(cast(ubyte[])r);
 		a.put(cast(ubyte[])matrices);
@@ -3421,6 +3421,7 @@ __gshared ulong[] qaMem;  // the registers of bits, each from a word of its own 
 struct QaBits{ bool opIndex(size_t k){ return (qaMem[k]&1)!=0; } void opIndexAssign(bool v,size_t k){ qaMem[k]=v; } }
 __gshared QaBits qaBits;  // a bit that is not in a register
 __gshared bool qaOnlyBits; // the table is all of the program, and nothing but bits is printed
+__gshared bool qaAllTable; // the table is all of the program
 __gshared bool qaStateless; // nothing is done to the state (see `hqFollow` in hqir2d.d)
 // What was measured, in the order of the program, where that is asked for, but not into these bits; and whether that was open.
 __gshared bool qaTelling, qaOpen;
@@ -3462,7 +3463,7 @@ void qaLoad(const(ubyte)[] blob){
 	qaShownOnes=w[6];
 	qaShow=w[at..at+w[7]]; at+=w[7];
 	auto pieces=w[at..at+w[8]];
-	qaOnlyBits=w[9]!=0;
+	qaOnlyBits=(w[9]&1)!=0; qaAllTable=(w[9]&2)!=0;
 	qaPieces=new const(uint)[][pieces.length/2];
 	foreach(k,ref x;qaPieces) x=qaTable[pieces[2*k]..pieces[2*k+1]];
 }
@@ -3486,6 +3487,9 @@ void qaBegin(){
 	qaNot=new ulong[qaWords.length];
 	qaAt=qaPlaces().dup;
 	qaWaitNothing();
+	import core.stdc.stdlib : getenv;
+	auto e=getenv("SLQ_QASM_BASES");
+	qaBases=!qaDirect&&!(e&&e[0]=='0'); qaEveryTime=e&&e[0]=='1';
 }
 // Which bit of the words each qubit is at the beginning. The rows are in the order of the words, the first word and its highest
 // bit first. `X` under conditions on a bit that counts less than what tells the rows apart does not change that order: so
@@ -3497,30 +3501,15 @@ uint[] qaPlaces(){
 	if(qaPlacesKnown.length==qaQubits) return qaPlacesKnown;
 	auto mixed=new uint[qaQubits], flipped=new uint[qaQubits], order=new uint[qaQubits], r=new uint[qaQubits];
 	void look(const(uint)[] c,const(uint)[] qubits,size_t depth){
-		for(size_t p=0;p<c.length;){
+		for(size_t p=0;p<c.length;p+=qaLength(c,p)){
 			immutable n=c[p]>>8;
-			switch(c[p]&255){
-				case QaT.gate:{
-					immutable q=qubits.length?qubits[c[p+2]]:c[p+2];
-					auto m=&qaMatrices[c[p+1]];
-					if(!qaDiag(*m)){ if(!qaAnti(*m)) mixed[q]++; else if(n) flipped[q]++; }
-					p+=3+n;
-					break;
-				}
-				case QaT.factor: p+=2; break;
-				case QaT.swap: p+=3; break;
-				case QaT.call:{
-					auto own=(c[p+1]|cast(ulong)c[p+2]<<32) in qaCalledParts;
-					if(!depth) look(own?*own:qaCalled[c[p+1]..c[p+2]],c[p+3..p+3+n],depth+1);
-					p+=3+n;
-					break;
-				}
-				case QaT.measure: p+=1+2*n; break;
-				case QaT.reset, QaT.drop: p+=1+n; break;
-				case QaT.test: p+=7; break;
-				case QaT.jump: p+=2; break;
-				case QaT.set: p+=6; break;
-				default: p++; break;
+			if((c[p]&255)==QaT.gate){
+				immutable q=qubits.length?qubits[c[p+2]]:c[p+2];
+				auto m=&qaMatrices[c[p+1]];
+				if(!qaDiag(*m)){ if(!qaAnti(*m)) mixed[q]++; else if(n) flipped[q]++; }
+			}else if((c[p]&255)==QaT.call&&!depth){
+				auto own=(c[p+1]|cast(ulong)c[p+2]<<32) in qaCalledParts;
+				look(own?*own:qaCalled[c[p+1]..c[p+2]],c[p+3..p+3+n],depth+1);
 			}
 		}
 	}
@@ -3589,6 +3578,14 @@ void qaRun(const(uint)[] c,const(uint)[] qubits=null){
 				qaMeasureTo(on,(size_t k,bool v){ store(into[k],v); });
 				break;
 			}
+			case QaT.toss:{
+				immutable v=qaChance(false,false,0.5), to=c[p+1];
+				immutable one=1UL<<(to&63);
+				if(v) qaMem[to>>6]|=one; else qaMem[to>>6]&=~one;
+				if(qaTelling&&to !in qaUntold){ qaOutcomes~=v; qaOpens~=true; if(qN>qaMostRows) qaMostRows=qN; }
+				p+=2;
+				break;
+			}
 			case QaT.reset: qaReset(c[p+1..p+1+n]); p+=1+n; break;
 			case QaT.drop: if(!qaSharing) qaDrop(c[p+1..p+1+n]); p+=1+n; break;
 			case QaT.test:{
@@ -3607,6 +3604,20 @@ void qaRun(const(uint)[] c,const(uint)[] qubits=null){
 			case QaT.end: qaEnd();
 			default: slqFail("a table that is not one");
 		}
+	}
+}
+// How long what stands at a place of a table is.
+size_t qaLength(const(uint)[] c,size_t p){
+	immutable n=c[p]>>8;
+	switch(c[p]&255){
+		case QaT.gate, QaT.call: return 3+n;
+		case QaT.factor, QaT.jump, QaT.toss: return 2;
+		case QaT.swap: return 3;
+		case QaT.measure: return 1+2*n;
+		case QaT.reset, QaT.drop: return 1+n;
+		case QaT.test: return 7;
+		case QaT.set: return 6;
+		default: return 1;
 	}
 }
 void qaFactor(ref const QaM m){
@@ -3727,6 +3738,7 @@ void qaWaitNothing(){
 	qaPend=new QaM[64*w]; qaFill=new ulong[w];
 	qaHas=new ubyte[64*w];
 	qaFixed=new ulong[w]; qaFixed[]=ulong.max;
+	qaFewest=1; qaPasses=qaLooked=qaMissed=0; qaPause=8; qaFine=qaTurnedRows=0; qaTrial=0; qaTrials=1; qaUsed=new uint[64*w];
 	e=getenv("SLQ_QASM_LATE");
 	qaLazy=!qaDirect&&(e?e[0]!='0':qaQubits>10); // (`1`: also for few qubits)
 	qaLateMost=cast(uint)(qaQubits>1<<9?1<<20:qaQubits*(4*qaQubits+64));
@@ -3791,6 +3803,7 @@ void qaPendOut(uint at){
 	if(((has==2?qaReads[w]:0)|qaWrites[w])&one||has==2&&qaLoses) qaQueueOut();
 	if(has==2) qaFixed[w]&=~one;
 	qaReal(w);
+	qaPasses++;
 	qGateIf(qaWords[w],at&63,one,false,m);
 }
 // The conditions of a gate, as they are for the rows: one for each word. `c`: places, with the highest bit set where it
@@ -4312,6 +4325,7 @@ void qaUnder(ref const QaM g,uint at,const(uint)[] c){
 }
 void qaToRows(ref const QaM g,uint at,const(uint)[] c){
 	immutable QaM m=qaOther(at)?qaTurned(g):g;
+	qaPasses++;
 	if(qaLoses&&!qaDiag(m)) qaQueueOut();
 	immutable from=qaCondsUsed, n=qaAsk(c);
 	QIf[8] room;
@@ -4428,6 +4442,7 @@ bool qaAny(const(ulong)[] a){ foreach(x;a) if(x) return true; return false; }
 void qaQueueOut(){
 	import core.bitop : bsf;
 	if(!qaQueued&&!qaEnds) return;
+	qaPasses++;
 	if(qaGoneSteps){ uint n=0; foreach(k;0..qaQueued) if(!qaQueue[k].gone){ if(n!=k) qaQueue[n]=qaQueue[k]; n++; } qaQueued=n; }
 	auto list=qaQueue[0..qaQueued];
 	foreach(k,x;qaReads) for(ulong left=x;left;left&=left-1) qaReadBy[k*64+bsf(left)]=0;
@@ -4990,6 +5005,11 @@ void qaDo(uint at,ref const QaM m,const(uint)[] c){
 	if(qaStateless) return;
 	if(!c.length){ qaOne(at,m); return; }
 	if(qaDirect){ qaUnder(m,at,c); return; }
+	if(qaBases){
+		if(qaLookAtBases()) qaTurnBases();
+		qaUsed[at]=qaPasses;
+		foreach(u;c) qaUsed[u&~qaZero]=qaPasses;
+	}
 	uint[16] room=void;
 	auto rest=c.length<=16?room[0..c.length]:new uint[c.length];
 	size_t n=0;
@@ -5005,6 +5025,215 @@ void qaDo(uint at,ref const QaM m,const(uint)[] c){
 		return;
 	}
 	if(n) qaUnder(m,at,rest[0..n]); else qaOne(at,m);
+}
+
+// ---- In which basis a qubit is ----
+// The rows say of a qubit that it is 0 or 1. But it can be in a superposition each time, and always in the same one or the one across
+// it, as after an `h` that nothing has undone yet: that makes two rows of each, and n such qubits 2ⁿ. Since a matrix can wait
+// for a qubit, the rows can also have it in the basis where it is 0 or 1, while the way back waits. So when there are four
+// times as many rows as there were, a few of them say, with those that differ from them in one qubit, whether it is like that.
+// To turn a qubit and to turn it back when something asks for it takes two passes. So only those are turned that nothing has asked
+// for in the last passes, which is most likely to go on, and those for which what waits is what turns them.
+__gshared bool qaBases;       // whether that is looked at, and
+__gshared bool qaEveryTime;   // for tests: whenever there are eight rows, and for all qubits
+__gshared size_t qaFewest;    // rows, since the last time
+__gshared uint qaPasses;      // over the rows
+__gshared uint qaLooked;      // how many there had been the last time, and
+__gshared uint qaPause;       // after how many the next time can be
+__gshared uint qaMissed;      // how often nothing came of it, one time after the other
+// Where a state gets larger and smaller again by itself, round after round, to turn qubits each time costs more than it saves. So if
+// it is soon as large again as it was when some were turned, it may get four times as large the next time. If it does not, that is
+// so from then on. If it does, it is one that would go on to get larger, and the next such trial is after twice as many turns.
+__gshared size_t qaFine;      // so many rows are let be
+__gshared size_t qaTurnedRows; // how many there were the last time that some were turned
+__gshared uint qaTrial, qaTrials; // after how many turns the next trial is, and the one after that
+__gshared uint[] qaUsed;      // how many there had been when something asked for a qubit last
+pragma(inline,true) bool qaLookAtBases(){
+	if(qaEveryTime) return qN>=8;
+	if(qN<qaFewest){ qaFewest=qN; return false; }
+	if(qN<256||qN<=qaFine||qN>>2*(1+qaMissed)<qaFewest||qaPasses-qaLooked<qaPause) return false;
+	if(qaTrial||qN>=4*qaTurnedRows||qaPasses-qaLooked>=32) return true;
+	qaFine=4*qaTurnedRows;
+	return false;
+}
+void qaTurnBases(){
+	import core.bitop : bsf;
+	import std.math : sqrt, atan2, rint, abs, PI;
+	scope(exit){ qaFewest=qN; qaLooked=qaPasses; }
+	// (If nothing comes of it: what waits has to be done for it, and a state that has got large without it may well do so again.)
+	qaPause=qaPause<32?2*qaPause:32;
+	if(qaMissed<4) qaMissed++;
+	qaQueueOut();
+	if(qOwed||qDense) qPay();
+	qNarrowNow();
+	qReal();
+	immutable rows=qN;
+	enum most=64;
+	immutable samples=rows<12?rows:12;
+	if(rows<(qaEveryTime?8:256)) return;
+	// Which bits are not the same in all rows.
+	size_t live=0;
+	auto which=new size_t[qaWords.length], vary=new ulong[qaWords.length];
+	auto times=new ulong[2][qaWords.length]; // (of each half of a word: of the highest bits not much would be left)
+	auto v=new View[qaWords.length];
+	ulong s=0x9e3779b97f4a7c15;
+	foreach(w,c;qaWords) if(c.isLive){
+		foreach(ref x;times[live]){ s=(s^s>>29)*0xbf58476d1ce4e5b9+0x94d049bb133111eb; x=s|1; }
+		v[live]=c.v; which[live++]=w;
+	}
+	// (Where the rows are in order, one is found by halves, and of a large state nothing else is looked at.)
+	auto key=new size_t[qKey.length];
+	bool ordered=!qDirty[0]&&!qDirty[1];
+	foreach(k,c;qKey){ key[k]=c.slot; if(c.slot==size_t.max) ordered=false; }
+	size_t bits=0;
+	if(ordered&&rows>=1<<14) foreach(k;0..live) vary[k]=~qaFixed[which[k]];
+	else{
+		auto parts=new ulong[live*((rows+qBlock-1)/qBlock)];
+		qBlocks(rows,(b,lo,hi){ foreach(k;0..live){ immutable x=v[k][0]; ulong y=0; foreach(i;lo..hi) y|=cast(ulong)(v[k][i]^x); parts[b*live+k]=y; } });
+		foreach(k,x;parts) vary[k%live]|=x;
+		foreach(k;0..live) qaFixed[which[k]]=~vary[k];
+	}
+	foreach(k;0..live) for(ulong left=vary[k];left;left&=left-1) bits++;
+	if(!bits) return;
+	static struct Bit{ size_t k; ulong one; Amp[2] along; uint at; QaM m, back; }
+	auto all=new Bit[bits];
+	size_t n=0;
+	foreach(k;0..live) for(ulong left=vary[k];left;left&=left-1) all[n++]=Bit(k,left&-left);
+	// Where they are not, a row has a number that is a sum over its words, so that of another one that is the same but for some
+	// bits is known, and all rows are gone over for those with some of these numbers.
+	ulong of(size_t i){ ulong r=0; foreach(k;0..live){ immutable x=cast(ulong)v[k][i]; r+=(x&uint.max)*times[k][0]+(x>>32)*times[k][1]; } return r; }
+	static struct Looked{ ulong number; size_t row; bool there; }
+	Looked[] table;
+	size_t place(ulong x){ return cast(size_t)((x*0x9e3779b97f4a7c15>>32)&table.length-1); }
+	void begin(size_t numbers){ if(ordered) return; size_t size=1024; while(size<3*numbers) size*=2; table=new Looked[size]; }
+	void add(lazy ulong number){
+		if(ordered) return;
+		immutable y=number;
+		auto p=place(y);
+		while(table[p].there&&table[p].number!=y) p=(p+1)&table.length-1;
+		if(!table[p].there) table[p]=Looked(y,size_t.max,true);
+	}
+	void look(){
+		if(!ordered) qChunks(rows,(lo,hi){
+			foreach(i;lo..hi){
+				immutable x=of(i);
+				for(auto p=place(x);table[p].there;p=(p+1)&table.length-1) if(table[p].number==x){ table[p].row=i; break; }
+			}
+		});
+	}
+	Amp amplitude(size_t i){ return qTimes(qA[i],qScale[i>=qN0?1:0]); }
+	size_t[12] own; ulong[12] number;
+	bool set(size_t j,ref const Bit b){ return (cast(ulong)v[b.k][own[j]]&b.one)!=0; }
+	ulong other(size_t j,ref const Bit b){ immutable d=b.one>>32?(b.one>>32)*times[b.k][1]:b.one*times[b.k][0]; return set(j,b)?0-d:d; }
+	// The row that is the same as one of these but for one bit, or two.
+	auto like=new long[qSlots];
+	size_t rowOf(size_t j,ref const Bit a,const(Bit)* b=null){
+		if(!ordered){
+			immutable y=number[j]+other(j,a)+(b?other(j,*b):0);
+			auto p=place(y);
+			while(table[p].number!=y||!table[p].there) p=(p+1)&table.length-1;
+			return table[p].row;
+		}
+		immutable st=qStride;
+		like[]=(qBuf+own[j]*st)[0..qSlots];
+		like[qaWords[which[a.k]].slot]^=a.one;
+		if(b) like[qaWords[which[b.k]].slot]^=b.one;
+		foreach(run;0..2){
+			size_t lo=run?qN0:0, hi=run?qN:qN0;
+			immutable end=hi;
+			while(lo<hi){ immutable mid=(lo+hi)/2; if(qCmp(qBuf+mid*st,like.ptr,key)<0) lo=mid+1; else hi=mid; }
+			if(lo==end||qCmp(qBuf+lo*st,like.ptr,key)!=0) continue;
+			bool same=true;
+			foreach(k;0..live) if(v[k][lo]!=like[qaWords[which[k]].slot]) same=false;
+			if(same) return lo;
+		}
+		return size_t.max;
+	}
+	// Whether a pair is along such a direction (1) or across it (0), or neither (-1).
+	static int side(ref const Amp[2] along,Amp x0,Amp x1){
+		immutable norm=qNorm(x0)+qNorm(x1);
+		Amp r=Amp(0,0);
+		foreach(k,x;[x0,x1]){ immutable a=qTimes(Amp(along[k].re,-along[k].im),x); r.re+=a.re; r.im+=a.im; }
+		immutable a=qNorm(r)/norm;
+		return a>1-1e-9?1:a<1e-9?0:-1;
+	}
+	begin(samples*bits);
+	foreach(j;0..samples){
+		own[j]=rows/samples*j+rows/samples/2;
+		if(!ordered) number[j]=of(own[j]);
+		foreach(ref b;all) add(number[j]+other(j,b));
+	}
+	look();
+	n=0;
+	auto sides=new int[12][most];
+	each: foreach(ref b;all){
+		int[12] is_;
+		foreach(j;0..samples){
+			immutable row=rowOf(j,b);
+			if(row==size_t.max) continue each; // (there is no such row: it is 0 or 1 there)
+			immutable here=amplitude(own[j]), there=amplitude(row), x0=set(j,b)?there:here, x1=set(j,b)?here:there;
+			if(!j){ immutable f=1/sqrt(qNorm(x0)+qNorm(x1)); b.along=[Amp(x0.re*f,x0.im*f),Amp(x1.re*f,x1.im*f)]; }
+			is_[j]=side(b.along,x0,x1);
+			if(is_[j]<0) continue each;
+		}
+		if(qNorm(b.along[0])<1e-12||qNorm(b.along[1])<1e-12) continue;
+		b.at=cast(uint)(which[b.k]*64+bsf(b.one));
+		// The matrix that makes 0 of that direction, and 1 of the one across it.
+		double p=sqrt(qNorm(b.along[0])), q=sqrt(qNorm(b.along[1]));
+		if(abs(p-q)<1e-9) p=q=0.70710678118654752440;
+		immutable f=qTimes(b.along[1],Amp(b.along[0].re,-b.along[0].im));
+		double angle=atan2(f.im,f.re)/(PI/8);
+		if(abs(angle-rint(angle))<1e-8) angle=rint(angle);
+		immutable c=qaCis(angle*(PI/8));
+		b.m=qaClean([p,0, q*c.re,-q*c.im, q,0, -p*c.re,p*c.im]);
+		b.back=qaDagger(b.m);
+		if(qaHas[b.at]) b.back=qaMul(qaPend[b.at],b.back);
+		if(!qaDiag(b.back)&&!qaAnti(b.back)&&qaPasses-qaUsed[b.at]<4&&!qaEveryTime) continue;
+		sides[n]=is_; all[n++]=b;
+		if(n==most) break;
+	}
+	auto found=all[0..n];
+	// If one is turned, another one can be turned as well only if the first one is along its direction in both rows of a pair of the other one, or across it in both.
+	auto against=new ulong[n];
+	if(n>1){
+		begin(samples*n*(n+1)/2);
+		foreach(j;0..samples) foreach(a;0..n) foreach(b;0..a+1) add(number[j]+other(j,found[a])+(b<a?other(j,found[b]):0));
+		look();
+		foreach(a;0..n) foreach(b;0..a) foreach(j;0..samples){
+			immutable u=rowOf(j,found[b]), w=rowOf(j,found[a],&found[b]);
+			if(w!=size_t.max){
+				immutable x=amplitude(u), y=amplitude(w);
+				if(side(found[a].along,set(j,found[a])?y:x,set(j,found[a])?x:y)==sides[a][j]) continue;
+			}
+			against[a]|=1UL<<b; against[b]|=1UL<<a;
+			break;
+		}
+	}
+	ulong left=n==64?ulong.max:(1UL<<n)-1;
+	bool turned=false;
+	while(left){
+		// (The one that excludes the fewest others.)
+		import core.bitop : popcnt;
+		size_t x=bsf(left);
+		foreach(k;0..n) if((left>>k&1)&&popcnt(against[k]&left)<popcnt(against[x]&left)) x=k;
+		left&=~(1UL<<x|against[x]);
+		auto b=&found[x];
+		immutable w=b.at>>6, before=qN;
+		void turn(ref const QaM m){
+			qaFixed[w]&=~b.one;
+			qGateIf(qaWords[w],b.at&63,b.one,false,m);
+			if(qOwed||qDense) qPay();
+		}
+		turn(b.m);
+		// (Of a few rows that are not like most, which were not seen, this makes more each time.)
+		if(qN>before/4*3&&!qaEveryTime){ immutable back=qaDagger(b.m); turn(back); break; }
+		qaWaits(b.at,b.back);
+		turned=true;
+	}
+	if(!turned) return;
+	qaPause=8; qaMissed=0;
+	if(qaFine){ qaFine=0; qaTrial=qaTrials; qaTrials*=2; }
+	else{ qaTurnedRows=rows; if(qaTrial) qaTrial--; }
 }
 
 // ---- Gates that are late ----
@@ -5502,7 +5731,7 @@ struct QaFuser{
 	size_t betters;
 	QaList!uint to;
 	static struct Raw{ uint m, target, n; uint[2] c; uint item; bool done; } // a gate, on the qubits of the table, and the one of `items` that it is in, plus 1
-	static struct Group{ uint[3] q; uint k, n, kinds; uint[] s; } // (`s`: its gates)
+	static struct Group{ uint[3] q; uint k, n, kinds, rooms; uint[3] room; uint[] s; } // (`s`: its gates; `room`: qubits that it is about to need, up to a gate on the first of them)
 	static struct Item{ const(uint)[] s; const(QaStep)[] steps; uint[3] names; bool done; } // gates, and what is written in their place
 	Item[] items; uint itemCount;
 	Raw[] raws; uint count;        // what stands there now, up to the next place where it has to be done,
@@ -5513,7 +5742,8 @@ struct QaFuser{
 	uint[] last;                   // the group that touched a qubit last, plus 1
 	uint[] now;                    // which qubit is meant, after the exchanges before
 	bool moved;
-	bool measures;                 // a measurement stands there
+	bool measures;                 // a measurement stands there, or something that asks for the bits
+	uint gap;                      // So many others can stand between two gates of a group. (What is written as one is done where its last gate is; the state would be something in between for long.)
 	const(uint)[] code;
 	uint matrix(ref const QaM m){
 		if(auto k=m in matrixAt) return *k;
@@ -5631,14 +5861,22 @@ struct QaFuser{
 		immutable n=s.length, size=1u<<k;
 		static struct Part{ uint cost, next; QaStep[] steps; }
 		auto parts=new Part[n+1];
+		// (What has one gate that makes rows of rows, and no more, does not only move basis states.)
+		size_t last=0;
+		foreach(i;0..n) if(kinds[][s[i].m]>>16) last=i;
 		foreach_reverse(i;0..n){
 			auto m=matrices[][s[i].m];
 			parts[i]=Part(kindCost(m)+parts[i+1].cost,cast(uint)i+1);
 			if(budget<n) continue;
+			bool open=false;
 			uint all=0;
 			Big b;
 			foreach(r;0..size){ foreach(ref x;b[r][0..size]) x=Amp(0,0); b[r][r]=Amp(1,0); }
 			foreach(j;i..n){
+				if(kinds[][s[j].m]>>16){
+					if(!open&&j==last) break;
+					open=true;
+				}
 				apply(b,size,matrices[][s[j].m],s[j]);
 				budget--;
 				all+=kinds[][s[j].m];
@@ -5741,7 +5979,7 @@ struct QaFuser{
 	ref Group another(){
 		if(used==groups.length) groups.length=groups.length?2*groups.length:256;
 		auto g=&groups[used++];
-		g.k=g.n=g.kinds=0;
+		g.k=g.n=g.kinds=g.rooms=0;
 		return *g;
 	}
 	// Something is next, on these qubits.
@@ -5765,6 +6003,45 @@ struct QaFuser{
 		another();
 		foreach(x;qubits){ last[x&~qaZero]=used; alone.put(x&~qaZero); }
 	}
+	bool[size_t] targets;          // where jumps go to: there a new part begins
+	// Where a short `if` ends that has nothing but gates in it. It stands in its place as something on these qubits. (0: this is not one.)
+	size_t unit(size_t p){
+		if((code[p]&255)!=QaT.test||code[p+6]>64) return 0;
+		immutable end=p+7+code[p+6];
+		for(p+=7;p<end;p+=qaLength(code,p)) if((code[p]&255)!=QaT.gate&&(code[p]&255)!=QaT.factor) return 0;
+		return end;
+	}
+	// The qubits of the gates on a qubit up to the next one that makes rows of rows, which it is the first of; none if there are more than three, or it is far.
+	uint lookAhead(size_t p,uint t,scope const(uint)[] q,ref uint[3] r){
+		uint k=0;
+		r[k++]=t;
+		bool has(uint x){ foreach(y;r[0..k]) if(x==y) return true; return false; }
+		foreach(x;q) if(!has(x)) r[k++]=x;
+		foreach(_;0..64){
+			if(p>=code.length||targets.length&&p in targets) return 0;
+			immutable n=code[p]>>8, kind=code[p]&255;
+			if(kind!=QaT.gate){
+				// (What does not ask for the qubit is no end of it.)
+				immutable end=kind==QaT.test?unit(p):kind==QaT.factor||kind==QaT.toss||kind==QaT.measure||kind==QaT.reset?p+qaLength(code,p):0;
+				if(!end) return 0;
+				if(kind==QaT.measure||kind==QaT.reset){ foreach(x;code[p+1..p+1+n]) if(now[x]==t) return 0; }
+				if(kind==QaT.test) for(auto j=p+7;j<end;j+=qaLength(code,j)) if((code[j]&255)==QaT.gate) foreach(x;code[j+2..j+qaLength(code,j)]) if(now[x&~qaZero]==t) return 0;
+				p=end;
+				continue;
+			}
+			immutable target=now[code[p+2]];
+			bool on=target==t;
+			foreach(x;code[p+3..p+3+n]) if(now[x&~qaZero]==t) on=true;
+			if(on){
+				if(n>2) return 0;
+				if(!has(target)){ if(k==3) return 0; r[k++]=target; }
+				foreach(x;code[p+3..p+3+n]) if(!has(now[x&~qaZero])){ if(k==3) return 0; r[k++]=now[x&~qaZero]; }
+				if(target==t&&kinds[][code[p+1]]>>16) return k;
+			}
+			p+=3+n;
+		}
+		return 0;
+	}
 	void add(uint p,uint n){
 		if(used>=1<<16||count>=1<<20) writeAll();
 		Raw r;
@@ -5778,10 +6055,24 @@ struct QaFuser{
 		// The last of the groups that touched one of them: nothing after it does.
 		uint b=0;
 		foreach(x;q[0..k]) if(last[x]>b) b=last[x];
-		static uint joined(ref const Group g,const(uint)[] q){ uint r=g.k; foreach(x;q){ bool has=false; foreach(y;g.q[0..g.k]) if(x==y) has=true; if(!has) r++; } return r; }
+		// (With those that it is to have room for.)
+		static uint joined(ref const Group g,const(uint)[] q){
+			uint r=g.k;
+			foreach(j,x;g.room[0..g.rooms]){ bool has=false; foreach(y;g.q[0..g.k]) if(x==y) has=true; if(!has) r++; }
+			foreach(x;q){ bool has=false; foreach(y;g.q[0..g.k]) if(x==y) has=true; foreach(y;g.room[0..g.rooms]) if(x==y) has=true; if(!has) r++; }
+			return r;
+		}
 		static void room(ref Group g,uint n){ if(g.s.length<n) g.s.length=n<8?8:n<16?16:many; }
-		if(b&&groups[b-1].k&&groups[b-1].n<many&&joined(groups[b-1],q[0..k])<=3){
+		// What comes up to the next gate that makes rows of rows on the same qubit is to be in one group with both, if it is on three qubits.
+		uint[3] ahead; uint aheads=0;
+		if(kind>>16){
+			immutable l=last[r.target];
+			if(l&&l==b&&groups[l-1].rooms&&groups[l-1].room[0]==r.target) groups[l-1].rooms=0; // (this is that)
+			else aheads=lookAhead(p+3+n,r.target,q[0..k],ahead);
+		}
+		if(b&&groups[b-1].k&&groups[b-1].n<many&&at-groups[b-1].s[groups[b-1].n-1]<=gap&&joined(groups[b-1],q[0..k])<=3&&(!aheads||joined(groups[b-1],ahead[0..aheads])<=3)){
 			auto g=&groups[b-1];
+			if(aheads){ g.room=ahead; g.rooms=aheads; }
 			// (Another one that touched one of them, and whose qubits nothing has touched since, comes before it.)
 			foreach(x;q[0..k]) if(last[x]&&last[x]!=b){
 				immutable a=last[x];
@@ -5809,6 +6100,7 @@ struct QaFuser{
 		}
 		auto g=&another();
 		g.q=q; g.k=k; g.kinds=kind;
+		g.room=ahead; g.rooms=aheads;
 		room(*g,1);
 		g.s[g.n++]=at;
 		foreach(x;q[0..k]) last[x]=used;
@@ -5828,7 +6120,7 @@ struct QaFuser{
 			size_t l;
 			switch(c[p]&255){
 				case QaT.gate: l=3+n; on=c[p+2..p+l]; break;
-				case QaT.factor: l=2; break;
+				case QaT.factor, QaT.toss: l=2; break;
 				case QaT.swap: l=3; on=c[p+1..p+l]; break;
 				case QaT.call: l=3+n; on=c[p+3..p+l]; break;
 				// (One that is measured last is known, and need not be let go.)
@@ -5849,25 +6141,9 @@ struct QaFuser{
 	}
 	// The definitions that a table calls.
 	void called(const(uint)[] c){
-		for(size_t p=0;p<c.length;){
-			immutable n=c[p]>>8;
-			switch(c[p]&255){
-				case QaT.gate: p+=3+n; break;
-				case QaT.factor: p+=2; break;
-				case QaT.swap: p+=3; break;
-				case QaT.call:{
-					immutable key=c[p+1]|cast(ulong)c[p+2]<<32;
-					if(key !in qaCalledParts) qaCalledParts[key]=fuse(qaCalled[c[p+1]..c[p+2]],n);
-					p+=3+n;
-					break;
-				}
-				case QaT.measure: p+=1+2*n; break;
-				case QaT.reset, QaT.drop: p+=1+n; break;
-				case QaT.test: p+=7; break;
-				case QaT.jump: p+=2; break;
-				case QaT.set: p+=6; break;
-				default: p++; break;
-			}
+		for(size_t p=0;p<c.length;p+=qaLength(c,p)) if((c[p]&255)==QaT.call){
+			immutable key=c[p+1]|cast(ulong)c[p+2]<<32;
+			if(key !in qaCalledParts) qaCalledParts[key]=fuse(qaCalled[c[p+1]..c[p+2]],c[p]>>8);
 		}
 	}
 	// The table with its gates put together, without a change of what it does.
@@ -5882,26 +6158,13 @@ struct QaFuser{
 		now=new uint[qubits];
 		foreach(k,ref x;now) x=cast(uint)k;
 		moved=false;
-		// Where jumps go to: there a new part begins. (The lengths of jumps are those of the new table.)
-		bool[size_t] targets;
+		gap=64+2*cast(uint)qubits;
+		// (The lengths of jumps are those of the new table.)
+		targets=null;
 		static struct Jump{ size_t at, from, target; }
 		Jump[] jumps;
 		size_t[size_t] placeOf;
-		for(size_t p=0;p<c.length;){
-			immutable n=c[p]>>8;
-			switch(c[p]&255){
-				case QaT.gate: p+=3+n; break;
-				case QaT.factor: p+=2; break;
-				case QaT.swap: p+=3; break;
-				case QaT.call: p+=3+n; break;
-				case QaT.measure: p+=1+2*n; break;
-				case QaT.reset, QaT.drop: p+=1+n; break;
-				case QaT.test: p+=7; targets[p+c[p-1]]=true; break;
-				case QaT.jump: p+=2; targets[p+c[p-1]]=true; break;
-				case QaT.set: p+=6; break;
-				default: p++; break;
-			}
-		}
+		for(size_t p=0;p<c.length;p+=qaLength(c,p)) if((c[p]&255)==QaT.jump||(c[p]&255)==QaT.test&&!unit(p)){ immutable next=p+qaLength(c,p); targets[next+c[next-1]]=true; }
 		uint[][size_t] letGo; // where which qubits are let go
 		if(drops) foreach(q,at;lastUses(c,qubits)) if(at&&at!=size_t.max) letGo[at]~=cast(uint)q;
 		void end(){
@@ -5954,8 +6217,24 @@ struct QaFuser{
 					p+=1+n;
 					break;
 				}
-				case QaT.test: end(); to.put(c[p..p+7]); p+=7; jumps~=Jump(to[].length-1,to[].length,p+c[p-1]); break;
+				case QaT.test:
+					if(immutable next=unit(p)){
+						auto w=c[p..next].dup;
+						uint[] on;
+						for(size_t j=7;j<w.length;j+=qaLength(w,j)) if((w[j]&255)==QaT.gate) foreach(ref x;w[j+2..j+qaLength(w,j)]){
+							import std.algorithm : canFind;
+							x=now[x&~qaZero]|(x&qaZero);
+							if(!on.canFind(x&~qaZero)) on~=x&~qaZero;
+						}
+						stands(w,on,true);
+						measures=true;
+						for(size_t j=p+7;j<next;j+=qaLength(c,j)) if(auto g=j in letGo) drop(*g);
+						p=cast(uint)next;
+						break;
+					}
+					end(); to.put(c[p..p+7]); p+=7; jumps~=Jump(to[].length-1,to[].length,p+c[p-1]); break;
 				case QaT.jump: end(); to.put(c[p..p+2]); p+=2; jumps~=Jump(to[].length-1,to[].length,p+c[p-1]); break;
+				case QaT.toss: stands(c[p..p+2],null,true); measures=true; p+=2; break;
 				// (A bit can be one that something was measured into before.)
 				case QaT.set: if(measures) end(); to.put(c[p..p+6]); p+=6; break;
 				default: end(); to.put(c[p]); p++; break;
@@ -5966,6 +6245,471 @@ struct QaFuser{
 		if(betters==before&&!letGo.length) return c;
 		placeOf[c.length]=to[].length;
 		foreach(ref j;jumps) to[][j.at]=cast(uint)(placeOf[j.target]-j.from);
+		return to[];
+	}
+}
+// ---- Measurements that take something back ----
+// What was computed into a qubit can be taken back without the gates that computed it: by `h` on the qubit and a measurement, and if
+// the outcome is 1, by a sign where the qubit was 1. For an "and" that is a sign under conditions, and `hqir --qasm --use-mbu`
+// writes it. To do it as it stands there makes two rows of each, and half of them go again. But if other qubits say what this
+// one is, the outcome is a coin that has nothing to do with the state. So then `X` under conditions makes the qubit 0, which waits as
+// any other `X` does, the coin is tossed, and what is left to be done if it is 1 is only kept in mind: a sign, and `X` on the
+// qubit. The next things that the program does if the bit is 1 are the same as a rule, and nothing is left.
+// For that, each qubit has a number for what it is in a row, as a function of what the superpositions are over: a gate that makes
+// rows of rows makes a variable, and `X` under conditions an "xor" with the "and" of these. A number is 0 or 1 for what is that
+// in all rows, and else twice the number of the function, plus 1 for what is 1 where that is 0. Two qubits with the same number
+// are the same in all rows.
+struct QaTaker{
+	QaFuser* of;                   // (which has the matrices)
+	uint taken;                    // how many measurements are done in this way
+	uint[] what;                   // of each qubit
+	QaList!(uint[2]) functions;    // by number: of an "and" the smaller one first, of an "xor" the larger one, and 0 and 0 for a variable
+	QaList!uint first;             // by number: a qubit that is that, or that is 1 where that is 0, plus 1;
+	uint[] after, before;          // and of each qubit the next such one, and the one before
+	uint[ulong] functionAt;
+	uint made(uint a,uint b){ functions.put([a,b]); first.put(0u); return 2*cast(uint)(functions.n-1); }
+	uint variable(){ return made(0,0); }
+	uint function_(uint a,uint b){
+		immutable key=cast(ulong)a<<32|b;
+		if(auto r=key in functionAt) return *r;
+		return functionAt[key]=made(a,b);
+	}
+	bool isAnd(uint a){ immutable f=functions.a[a>>1]; return f[0]<f[1]; }
+	bool isXor(uint a){ immutable f=functions.a[a>>1]; return f[0]>f[1]; }
+	uint deep, steps;              // (What takes long to make simpler is left as it is.)
+	bool simplifies(){ if(!deep) steps=0; return ++steps<=64; }
+	uint both(uint a,uint b){
+		if(a==b) return a;
+		if(a>b){ immutable x=a; a=b; b=x; }
+		if(a<2) return a?b:0;
+		if(a==(b^1)) return 0;
+		if(simplifies()){
+			deep++;
+			scope(exit) deep--;
+			immutable x=where(a,b,3);
+			if(x!=b) return both(a,x);
+			immutable y=where(b,a,3);
+			if(y!=a) return both(y,b);
+		}
+		return function_(a,b);
+	}
+	// What b is where a is 1.
+	uint where(uint a,uint b,uint depth){
+		if(a>>1==b>>1) return a==b;
+		immutable f=functions.a[b>>1];
+		if(!depth||f[0]==f[1]) return b;
+		immutable x=where(a,f[0],depth-1), y=where(a,f[1],depth-1);
+		return x==f[0]&&y==f[1]?b:(f[0]<f[1]?both(x,y):either(x,y))^b&1;
+	}
+	uint either(uint a,uint b){
+		immutable n=(a^b)&1;
+		a&=~1u; b&=~1u;
+		if(a==b) return n;
+		if(!a||!b) return a|b|n;
+		if(simplifies()){
+			deep++;
+			scope(exit) deep--;
+			auto r=joined(a,b,3);
+			if(r==uint.max) r=joined(b,a,3);
+			if(r!=uint.max) return r^n;
+		}
+		return (a>b?function_(a,b):function_(b,a))^n;
+	}
+	// a xor b as something simpler, if one is a part of the other, or both are 0 where the same thing is.
+	uint joined(uint a,uint b,uint depth){
+		if(a==b) return 0;
+		immutable f=functions.a[a>>1], g=functions.a[b>>1];
+		if(isAnd(a)){
+			// (`x and y` xor x is `x and not y`, and `x and y` xor `x and z` is `x and (y xor z)`.)
+			foreach(k;0..2) if(f[k]>>1==b>>1) return both(f[k],f[1-k]^1)^f[k]&1;
+			if(isAnd(b)) foreach(k;0..2) foreach(l;0..2) if(f[k]==g[l]) return both(f[k],either(f[1-k],g[1-l]));
+		}else if(depth&&isXor(a)) foreach(k;0..2){
+			immutable r=joined(f[k],b,depth-1);
+			if(r!=uint.max) return either(f[1-k],r);
+		}
+		return uint.max;
+	}
+	void becomes(uint q,uint w){
+		immutable was=what[q]>>1, now=w>>1;
+		what[q]=w;
+		if(was==now) return;
+		if(was){
+			if(before[q]) after[before[q]-1]=after[q]; else first.a[was]=after[q];
+			if(after[q]) before[after[q]-1]=before[q];
+		}
+		before[q]=after[q]=0;
+		if(now){
+			after[q]=first.a[now];
+			if(after[q]) before[after[q]-1]=q+1;
+			first.a[now]=q+1;
+		}
+	}
+	// Whether some conditions hold: the "and" of what they are, in an order of their own.
+	uint holds(scope const(uint)[] under){
+		uint[8] room;
+		auto w=under.length<=room.length?room[0..under.length]:new uint[under.length];
+		foreach(k,u;under){
+			immutable x=what[u&~qaZero]^((u&qaZero)!=0);
+			size_t at=k;
+			for(;at&&w[at-1]>x;at--) w[at]=w[at-1];
+			w[at]=x;
+		}
+		uint c=1;
+		foreach(x;w) c=both(c,x);
+		return c;
+	}
+	// What qubits say: an "xor" of "ands" of them, and of their negations.
+	static struct Product{
+		uint n; uint[6] on;
+		// (In an order of their own. 0: it never holds, 1: it is done, 2: there are too many.)
+		int put(uint u){
+			uint at=n;
+			for(;at&&(on[at-1]&~qaZero)>=(u&~qaZero);at--) if((on[at-1]&~qaZero)==(u&~qaZero)) return on[at-1]==u;
+			if(n==on.length) return 2;
+			foreach_reverse(k;at..n) on[k+1]=on[k];
+			on[at]=u; n++;
+			return 1;
+		}
+	}
+	static struct Sum{
+		uint n; Product[8] a;
+		bool put(ref const Product x){
+			foreach(k,ref y;a[0..n]) if(x.on[0..x.n]==y.on[0..y.n]){ a[k]=a[--n]; return true; }
+			if(n==a.length) return false;
+			a[n++]=x;
+			return true;
+		}
+		bool uses(uint q) const { foreach(ref x;a[0..n]) foreach(u;x.on[0..x.n]) if((u&~qaZero)==q) return true; return false; }
+	}
+	enum uint nobody=uint.max-1;
+	// How the qubits other than q say what this is. False if that is not found, or is long.
+	bool says(uint w,uint q,ref Sum s){ uint looks=64; return says(w,q,s,looks); }
+	bool says(uint w,uint q,ref Sum s,ref uint looks){
+		if(!w) return true;
+		if(!looks) return false;
+		looks--;
+		Product one;
+		if(w==1) return s.put(one);
+		uint p=first.a[w>>1];
+		if(p==q+1) p=after[q];
+		if(p){ one.put(what[p-1]==w?p-1:p-1|qaZero); return s.put(one); }
+		if(w&1&&!s.put(one)) return false;
+		immutable f=functions.a[w>>1];
+		if(f[0]==f[1]) return false;
+		if(f[0]>f[1]) return says(f[0],q,s,looks)&&says(f[1],q,s,looks);
+		Sum a, b;
+		if(!says(f[0],q,a,looks)||!says(f[1],q,b,looks)) return false;
+		foreach(ref x;a.a[0..a.n]) product: foreach(ref y;b.a[0..b.n]){
+			one=x;
+			foreach(u;y.on[0..y.n]){ immutable r=one.put(u); if(!r) continue product; if(r>1) return false; }
+			if(!s.put(one)) return false;
+		}
+		return true;
+	}
+	// What is left to be done if a bit is 1: a sign where this is 1, and `X` on these.
+	static struct Owed{ uint bit, sign; Sum terms; uint[] turned; }
+	Owed[4] owed; uint owes;
+	QaList!uint to;
+	void turn(uint q,scope const(uint)[] on){
+		static immutable QaM flip=qaX;
+		to.put(QaT.gate|cast(uint)on.length<<8); to.put(of.matrix(flip)); to.put(q); to.put(on);
+	}
+	void sign(ref const Product x){
+		static immutable QaM all=[-1,0, 0,0, 0,0, -1,0], one=[1,0, 0,0, 0,0, -1,0], zero=[-1,0, 0,0, 0,0, 1,0];
+		if(!x.n){ to.put(QaT.factor); to.put(of.matrix(all)); return; }
+		to.put(QaT.gate|(x.n-1)<<8); to.put(x.on[0]&qaZero?of.matrix(zero):of.matrix(one)); to.put(x.on[0]&~qaZero); to.put(x.on[1..x.n]);
+	}
+	void pay(uint k){
+		auto x=owed[k];
+		owed[k]=owed[--owes];
+		if(!x.terms.n&&!x.turned.length) return;
+		immutable at=to.n, one=1UL<<(x.bit&63);
+		to.put([QaT.test,x.bit>>6,cast(uint)one,cast(uint)(one>>32),cast(uint)one,cast(uint)(one>>32),0]);
+		foreach(ref y;x.terms.a[0..x.terms.n]) sign(y);
+		foreach(q;x.turned){ turn(q,null); becomes(q,either(what[q],bitIs[x.bit])); }
+		to.a[at+6]=cast(uint)(to.n-at-7);
+	}
+	static bool isTurned(ref const Owed x,uint q){ foreach(y;x.turned) if(y==q) return true; return false; }
+	// A qubit has to be what the program says.
+	void asks(uint q){ for(uint k=0;k<owes;) if(isTurned(owed[k],q)) pay(k); else k++; }
+	// Qubits are going to be something else. (A sign that is not known without what they were is written before that.)
+	void changes(uint q,uint w){ changes((&q)[0..1],(&w)[0..1]); }
+	void changes(scope const(uint)[] list,scope const(uint)[] now){
+		uint used=0;
+		foreach(k,ref x;owed[0..owes]) foreach(q;list) if(x.terms.uses(q)) used|=1u<<k;
+		if(used){
+			uint[8] room;
+			auto was=list.length<=room.length?room[0..list.length]:new uint[list.length];
+			foreach(k,q;list) was[k]=what[q];
+			foreach(k,q;list) becomes(q,now[k]);
+			uint lost=0;
+			foreach(k,ref x;owed[0..owes]) if(used>>k&1){ Sum s; if(says(x.sign,nobody,s)) x.terms=s; else lost|=1u<<k; }
+			if(lost){
+				foreach(k,q;list) becomes(q,was[k]);
+				foreach_reverse(k;0..owes) if(lost>>k&1) pay(k);
+			}
+		}
+		foreach(k,q;list) becomes(q,now[k]);
+	}
+	uint[uint] bitIs;              // what was measured into a bit
+	void bitChanges(uint bit){ for(uint k=0;k<owes;) if(owed[k].bit==bit) pay(k); else k++; }
+	// A gate that makes rows of rows waits for what comes next on its qubit.
+	uint[] held;                   // (its matrix, plus 1)
+	QaList!uint holding;
+	void out_(uint q){
+		if(!held[q]) return;
+		immutable m=held[q]-1;
+		held[q]=0;
+		changes(q,variable());
+		to.put(QaT.gate); to.put(m); to.put(q);
+	}
+	void settle(){
+		foreach(q;holding[]) out_(q);
+		holding.n=0;
+		while(owes) pay(owes-1);
+	}
+	// A matrix that makes a coin of 0 and of 1, and the sign if that is 1 and this was 1: `h`, up to a factor.
+	static bool coin(ref const QaM m){
+		import std.math : abs;
+		foreach(k;0..2) if(abs(m[k]-m[2+k])>1e-12||abs(m[k]-m[4+k])>1e-12||abs(m[k]+m[6+k])>1e-12) return false;
+		return true;
+	}
+	bool moves(uint m){ return qaDiag(of.matrices[][m])||qaAnti(of.matrices[][m]); }
+	// Whether a table can have such measurements: a gate that makes rows of rows was the last one on the qubit, and what is found decides something later.
+	bool any(const(uint)[] c,size_t qubits){
+		auto last=new bool[qubits];
+		bool[uint] found;
+		for(size_t p=0;p<c.length;p+=qaLength(c,p)){
+			immutable n=c[p]>>8;
+			switch(c[p]&255){
+				case QaT.gate: foreach(u;c[p+3..p+3+n]) last[u&~qaZero]=false; last[c[p+2]]=!n&&!moves(c[p+1]); break;
+				case QaT.swap: last[c[p+1]]=last[c[p+2]]=false; break;
+				case QaT.call: foreach(q;c[p+3..p+3+n]) last[q]=false; break;
+				case QaT.measure: foreach(j;0..n){ if(last[c[p+1+j]]&&c[p+1+n+j]!=uint.max) found[c[p+1+n+j]]=true; last[c[p+1+j]]=false; } break;
+				case QaT.reset, QaT.drop: foreach(q;c[p+1..p+1+n]) last[q]=false; break;
+				case QaT.test:
+					if(!found.length) break;
+					immutable mask=c[p+2]|cast(ulong)c[p+3]<<32;
+					foreach(b;0..64) if(mask>>b&1&&c[p+1]*64+b in found) return true;
+					break;
+				default: break;
+			}
+		}
+		return false;
+	}
+	// Measures a qubit after such a gate if others say what it is. Says whether.
+	bool takes(uint q,uint bit){
+		if(!held[q]||bit==uint.max||!coin(of.matrices[][held[q]-1])) return false;
+		Sum s;
+		immutable w=what[q];
+		if(!says(w,q,s)) return false;
+		if(owes==owed.length) pay(0);
+		bitChanges(bit);
+		changes(q,0);
+		foreach(ref x;s.a[0..s.n]) turn(q,x.on[0..x.n]);
+		// (The factor that it has.)
+		auto h=of.matrices[][held[q]-1];
+		held[q]=0;
+		foreach(ref x;h[0..2]) x*=1.41421356237309504880;
+		immutable QaM f=qaClean([h[0],h[1], 0,0, 0,0, h[0],h[1]]);
+		if(f!=qaOneM){ to.put(QaT.factor); to.put(of.matrix(f)); }
+		to.put(QaT.toss); to.put(bit);
+		bitIs[bit]=variable();
+		owed[owes++]=Owed(bit,w,s,[q]);
+		taken++;
+		return true;
+	}
+	// What the program does if a bit is 1 can be what is left to be done then, or some of it. Says whether, and does it.
+	bool settles(uint bit,const(uint)[] c){
+		uint k=0;
+		while(k<owes&&owed[k].bit!=bit) k++;
+		if(k==owes) return false;
+		auto x=owed[k];
+		x.turned=x.turned.dup;
+		for(size_t p=0;p<c.length;p+=qaLength(c,p)){
+			immutable n=c[p]>>8;
+			immutable m=of.matrices[][c[p+1]];
+			if((c[p]&255)==QaT.factor){
+				if(m[1]!=0||m[0]!=1&&m[0]!=-1) return false;
+				if(m[0]<0) x.sign=either(x.sign,1);
+				continue;
+			}
+			if(m==qaX&&!n){
+				size_t j=0;
+				while(j<x.turned.length&&x.turned[j]!=c[p+2]) j++;
+				if(j==x.turned.length) return false;
+				x.turned[j]=x.turned[$-1]; x.turned=x.turned[0..$-1];
+				continue;
+			}
+			if(!qaDiag(m)||m[1]!=0||m[7]!=0||m[0]!=1&&m[0]!=-1||m[6]!=1&&m[6]!=-1) return false;
+			uint[7] on;
+			if(n>=on.length) return false;
+			on[0]=c[p+2]; on[1..1+n]=c[p+3..p+3+n];
+			foreach(u;on[0..1+n]) foreach(ref y;owed[0..owes]) if(isTurned(y,u&~qaZero)) return false;
+			if(m[6]<0) x.sign=either(x.sign,holds(on[0..1+n]));
+			on[0]|=qaZero;
+			if(m[0]<0) x.sign=either(x.sign,holds(on[0..1+n]));
+		}
+		x.terms=Sum.init;
+		if(!says(x.sign,nobody,x.terms)) return false;
+		if(x.terms.n||x.turned.length) owed[k]=x; else owed[k]=owed[--owes];
+		return true;
+	}
+	// The table with these done in that way. (`begins`: all qubits are 0 before it.)
+	const(uint)[] take(const(uint)[] c,size_t qubits,bool begins){
+		import core.bitop : bsf, popcnt;
+		what=new uint[qubits]; after=new uint[qubits]; before=new uint[qubits]; held=new uint[qubits];
+		made(0,0);
+		if(!begins) foreach(uint q;0..cast(uint)qubits) becomes(q,variable());
+		to.a=new uint[c.length+64];
+		// Where jumps go to: where the first one is, how many there are, and where that is in the new table. (There are none back: loops are D.)
+		static struct Place{ size_t from; uint count; size_t now; }
+		Place[size_t] places;
+		static struct Jump{ size_t at, from, target; }
+		Jump[] jumped;
+		for(size_t p=0;p<c.length;p+=qaLength(c,p)) if((c[p]&255)==QaT.test||(c[p]&255)==QaT.jump){
+			immutable next=p+qaLength(c,p), target=next+cast(int)c[next-1];
+			if(target<next) return c;
+			if(auto x=target in places) x.count++; else places[target]=Place(p,1);
+		}
+		// A part of the table may be done, or not.
+		void unknown(size_t from,size_t end){
+			for(size_t p=from;p<end;p+=qaLength(c,p)){
+				immutable n=c[p]>>8;
+				switch(c[p]&255){
+					case QaT.gate: if(!qaDiag(of.matrices[][c[p+1]])) becomes(c[p+2],variable()); break;
+					case QaT.swap: becomes(c[p+1],variable()); becomes(c[p+2],variable()); break;
+					case QaT.call: foreach(q;c[p+3..p+3+n]) becomes(q,variable()); break;
+					case QaT.reset: foreach(q;c[p+1..p+1+n]) becomes(q,variable()); break;
+					default: break;
+				}
+			}
+			bitIs=null;
+		}
+		uint[] on, into;
+		void several(uint k){ if(!on.length) return; to.put(k|cast(uint)on.length<<8); to.put(on); to.put(into); on=into=null; }
+		for(size_t p=0;p<c.length;){
+			if(auto x=p in places) if(x.count){ settle(); x.now=to.n; unknown(x.from,p); }
+			immutable l=qaLength(c,p), n=c[p]>>8;
+			auto w=c[p..p+l];
+			p+=l;
+			switch(w[0]&255){
+				case QaT.gate:{
+					immutable q=w[2];
+					uint m=w[1];
+					foreach(u;w[3..$]){ out_(u&~qaZero); asks(u&~qaZero); }
+					asks(q);
+					if(!n&&held[q]){
+						// (One after the other on one qubit is one.)
+						immutable QaM x=qaMul(of.matrices[][m],of.matrices[][held[q]-1]);
+						held[q]=0;
+						if(x==qaOneM) continue;
+						m=of.matrix(x);
+						w=[QaT.gate,m,q];
+					}
+					out_(q);
+					if(qaDiag(of.matrices[][m])) break;
+					if(qaAnti(of.matrices[][m])){
+						immutable h=holds(w[3..$]);
+						if(!h) continue; // (it is never done)
+						changes(q,either(what[q],h));
+						break;
+					}
+					if(n){ changes(q,variable()); break; }
+					held[q]=m+1; holding.put(q);
+					continue;
+				}
+				case QaT.swap:{
+					immutable a=w[1], b=w[2];
+					out_(a); out_(b); asks(a); asks(b);
+					uint[2] x=[what[b],what[a]];
+					changes(w[1..3],x[]);
+					break;
+				}
+				case QaT.call:{
+					auto x=new uint[n];
+					foreach(q;w[3..$]){ out_(q); asks(q); }
+					foreach(ref y;x) y=variable();
+					changes(w[3..$],x);
+					break;
+				}
+				case QaT.measure:
+					foreach(j;0..n){
+						immutable q=w[1+j], bit=w[1+n+j];
+						if(takes(q,bit)) continue;
+						out_(q); asks(q);
+						if(bit!=uint.max){ bitChanges(bit); bitIs[bit]=what[q]; }
+						on~=q; into~=bit;
+					}
+					several(QaT.measure);
+					continue;
+				case QaT.reset:
+					foreach(q;w[1..$]){
+						foreach(ref x;owed[0..owes]) foreach(j,y;x.turned) if(y==q){ x.turned=x.turned[0..j]~x.turned[j+1..$]; break; }
+						out_(q);
+						if(!what[q]) continue; // (it is that)
+						changes(q,0);
+						on~=q;
+					}
+					several(QaT.reset);
+					continue;
+				case QaT.test:{
+					immutable mask=w[2]|cast(ulong)w[3]<<32, value=w[4]|cast(ulong)w[5]<<32;
+					immutable target=p+cast(int)w[6];
+					// What only moves basis states, with factors, is no end for what stands before it.
+					bool plain=popcnt(mask)==1&&!(value&~mask);
+					if(plain) for(size_t j=p;j<target;j+=qaLength(c,j)){
+						if(auto x=j in places) if(x.count) plain=false;
+						if((c[j]&255)==QaT.gate?!moves(c[j+1]):(c[j]&255)!=QaT.factor) plain=false;
+						if(!plain) break;
+					}
+					if(!plain){
+						settle();
+						to.put(w);
+						jumped~=Jump(to.n-1,to.n,target);
+						continue;
+					}
+					immutable bit=w[1]*64+bsf(mask);
+					immutable bool one=(value!=0)!=(n!=0);
+					auto inner=c[p..target];
+					uint[] all, turns;
+					for(size_t j=0;j<inner.length;j+=qaLength(inner,j)) if((inner[j]&255)==QaT.gate){
+						foreach(u;inner[j+2..j+qaLength(inner,j)]) all~=u&~qaZero;
+						if(!qaDiag(of.matrices[][inner[j+1]])) turns~=inner[j+2];
+					}
+					foreach(q;all) out_(q);
+					places[target].count--;
+					p=target;
+					if(one&&settles(bit,inner)) continue;
+					bitChanges(bit);
+					foreach(q;all) asks(q);
+					foreach(q;turns) for(uint k=0;k<owes;) if(owed[k].terms.uses(q)) pay(k); else k++;
+					if(bit !in bitIs) bitIs[bit]=variable();
+					immutable then=bitIs[bit]^!one;
+					for(size_t j=0;j<inner.length;j+=qaLength(inner,j)) if((inner[j]&255)==QaT.gate&&!qaDiag(of.matrices[][inner[j+1]])){
+						immutable q=inner[j+2];
+						becomes(q,either(what[q],both(then,holds(inner[j+3..j+qaLength(inner,j)]))));
+					}
+					to.put(w); to.put(inner);
+					continue;
+				}
+				case QaT.jump:
+					settle();
+					to.put(w);
+					jumped~=Jump(to.n-1,to.n,p+cast(int)w[1]);
+					continue;
+				case QaT.set:
+					foreach(uint b;0..64) if(w[2+b/32]>>(b&31)&1){ bitChanges(w[1]*64+b); bitIs[w[1]*64+b]=w[4+b/32]>>(b&31)&1; }
+					break;
+				case QaT.factor: break;
+				default: settle(); break;
+			}
+			to.put(w);
+		}
+		settle();
+		if(!taken) return c;
+		if(auto x=c.length in places) x.now=to.n;
+		foreach(ref j;jumped) to.a[j.at]=cast(uint)(places[j.target].now-j.from);
 		return to[];
 	}
 }
@@ -5982,7 +6726,13 @@ void qaFuse(){
 		foreach(k,ref m;f.matrices[]) f.matrixAt[m]=cast(uint)k;
 		foreach(x;qaPieces) f.budget+=x.length;
 		f.budget=f.budget+4096<1<<21?f.budget+4096:1<<21; // (about as many as there are gates, three or four times)
-		foreach(ref x;qaPieces) x=f.fuse(x,qaQubits,qaOnlyBits);
+		foreach(ref x;qaPieces){
+			QaTaker taker;
+			taker.of=&f;
+			// (What a group of gates does has to be known for that. And without the tests there can be larger ones.)
+			if(taker.any(x,qaQubits)) x=taker.take(f.fuse(x,qaQubits),qaQubits,qaAllTable);
+			x=f.fuse(x,qaQubits,qaOnlyBits);
+		}
 		// (And the gates that the program defines, which the table calls.)
 		qaCalledParts=null;
 		foreach(x;qaPieces) f.called(x);
@@ -6000,7 +6750,7 @@ void qaShowTable(const(uint)[] c){
 		switch(c[p]&255){
 			case QaT.gate: l=3+n; name="gate"; break; case QaT.factor: l=2; name="factor"; break; case QaT.swap: l=3; name="swap"; break; case QaT.call: l=3+n; name="call"; break;
 			case QaT.measure: l=1+2*n; name="measure"; break; case QaT.reset: l=1+n; name="reset"; break; case QaT.drop: l=1+n; name="drop"; break; case QaT.test: l=7; name="test"; break; case QaT.jump: l=2; name="jump"; break;
-			case QaT.set: l=6; name="set"; break; default: l=1; name="end"; break;
+			case QaT.set: l=6; name="set"; break; case QaT.toss: l=2; name="toss"; break; default: l=1; name="end"; break;
 		}
 		fprintf(stderr,"%s",(name~"\0").ptr);
 		foreach(x;c[p+1..p+l]) if(x&qaZero) fprintf(stderr," !%u",x&~qaZero); else fprintf(stderr," %u",x);

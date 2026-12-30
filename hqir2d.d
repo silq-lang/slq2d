@@ -2760,6 +2760,7 @@ void hpBegin(){
 	hpHeld=null; hpFree=null; hpLeft=null; hpLow=0; hpNo=hpYes=uint.max;
 	hpCopies=null; hpFirst=null; hpCopied=hpSpare=0;
 	qaWaitNothing();
+	qaBases=false; // (what a register is is read from the rows here in many places)
 	qaLazy=false;
 	qaDone=&hpDone;
 	if(hqVWheres.length) qaWhereNow=&hqNode;

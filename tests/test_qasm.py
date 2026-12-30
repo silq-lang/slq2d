@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import differential  # noqa: E402
+import random_ands  # noqa: E402
+import random_coins  # noqa: E402
 import random_qasm  # noqa: E402
 
 PROGRAMS = Path(__file__).resolve().parent / "qasm"
@@ -171,6 +174,77 @@ class QasmTests(unittest.TestCase):
             self.assertEqual(set(lines) - {"[0]", "[1]"}, set())
             self.assertGreaterEqual(lines.count("[1]"), ones[0])
             self.assertLessEqual(lines.count("[1]"), ones[1])
+
+    def test_ands_into_fresh_qubits(self):
+        os.environ["SLQ2D_CACHE"] = str(self.work / "cache")
+        try:
+            for how, numbers, large in (({}, range(40), False), ({"SLQ_QASM_BASES": "1", "SLQ_CHECK": "1"}, range(40, 80), False), ({"SLQ_QASM_BASES": "1", "SLQ_QASM_FUSE": "0"}, range(80, 120), False),
+                                        ({}, range(10), True), ({"SLQ_QASM_FUSE": "0"}, range(10, 20), True)):
+                os.environ.update(how)
+                try:
+                    for number in numbers:
+                        with self.subTest(number=number, large=large, **how):
+                            self.assertIsNone(random_ands.check(self.slq2d, number, self.work, large))
+                finally:
+                    for name in how:
+                        del os.environ[name]
+        finally:
+            del os.environ["SLQ2D_CACHE"]
+
+    def test_qubits_that_stay_in_another_basis(self):
+        # Thirty values move where two qubits are 1, and back. The `h` at the end of each move and at the start of the way back leave each other out:
+        # in between, the state would have 2^30 rows.
+        n = 30
+        moves = [random_ands.move([(0, False), (1, True)], 2 + k, 2 + n + k) for k in range(n)]
+        gates = random_ands.without_pairs([gate for way in (moves, [random_ands.back(move) for move in reversed(moves)]) for move in way for gate in move])
+        text = f'OPENQASM 3.0;\ninclude "stdgates.inc";\nqubit[{2 + 2 * n}] q;\nh q[0]; h q[1];\n' + "".join(f"x q[{2 + k}];\n" for k in range(0, n, 2)) + "\n".join(gates) + "\n"
+        status, out, said = self.run_slq2d(self.file("moves.qasm", text), SLQ_PROFILE="1")
+        values = ",".join(str(1 - k % 2) for k in range(n)) + ",0" * n
+        self.assertEqual((status, out), (0, "\n".join((" +"[k > 0] + f"√0.2500000 · |[{a},{b},{values}]⟩") for k, (a, b) in enumerate(((0, 0), (0, 1), (1, 0), (1, 1)))) + "\n"))
+        self.assertLessEqual(int(re.search(r"largest state (\d+) rows", said)[1]), 1 << 14)
+
+    def test_measurements_that_take_something_back(self):
+        # The sum of two registers with a carry that is taken back bit by bit: the outcomes are coins, and the state is never larger than it is without them.
+        n = 6
+        a, b, c = (lambda k: f"q[{k}]"), (lambda k: f"q[{n + k}]"), (lambda k: f"q[{2 * n + k}]")
+        lines = [f"h {a(k)}; h {b(k)};" for k in range(n)]
+        for k in range(n - 1):
+            if k:
+                lines.append(f"cx {c(k - 1)}, {a(k)}; cx {c(k - 1)}, {b(k)};")
+            lines.append(f"ccx {a(k)}, {b(k)}, {c(k)};")
+            if k:
+                lines.append(f"cx {c(k - 1)}, {c(k)};")
+        lines.append(f"cx {c(n - 2)}, {b(n - 1)};")
+        for k in reversed(range(n - 1)):
+            if k:
+                lines.append(f"cx {c(k - 1)}, {c(k)};")
+            lines.append(f"h {c(k)}; m[{k}] = measure {c(k)}; if (m[{k}]) {{ x {c(k)}; cz {a(k)}, {b(k)}; }}")
+            if k:
+                lines.append(f"cx {c(k - 1)}, {a(k)};")
+        lines += [f"cx {a(k)}, {b(k)};" for k in range(n)] + [f"h {b(k)};" for k in range(n)]
+        text = f'OPENQASM 3.0;\ninclude "stdgates.inc";\nqubit[{3 * n - 1}] q;\nbit[{n - 1}] m;\n' + "\n".join(lines) + "\n"
+        status, out, said = self.run_slq2d(self.file("sum.qasm", text), SLQ_PROFILE="1", SLQ_QASM_SHOW="1")
+        self.assertEqual(status, 0)
+        # (The sum is in all numbers, whatever the other register is.)
+        self.assertEqual(out.count("⟩"), 1 << n)
+        self.assertNotIn("-√", out)
+        self.assertEqual((said.count("\ntoss "), said.count("\nmeasure "), said.count("\ntest ")), (n - 1, 0, 0))
+        self.assertLessEqual(int(re.search(r"largest state (\d+) rows", said)[1]), 1 << 2 * n)
+
+    def test_programs_that_go_on_by_what_they_find(self):
+        os.environ["SLQ2D_CACHE"] = str(self.work / "cache")
+        try:
+            for how, numbers, runs in (({}, range(60), 1), ({}, range(60, 80), 300), ({"SLQ_QASM_BASES": "1", "SLQ_CHECK": "1"}, range(80, 100), 1), ({"SLQ_QASM_FUSE": "0"}, range(100, 110), 1)):
+                os.environ.update(how)
+                try:
+                    for number in numbers:
+                        with self.subTest(number=number, runs=runs, **how):
+                            self.assertIsNone(random_coins.check(self.slq2d, number, self.work, runs))
+                finally:
+                    for name in how:
+                        del os.environ[name]
+        finally:
+            del os.environ["SLQ2D_CACHE"]
 
     def test_what_is_wrong_with_a_program(self):
         for k, (text, message) in enumerate(WRONG):
