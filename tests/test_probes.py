@@ -438,7 +438,7 @@ class ProbeTests(unittest.TestCase):
     def superposed(self, source, calls, tag):
         # As it is; with the checks of the runtime, and gates that wait in small states, too, and rows narrowed
         # wherever columns have gone; and with every loop on several threads and every sort through buckets.
-        for settings in ({}, {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "2", "SLQ_NARROW_WORDS": "0"}, {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "0"},
+        for settings in ({}, {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "2", "SLQ_NARROW_WORDS": "0", "SLQ_REUSE": "1"}, {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "0"},
                          {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "4", "SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2", "SLQ_BUCKET_ROWS": "2"}):
             with self.subTest(settings=settings):
                 differential.compare_expressions(self, self.tools, self.work, PROBES, [source], calls, tag, settings)

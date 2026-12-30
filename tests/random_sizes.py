@@ -9,7 +9,8 @@ apply gates, sums and phases to `x`, make registers of a width that they compute
 conditions, by way of square roots, logarithms and quotients), and call the ones before them: with other widths, under
 quantum conditions, backwards, and through a parameter that is a function. `main` calls them for widths that are written
 out, computed, or only known to the running program. slq2d has to end in the state that the simulator ends in: with what
-it finds out about widths when it translates a program and without (SLQ2D_WIDTHS=0), when no gate waits and when they do.
+it finds out about widths when it translates a program and without (SLQ2D_WIDTHS=0), when no gate waits and when they do,
+and with the places of variables that have ended used again at once (SLQ_REUSE=1).
 """
 import math
 import os
@@ -158,7 +159,7 @@ def compare(silq, slq2d, number):
                                    stderr=subprocess.STDOUT, timeout=900, check=False, env={**os.environ, **ways})
             if built.returncode:
                 return [f"{number}: {built.stdout[:600]}"], "error:" in built.stdout and "bug in slq2d" not in built.stdout and "unsupported" not in built.stdout
-            for settings in SMALL:
+            for settings in [*SMALL, {"SLQ_REUSE": "1", "SLQ_NARROW_WORDS": "0", "SLQ_CHECK": "1"}]:
                 ran = subprocess.run([binary], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=900, check=False, env={**os.environ, **settings})
                 settings = {**ways, **settings}
                 if said.returncode:

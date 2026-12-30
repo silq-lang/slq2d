@@ -25514,8 +25514,11 @@ final class Col{
 	bool bit;               // has had a gate: is 0 or 1 in every row
 	bool asked;             // what a condition asks, while its blocks run: no part of the state that a dump shows
 	size_t keyAt=size_t.max; // where it stood among the live columns when it was last looked for there (see `qPlaceOf`)
+	size_t goneAt=size_t.max; // when it stopped holding a variable, until it is written again (see `qReuse`)
+	bool taken;             // its place has gone to another one since then
 	Z n;                    // the modulus, for a column of residues
-	pragma(inline,true) @property View v(){ return slot==size_t.max?View(&qRunBit,0):View(qRowsNow+slot,qStride); }
+	pragma(inline,true) @property View v(){ return slot==size_t.max?nowhere():View(qRowsNow+slot,qStride); }
+	private View nowhere(){ if(taken) qGoneIsRead(); return View(&qRunBit,0); }
 	pragma(inline,true) @property bool live(){ return isLive; }
 	@property void live(bool on){ qSetLive(this,on); }
 }
@@ -25610,7 +25613,7 @@ struct Read{
 	long* p; size_t stride, n0;
 	pragma(inline,true) long opIndex(size_t i){ return stride?p[i*stride]:i>=n0; }
 }
-Read qRead(Col c){ return c.slot==size_t.max?Read(null,0,qN0):Read(qRowsNow+c.slot,qStride,qN0); }
+Read qRead(Col c){ if(c.slot==size_t.max&&c.taken) qGoneIsRead(); return c.slot==size_t.max?Read(null,0,qN0):Read(qRowsNow+c.slot,qStride,qN0); }
 void qStore(Col c){
 	qReal();
 	qPlace(c);
@@ -26001,10 +26004,35 @@ __gshared bool qNarrowWanted;      // a column has gone since the rows were last
 __gshared bool qNarrowed;          // and they have been narrowed since they were last widened
 __gshared size_t qPatience, qWaited;
 __gshared size_t qNarrowFrom=1<<14;
-pragma(inline,true) void qNarrowNow(){ if(qNarrowWanted&&!qOwed&&!qDense) qNarrow(); }
+pragma(inline,true) void qNarrowNow(){ qEpoch++; if(qNarrowWanted&&!qOwed&&!qDense) qNarrow(); }
+// A variable that ends leaves its column to the function that had it, to be written again: `t := x+y; …; forget(t=x+y);` in a
+// loop has one place for all rounds. So functions that call each other, each with a few variables that have ended, would hold
+// many places, and every pass would read and write them. After a while (`SLQ_REUSE` statements and gates, 0 for never) such a place is free: for
+// the next column that needs one, before the rows are made wider, and when they are made narrower. Nothing reads what such a column
+// had (what does stops the program, see `Col.v`). (Not while the state is apart: the other state has its places too.)
+__gshared size_t qEpoch;           // how many statements and gates there have been
+__gshared size_t qReuseAfter=3;
+__gshared size_t qGoneCount;
+// (To look for them takes time for each place: in rows of hundreds of words that is done now and then.)
+pragma(inline,true) void qSomeGone(){ if(qReuseAfter&&(qSlots<=128?qSlots>=6:!(++qGoneCount&63))) qNarrowWanted=true; }
+bool qReuse(){
+	if(qForks.length||qWaits||!qReuseAfter) return false;
+	bool any=false;
+	foreach(s,ref o;qOwner) if(o !is null&&!o.isLive&&o.goneAt!=size_t.max&&o.goneAt+qReuseAfter<=qEpoch&&o !is qPart&&o !is qFix&&o !is qConst&&!(qLazy.on&&o is qLazy.c)){
+		o.slot=size_t.max; o.taken=true;
+		o=null;
+		if(s<qFree) qFree=s;
+		any=true;
+	}
+	return any;
+}
+void qGoneIsRead(){ slqFail("internal error: a variable that has ended is read"); }
+// A column is about to have values (again), whether or not it needs a place for them.
+pragma(inline,true) void qStarts(Col c){ c.goneAt=size_t.max; c.taken=false; }
 void qNarrow(){
 	if(qForks.length||qWaits) return; // (until the states are one again)
 	qNarrowWanted=false;
+	if(qBuf !is null&&qSlots>=6) qReuse();
 	if(qBuf is null) return;
 	immutable n=qGhost?qN0:qN, oldStride=qStride, as=qSlots;
 	if(qN*oldStride<qNarrowFrom) return;
@@ -26052,9 +26080,9 @@ Col qNew(){ return new Col; }
 // is let go of moves it back: a state can have many columns, which would be gone through from the first for each.
 void qPlace(Col c){
 	if(qFree>qOwner.length) qFree=0;
-	foreach(s;qFree..qOwner.length) if(qOwner[s] is null){ qOwner[s]=c; c.slot=s; qFree=s+1; return; }
+	foreach(s;qFree..qOwner.length) if(qOwner[s] is null){ qOwner[s]=c; c.slot=s; qStarts(c); qFree=s+1; return; }
 	qFree=qOwner.length;
-	qWiden();
+	if(!qReuse()) qWiden();
 	qPlace(c);
 }
 void qRelease(Col c){
@@ -26074,7 +26102,8 @@ void qNeed(Col c,Col mask){
 	qGatesHere=0;
 	qWrites=true;
 	if(qPlaceless(c)) qStore(c);
-	if(c.slot==size_t.max){
+	if(c.slot!=size_t.max) qStarts(c);
+	else{
 		qPlace(c);
 		// Where the mask leaves a row out, the column is 0 and not what was there.
 		if(mask !is null){ auto v=c.v; qCount(0,qN); qChunks(qN,(lo,hi){ foreach(i;lo..hi) v[i]=0; }); }
@@ -26169,7 +26198,8 @@ void qSetLive(Col c,bool on){
 		// went, which need not be the order of the new one.
 		if(qLoose){ qDirty[]=qLost; qLoose=false; }
 		qVerify("before a column holds a variable");
-		c.isLive=true;
+		if(c.taken) qGoneIsRead();
+		c.isLive=true; c.goneAt=size_t.max;
 		if(c.slot==size_t.max&&c !is qPart){
 			qReal();
 			qPlace(c);
@@ -26184,6 +26214,8 @@ void qSetLive(Col c,bool on){
 	immutable part=c is qPart;
 	if(part){ qReal(); qPart=null; }
 	c.isLive=false;
+	c.goneAt=qEpoch;
+	qSomeGone();
 	immutable at=qPlaceOf(c);
 	immutable last=at+1==qKey.length;
 	if(qN<=1&&qPart is null&&!last){
@@ -26211,7 +26243,8 @@ void qSetDead(scope Col[] cs){
 	qFullLost();
 	auto part=qPart;
 	foreach(c;cs) if(c is part&&part !is null){ qReal(); qPart=null; }
-	foreach(c;cs) c.isLive=false;
+	foreach(c;cs){ c.isLive=false; c.goneAt=qEpoch; }
+	qSomeGone();
 	// (What has the same value throughout each run told no rows of it apart. Those at the end leave the order as it is.)
 	bool same(Col c){ return c is part||c is qFix||c is qConst; }
 	auto end=qKey.length;
@@ -26292,6 +26325,7 @@ void qConfigure(){
 	if(auto e=getenv("SLQ_HOLES")){ qHolesMost=cast(uint)strtoul(e,null,10); qHolesFrom=1; }
 	if(auto e=getenv("SLQ_DENSE_ROWS")){ qDenseFrom=strtoul(e,null,10); if(!qDenseFrom) qDenseFrom=size_t.max; }
 	if(auto e=getenv("SLQ_NARROW_WORDS")) qNarrowFrom=strtoul(e,null,10);
+	if(auto e=getenv("SLQ_REUSE")) qReuseAfter=strtoul(e,null,10);
 	if(auto e=getenv("SLQ_CHECK")){ qChecking=e[0]!='0'&&e[0]!=0; qTracing=e[0]=='2'; }
 	if(getenv("SLQ_STREAM")||getenv("SLQ_SORT")) qAuto=false;
 	if(auto e=getenv("SLQ_STREAM")){
@@ -28156,6 +28190,7 @@ void qFork(Col c,int where){
 	QFork f;
 	f.cond=c; f.one=where!=0; f.phantom=qPhantom; f.poisoned=qPoisoned; f.deep=qDeep;
 	if(!c.isLive){ qSetLive(c,true); f.made=true; }
+	qReuse();
 	if(c is qPart&&qN0&&qN0<qN){
 		// The two runs are the two states. The one that waits keeps its
 		// place, or the state does, if it is the first run; the second is
@@ -28998,6 +29033,7 @@ bool qTaken(Col mask){
 pragma(inline,true) size_t qFrom(Col mask){ return mask !is null&&mask is qPart?qN0:0; }
 // A per-row statement: `rows` handles the rows of a piece.
 void qRows(scope void delegate(size_t,size_t) rows,Col mask){
+	qEpoch++;
 	if(qNarrowWanted){ if(qOwed||qDense) qPay(); qNarrow(); } // (what waits is done where a statement begins anyway, see qReal)
 	if(qPhantom){
 		// Rows that stand for nothing: what fails on them is no failure.
@@ -29651,6 +29687,7 @@ double qNorms(const(double)* re,const(double)* im,size_t n){
 // The column that told the runs apart need not have a place, and says 0 in the rows that stand for a second run which was
 // never written: if it goes on, it is given what was measured.
 void qOutcome(Col c,long r){
+	if(c.slot!=size_t.max) qStarts(c);
 	if(c.slot!=size_t.max&&c is qConst&&qConstValue==r) return;
 	if(c.slot==size_t.max) qPlace(c);
 	auto v=c.v;
@@ -33674,6 +33711,7 @@ void qFresh(Col c,long v,const double[8] m,Col mask){
 	qFullLost();
 	qProfile("gate on a fresh qubit");
 	c.bit=true;
+	qStarts(c);
 	immutable s=v&1, k0=2*s, k1=4+2*s;
 	immutable zero=m[k0]*m[k0]+m[k0+1]*m[k0+1]>1e-30, one=m[k1]*m[k1]+m[k1+1]*m[k1+1]>1e-30;
 	if(mask is null&&zero&&one&&!qGhost&&qFix is null&&(qN0==0||qN0==qN)&&!c.isLive){
