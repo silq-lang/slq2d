@@ -2067,6 +2067,7 @@ string vmProgram(string words,bool json){
 private immutable string vmEntry=q"EOD
 void slqEntry0(){
 	qReset();
+	qAsideOn=false; // (the machine reads the words of its rows itself)
 	hpBegin();
 	HV[] cr; HQ[] qr;
 	if(hqVMainBits) hpRunBits(hqVMain,cr,qr); else hpRun(hqVMain,null,cr,qr);

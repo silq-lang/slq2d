@@ -8108,7 +8108,7 @@ final class Emitter{
 				}else{
 					auto vals=format("t%s",tmpCounter++);
 					locals[vals]=t.cname()~"[] "~vals~";";
-					line("qReal(); "~vals~" = qPerRow!("~t.cname()~")();");
+					kernelLead="qReal(); "~vals~" = qPerRow!("~t.cname()~")();";
 					kernelBlock((){ line(vals~"[qi] = "~(columnar(t)?exprAs(ce.arg,t):"slqKept("~exprAs(ce.arg,t)~")")~";"); });
 					flags(ce.arg);
 					line(tmp~" = qMeasure("~vals~"[0..qN]);");
@@ -8386,8 +8386,11 @@ final class Emitter{
 	}
 	// `once`: the statement is only for what it computes from the first row,
 	// which is the same in every row (a value of a classical type).
+	string kernelLead; // what comes before the next one, once the columns that it asks for are there
 	void kernelBlock(void delegate() emitBody,bool once=false){
 		enforce(kernel is null,"slq2d: nested per-row statement");
+		auto lead=kernelLead;
+		kernelLead=null;
 		auto name=format("k%s",kernelCounter++);
 		auto outerLocals=locals, outerLines=lines, outerEnclosing=enclosing;
 		auto outerAround=kernelAround;
@@ -8410,7 +8413,8 @@ final class Emitter{
 		immutable asks=!once&&!stretch&&(rowSites+bodyLines.count!(l=>l.canFind("slqFailQ"))>=sitesBefore+2||bodyLines.any!(l=>l.canFind("slq_")));
 		immutable alters=asks&&!(kernelWrites.byKey.all!(k=>k in kernelBorn||bodyLines.all!(l=>!mentions(l,k)||onlyWrites(l,k)))&&used.byValue.all!(u=>u.defined||!u.written));
 		auto first=alters?"qFirst!true":"qFirst!false";
-		outerLocals=kernelAround.locals; outerLines~=kernelAround.before;
+		immutable begins=outerLines.length;
+		outerLocals=kernelAround.locals; if(lead) outerLines~="\t".replicate(indent-2)~lead; outerLines~=kernelAround.before;
 		locals=outerLocals; lines=outerLines; enclosing=outerEnclosing; kernel=null; indent-=2; kernelTrees=null; kernelClassical=null;
 		foreach(var;kernelTreeTurns.keys.sort()){
 			line(format("if(qUnset(%s)){ %s = qOf!(%s)(%s); }",var,var,trees[var],kernelTreeTurns[var]));
@@ -8440,6 +8444,14 @@ final class Emitter{
 		// variable from here on, with what it held in every row.
 		foreach(k;kernelTurns.keys.sort()) line(format("if(!%s.isLive){ qFill(%s,%s,null); %s.live=true; }",k,k,kernelTurns[k],k));
 		// (In a full state it moves the rows, as a rule: see `qMovedRows`.)
+		// `x := 0:uint[n]`: the same value for every row, which computing it cannot fail.
+		if(!once&&!stretch&&!probes&&!lead&&!classical.length&&!used.length&&!gone.length&&!kernelScratch.length&&kernelWrites.length==1&&bodyLines.length==1){
+			auto to=kernelWrites.byKey.front, l=bodyLines[0].strip, start=to~".v[qi] = ";
+			if(l.startsWith(start)&&l.endsWith(";")&&sameForAll(l[start.length..$-1],outerLocals)){
+				line(format("qFill(%s,%s,%s);",to,l[start.length..$-1],mask));
+				return;
+			}
+		}
 		// (Whether nothing can fail in it but that one of the components is not there: if all are, no ghost finds anything either.)
 		immutable parts=!once&&!probes&&!classical.length&&used.byKey.all!(k=>k in inPlace&&inPlace[k].fixed);
 		immutable sure=parts&&!stretch&&onlyComponents(bodyLines);
@@ -8530,6 +8542,19 @@ final class Emitter{
 		string[] taken, given;
 		bool[string] lookedAt;
 		foreach(l;bodyLines) columnsIn(l,lookedAt);
+		// (What it asks for is there before anything is made ready for it: see `qReads`.)
+		if(!stretch){
+			bool[string] asked;
+			foreach(l;bodyLines~leave) columnCodes(l,(string n)=>n in inner||n=="qi",asked);
+			foreach(k;kernelWrites.byKey) asked[k]=true;
+			if(mask!="null") asked[mask]=true;
+			foreach(key,ref u;used) if(auto c=key in inPlace) foreach(x;c.columns) asked[x[0]=='\0'?x[1..$]:x]=true; else if(!u.defined||u.read) asked[u.var]=true;
+			// (An array at a place that each row computes, or as a whole: not where only a block has it that runs as a ghost, `g3_v_x = …`.)
+			static bool ofGhost(string l){ l=l.stripLeft; size_t k=l.startsWith("g"); while(k&&k<l.length&&l[k]>='0'&&l[k]<='9') k++; return k>1&&k<l.length&&l[k]=='_'; }
+			foreach(key,ref u;used) if(auto c=key in inPlace) if(!c.fixed||bodyLines.any!(l=>l.canFind("qRowOf(a_"~key~",")&&!ofGhost(l))) asked[u.var]=true;
+			auto said=once?mask!="null"?format("qReads(%s); qRaw = true;",mask):"qRaw = true;":format("qReads(%-(%s,%));",asked.keys.sort());
+			lines=lines[0..begins]~("\t".replicate(indent)~said)~lines[begins..$];
+		}
 		auto head=ownCopies(bodyLines,leave,outerLocals,inner,taken,given,blends?mask:null);
 		if(blends) leave=null;
 		masksItself=false;
@@ -8580,7 +8605,7 @@ final class Emitter{
 			tried=null;
 		}
 		string alone=asks?format("%s(&%s,%s,false,{ qRows(&%s,%s); });",first,name,mask,name,mask):format("qRows(&%s,%s);",name,mask), ghosts=asks?"!("~first~")":"";
-		if(once) line(format("static if (slqK%s) qGhostRows(&%s,%s);",kid,name,mask));
+		if(once) line(format("static if (slqK%s) qGhostRows(&%s,%s);",kid,name,mask)~" qRaw = false;");
 		else line(format(moves?"static if (slqK%s) { %sqRowsAndGhost%s(&%s,%s); } else %s{ %s%s }":"static if (slqK%s) %sqRowsAndGhost%s(&%s,%s); else %s%s%s",kid,needs,ghosts,name,mask,tried,needs,alone));
 		if(there){ indent--; line("}"); }
 		foreach(l;after) line(l);
@@ -8761,6 +8786,49 @@ final class Emitter{
 		}
 		if(amplitudes) head~=stretch?"auto y_re = b_re, y_im = b_im;":"auto y_A = qAmpsNow();";
 		return head;
+	}
+	// Whether a word that a statement per row writes is made of numbers and of what is around the statement, by operations that cannot fail.
+	static bool sameForAll(string code,string[string] outer){
+		bool[string] names;
+		namesIn(code,names);
+		if(code.canFind('"')||code.canFind('{')||code.canFind(".v[")) return false;
+		foreach(n;names.byKey){
+			if(n[0]>='0'&&n[0]<='9'||["cast","long","ulong","true","false","slqZx","slqSx","slqLanesOf","slqAdd","slqSub","slqMul"].canFind(n)) continue;
+			auto d=n in outer;
+			if(!d||*d!="long "~n~";") return false;
+		}
+		return true;
+	}
+	// The code of the columns that a line of a statement per row reads or writes, `q_x`, `(qv_p).f1`, `ctx.qv_v[2]`; of a component
+	// whose index is computed for each row (`within`: the names that are the statement's own), that of all of them.
+	static void columnCodes(string l,scope bool delegate(string) within,ref bool[string] codes){
+		import std.string : indexOf;
+		static bool part(char c){ return c=='_'||c>='0'&&c<='9'||c>='a'&&c<='z'||c>='A'&&c<='Z'||c>=0x80; }
+		for(size_t i=0;;){
+			auto k=l[i..$].indexOf(".v[qi]");
+			if(k<0) break;
+			size_t e=i+k, b=e;
+			i=e+1;
+			for(;b;){
+				immutable c=l[b-1];
+				if(part(c)||c=='.'){ b--; continue; }
+				if(c!=')'&&c!=']') break;
+				int depth=0;
+				size_t a=b;
+				while(a){ a--; if(l[a]==')'||l[a]==']') depth++; else if(l[a]=='('||l[a]=='['){ if(!--depth) break; } }
+				b=a;
+			}
+			auto code=l[b..e];
+			for(;;){
+				bool[string] names;
+				namesIn(code,names);
+				if(!names.byKey.any!(n=>within(n)||n.startsWith("y_"))) break;
+				auto at=code.indexOf('[');
+				if(at<=0) break;
+				code=code[0..at];
+			}
+			if(code.length) codes[code]=true;
+		}
 	}
 	// The columns that a line of a statement per row has by their names.
 	static void columnsIn(string l,ref bool[string] columns){
@@ -9159,7 +9227,7 @@ final class Emitter{
 					// The rows where it is not so go, and their part of the norm with them.
 					auto gone=format("t%s",tmpCounter++);
 					locals[gone]="bool[] "~gone~";";
-					line("qReal(); "~gone~" = new bool[qN+1];");
+					kernelLead="qReal(); "~gone~" = new bool[qN+1];";
 					kernelBlock((){ string message; auto differs=forgotten(fe,message); line(gone~"[qi] = "~differs~";"); });
 					line("qProject("~gone~");");
 				}else
@@ -9201,6 +9269,7 @@ final class Emitter{
 				kernelBlock((){ line(m~".v[qi] = ("~expr(ie.cond)~")!=0;"); });
 				flags(ie.cond);
 			}
+			line("qMasked++;");
 			immutable more=ie.othw&&(ie.othw.s.length||needsClose(ie.othw.blscope_));
 			// (What the first block assigns of the classical variables is not what the second starts with.)
 			string keep, back;
@@ -9220,6 +9289,7 @@ final class Emitter{
 				mask=m2; bstmt(ie.othw); if(!failed) closeScope(ie.othw.blscope_);
 				failed=false;
 			}
+			line("qMasked--;");
 			mask=saved;
 			return;
 		}
@@ -9745,9 +9815,9 @@ final class Emitter{
 		immutable before=lines.length;
 		if(!gateOf(e,c)||!c.turns&&!c.when.length&&c.matrix!="qX"){ lines=lines[0..before]; return false; } // (other gates ask by themselves)
 		auto there=c.there.length?"&&"~c.there:"";
-		if(c.turns) line(format("if(qMayWait()%s){ qTurnBits%s; qTurned(); }else{",there,c.turns));
-		else if(c.matrix=="qX"&&!c.at.word&&c.when.length&&!c.there.length) line(format("if(qMayWait()&&%s) %s else if(qFlipsAsFactors(%s)) %s; else{",circuitCode("qOweIf",c),c.phase?"qTurned();":"{}",c.at.column,circuitCode("qGateIf",c)));
-		else line(format("if(qMayWait()%s&&%s) %s else{",there,circuitCode("qOweIf",c),c.phase?"qTurned();":"{}"));
+		if(c.turns) line(format("if(qMayGate()%s){ qTurnBits%s; qTurned(); }else{",there,c.turns));
+		else if(c.matrix=="qX"&&!c.at.word&&c.when.length&&!c.there.length) line(format("if(qMayGate()&&%s) %s else if(qFlipsAsFactors(%s)) %s; else{",circuitCode("qOweIf",c),c.phase?"qTurned();":"{}",c.at.column,circuitCode("qGateIf",c)));
+		else line(format("if(qMayGate()%s&&%s) %s else{",there,circuitCode("qOweIf",c),c.phase?"qTurned();":"{}"));
 		indent++;
 		auto saved=usually;
 		usually=e;
@@ -9774,10 +9844,10 @@ final class Emitter{
 			if(c.phase) line("qTurned();");
 		}
 		immutable guard=lines.length;
-		line("if(qMayWait()&&qFindFull()){"); indent++;
+		line("if(qLoopOfGates()){"); indent++;
 		each(loop);
 		indent--; line("}else{");
-		if(all&&flips&&!others) lines[guard]=lines[guard].replace("if(qMayWait()&&qFindFull()){","if(qMayWait()&&qFindFull()||qFlipsAsFactors("~flips~")){");
+		if(all&&flips&&!others) lines[guard]=lines[guard].replace("if(qLoopOfGates()){","if(qLoopOfGates()||qFlipsAsFactors("~flips~")){");
 		if(!all){ lines=before; locals=locals_; }
 		return all;
 	}
@@ -10130,6 +10200,14 @@ final class Emitter{
 			foreach(k;names.byKey) if(k in columns&&k !in stretchColumns) moves=false;
 		}
 		auto needs=stretchWrites.keys.sort().map!(k=>"qNeed("~k~","~mask~");").array;
+		{
+			bool[string] asked;
+			foreach(k;stretchColumns.byKey) if(k !in passing) asked[k]=true;
+			foreach(k;stretchWrites.byKey) asked[k]=true;
+			foreach(k;arrays) asked[columnsIn_[k]]=true;
+			if(mask!="null") asked[mask]=true;
+			line(format("qReads(%-(%s,%));",asked.keys.sort()));
+		}
 		if(given.length){
 			line(format("qWritesFirst(%-(%s,%));",stretchWrites.keys.sort()));
 			foreach(l;given) line(l);
@@ -25633,11 +25711,22 @@ final class Col{
 	bool bit;               // has had a gate: is 0 or 1 in every row
 	bool asked;             // what a condition asks, while its blocks run: no part of the state that a dump shows
 	size_t keyAt=size_t.max; // where it stood among the live columns when it was last looked for there (see `qPlaceOf`)
+	ulong born;             // when it began to hold the variable that it holds (see `qKeyBack`)
 	size_t goneAt=size_t.max; // when it stopped holding a variable, until it is written again (see `qReuse`)
 	bool taken;             // its place has gone to another one since then
 	Z n;                    // the modulus, for a column of residues
-	pragma(inline,true) @property View v(){ return slot==size_t.max?nowhere():View(qRowsNow+slot,qStride); }
-	private View nowhere(){ if(taken) qGoneIsRead(); return View(&qRunBit,0); }
+	ulong fixed;            // bits that are known to be the same in all rows
+	ulong aside;            // and those of them that are in a superposition by themselves, which the rows do not say (see `QAside`)
+	uint asideAt;           // in how many conditions these began
+	bool away, wanted;      // it has no place, as all of its bits are the same in all rows but for those aside: `word`; and a mark
+	long word;
+	pragma(inline,true) @property View v(){ return (slot==size_t.max)|(aside!=0)?nowhere():View(qRowsNow+slot,qStride); }
+	private View nowhere(){
+		if(taken) qGoneIsRead();
+		// (A block that runs as a ghost has the row as it is: whether it fails does not depend on what a qubit is.)
+		if(aside&&!qPhantom&&!qRaw&&!slqGhost) qAsideIsRead();
+		return away?View(&word,0):slot!=size_t.max?View(qRowsNow+slot,qStride):View(&qRunBit,0);
+	}
 	pragma(inline,true) @property bool live(){ return isLive; }
 	@property void live(bool on){ qSetLive(this,on); }
 }
@@ -25730,9 +25819,13 @@ __gshared Col qPart;                // the 0/1 column that is 0 in the first run
 long qRunBit; // per thread
 struct Read{
 	long* p; size_t stride, n0;
-	pragma(inline,true) long opIndex(size_t i){ return stride?p[i*stride]:i>=n0; }
+	pragma(inline,true) long opIndex(size_t i){ return stride?p[i*stride]:p !is null?*p:i>=n0; }
 }
-Read qRead(Col c){ if(c.slot==size_t.max&&c.taken) qGoneIsRead(); return c.slot==size_t.max?Read(null,0,qN0):Read(qRowsNow+c.slot,qStride,qN0); }
+Read qRead(Col c){
+	if(c.slot==size_t.max&&c.taken) qGoneIsRead();
+	if(c.aside&&!qPhantom&&!qRaw) qAsideIsRead();
+	return c.away?Read(&c.word,0,qN0):c.slot==size_t.max?Read(null,0,qN0):Read(qRowsNow+c.slot,qStride,qN0);
+}
 void qStore(Col c){
 	qReal();
 	qPlace(c);
@@ -25980,10 +26073,12 @@ void qReset(){
 	foreach(c;qOwner) if(c !is null){ c.slot=size_t.max; c.isLive=false; }
 	qOwner=null; qFree=0; qKey=null; qPart=null; qFix=null; qConst=null; qDirty[]=QOrder.init; qLoose=false;
 	qScale=[Amp(1,0),Amp(1,0)]; qGhost=false; qLazy.on=false; qPaired=false; qOwed=0; qRun.on=false; qDense=qDenseSmall=qHoles=false; qMovedLast=false; qMovedInVain=0; qSpreadWait=qSpreadVain=0; qFullLost();
-	qNarrowWanted=false; qNarrowed=false; qPatience=0; qWaited=0;
+	qNarrowWanted=false; qNarrowed=false; qPatience=0; qWaited=0; qMasked=0;
 	// States that a failure left waiting.
 	foreach(ref f;qForks) qGive(f.other.buf,f.other.bytes);
 	qForks=null; qWaits=0; qPhantom=false; qPoisoned=false; qDeep=0;
+	foreach(ref x;qAsides[0..qAsideCount]){ x.c.aside=0; x.c.away=false; x=QAside.init; }
+	qAsideCount=0; qRaw=false;
 	qProfile(null);
 }
 // A second run that is not written yet may also be owed a product: its rows
@@ -26205,6 +26300,7 @@ void qPlace(Col c){
 	qPlace(c);
 }
 void qRelease(Col c){
+	if(c.aside) qAsideGone(c);
 	// A product that is still owed to it is written before its place goes.
 	if(qLazy.on&&qLazy.c is c) qReal();
 	if(c.isLive) qSetLive(c,false);
@@ -26216,6 +26312,8 @@ void qRelease(Col c){
 // A column is about to be written, on the rows of a mask or on all rows.
 __gshared bool qWrites;
 void qNeed(Col c,Col mask){
+	if(qAsideCount){ if(c.aside) qWant(c); if(mask !is null&&mask.aside) qWant(mask); }
+	c.fixed=0;
 	qReal();
 	qFullLost();
 	qGatesHere=0;
@@ -26242,7 +26340,20 @@ void qNeed(Col c,Col mask){
 // that each run is in the order of everything else; the statement leaves that
 // order alone, and one merge of the runs, which deals the rows out by the new
 // values, puts all right again.
+// The same where only these bits of a word are about to change: what the rows say of the others goes on, and some can be aside.
+void qNeedBits(Col c,ulong bits,Col mask=null){
+	if(!c.isLive||c.away||c.slot==size_t.max||(c.aside&bits)){ qNeed(c,mask); return; }
+	immutable known=c.fixed&~bits;
+	qReal();
+	qFullLost();
+	qGatesHere=0;
+	qWrites=true;
+	if(c is qConst) qConst=null;
+	qTouch(c,mask);
+	c.fixed=known;
+}
 void qTouch(Col c,Col mask){
+	c.fixed=0;
 	if(c is qFix) return;
 	if(c is qPart){ qFix=c; qPart=null; return; }
 	immutable second=mask !is null&&mask is qPart;
@@ -26263,6 +26374,18 @@ void qTouch(Col c,Col mask){
 // the state has the block, so no one else sees what is written past the end.)
 __gshared Col* qKeyBlock;
 __gshared size_t qKeyRoom;
+__gshared ulong qBorn;
+// A column that is the same in all rows, or tells the two runs apart, comes back among the live ones where it was: before those
+// whose variables began after its own. (Which of several rows that fail is the first one goes by the order of the columns, and in
+// the simulator, as a rule, by when the variables were made.) Gives where that is.
+size_t qKeyBack(Col c){
+	qKeyAdd(c);
+	size_t at=qKey.length-1;
+	for(;at&&qKey[at-1].born>c.born;at--){ qKey[at]=qKey[at-1]; qKey[at].keyAt=at; }
+	qKey[at]=c; c.keyAt=at;
+	foreach(ref d;qDirty) if(d&&d.from>at) d.from++;
+	return at;
+}
 void qKeyAdd(Col c){
 	immutable n=qKey.length;
 	if(qKey.ptr is qKeyBlock&&n<qKeyRoom){ qKey=qKeyBlock[0..n+1]; qKey[n]=c; return; }
@@ -26306,6 +26429,10 @@ bool qShortBlocks(size_t columns){
 // it had the same value throughout each run.
 void qSetLive(Col c,bool on){
 	if(c.isLive==on) return;
+	if(c.aside){
+		if(on&&c.away){ c.isLive=true; c.goneAt=size_t.max; c.born=++qBorn; return; }
+		if(!on) qWant(c);
+	}
 	if(qOwed||qDense) qPay();
 	qFullLost();
 	if(on){
@@ -26318,7 +26445,7 @@ void qSetLive(Col c,bool on){
 		if(qLoose){ qDirty[]=qLost; qLoose=false; }
 		qVerify("before a column holds a variable");
 		if(c.taken) qGoneIsRead();
-		c.isLive=true; c.goneAt=size_t.max;
+		c.isLive=true; c.goneAt=size_t.max; c.born=++qBorn;
 		if(c.slot==size_t.max&&c !is qPart){
 			qReal();
 			qPlace(c);
@@ -26357,6 +26484,7 @@ void qSetLive(Col c,bool on){
 // Many columns stop holding a variable at once, as those of an array: what stays among the live columns moves together
 // once, and not once for each of them.
 void qSetDead(scope Col[] cs){
+	if(qAsideCount) foreach(c;cs) if(c.aside) qWant(c);
 	foreach(c;cs) if(qLazy.on&&c is qLazy.c) qReal();
 	if(qOwed||qDense) qPay();
 	qFullLost();
@@ -26445,6 +26573,7 @@ void qConfigure(){
 	if(auto e=getenv("SLQ_DENSE_ROWS")){ qDenseFrom=strtoul(e,null,10); if(!qDenseFrom) qDenseFrom=size_t.max; }
 	if(auto e=getenv("SLQ_NARROW_WORDS")) qNarrowFrom=strtoul(e,null,10);
 	if(auto e=getenv("SLQ_REUSE")) qReuseAfter=strtoul(e,null,10);
+	if(auto e=getenv("SLQ_ASIDE")) qAsideOn=strtoul(e,null,10)!=0;
 	if(auto e=getenv("SLQ_CHECK")){ qChecking=e[0]!='0'&&e[0]!=0; qTracing=e[0]=='2'; }
 	if(getenv("SLQ_STREAM")||getenv("SLQ_SORT")) qAuto=false;
 	if(auto e=getenv("SLQ_STREAM")){
@@ -28209,6 +28338,538 @@ R qKept(R)(R r){
 	qVerify("the end of the program",true,true);
 	return r;
 }
+// ---- Qubits that nothing has asked for yet ----
+// H on the bits of a register that is 0 makes 2^n rows of each, often long before anything looks at the register: a program
+// prepares what it will need, and works on a part of it at a time. So a bit that is the same in all rows stays aside when a gate
+// brings it into a superposition: the rows have it as it was, and what they are to be multiplied by for this value of it
+// and for the other one is kept here. Gates on the bit by itself change these two factors. When a statement, a condition or a
+// gate on more than this bit asks for it (`qReads`, `qWant`), the rows are made, or it is the qubit that the rows are dealt out by, whose
+// second run is not written (`qGhost`). That qubit goes aside when a statement does not ask for it.
+//
+// In a state that is to be printed to the last digit (see `qExactly`) the two factors are 1, and 1 or -1: then what is computed
+// for a row is what would be computed for each of those that it stands for. What both have in common, the rows get at once.
+//
+// A column whose other bits are the same in all rows, too, has no place meanwhile (`away`). In a block under a quantum
+// condition, which works on rows of its own, what began outside of it is made real in all states that it is a part of when
+// the block asks for it, and what begins inside before the block ends.
+struct QAside{ Col c; ulong flip; Amp same, other; }
+__gshared QAside[64] qAsides;
+__gshared uint qAsideCount;
+__gshared bool qAsideOn=true;
+// How many blocks of conditions that run in place are around: the columns that say which rows are in them are no variables,
+// and what makes a full state larger goes by its variables. Then rows are made as they are, with all that they hold.
+__gshared uint qMasked;
+__gshared bool qRaw; // what is read is the same for all that a row stands for, as the length of an array is
+void qAsideIsRead(){ slqFail("internal error: a qubit that stays aside is read"); }
+// Before a statement: the columns that it reads or writes, and the variables of more than one. No others.
+void qReads(R...)(R held){ if((qAsideCount||qGhost)&&!qPhantom) qReadsNow(held); }
+void qReadsNow(R...)(R held){
+	if(qGhost){
+		bool asked=false;
+		foreach(q;held) qEach(q,(Col c){ if(c is qPart) asked=true; });
+		if(!asked) qGhostAside();
+	}
+	if(!qAsideCount) return;
+	bool any=false;
+	foreach(q;held) qEach(q,(Col c){ if(c.aside){ c.wanted=true; any=true; } });
+	if(any) qWantThose(ulong.max);
+}
+void qWant(Col c,ulong bits=ulong.max){
+	if(qPhantom) return;
+	c.wanted=true;
+	qWantThose(c.aside&bits?bits:ulong.max);
+}
+void qWantAll(){
+	foreach(ref x;qAsides[0..qAsideCount]) x.c.wanted=true;
+	qWantThose(ulong.max);
+}
+// What began in the block that ends.
+void qWantHere(){
+	bool any=false;
+	foreach(ref x;qAsides[0..qAsideCount]) if(x.c.asideAt>=qForks.length){ x.c.wanted=true; any=true; }
+	if(any) qWantThose(ulong.max);
+}
+// Its value is of no use any more.
+void qAsideGone(Col c){
+	uint left=0;
+	foreach(ref x;qAsides[0..qAsideCount]) if(x.c !is c) qAsides[left++]=x;
+	foreach(ref x;qAsides[left..qAsideCount]) x=QAside.init;
+	qAsideCount=left;
+	if(c.away) c.isLive=false; // (it is not among those that tell rows apart)
+	c.aside=0; c.away=false; c.fixed=0;
+}
+struct QAsideCol{ Col c; bool away, live; }
+// Whether a state of a few rows has one for everything that the bits in which they differ can be (see `qFindFull`, which asks
+// for the order as well).
+bool qFewFull(){
+	import core.bitop : bsr, popcnt;
+	immutable n=qGhost?qN0:qN, st=qStride;
+	if((qN&(qN-1))!=0) return false;
+	// (The qubit that the runs differ in need not be in the rows.)
+	immutable runs=qN0!=0&&qN0!=qN&&(qGhost||qPlaceless(qPart));
+	uint bits=runs?1:0;
+	foreach(c;qKey){
+		if(c.slot==size_t.max||c is qPart&&runs) continue;
+		immutable first=qBuf[c.slot];
+		ulong varies=0, edges=0;
+		foreach(i;0..n){ immutable w=qBuf[i*st+c.slot]; varies|=cast(ulong)(w^first); edges|=cast(ulong)(w^(w>>1)); }
+		if(!varies) continue;
+		// (The sign of a number is one of them, with all bits above it.)
+		if(!edges){ bits++; continue; }
+		immutable h=bsr(edges);
+		bits+=popcnt(h>=62?varies:varies&((2UL<<(h+1))-1));
+	}
+	return bits<64&&1UL<<bits==qN;
+}
+// One qubit becomes the one that the rows are dealt out by, as after a gate on a fresh one (see `qFresh`), if there is none, and
+// if the state is not full, nor about to be: there it is one of the bits that the number of a row has.
+bool qAsideDeals(ref const QAside x,bool live){
+	auto c=cast(Col)x.c;
+	if(qGhost||!c.away||!c.bit||c.aside!=1||(c.word&~1L)!=0||qOwed||qDense) return false;
+	if(qPart !is null||qFix !is null||qN0!=0&&qN0!=qN||(qN>=qFullFrom?qFindFull():2*qN>=qFullFrom&&qFewFull())) return false;
+	immutable n=qN, one=(c.word&1)!=0;
+	if(qN0==0){ qN0=n; qDirty[0]=qDirty[1]; qScale[0]=qScale[1]; }
+	qGrow(qBuf,qBytes,2*n*qStride*8);
+	immutable f=qScale[0];
+	qScale[0]=qTimes(f,one?x.other:x.same);
+	qScale[1]=qTimes(f,one?x.same:x.other);
+	qFullLost();
+	qGhost=true; qN=2*n; qPart=c; qConst=null;
+	qDirty[1]=qDirty[0];
+	if(live){ c.isLive=true; qKeyBack(c); }
+	return true;
+}
+// What went aside inside of the j-th block that a state waits for is an ordinary column in that state, if it is one there at all.
+struct QHidden{ Col c; bool live; ulong aside; }
+QHidden[] qHide(size_t j,scope const(QAside)[] more){
+	QHidden[] r;
+	void look(Col c){ if(c.away&&c.asideAt>j){ r~=QHidden(c,c.isLive,c.aside); c.away=false; c.isLive=false; c.aside=0; } }
+	foreach(ref x;qAsides[0..qAsideCount]) look(x.c);
+	foreach(ref x;more) look(cast(Col)x.c);
+	return r;
+}
+// The bits of the columns that are marked (`wanted`) become real.
+void qWantThose(ulong bits){
+	uint many=0, first=0;
+	foreach(j,ref x;qAsides[0..qAsideCount]) if(x.c.wanted&&(x.flip&bits)){ if(!many) first=cast(uint)j; many++; }
+	if(many==1&&qAsides[first].c.asideAt>=qForks.length&&!qPhantom&&qN&&!qTracing&&qAsideDeals(qAsides[first],qAsides[first].c.isLive)){
+		auto c=qAsides[first].c;
+		c.wanted=c.away=false; c.aside=0; c.fixed&=~1UL;
+		foreach(j;first..qAsideCount-1) qAsides[j]=qAsides[j+1];
+		qAsides[--qAsideCount]=QAside.init;
+		return;
+	}
+	QAside[64] mine=void;
+	uint k=0, left=0, depth=uint.max;
+	foreach(ref x;qAsides[0..qAsideCount]) if(x.c.wanted&&(x.flip&bits)){ mine[k++]=x; if(x.c.asideAt<depth) depth=x.c.asideAt; }else qAsides[left++]=x;
+	foreach(ref x;qAsides[left..qAsideCount]) x=QAside.init;
+	qAsideCount=left;
+	QAsideCol[64] cols=void;
+	uint n=0;
+	foreach(ref x;mine[0..k]) if(x.c.wanted){ x.c.wanted=false; cols[n++]=QAsideCol(x.c,x.c.away,x.c.isLive); }
+	if(!k) return;
+	if(qTracing){
+		fprintf(stderr,"slq2d: no longer aside:");
+		foreach(ref x;mine[0..k]) fprintf(stderr," %llx of %llx%s%s",cast(ulong)x.flip,cast(ulong)cast(void*)x.c&0xffffff,x.c.away?"".ptr:" (with a place)".ptr,x.c.isLive?"".ptr:" (not live)".ptr);
+		fprintf(stderr,"; from %u of %llu states apart, %u stay\n",depth==uint.max?0:depth,cast(ulong)qForks.length,qAsideCount);
+	}
+	void ends(){
+		foreach(ref x;cols[0..n]) x.c.away=false;
+		foreach(ref x;mine[0..k]){ x.c.aside&=~x.flip; x.c.fixed&=~x.flip; }
+	}
+	if(qPhantom){ ends(); slqFail("internal error: a qubit that stays aside in a block that no basis state takes"); }
+	if(depth>=qForks.length){ qMakeReal(mine[0..k],cols[0..n]); ends(); return; }
+	// (Those that began in this block are of this state only.)
+	foreach(d;depth..qForks.length+1){
+		QAside[64] some=void; QAsideCol[64] of=void;
+		uint m=0, o=0;
+		foreach(ref x;mine[0..k]) if(x.c.asideAt==d) some[m++]=x;
+		foreach(ref x;cols[0..n]) if(x.c.asideAt==d) of[o++]=x;
+		if(!m) continue;
+		if(d<qForks.length){
+			auto now=qStow();
+			foreach(j;d..qForks.length){
+				auto hidden=qHide(j,mine[0..k]);
+				qInstall(qForks[j].other); qMakeReal(some[0..m],of[0..o]); qForks[j].other=qStow();
+				foreach(ref x;hidden){ x.c.away=true; x.c.isLive=x.live; x.c.aside=x.aside; x.c.fixed=ulong.max; }
+			}
+			qInstall(now);
+		}
+		qMakeReal(some[0..m],of[0..o]);
+	}
+	ends();
+}
+// A column that is the same in all rows gets a place while gates wait, and they go on waiting: the rows that are there get the
+// word, and a state that is nothing but amplitudes has it in the row that says what the others are.
+void qPlaceWaiting(Col c,long word){
+	size_t s=0;
+	while(s<qOwner.length&&qOwner[s] !is null) s++;
+	if(s==qOwner.length){
+		if(!qDense) qWiden();
+		else{ qSlots=qSlots<4?qSlots+1:qSlots==4?6:qSlots+8; qStride=qSlots+2; qOwner.length=qSlots; }
+	}
+	if(qDense){
+		if(qDenseRow.length<qSlots){ auto row=new long[qSlots+8]; row[0..qDenseRow.length]=qDenseRow[]; qDenseRow=row; }
+		qDenseRow[s]=word;
+	}else{ auto v=View(qBuf+s,qStride); qCount(0,qN); qChunks(qN,(lo,hi){ foreach(i;lo..hi) v[i]=word; }); }
+	qOwner[s]=c;
+	c.slot=s;
+	qStarts(c);
+}
+// The columns that hold them have the same place in all rows from here on, and what they are there. (`wait`: that is all as
+// yet, so that the rows stay in order; and they have it already. `early`: they come back where they were in the order of the rows
+// also if these have to be put in order for that.)
+void qAsidePlaces(scope const(QAsideCol)[] cols,bool wait=false,bool early=false){
+	foreach(ref x_;cols){
+		auto x=cast(QAsideCol)x_;
+		auto c=x.c;
+		if(x.away){
+			c.isLive=false;
+			if(!wait) qPlace(c);
+			if(x.live){
+				c.isLive=true;
+				if(wait||early||qN==1){
+					immutable at=qKeyBack(c);
+					if(!wait&&qN>1&&at+1<qKey.length) foreach(ref d;qDirty) d.lose(at);
+				}else{ qKeyAdd(c); c.keyAt=qKey.length-1; }
+			}
+		}else if(x.live&&!wait&&qN>1){
+			// (One that is the same in all rows can count least. Another one leaves the rows out of order.)
+			immutable at=qPlaceOf(c);
+			if(!early&&c.fixed==ulong.max&&c !is qPart&&c !is qFix){
+				foreach(k;at..qKey.length-1){ qKey[k]=qKey[k+1]; qKey[k].keyAt=k; }
+				qKey[$-1]=c; c.keyAt=qKey.length-1;
+				foreach(ref d;qDirty) if(d&&d.from>at) d.from--;
+			}else foreach(ref d;qDirty) d.lose(at);
+		}
+		// (Also if there is one row as yet: it becomes two that differ in this.)
+		if(c is qFix) qFix=null;
+		if(c is qConst) qConst=null;
+	}
+}
+void qMakeReal(scope QAside[] bits,scope const(QAsideCol)[] those){
+	import core.bitop : bsf, bsr;
+	QAsideCol[64] room=void; // (another state can come after this one)
+	auto cols=room[0..those.length];
+	foreach(j,ref x;those) cols[j]=QAsideCol(cast(Col)x.c,x.away,x.live);
+	auto outer=qCurrent;
+	qProfile("qubits that were aside");
+	scope(exit) qProfile(outer);
+	foreach(ref x;cols) if(!x.away) x.live=x.c.isLive; // (in this state)
+	const every=bits;
+	scope(success) foreach(ref x;every) (cast(Col)x.c).fixed&=~x.flip; // (and so it is)
+	if(qPhantom||!qN){
+		if(qOwed||qDense) qPay();
+		qAsidePlaces(cols);
+		foreach(ref x;cols) if(x.away){ auto s=x.c.slot; foreach(i;0..qN) qBuf[i*qStride+s]=x.c.word; }
+		return;
+	}
+	// (Of a few rows that are dealt out by a qubit, one run is made before there are many: the state can be a full one then.)
+	if(qN<qFullFrom&&qFullFrom!=size_t.max&&(bits.length>=64||qN<<bits.length>=qFullFrom)&&!qOwed&&!qDense&&(qGhost||qPart !is null||qFix !is null||qN0!=qN)&&qFewFull()) qRunsJoined();
+	if(bits.length==1&&qAsideDeals(bits[0],cols[0].live)) return;
+	// Of one row, or a few, they make a full state as a rule. If it is a large one, as many of them get their rows here as it takes
+	// to have one, and the others go on as gates that wait.
+	if(!qMasked&&!qOwed&&!qDense&&!qGhost&&qN<qFullFrom&&qFullFrom!=size_t.max&&(qN&(qN-1))==0&&bits.length>12-bsr(qN)){
+		uint few=0;
+		while(qN<<few<qFullFrom) few++;
+		if(few<bits.length){
+			qMakeReal(bits[0..few],cols);
+			foreach(ref x;cols) x.away=false;
+			bits=bits[few..$];
+		}
+	}
+	// In a full state, they are gates that wait, on bits that are the same in all rows (see `qOwe`).
+	if(!qMasked&&(qOwed||qDense||qN>=qFullFrom&&qFindFull())){
+		if(qRun.on||qDense&&qSlots+cols.length>=48) qPay();
+		foreach(ref x;cols) if(x.away) qPlaceWaiting(x.c,x.c.word);
+		qAsidePlaces(cols,true);
+		foreach(ref x;cols) if(x.away){ x.away=false; x.c.fixed=ulong.max; }
+		if(qOwed||qDense||qN>=qFullFrom&&qFindFull()){
+			uint done=0;
+			foreach(ref x;bits){
+				immutable s=qFirstBit(x.c,x.flip)?1:0;
+				immutable Amp a=x.same, b=x.other;
+				double[8] m=void;
+				void put(size_t to,size_t from,Amp f){ m[2*(2*to+from)]=f.re; m[2*(2*to+from)+1]=f.im; }
+				put(s,s,a); put(1-s,s,b);
+				if(s==0){ put(0,1,Amp(b.re,-b.im)); put(1,1,Amp(-a.re,a.im)); }
+				else{ put(0,0,Amp(-a.re,a.im)); put(1,0,Amp(b.re,-b.im)); }
+				if(!qOwe(x.c,x.flip,m,x.c.bit)) break;
+				done++;
+			}
+			if(done==bits.length) return;
+			qPay();
+			bits=bits[done..$];
+		}
+	}
+	qReal();
+	qAsidePlaces(cols,false,bits.length<12&&qN<<bits.length<4096);
+	// The bits, the one that counts most first.
+	static struct Bit{ size_t order, slot; ulong flip; bool one, away; long word; Amp same, other; }
+	Bit[64] all=void;
+	uint k=0;
+	immutable st=qStride, as=qSlots, n=qN;
+	auto src=qBuf;
+	foreach(ref x;bits){
+		auto c=x.c;
+		size_t of=0;
+		foreach(j,ref y;cols) if(y.c is c) of=j;
+		auto b=Bit(cols[of].live?qPlaceOf(c):size_t.max,c.slot,x.flip,false,cols[of].away,c.word,x.same,x.other);
+		b.one=(cast(ulong)(b.away?c.word:src[c.slot])&x.flip&-x.flip)!=0;
+		size_t at=k++;
+		while(at&&(all[at-1].order>b.order||all[at-1].order==b.order&&bsf(all[at-1].flip)<bsf(b.flip))){ all[at]=all[at-1]; at--; }
+		all[at]=b;
+	}
+	if(bsr(n)+k>=44) slqFail("out of memory");
+	void done(){
+		immutable n0=qN0<<k, n1=(qN-qN0)<<k;
+		qFlip(n0,n1);
+		qVerify("qubits that were aside",false);
+		// (A few rows are put in order at once: they can be a full state then, in which what comes next waits.)
+		if(n<<k<=256) qSortRuns();
+	}
+	if(k==1&&cols.length==1&&all[0].slot==cols[0].c.slot){
+		// One bit, as most often.
+		const b=all[0];
+		qRoom(2*n);
+		auto to=qOld;
+		qCount(n,2*n);
+		qShare(n,2*n,(lo,hi){
+			foreach(i;lo..hi){
+				auto s=src+i*st, d=to+2*i*st;
+				immutable w=b.away?b.word:s[b.slot];
+				immutable Amp f=*cast(const(Amp)*)(s+as);
+				foreach(v;0..2){
+					immutable other=(v!=0)!=b.one;
+					qPut(d,s,st);
+					d[b.slot]=other?cast(long)(cast(ulong)w^b.flip):w;
+					*cast(Amp*)(d+as)=qTimes(f,other?b.other:b.same);
+					d+=st;
+				}
+			}
+		});
+		done();
+		return;
+	}
+	// What a row becomes with each value of the last of them, in tables, and with those of the others.
+	immutable uint low=k<8?k:8, high=k-low;
+	static struct Word{ size_t slot; bool away; long word; ulong[256] near; }
+	auto words=new Word[cols.length];
+	size_t held=0;
+	foreach(ref x;cols) if(x.c.slot!=size_t.max) words[held++]=Word(x.c.slot,x.away,x.c.word);
+	words=words[0..held];
+	Amp[256] near=void;
+	foreach(t;0..size_t(1)<<low){
+		auto f=Amp(1,0);
+		foreach(b;0..low){
+			auto x=&all[k-1-b];
+			immutable other=(t>>b&1)!=x.one;
+			f=qTimes(f,other?x.other:x.same);
+			if(other) foreach(ref w;words) if(w.slot==x.slot) w.near[t]^=x.flip;
+		}
+		near[t]=f;
+	}
+	immutable blocks=n<<high, total=n<<k;
+	qRoom(total);
+	auto dst=qOld;
+	qCount(n,total);
+	qShare(blocks,total,(lo,hi){
+		auto far=new ulong[words.length];
+		foreach(t;lo..hi){
+			auto s=src+(t>>high)*st;
+			Amp f=*cast(const(Amp)*)(s+as);
+			far[]=0;
+			foreach(b;0..high){
+				auto x=&all[high-1-b];
+				immutable other=(t>>b&1)!=x.one;
+				f=qTimes(f,other?x.other:x.same);
+				if(other) foreach(j,ref w;words) if(w.slot==x.slot) far[j]^=x.flip;
+			}
+			auto d=dst+(t<<low)*st;
+			foreach(i;0..size_t(1)<<low){
+				qPut(d,s,st);
+				foreach(j,ref w;words) d[w.slot]=cast(long)(cast(ulong)(w.away?w.word:s[w.slot])^w.near[i]^far[j]);
+				*cast(Amp*)(d+as)=qTimes(f,near[i]);
+				d+=st;
+			}
+		}
+	});
+	done();
+}
+// The qubit that the rows are dealt out by goes aside, if its second run was never written.
+bool qGhostAside(){
+	import core.bitop : bsr;
+	if(!qGhost||qLazy.on||qOwed||qDense||!qAsideOn||qPhantom||qWhole||qProjecting||qAsideCount==qAsides.length||qN0==0) return false;
+	auto c=qPart;
+	immutable s0=qScale[0], s1=qScale[1];
+	immutable small=qExactly(bsr(qN0)+qAsideCount+1), plus=s1==s0, minus=s1.re==-s0.re&&s1.im==-s0.im;
+	if(small&&!plus&&!minus) return false;
+	immutable n=qN0;
+	qGhost=false; qN=n; qPart=null; qDirty[1]=QOrder.init;
+	qScale=[Amp(1,0),Amp(1,0)];
+	if(plus||minus) qTimesAll(s0);
+	qLeavesRows(c);
+	c.word=0;
+	qAsides[qAsideCount++]=plus||minus?QAside(c,1,Amp(1,0),Amp(plus?1:-1,0)):QAside(c,1,s0,s1);
+	c.aside=1; c.fixed=ulong.max; c.asideAt=cast(uint)qForks.length;
+	if(qTracing) fprintf(stderr,"slq2d: aside again: %llx, the qubit of the two runs%s; %llu states apart, %u in all\n",cast(ulong)cast(void*)c&0xffffff,c.isLive?"".ptr:" (not live)".ptr,cast(ulong)qForks.length,qAsideCount);
+	qFullLost();
+	return true;
+}
+// A column that is the same in all rows has no place from here on.
+void qLeavesRows(Col c){
+	if(c.isLive){
+		immutable at=qPlaceOf(c);
+		foreach(k;at..qKey.length-1){ qKey[k]=qKey[k+1]; qKey[k].keyAt=k; }
+		qKey=qKey[0..$-1];
+		foreach(ref d;qDirty) if(d&&d.from>at) d.from--;
+	}
+	if(c is qFix) qFix=null;
+	if(c is qConst) qConst=null;
+	if(c.slot!=size_t.max){ qOwner[c.slot]=null; if(c.slot<qFree) qFree=c.slot; c.slot=size_t.max; if(qSlots>=6) qNarrowWanted=true; }
+	c.away=true;
+}
+// And one that is such a column has one again.
+void qComesBack(Col c){
+	if(qOwed||qDense) qPay();
+	immutable live=c.isLive;
+	c.isLive=false;
+	qPlace(c);
+	c.away=false;
+	auto v=View(qBuf+c.slot,qStride);
+	immutable w=c.word, n=qGhost?qN0:qN;
+	qCount(0,n);
+	qChunks(n,(lo,hi){ foreach(i;lo..hi) v[i]=w; });
+	c.fixed=ulong.max;
+	if(live){ c.isLive=true; qKeyBack(c); }
+}
+void qTimesAll(Amp f){
+	if(qUnit(f)) return;
+	if(qOwed||qDense||qN>size_t(1)<<qExactBits){ foreach(ref s;qScale) s=qTimes(s,f); return; }
+	foreach(i;0..qGhost?qN0:qN) qA[i]=qTimes(qA[i],f);
+}
+// A gate on a bit that is the same in all rows, or that is aside already, whatever the others are. False: it is for the rows to do.
+bool qAsideGate(Col c,ulong flip,const double[8] m){
+	import core.bitop : bsr;
+	if(!qAsideOn||qPhantom||qWhole||qProjecting||qAtOnce||!qN) return false;
+	size_t at=0;
+	while(at<qAsideCount&&!(qAsides[at].c is c&&qAsides[at].flip==flip)) at++;
+	immutable there=at<qAsideCount;
+	if(!there&&((c.fixed&flip)!=flip||(c.aside&flip)||qAsideCount==qAsides.length||c is qPart||!c.away&&(!c.isLive||c.slot==size_t.max))) return false;
+	if(c.aside&&c.asideAt!=qForks.length){
+		// (In a block it is for its rows only. X changes nothing in them, or their sign.)
+		immutable sign=m==qX?qAsideSign(c,flip):0;
+		if(sign<0) qTimesAll(Amp(-1,0));
+		return sign!=0;
+	}
+	immutable one=(cast(ulong)(c.away?c.word:qFirstRow()[c.slot])&flip&-flip)!=0;
+	immutable Amp x=there?qAsides[at].same:Amp(1,0), y=there?qAsides[at].other:Amp(0,0);
+	immutable Amp a=one?y:x, b=one?x:y; // what it is multiplied by where it is 0, and where it is 1
+	static Amp sum(Amp p,Amp q){ return Amp(p.re+q.re,p.im+q.im); }
+	immutable Amp p=there?sum(qTimes(qEntry(m,0,0),a),qTimes(qEntry(m,0,1),b)):qEntry(m,0,one), q=there?sum(qTimes(qEntry(m,1,0),a),qTimes(qEntry(m,1,1),b)):qEntry(m,1,one);
+	immutable Amp same=one?q:p, other=one?p:q;
+	immutable none=!(qNorm(same)>1e-30), gone=!(qNorm(other)>1e-30);
+	if(none&&gone) return false;
+	if(none||gone){
+		// It is one value again, or still.
+		if(none&&!c.away&&(qOwed||qDense||qGhost)) return false;
+		if(there){
+			foreach(j;at..qAsideCount-1) qAsides[j]=qAsides[j+1];
+			qAsides[--qAsideCount]=QAside.init;
+			c.aside&=~flip;
+		}
+		qTimesAll(none?other:same);
+		if(none){
+			if(c.away) c.word^=cast(long)flip;
+			else{ auto v=View(qBuf+c.slot,qStride); qCount(qN,qN); qChunks(qN,(lo,hi){ foreach(i;lo..hi) v[i]^=cast(long)flip; }); if(c is qConst) qConst=null; }
+		}
+		if(c.away&&!c.aside) qComesBack(c);
+		return true;
+	}
+	if(qExactly(bsr(qN)+qAsideCount+(there?0:1))){
+		immutable plus=other==same, minus=other.re==-same.re&&other.im==-same.im;
+		if(!plus&&!minus) return false;
+		if(!there) qAsides[at=qAsideCount++]=QAside(c,flip);
+		qTimesAll(same);
+		qAsides[at].same=Amp(1,0); qAsides[at].other=Amp(plus?1:-1,0);
+	}else{
+		if(!there) qAsides[at=qAsideCount++]=QAside(c,flip);
+		qAsides[at].same=same; qAsides[at].other=other;
+	}
+	if(!there){
+		// (In a block, the rows that wait have the column, too. And what waits says where it is.)
+		if(!c.away&&!c.aside&&c.fixed==ulong.max&&!qForks.length&&!qWaits&&!qOwed&&!qDense&&!qGhost){ c.word=qBuf[c.slot]; qLeavesRows(c); }
+		c.aside|=flip; c.asideAt=cast(uint)qForks.length;
+		if(qTracing) fprintf(stderr,"slq2d: aside: %llx of %llx%s; %llu states apart, %u in all\n",cast(ulong)flip,cast(ulong)cast(void*)c&0xffffff,c.away?"".ptr:" (with a place)".ptr,cast(ulong)qForks.length,qAsideCount);
+	}
+	return true;
+}
+// A gate on a qubit that is made for it.
+bool qAsideFresh(Col c,long v,const double[8] m){
+	if(!qAsideOn||qPhantom||qWhole||qProjecting||qAtOnce||c.isLive||c.aside||c is qPart||!qN||qAsideCount==qAsides.length) return false;
+	immutable slot=c.slot;
+	if(slot!=size_t.max||c.taken){ qLeavesRows(c); qStarts(c); }
+	c.bit=true; c.away=true; c.word=v&1; c.fixed=ulong.max;
+	if(qAsideGate(c,1,m)) return true;
+	c.away=false; c.fixed=0;
+	return false;
+}
+// Whether the rows say nothing about a column but what is the same in all of them, so that it can be measured without them. (Not
+// in a state that is to be printed to the last digit.)
+bool qAsideAlone(Col c){
+	import core.bitop : bsr;
+	return c.away&&c.aside&&c.asideAt==qForks.length&&!qPhantom&&!qExactly(bsr(qN)+qAsideCount);
+}
+// Each of its bits by itself.
+long qMeasureAside(Col c,bool on){
+	import std.random : uniform01;
+	qProfile("measurement");
+	scope(exit) qProfile(null);
+	uint left=0;
+	foreach(ref x;qAsides[0..qAsideCount]){
+		if(x.c !is c){ qAsides[left++]=x; continue; }
+		immutable p=qNorm(x.same), q=qNorm(x.other);
+		immutable other=!(uniform01()*(p+q)<p);
+		if(other) c.word^=cast(long)x.flip;
+		immutable f=other?x.other:x.same, by=sqrt((p+q)/(other?q:p));
+		foreach(ref s;qScale) s=qTimes(s,Amp(f.re*by,f.im*by));
+	}
+	foreach(ref x;qAsides[left..qAsideCount]) x=QAside.init;
+	qAsideCount=left;
+	c.aside=0;
+	immutable r=c.word;
+	if(on) qComesBack(c);
+	else{ c.isLive=false; c.away=false; c.fixed=0; }
+	qOneRow();
+	return r;
+}
+// Of one row, every bit is the same in all rows.
+pragma(inline,true) void qKnowOne(Col c){ if(qN==1&&c.fixed!=ulong.max&&c.slot!=size_t.max&&c.isLive&&!qPhantom) c.fixed=ulong.max; }
+// Whether the two factors of a bit are alike, 1, or opposite, -1. (X on it changes nothing then, or the sign.)
+int qAsideSign(Col c,ulong flip){
+	foreach(ref x;qAsides[0..qAsideCount]) if(x.c is c&&x.flip==flip) return x.other==x.same?1:x.other.re==-x.same.re&&x.other.im==-x.same.im?-1:0;
+	return 0;
+}
+// X on it under conditions.
+bool qAsideFlips(Col c,ulong flip,scope QIf[] when){
+	import core.bitop : bsf;
+	immutable sign=qAsideSign(c,flip);
+	if(!sign) return false;
+	if(sign>0) return true;
+	// A factor of -1 where the conditions hold: a gate on a bit that one of them asks for, under the others.
+	foreach(j,ref w;when) if(w.mask){
+		immutable uint b=bsf(w.mask);
+		immutable bool one=(w.value>>b&1)!=0;
+		double[8] m=0;
+		m[0]=one?1:-1; m[6]=one?-1:1;
+		auto rest=when.dup;
+		rest[j].mask&=~(1UL<<b); rest[j].value&=~(1UL<<b);
+		if(!rest[j].mask) rest=rest[0..j]~rest[j+1..$];
+		qGateIf(w.c,b,1UL<<b,false,m,rest);
+		return true;
+	}
+	return false;
+}
 // ---- States apart ----
 // A block under a quantum condition that does more than change variables
 // where they are runs as the simulator runs it: on a state of its own, the
@@ -28236,7 +28897,9 @@ struct QTab{
 	bool loose;
 	bool phantom, poisoned;
 	uint deep;
+	ulong[] fixed;  // what is known to be the same in all rows of each column that has a place
 }
+ulong[] qFixedNow(){ auto r=new ulong[qOwner.length]; foreach(s,c;qOwner) if(c !is null) r[s]=c.fixed; return r; }
 struct QFork{
 	QTab other;             // the state that waits
 	Col cond;
@@ -28281,7 +28944,7 @@ QTab qStow(){
 	QTab t;
 	t.buf=qBuf; t.bytes=qBytes; t.slots=qSlots; t.stride=qStride; t.n=qN; t.n0=qN0;
 	t.owner=qOwner; t.key=qKey; t.part=qPart; t.fix=qFix; t.same=qConst; t.sameValue=qConstValue; t.dirty=qDirty; t.loose=qLoose;
-	t.phantom=qPhantom; t.poisoned=qPoisoned; t.deep=qDeep;
+	t.phantom=qPhantom; t.poisoned=qPoisoned; t.deep=qDeep; t.fixed=qFixedNow();
 	foreach(c;qOwner) if(c !is null) c.slot=size_t.max;
 	foreach(c;qKey) c.isLive=false;
 	qBuf=null; qBytes=0; qOwner=null; qFree=0; qKey=null; qPart=null; qFix=null; qConst=null;
@@ -28293,7 +28956,7 @@ void qInstall(ref QTab t){
 	qBuf=t.buf; qBytes=t.bytes; qSlots=t.slots; qStride=t.stride; qN=t.n; qN0=t.n0;
 	qOwner=t.owner; qFree=0; qKey=t.key; qPart=t.part; qFix=t.fix; qConst=t.same; qConstValue=t.sameValue; qDirty=t.dirty; qLoose=t.loose;
 	qPhantom=t.phantom; qPoisoned=t.poisoned; qDeep=t.deep;
-	foreach(s,c;qOwner) if(c !is null) c.slot=s;
+	foreach(s,c;qOwner) if(c !is null){ c.slot=s; c.fixed=s<t.fixed.length?t.fixed[s]:0; }
 	foreach(c;qKey) c.isLive=true;
 	qScale=[Amp(1,0),Amp(1,0)]; qGhost=false; qLazy.on=false; qPaired=false; qFullLost();
 	// (Columns can have gone in it, or in a block whose state it was joined with.)
@@ -28302,6 +28965,8 @@ void qInstall(ref QTab t){
 // The rows where the 0/1 column c is 1, or 0, are the state from here on;
 // the others wait. Each keeps its rows in the runs and the order that they had.
 void qFork(Col c,int where){
+	if(qAsideCount&&c.aside) qWant(c);
+	if(qGhost&&c !is qPart) qGhostAside();
 	auto outer=qCurrent;
 	qProfile("states apart");
 	qPlain();
@@ -28324,7 +28989,7 @@ void qFork(Col c,int where){
 		QTab e;
 		e.slots=qSlots; e.stride=st;
 		e.owner=qOwner.dup; e.key=qKey.dup; e.part=qPart; e.fix=qFix; e.same=qConst; e.sameValue=qConstValue; e.dirty=qDirty; e.loose=qLoose;
-		e.phantom=qPhantom; e.poisoned=qPoisoned; e.deep=qDeep;
+		e.phantom=qPhantom; e.poisoned=qPoisoned; e.deep=qDeep; e.fixed=qFixedNow();
 		if(f.one){ e.buf=qBuf; e.bytes=qBytes; e.n=e.n0=n0; qBuf=nb; qBytes=nbytes; qN=n1; qN0=0; }
 		else{ e.buf=nb; e.bytes=nbytes; e.n=n1; e.n0=0; qN=qN0=n0; }
 		f.other=e;
@@ -28346,6 +29011,13 @@ void qFork(Col c,int where){
 	});
 	foreach(b;0..blocks) foreach(j;0..4) at[4*(b+1)+j]+=at[4*b+j];
 	immutable t0=at[4*blocks], t1=at[4*blocks+1], e0=at[4*blocks+2], e1=at[4*blocks+3];
+	if(qAsideCount&&(!(t0+t1)||!(e0+e1))){
+		// (Nothing stays aside in a block that no row takes.)
+		if(f.made) qSetLive(c,false);
+		qProfile(outer);
+		qWantAll(); qPlain();
+		return qFork(c,where);
+	}
 	long* tb, eb;
 	size_t tbytes, ebytes;
 	if(qWhole&&n&&(!(t0+t1)||!(e0+e1))){
@@ -28356,7 +29028,7 @@ void qFork(Col c,int where){
 		QTab e;
 		e.buf=eb; e.bytes=ebytes; e.slots=qSlots; e.stride=st; e.n=n; e.n0=n0;
 		e.owner=qOwner.dup; e.key=qKey.dup; e.part=qPart; e.fix=qFix; e.same=qConst; e.sameValue=qConstValue; e.dirty=qDirty; e.loose=qLoose;
-		e.phantom=qPhantom||!(e0+e1); e.poisoned=qPoisoned; e.deep=qDeep+!(e0+e1);
+		e.phantom=qPhantom||!(e0+e1); e.poisoned=qPoisoned; e.deep=qDeep+!(e0+e1); e.fixed=qFixedNow();
 		qPhantom=qPhantom||!(t0+t1); qDeep+=!(t0+t1);
 		f.other=e; f.copied=true;
 		qForks~=f;
@@ -28409,7 +29081,7 @@ void qFork(Col c,int where){
 	QTab e;
 	e.buf=eb; e.bytes=ebytes; e.slots=qSlots; e.stride=qStride; e.n=e0+e1; e.n0=e0;
 	e.owner=qOwner.dup; e.key=qKey.dup; e.part=qPart; e.fix=qFix; e.same=qConst; e.sameValue=qConstValue; e.dirty=qDirty; e.loose=qLoose;
-	e.phantom=qPhantom; e.poisoned=qPoisoned; e.deep=qDeep;
+	e.phantom=qPhantom; e.poisoned=qPoisoned; e.deep=qDeep; e.fixed=qFixedNow();
 	size_t tn=t0+t1, tn0=t0;
 	bool phantom=qPhantom;
 	// A state without a row gets one that stands for nothing.
@@ -28424,6 +29096,7 @@ void qFork(Col c,int where){
 }
 // The state that waited is the state now, and the other waits.
 void qOther(){
+	if(qAsideCount) qWantHere();
 	auto outer=qCurrent;
 	qProfile("states apart");
 	auto t=qStow();
@@ -28450,12 +29123,14 @@ void qOneRun(Col c,bool second){
 __gshared Col[] qPairs;
 void qPair(Col to,Col from){
 	if(to is from||to is null||from is null) return;
+	if(qAsideCount){ if(to.aside) qWant(to); if(from.aside) qWant(from); }
 	from.into=to;
 	qPairs~=from;
 }
 // The two states are one again. True if what stays is the state of the other
 // rows alone: then the columns that it has its variables in are the ones.
 bool qUnfork(){
+	if(qAsideCount) qWantHere();
 	auto outer=qCurrent;
 	qProfile("states joined");
 	scope(exit){ foreach(x;qPairs) x.into=null; qPairs.length=0; qPairs.assumeSafeAppend(); qPairsDiffer=false; }
@@ -28504,6 +29179,13 @@ bool qUnfork(){
 	qInstall(t); qVerify("the other state before joining",true,true); qOneRun(c,f.one); qVerify("the other state as a run");
 	static Col there(Col x){ return x.into !is null?x.into:x; }
 	foreach(x;e.key) if(!there(x).isLive) qSetLive(there(x),true);
+	{
+		// (A bit that is the same in all rows of both, and in both.)
+		foreach(x;e.owner) if(x !is null) x.wanted=false;
+		foreach(x;qOwner) if(x !is null) x.wanted=true;
+		foreach(es,x;e.owner) if(x !is null&&x.wanted&&x.into is null){ x.wanted=false; x.fixed&=qN&&e.n&&es<e.fixed.length?e.fixed[es]&~cast(ulong)(qBuf[x.slot]^e.buf[es]):0; }
+		foreach(x;qOwner) if(x !is null&&x.wanted){ x.wanted=false; x.fixed=0; }
+	}
 	immutable st=qStride, as=qSlots, est=e.stride, eas=e.slots, nt=qN, ne=e.n;
 	// From where in a row of the other state each place of a row gets its value.
 	auto from=new size_t[as];
@@ -28624,6 +29306,7 @@ bool qUnfork(){
 struct QWait(R){ R ret; QTab tab; }
 __gshared size_t qWaits; // how many wait
 void qSetAside(R)(ref QWait!R[] waiting,R ret){
+	if(qAsideCount) qWantAll();
 	// What they returned can be the column of a variable that the others still
 	// have (`return d;` in the block, and `d` after it): here it gets
 	// another name.
@@ -28672,6 +29355,7 @@ void qSetAside(R)(ref QWait!R[] waiting,R ret){
 // the state that they were taken from was there for nothing says nothing: a
 // condition around that one can have had all of its rows in the other block.)
 void qRejoinAll(R)(ref QWait!R[] waiting,ref R ret){
+	if(qAsideCount&&waiting.length) qWantAll();
 	while(waiting.length){
 		auto w=waiting[$-1];
 		waiting=waiting[0..$-1]; waiting.assumeSafeAppend();
@@ -28758,31 +29442,33 @@ bool qThere(scope Col[] cols...){ foreach(c;cols) if(c is null) return false; re
 Col qColumnAt(I)(Col[] q,I index){ immutable i=slqIdx(index); return i>=0&&i<q.length?q[cast(size_t)i]:null; }
 void qNeedAt(I)(Col[] q,I index,Col mask){ if(auto c=qColumnAt(q,index)) qNeed(c,mask); }
 long[] qRowOf(Col[] q,size_t qi){ long[] v; qGather(v,q,qi); return v; }
+// An array of that length, for what is not there: it fails as with that of the row, and says no more of it than the length.
+long[] qAsLong(Col[] q){ return new long[](q.length); }
 pragma(inline,true){
-	long slqAtCol(QOne c,size_t qi,uint at=0){ return c.p !is null?c.p[qi*c.stride]:slqAt(qRowOf(c.of,qi),c.i,at); }
-	long slqAtAnyCol(QOne c,size_t qi,uint at=0){ return c.p !is null?c.p[qi*c.stride]:slqAtAny(qRowOf(c.of,qi),c.i,at); }
-	long slqAtMovedCol(QOne c,size_t qi,uint at=0){ return c.p !is null?c.p[qi*c.stride]:slqAtMoved(qRowOf(c.of,qi),c.i,at); }
-	ref long slqRefCol(QOne c,size_t qi,uint at=0){ if(c.p is null) return slqRef(qRowOf(c.of,qi),c.i,at); return c.p[qi*c.stride]; }
+	long slqAtCol(QOne c,size_t qi,uint at=0){ return c.p !is null?c.p[qi*c.stride]:slqAt(qAsLong(c.of),c.i,at); }
+	long slqAtAnyCol(QOne c,size_t qi,uint at=0){ return c.p !is null?c.p[qi*c.stride]:slqAtAny(qAsLong(c.of),c.i,at); }
+	long slqAtMovedCol(QOne c,size_t qi,uint at=0){ return c.p !is null?c.p[qi*c.stride]:slqAtMoved(qAsLong(c.of),c.i,at); }
+	ref long slqRefCol(QOne c,size_t qi,uint at=0){ if(c.p is null) return slqRef(qAsLong(c.of),c.i,at); return c.p[qi*c.stride]; }
 	ref long slqRefQCol(QOne c,size_t qi,uint at=0){
-		if(c.p is null) return slqRefQ(qRowOf(c.of,qi),c.i,at);
+		if(c.p is null) return slqRefQ(qAsLong(c.of),c.i,at);
 		if(slqGhost) return slqGhostPlace(c.p[qi*c.stride]);
 		return c.p[qi*c.stride];
 	}
-	void slqSetCol(QOne c,size_t qi,long v,uint at=0){ if(c.p !is null) c.p[qi*c.stride]=v; else slqSet(qRowOf(c.of,qi),c.i,v,at); }
-	void slqSetQCol(QOne c,size_t qi,long v,uint at=0){ if(c.p is null) slqSetQ(qRowOf(c.of,qi),c.i,v,at); else if(!slqGhost) c.p[qi*c.stride]=v; }
+	void slqSetCol(QOne c,size_t qi,long v,uint at=0){ if(c.p !is null) c.p[qi*c.stride]=v; else slqSet(qAsLong(c.of),c.i,v,at); }
+	void slqSetQCol(QOne c,size_t qi,long v,uint at=0){ if(c.p is null) slqSetQ(qAsLong(c.of),c.i,v,at); else if(!slqGhost) c.p[qi*c.stride]=v; }
 	// (And with an index that the row computes.)
-	long slqAtIn(I)(Col[] q,I index,size_t qi,uint at=0){ if(auto c=qColumnAt(q,index)) return c.v[qi]; return slqAt(qRowOf(q,qi),index,at); }
-	long slqAtAnyIn(I)(Col[] q,I index,size_t qi,uint at=0){ if(auto c=qColumnAt(q,index)) return c.v[qi]; return slqAtAny(qRowOf(q,qi),index,at); }
-	long slqAtMovedIn(I)(Col[] q,I index,size_t qi,uint at=0){ if(auto c=qColumnAt(q,index)) return c.v[qi]; return slqAtMoved(qRowOf(q,qi),index,at); }
-	ref long slqRefIn(I)(Col[] q,I index,size_t qi,uint at=0){ if(auto c=qColumnAt(q,index)) return c.v[qi]; return slqRef(qRowOf(q,qi),index,at); }
+	long slqAtIn(I)(Col[] q,I index,size_t qi,uint at=0){ if(auto c=qColumnAt(q,index)) return c.v[qi]; return slqAt(qAsLong(q),index,at); }
+	long slqAtAnyIn(I)(Col[] q,I index,size_t qi,uint at=0){ if(auto c=qColumnAt(q,index)) return c.v[qi]; return slqAtAny(qAsLong(q),index,at); }
+	long slqAtMovedIn(I)(Col[] q,I index,size_t qi,uint at=0){ if(auto c=qColumnAt(q,index)) return c.v[qi]; return slqAtMoved(qAsLong(q),index,at); }
+	ref long slqRefIn(I)(Col[] q,I index,size_t qi,uint at=0){ if(auto c=qColumnAt(q,index)) return c.v[qi]; return slqRef(qAsLong(q),index,at); }
 	ref long slqRefQIn(I)(Col[] q,I index,size_t qi,uint at=0){
 		auto c=qColumnAt(q,index);
-		if(c is null) return slqRefQ(qRowOf(q,qi),index,at);
+		if(c is null) return slqRefQ(qAsLong(q),index,at);
 		if(slqGhost) return slqGhostPlace(c.v[qi]);
 		return c.v[qi];
 	}
-	void slqSetIn(I)(Col[] q,I index,size_t qi,long v,uint at=0){ if(auto c=qColumnAt(q,index)) c.v[qi]=v; else slqSet(qRowOf(q,qi),index,v,at); }
-	void slqSetQIn(I)(Col[] q,I index,size_t qi,long v,uint at=0){ auto c=qColumnAt(q,index); if(c is null) slqSetQ(qRowOf(q,qi),index,v,at); else if(!slqGhost) c.v[qi]=v; }
+	void slqSetIn(I)(Col[] q,I index,size_t qi,long v,uint at=0){ if(auto c=qColumnAt(q,index)) c.v[qi]=v; else slqSet(qAsLong(q),index,v,at); }
+	void slqSetQIn(I)(Col[] q,I index,size_t qi,long v,uint at=0){ auto c=qColumnAt(q,index); if(c is null) slqSetQ(qAsLong(q),index,v,at); else if(!slqGhost) c.v[qi]=v; }
 }
 // What holds values laid out like v: the columns of q where q is laid out
 // that way, columns of its own elsewhere, and the classical parts of v.
@@ -28810,6 +29496,12 @@ R qShaped(V,R)(R q,ref V v){
 		return r;
 	}else return v;
 }
+template qHasColumns(R){
+	static if(is(R==Col)||is(R==QS)||is(R==QU)||is(typeof(R.qTuple))) enum bool qHasColumns=true;
+	else static if(is(R==E[],E)) enum bool qHasColumns=qHasColumns!E;
+	else static if(is(R==P*,P)) enum bool qHasColumns=qHasColumns!P;
+	else enum bool qHasColumns=false;
+}
 void qEach(R)(R q,scope void delegate(Col) dg){
 	static if(is(R==Col)){ if(q !is null) dg(q); }
 	else static if(is(R==QS)||is(R==QU)){ if(q.c !is null) dg(q.c); }
@@ -28818,7 +29510,7 @@ void qEach(R)(R q,scope void delegate(Col) dg){
 	else static if(is(typeof(R.qTuple))){ foreach(x;q.tupleof) qEach(x,dg); }
 }
 // What is classical in what holds a variable: its value, which is the same in every row.
-T qFirst(T,R)(R q){ T v; if(qN) qGather(v,q,0); return v; }
+T qFirst(T,R)(R q){ T v; if(qN){ immutable raw=qRaw; qRaw=true; scope(exit) qRaw=raw; qGather(v,q,0); } return v; }
 void qNeedAll(R)(R q,Col mask){ qEach(q,(Col c){ qNeed(c,mask); }); }
 void qLiveAll(R)(R q){ qEach(q,(Col c){ c.live=true; }); }
 // The columns of a variable go, or those of them that are not marked.
@@ -28965,6 +29657,7 @@ R qDupAll(R)(R q){
 		}else return x;
 	}
 	auto r=copy(q);
+	qReads(q);
 	qReal();
 	foreach(d;to) qNeed(d,null);
 	qWrites=false;
@@ -28979,6 +29672,7 @@ R qDupAll(R)(R q){
 }
 // The values row by row: what a program ends with, or what is measured.
 V[] qRowValues(V,R)(R q){
+	if(qAsideCount) qWantAll();
 	qReal();
 	auto r=new V[qN];
 	immutable saved=qRunBit;
@@ -29140,6 +29834,7 @@ void qFirst(bool alters)(scope void delegate(size_t,size_t) rows,Col mask,bool p
 // Whether a basis state gets to a statement under a mask.
 bool qTaken(Col mask){
 	if(qPhantom) return false;
+	if(qAsideCount&&mask !is null&&mask.aside) qWant(mask);
 	qReal();
 	if(mask is null) return qN!=0;
 	auto m=qRead(mask);
@@ -29153,6 +29848,7 @@ pragma(inline,true) size_t qFrom(Col mask){ return mask !is null&&mask is qPart?
 // A per-row statement: `rows` handles the rows of a piece.
 void qRows(scope void delegate(size_t,size_t) rows,Col mask){
 	qEpoch++;
+	if(qAsideCount&&mask !is null&&mask.aside) qWant(mask);
 	if(qNarrowWanted){ if(qOwed||qDense) qPay(); qNarrow(); } // (what waits is done where a statement begins anyway, see qReal)
 	if(qPhantom){
 		// Rows that stand for nothing: what fails on them is no failure.
@@ -29236,7 +29932,7 @@ void qFill(Col c,long v,Col mask){
 	immutable lo=qFrom(mask), n=qN-lo;
 	auto col=c.v;
 	qCount(mask is null?0:n,n);
-	if(mask is null){ qShare(n,n,(a,b){ foreach(i;lo+a..lo+b) col[i]=v; }); return; }
+	if(mask is null){ qShare(n,n,(a,b){ foreach(i;lo+a..lo+b) col[i]=v; }); c.fixed=ulong.max; return; }
 	auto m=qRead(mask);
 	qShare(n,n,(a,b){ foreach(i;lo+a..lo+b) if(m[i]) col[i]=v; });
 }
@@ -29252,6 +29948,7 @@ void qAdopt(ref Col var,Col r,bool own){
 }
 // The values of a column, row by row: what a program ends with.
 T[] qValues(T)(Col c,bool signed){
+	if(qAsideCount) qWantAll();
 	qReal();
 	auto r=new T[qN];
 	auto v=qRead(c);
@@ -29263,6 +29960,7 @@ T[] qValues(T)(Col c,bool signed){
 	return r;
 }
 void qCopyCol(Col dst,Col src){
+	qReads(dst,src);
 	qNeed(dst,null);
 	qWrites=false;
 	auto d=dst.v;
@@ -29275,6 +29973,7 @@ void qCopyCol(Col dst,Col src){
 // a column that starts out empty.
 Col qMaskOf(Col storage,Col bit,Col outer){
 	if(outer is null) return bit;
+	qReads(outer,bit,storage);
 	qNeed(storage,null);
 	qWrites=false;
 	auto d=storage.v;
@@ -29303,8 +30002,9 @@ double[8] qRotY(double phi){ immutable c=cos(0.5*phi), s=sin(0.5*phi); return [c
 double[8] qRotZ(double phi){ immutable c=cos(0.5*phi), s=sin(0.5*phi); return [c,-s, 0,0, 0,0, c,s]; }
 pragma(inline,true) Amp qEntry(const double[8] m,size_t to,size_t from){ return Amp(m[2*(2*to+from)],m[2*(2*to+from)+1]); }
 void qPhase(double phi,Col mask){
-	qProfile("phase");
 	immutable c=cos(phi), s=sin(phi);
+	if(qAsideCount&&mask !is null&&mask.aside){ if(qAsideGate(mask,1,[1,0, 0,0, 0,0, c,s])) return; qWant(mask); }
+	qProfile("phase");
 	if(mask is null||mask is qPart){
 		// On all rows, or on those of the second run: a factor.
 		if(mask is null) qScale[0]=qTimes(qScale[0],Amp(c,s));
@@ -29358,6 +30058,8 @@ pragma(inline,true) void qTurnRowIf(bool c,ref Amp a,Amp f){
 }
 // Multiplies a column of residues by a classical unit, on the rows of `mask`.
 void qMulConst(Col c,Mod k,Col mask){
+	if(qAsideCount){ if(c.aside) qWant(c); if(mask !is null&&mask.aside) qWant(mask); }
+	c.fixed=0;
 	if(!k.n.small){
 		qNeed(c,mask);
 		qChunks(qN,(lo,hi){ foreach(i;lo..hi) if(mask is null||mask.v[i]) c.v[i]=slqModRaw(c,slqMul(slqModAt(c,i),k)); });
@@ -29587,6 +30289,14 @@ void qMeasureAll(R...)(bool on,R held){
 }
 void qMeasureCols(scope Col[] cs,bool on){
 	if(!cs.length) return;
+	if(qAsideCount){
+		// (Those that are aside as a whole by themselves, and then the others.)
+		Col[] rest;
+		foreach(c;cs) if(qAsideAlone(c)) cast(void)qMeasureAside(c,on); else rest~=c;
+		if(rest.length<cs.length){ qMeasureCols(rest,on); return; }
+	}
+	if(qAsideCount||qGhost) qReads(cs);
+	scope(success) foreach(c;cs) c.fixed=ulong.max;
 	if(cs.length==1){ qMeasureCol(cs[0],true); return; }
 	qProfile("measurement");
 	scope(exit) qProfile(null);
@@ -29645,6 +30355,9 @@ T qMeasure(T)(const(T)[] vals){
 }
 // The same for a column, which then has that value in every row. (`on`: it goes on holding something.)
 long qMeasureCol(Col c,bool on=false){
+	if(qAsideCount&&qAsideAlone(c)) return qMeasureAside(c,on);
+	if(qAsideCount||qGhost) qReads(c);
+	scope(success) c.fixed=ulong.max;
 	qProfile("measurement");
 	scope(exit) qProfile(null);
 	if(c is qPart){
@@ -29700,7 +30413,7 @@ long qMeasureWhole(V)(V v){
 // A state of one row is a basis state times a phase: its amplitude is made of modulus 1, as the simulator
 // divides it by its modulus, and not left with what the rounding of the measurements before it gave it.
 void qOneRow(){
-	if(qN!=1||qGhost||qPhantom) return;
+	if(qN!=1||qGhost||qPhantom||qAsideCount) return;
 	qPlain();
 	auto a=&qA[0];
 	immutable m=sqrt(a.re*a.re+a.im*a.im);
@@ -29857,6 +30570,10 @@ long qMeasurePart(){
 void qGate(Col c,long tm,const double[8] m,Col mask){
 	if(tm!=1) slqFail("gate on one bit of a wider value");
 	c.bit=true;
+	qKnowOne(c);
+	if(mask is null&&((c.fixed|c.aside)&1)&&qAsideGate(c,1,m)) return;
+	if(qAsideCount||qGhost) qReads(c,mask);
+	c.fixed&=~1UL;
 	if(mask is null&&qOwe(c,1,m,true)) return;
 	qNarrowNow();
 	immutable diag=m[2]==0&&m[3]==0&&m[4]==0&&m[5]==0, anti=m[0]==0&&m[1]==0&&m[6]==0&&m[7]==0;
@@ -29993,17 +30710,23 @@ void qGate(Col c,long tm,const double[8] m,Col mask){
 // with the bit in its place. So there is nothing to sort, as there would be
 // if the bit were taken out of the word and put back.
 void qGateBit(Col w,uint shift,ulong flip,const double[8] m,Col mask){
+	qKnowOne(w);
+	if(mask is null&&((w.fixed&flip)==flip||(w.aside&flip))&&qAsideGate(w,flip,m)) return;
+	if(qAsideCount||qGhost){ if((w.aside&flip)||w.away) qWant(w,flip); if(mask !is null&&mask.aside) qWant(mask); if(qGhost&&w !is qPart&&mask !is qPart) qGhostAside(); }
+	w.fixed&=~flip;
 	if(mask is null&&qOwe(w,flip,m,false)) return;
 	qNarrowNow();
 	immutable diag=m[2]==0&&m[3]==0&&m[4]==0&&m[5]==0, anti=m[0]==0&&m[1]==0&&m[6]==0&&m[7]==0;
 	immutable masked=mask !is null;
 	if(diag||anti){
 		qProfile("gates without pairing");
-		if(anti) qNeed(w,mask);
+		if(anti) qNeedBits(w,flip,mask);
 		else qReal();
 		immutable lo=qFrom(mask), n=qN-lo;
+		qRaw=true; // (other bits of the word can be aside)
 		auto col=w.v;
 		auto was=qRead(w), mk=masked?qRead(mask):Read.init;
+		qRaw=false;
 		qCount(n,n);
 		qShare(n,n,(a,b){
 			foreach(i;lo+a..lo+b){
@@ -30657,13 +31380,20 @@ void qTurnBits(Col a,uint shiftA,ulong flipA,bool qubitA,Col b,uint shiftB,ulong
 	qTurnTwo(a,shiftA,flipA,b,shiftB,flipB,f);
 }
 void qTurnTwo(Col a,uint shiftA,ulong flipA,Col b,uint shiftB,ulong flipB,ref const Amp[4] f){
+	if(qAsideCount&&!qPhantom){
+		if(b is null&&((a.aside&flipA)||a.away)&&qAsideGate(a,flipA,[f[0].re,f[0].im,0,0,0,0,f[2].re,f[2].im])) return;
+		if((a.aside&flipA)||a.away) qWant(a,flipA);
+		if(b !is null&&((b.aside&flipB)||b.away)) qWant(b,flipB);
+	}
 	if(!qPhantom&&(qOwed||qMayWait()&&qFindFull())&&qOweBits(a,flipA,b,flipB,f)) return;
 	qNarrowNow();
 	qReal();
 	qWrites=false;
 	immutable n=qN;
 	immutable bool[4] plain=[qUnit(f[0]),qUnit(f[1]),qUnit(f[2]),qUnit(f[3])];
+	qRaw=true; // (of other bits of the same words, some can be aside)
 	auto x=qRead(a), y=b is null?Read.init:qRead(b);
+	qRaw=false;
 	immutable two=b !is null;
 	qCount(n,n);
 	qChunks(n,(lo,hi){
@@ -30700,13 +31430,27 @@ bool qOweBits(Col a,ulong flipA,Col b,ulong flipB,ref const Amp[4] f){
 }
 // Whether it is worth asking.
 pragma(inline,true) bool qMayWait(){ return qOwed||qN>=qFullFrom&&!qNotFull; }
+// The same for a gate, which can also be on a qubit that is aside, or under a condition on one.
+pragma(inline,true) bool qMayGate(){ return qMayWait()||qAsideCount; }
+// Whether a loop of gates is done as gates, one after the other, and not as statements that go over the rows together: in a full
+// state, and where qubits that are aside make one of a single row, as far as the gates ask for them.
+bool qLoopOfGates(){ return qMayWait()&&qFindFull()||qAsideCount&&qN==1&&!qPhantom&&(qAsideCount>=64||1UL<<qAsideCount>=qFullFrom); }
 // The same where a condition decides for each row, `if x[i]&&¬y { x[j]:=X(x[j]); }`: whether it can wait.
 bool qOweIf(Col c,uint shift,ulong flip,bool qubit,const double[8] m,scope QIf[] when...){
-	return !qPhantom&&(qOwed||qN>=qFullFrom&&qFindFull())&&qOwe(c,flip,m,qubit,when);
+	if(qPhantom) return false;
+	if(qAsideCount){
+		// (Of a word, a gate asks for these bits only, and not at all if it is on one that it leaves as it is.)
+		bool aside=(c.aside&flip)||c.away;
+		foreach(ref w;when) if((w.c.aside&w.mask)||w.c.away) aside=true;
+		if(aside){ qGateIf(c,shift,flip,qubit,m,when); return true; }
+	}
+	return qOweNow(c,flip,m,qubit,when);
 }
+bool qOweNow(Col c,ulong flip,const double[8] m,bool qubit,scope QIf[] when){ return !qPhantom&&(qOwed||qN>=qFullFrom&&qFindFull())&&qOwe(c,flip,m,qubit,when); }
 // And as a statement of its own, now if it cannot wait.
 // Whether X on this qubit, under conditions, changes factors and not rows (see `qGateIf`).
 bool qFlipsAsFactors(Col c){
+	if(qAsideCount&&(c.aside&1)) return qAsideSign(c,1)!=0;
 	if(c !is qPart||!qGhost||qLazy.on) return false;
 	immutable s0=qScale[0], s1=qScale[1];
 	return s1==s0||s1.re==-s0.re&&s1.im==-s0.im;
@@ -30729,6 +31473,7 @@ void qPointRows(Col c,long v,bool at,Amp f,size_t lo,size_t hi){
 void qPhaseWhere(Col c,uint bits,long v,bool at,Amp f){
 	import core.bitop : bsr;
 	immutable ulong all=bits>=64?ulong.max:(1UL<<bits)-1;
+	if(qAsideCount&&c.aside) qWant(c);
 	// (The rows that the state has, and those that gates that wait on bits that are the same in all rows yet will make.)
 	immutable uint known=(qN?bsr(qN):0)+qFullNews;
 	if(qExactly(known)||qPhantom||!c.isLive||bits<2||bits>62||(cast(ulong)v&~all)!=0){
@@ -30747,7 +31492,13 @@ void qPhaseWhere(Col c,uint bits,long v,bool at,Amp f){
 	qGateIf(c,0,1,false,m,QIf(c,all&~1UL,cast(ulong)v&all&~1UL));
 }
 void qGateIf(Col c,uint shift,ulong flip,bool qubit,const double[8] m,scope QIf[] when...){
-	if(qMayWait()&&qOweIf(c,shift,flip,qubit,m,when)) return;
+	if(qAsideCount&&!qPhantom){
+		if(((c.aside&flip)||c.away)&&(when.length?m==qX&&qAsideFlips(c,flip,when):qAsideGate(c,flip,m))) return;
+		foreach(ref w;when) if((w.c.aside&w.mask)||w.c.away) qWant(w.c,w.mask);
+		if((c.aside&flip)||c.away) qWant(c,flip);
+	}
+	if(qMayWait()&&qOweNow(c,flip,m,qubit,when)) return;
+	c.fixed&=~flip;
 	qNarrowNow();
 	immutable diag=m[2]==0&&m[3]==0&&m[4]==0&&m[5]==0, swap=m==qX;
 	// X under conditions on the qubit that the rows are dealt out by, while the second run is the first again
@@ -30780,14 +31531,17 @@ void qGateIf(Col c,uint shift,ulong flip,bool qubit,const double[8] m,scope QIf[
 	Col mask=null;
 	scope(exit) if(mask !is null) qRelease(mask);
 	if(!diag&&!swap) mask=qNew();
-	if(diag) qReal(); else qNeed(swap?c:mask,null);
+	if(diag) qReal(); else if(swap) qNeedBits(c,flip); else qNeed(mask,null);
 	qWrites=false;
 	immutable n=qN;
 	static struct Asked{ Read of; ulong mask, value; }
 	Asked[] asked;
+	// (Other bits of the same words can be aside.)
+	qRaw=true;
 	foreach(w;when) asked~=Asked(qRead(w.c),w.mask,w.value);
 	auto to=diag?View.init:swap?c.v:mask.v;
 	auto own=diag?qRead(c):Read.init;
+	qRaw=false;
 	qCount(n,n);
 	qChunks(n,(lo,hi){
 		foreach(i;lo..hi){
@@ -30816,6 +31570,8 @@ struct QHeld(alias statement,T...){
 	void all(size_t lo,size_t hi){ for(size_t x=lo;x<hi;x+=qMost) statement(of,x,x+qMost<hi?x+qMost:hi); }
 }
 bool qRowsLater(alias statement,T...)(Col mask,T of){
+	// (While it waits, no gate on what it reads makes that something that it cannot read.)
+	foreach(x;of) static if(qHasColumns!(typeof(x))) qEach(x,(Col c){ if(c.aside) qWant(c); c.fixed=0; });
 	if(mask is null&&!qAtOnce&&(qOwed||qN>=qFullFrom&&!qNotFull)){
 		auto h=new QHeld!(statement,T)(of);
 		if(qOweRows(&h.rows)) return true;
@@ -31528,6 +32284,7 @@ struct QHere{ const(long)* row; double* re, im; }
 QHere qHere; bool qInBlock; // per thread
 // A stretch of a column, and of the amplitudes, as an array, and back.
 void qTake(long* to,Col c,size_t lo,size_t n){
+	if(c.aside) qAsideIsRead();
 	if(qInBlock){
 		immutable s=c.slot, x=qHere.row[s]^qPass.far[(s<<qFarBits)+(lo>>9)];
 		auto near=qPass.near.ptr+s*512+(lo&511);
@@ -31931,6 +32688,7 @@ bool qMoved(ref ubyte misses,scope void delegate(size_t,size_t) rows,scope Col[]
 }
 bool qMovedBy(ref ubyte misses,scope void delegate(size_t,size_t) rows,scope Col[] written){
 	import core.atomic : atomicLoad, atomicStore;
+	foreach(c;written){ if(c.aside) qWant(c); c.fixed=0; }
 	if(qPhantom||qAtOnce||qSlots>64||qSlots==0) return false;
 	if(qMovedInVain){ qMovedInVain--; return false; }
 	foreach(c;written) if(!c.isLive) return false;
@@ -33036,6 +33794,9 @@ bool qReflect(ref const QReflection r,ref const int[64] now,ref bool holes,const
 }
 void qPay(bool more=false,bool many=false,size_t tail=size_t.max,bool summed=false){
 	import core.bitop : bsr;
+	immutable asides=qAsideOn;
+	qAsideOn=false; // (what is paid is wanted)
+	scope(exit) qAsideOn=asides;
 	immutable count=qOwed;
 	if(!count&&!qRun.on){ if(!more) qRowsAgain(); return; }
 	qMovedLast=false;
@@ -33825,6 +34586,10 @@ pragma(inline,true) ulong qFlipOf(uint shift,long n,bool signed){ return signed&
 // those rows becomes the row for 0 and the row for 1, and nothing has to
 // meet. The other rows get the value v in the column.
 void qFresh(Col c,long v,const double[8] m,Col mask){
+	if(mask is null&&qAsideFresh(c,v,m)) return;
+	if(qAsideCount||qGhost) qReads(mask);
+	if(c.aside) qAsideGone(c);
+	c.fixed=0;
 	if(qOwed||qDense) qPay();
 	qNarrowNow();
 	qFullLost();
@@ -34048,6 +34813,8 @@ long qSortedGate(Col c,const double[8] m,const(size_t)[] key,bool owed){
 // outcome is written, so the state never grows.
 long qGateMeasure(Col c,long tm,const double[8] m,Col mask){
 	import std.random : uniform01;
+	if(qAsideCount||qGhost) qReads(c,mask);
+	c.fixed=0;
 	if(mask !is null) slqFail("measurement under a quantum condition");
 	if(tm!=1) slqFail("gate on one bit of a wider value");
 	if(qOwed||qDense) qPay();

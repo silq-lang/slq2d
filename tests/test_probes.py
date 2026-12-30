@@ -1850,6 +1850,29 @@ class ProbeTests(unittest.TestCase):
                                  cwd=PROBES, text=True, capture_output=True, check=True).stdout
         self.assertNotRegex(emitted[emitted.index("slq__x60_main() {"):], r"qDupAll|qCopyCol")
 
+    def test_qubits_that_nothing_has_asked_for(self):
+        # A gate on a bit that is the same in all rows makes no rows until something asks for the bit.
+        import os
+        import subprocess
+        calls = [*(f"t{k}()" for k in range(1, 9)), *(f"m{k}()" for k in range(1, 6)), *(f"f{k}()" for k in range(1, 6)), "g1(5)", "g1(13)", "g2(5)", "g2(13)", "g3(4)", "g4()"]
+        self.superposed("aside.slq", calls, "aside")
+        with mock.patch.dict(os.environ, {"SLQ_ASIDE": "0"}):
+            differential.compare_expressions(self, self.tools, self.work, PROBES, ["aside.slq"], calls, "aside0", {})
+        for call, rows in {"t2()": 2, "t5()": 1, "m1()": 16384, "g1(13)": 1, "g2(13)": 1}.items():
+            with self.subTest(call=call):
+                ran = subprocess.run([self.tools.slq2d, f"--run={call}", str(PROBES / "aside.slq")], env={**os.environ, "SLQ_PROFILE": "1"}, text=True,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300, check=False)
+                self.assertRegex(ran.stderr, rf"largest state {rows} rows")
+
+    def test_random_programs_that_ask_late(self):
+        # Programs that tests/random_asides.py makes up.
+        import random_asides
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number, large in [*((k, False) for k in range(1, 13)), (18, False), (310, False), (1, True), (2, True), (3, True)]:
+            with self.subTest(program=number, large=large):
+                wrong, refused = random_asides.compare(silq, slq2d, number, large)
+                self.assertTrue(refused or not wrong, wrong)
+
     def test_random_functions_that_look_at_what_they_are_lent(self):
         # Programs that tests/random_lending.py makes up.
         import random_lending

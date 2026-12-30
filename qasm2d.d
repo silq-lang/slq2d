@@ -3469,6 +3469,7 @@ void qaLoad(const(ubyte)[] blob){
 void qaBegin(){
 	qaOutcomes=qaOpens=null; qaMostRows=0;
 	qReset();
+	qAsideOn=false; // (what waits here are gates, see `qaPend`)
 	qProfile("reading the circuit");
 	qaFuse();
 	qProfile(null);

@@ -1,0 +1,50 @@
+// Qubits that are brought into a superposition before anything asks for them.
+def t1(){ x:=H(0:𝔹); y:=H(0:𝔹); return (x,y); }
+def t2(){ x:=H(0:𝔹); y:=H(0:𝔹); y:=H(y); return (x,y); }
+def t3(){ x:=0:uint[3]; y:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); y[i]:=H(y[i]); } for i in 0..3 { y[i]:=H(y[i]); } return (x,y); }
+def t4(){ x:=0:uint[3]; y:=0:uint[3]; for i in 0..3 { x[i]:=H(x[i]); y[i]:=H(y[i]); } y+=1; for i in 0..3 { x[i]:=H(x[i]); } z:=x+y; return (x,y,z); }
+def t5(){ q:=H(0:𝔹); a:=H(X(0:𝔹)); if q { a:=X(a); } q:=H(q); a:=H(a); return (q,a); }
+def t6(){ q:=H(0:𝔹); a:=H(X(0:𝔹)); b:=H(0:𝔹); x:=H(0:𝔹); if q { x:=X(x); a:=X(a); } q:=H(q); x:=H(x); return (q,a,b,x); }
+def t7(){ q:=H(0:𝔹); x:=vector(2,0:uint[2]); x[0][1]:=H(x[0][1]); y:=dup(x); if q { y[1]+=1; } x[1][0]:=H(x[1][0]); return (q,x,y); }
+def t8(){ q:=H(0:𝔹); r:=H(0:𝔹); m:=measure(r); q:=H(q); return q; }
+// What is aside is measured, or asked for, while the state is large.
+def big(n:!ℕ){ x:=0:uint[14]; for i in 0..14 { x[i]:=H(x[i]); } y:=0:uint[14]; y+=x; return (x,y); }
+def m1(){ a:=H(0:𝔹); r:=0:uint[5]; for i in 0..5 { r[i]:=H(r[i]); } (x,y):=big(1); m:=measure(a); k:=measure(r); y-=x; forget(y=0:uint[14]); for i in 0..14 { x[i]:=H(x[i]); } return (measure(x),(k as !ℕ)<32); }
+def m2(){ a:=H(0:𝔹); (x,y):=big(1); b:=rotY(0.7,0:𝔹); c:=rotX(1.1,b); (m,k):=measure(a,c); y-=x; forget(y=0:uint[14]); for i in 0..14 { x[i]:=H(x[i]); } return measure(x); }
+def m3(){ a:=H(0:𝔹); (x,y):=big(1); b:=rotY(0.7,0:𝔹); b:=S(b); if a { b:=X(b); } y-=x; forget(y=0:uint[14]); for i in 0..14 { x[i]:=H(x[i]); } r:=measure(x); return (a,b); }
+def m4(){ a:=H(0:𝔹); (x,y):=big(1); b:=rotY(0.7,0:𝔹); b:=S(b); b:=H(b); z:=H(X(0:𝔹)); if x[3] { z:=X(z); } y-=x; forget(y=0:uint[14]); for i in 0..14 { x[i]:=H(x[i]); } z:=H(z); r:=measure(x,z); return (a,b); }
+def m5(){ a:=H(0:𝔹); (x,y):=big(1); b:=vector(3,0:uint[2]); for i in 0..3 { b[i][0]:=H(b[i][0]); } if a { b[1]+=1; phase(0.3); } y-=x; forget(y=0:uint[14]); for i in 0..14 { x[i]:=H(x[i]); } r:=measure(x); return (a,b); }
+// In blocks that work on states of their own: what began outside belongs to all of them.
+def f1(){
+	q0:=H(0:𝔹); q2:=H(0:𝔹); q3:=H(0:𝔹); x:=3:uint[3]; v:=vector(3,0:𝔹); a:=[H(0:𝔹),0:𝔹]:𝔹[]; p:=(H(0:𝔹),1:uint[2]);
+	if q2 { if q3 {} } else { q3:=if q0 then H(q3) else (q3); }
+	return (q0,q2,q3,x,v,a,p);
+}
+def f2(){
+	b:=1:𝔹; y:=1:uint[3]; v:=vector(2,0:𝔹); u:=[0:𝔹]:𝔹[];
+	b:=H(b); u[0]:=rotX(0.4,u[0]); v[0]:=H(v[0]);
+	if v[0] {} else {
+		r:=0:uint[2]; for i in 0..2 { r[i]:=H(r[i]); } r[1]:=T(r[1]); b:=Z(b); r[1]:=Z(S(T(r[1]))); for i in 0..2 { r[i]:=H(r[i]); }
+		forget(r=0:!uint[2]); u[0]:=rotY(1.3,u[0]);
+	}
+	return (b,y,v,u);
+}
+def flips(const c:𝔹,q:𝔹){ if c { q:=X(q); } return q; }
+def f3(){
+	a:=0:𝔹; b:=0:𝔹; x:=1:int[3]; u:=[0:𝔹,0:𝔹]:𝔹[];
+	u[1]:=H(u[1]); a:=H(a); u[0]:=rotY(0.4,u[0]); x[0]:=H(x[0]); x[1]:=H(x[1]);
+	if x[0]&&¬u[0] { a:=rotX(-0.9,a); } else { b:=flips(u[1],b); }
+	return (a,b,x,u);
+}
+def f4(){
+	q:=H(0:𝔹); a:=H(0:𝔹); z:=H(X(0:𝔹)); y:=H(0:𝔹);
+	if q { a:=H(a); if a { z:=X(z); y:=X(y); } a:=H(a); z:=X(z); } else { if a { z:=X(z); } a:=T(a); y:=X(y); }
+	z:=H(z);
+	return (q,a,z,y);
+}
+def f5(){ a:=0:𝔹; b:=0:𝔹; q:=H(0:𝔹); if b { q:=Z(q); } else { repeat 2 { q:=H(q); a:=H(a); q⊕=dup(b); } } return (a,b,q); }
+// Loops of gates: only the qubits that a gate changes something for get rows.
+def g1(n:!ℕ){ q:=vector(n,0:𝔹); for i in 0..n { q[i]:=H(q[i]); } for r in 0..3 { for i in 0..n-1 { if q[i] { q[i+1]:=X(q[i+1]); } } } for i in 0..n { q[i]:=H(q[i]); } return q; }
+def g2(n:!ℕ){ q:=[]:𝔹[]; for i in 0..n { q~=[H(0:𝔹)]; } for r in 0..4 { for i in 0..n { q[i]:=H(q[i]); } } for i in 0..n-1 { q[i+1]⊕=q[i]; } for i in 0..n { q[i]:=H(q[i]); } return q; }
+def g3(n:!ℕ){ x:=0:uint[n]; for i in 0..n { x[i]:=H(x[i]); } for i in 0..n { if x[i] { phase(π·2^-i); } } for i in 0..n { x[i]:=H(x[i]); } return x; }
+def g4(){ x:=0:uint[14]; y:=0:uint[3]; for i in 0..14 { x[i]:=H(x[i]); } y[0]:=H(y[0]); if y[0]&&¬x[3] { phase(0.4); } if x[3] { y[1]:=X(y[1]); } for i in 0..14 { x[i]:=H(x[i]); } return (x,y); }
