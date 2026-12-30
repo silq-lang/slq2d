@@ -6,8 +6,9 @@
 takes COUNT programs, numbered from FIRST, of random_conditions.py (KIND `conditions`: gates, calls and loops under
 quantum conditions), of random_rounds.py (KIND `rounds`: sums, products, divisions and residues on a register in
 superposition) and of its own (KIND `words`: registers of 2 to 130 qubits, added, compared, shifted and copied, under
-conditions on themselves; KIND `looks`: tables and vectors that are read, written and exchanged at indices in a superposition), or
-of some of these, or of any of them with `X` for every `H` (`conditions-x`, `rounds-x`, `words-x`:
+conditions on themselves; KIND `looks`: tables and vectors that are read, written and exchanged at indices in a superposition;
+KIND `arrays`: classical arrays, arrays of these and tuples of them that change while other variables have them), or of some of
+these, or of any of them with `X` for every `H` (`conditions-x`, `rounds-x`, `words-x`:
 nothing is in superposition, and slq2d runs such a program on the bits of its qubits), compiles each with `silq --compile` and with `hqir -O3 --dump`, and has
 slq2d run both. They have to print what `silq --run` prints for the program, but for the rounding of phases, and fail where it fails.
 HQIR is the program of that name; `-` leaves its form out."""
@@ -213,7 +214,132 @@ def looks(number: int) -> str:
     return "def main(){\n" + "\n".join(lines) + f"\n\treturn ({','.join([*vectors, *indices, 'c', 'y', 'q'])});\n}}\n"
 
 
-KINDS = {"conditions": random_conditions.program, "rounds": random_rounds.program, "words": words, "looks": looks}
+def arrays(number: int) -> str:
+    """Classical arrays, arrays of these, vectors and tuples of them, whose components change one at a time while others may still have the array."""
+    rng = random.Random(f"arrays {number}")
+    k = rng.randint(2, 5)
+    kinds = {"a": "one", "b": "one", "c": "two", "d": "two", "v": "vector", "t": "pair"}
+    lines, made = [], 0
+
+    def number_(depth=0):
+        r = rng.randrange(9 if depth < 2 else 3)
+        if r == 0:
+            return str(rng.randrange(20))
+        if r == 1:
+            return "x"
+        if r <= 3:
+            return f"{array(depth + 1)}.length" if r == 3 else "y"
+        if r <= 5:
+            a = array(depth + 1)
+            return f"{a}[{number_(depth + 1)}%{a}.length]"
+        if r == 6:
+            return f"v[{rng.randrange(k)}]"
+        if r == 7:
+            return f"sum({array(depth + 1)})"
+        return f"({number_(depth + 1)}+{number_(depth + 1)})%97"
+
+    def array(depth=0):
+        r = rng.randrange(6)
+        if r <= 2 or depth > 1:
+            return rng.choice("ab")
+        if r == 3:
+            return "t[0]"
+        c = rng.choice("cd")
+        return f"{c}[{rng.randrange(3)}%{c}.length]"
+
+    def statement(depth, indent):
+        nonlocal made
+        tab = "\t" * indent
+
+        def first(value):
+            """A variable that has a number: an index, or what a component becomes, may not ask for the array while that changes."""
+            nonlocal made
+            made += 1
+            lines.append(f"{tab}n{made}:={value}:!ℕ;")
+            return f"n{made}"
+
+        def at(a):
+            return first(f"{number_(1)}%{a}.length")
+
+        r = rng.randrange(20)
+        a, b = rng.choice(["ab", "ba"])
+        c, d = rng.choice(["cd", "dc"])
+        i = rng.randrange(3)
+        if r <= 3:
+            i, v = at(a), first(number_())
+            lines.append(f"{tab}{a}[{i}]={v};")
+        elif r == 4:
+            lines.append(f"{tab}{a}={array()};")
+        elif r == 5:
+            v = first(number_())
+            lines.append(f"{tab}{a}~=[{v}];")
+        elif r <= 7:
+            i = first(f"{i}%{c}.length")
+            j, v = at(f"{c}[{i}]"), first(number_())
+            lines.append(f"{tab}{c}[{i}][{j}]={v};")
+        elif r == 8:
+            i = first(f"{i}%{c}.length")
+            made += 1
+            lines.append(f"{tab}w{made}:={array()}; {c}[{i}]=w{made};")
+        elif r == 9:
+            lines.append(f"{tab}({a},{b})=({b},{a});" if rng.randrange(2) else f"{tab}{c}={d};")
+        elif r == 10:
+            made += 1
+            lines.append(f"{tab}w{made}:={array()}; {c}~=[w{made}];")
+        elif r == 11:
+            i, v = first(f"{number_(1)}%{k}"), first(number_())
+            lines.append(f"{tab}v[{i}]={v};")
+        elif r == 12:
+            i, v = at("t[0]"), first(number_())
+            lines.append(f"{tab}t[0][{i}]={v};" if rng.randrange(2) else f"{tab}t=({array()},{v});")
+        elif r == 13:
+            v = first(number_())
+            lines.append(f"{tab}{a}={rng.choice(['put', 'fill', 'twice'])}({array()},{v});")
+        elif r == 14:
+            v = first(number_())
+            lines.append(f"{tab}{rng.choice('xy')}={v};")
+        elif r <= 16 and depth < 2:
+            made += 1
+            j = f"i{made}"
+            lines.append(f"{tab}for {j} in 0..{rng.choice([str(rng.randint(0, 5)), f'{a}.length%7'])}{{")
+            for _ in range(rng.randint(1, 3)):
+                statement(depth + 1, indent + 1)
+            if rng.randrange(2):
+                made += 1
+                lines.append(f"{tab}\tn{made}:={j}%{a}.length; m{made}:={rng.choice([j, f'{b}[{j}%{b}.length]', number_()])}:!ℕ; {a}[n{made}]=m{made};")
+            lines.append(f"{tab}}}")
+        elif r == 17 and depth < 3:
+            lines.append(f"{tab}if {number_()}%2=0{{")
+            for _ in range(rng.randint(1, 2)):
+                statement(depth + 1, indent + 1)
+            if rng.randrange(2):
+                lines.append(f"{tab}}}else{{")
+                statement(depth + 1, indent + 1)
+            lines.append(f"{tab}}}")
+        elif r == 18:
+            i, v = at(a), first(number_())
+            made += 1
+            lines.append(f"{tab}old{made}:={array()}; {a}[{i}]={v}; y=sum(old{made});")
+        else:
+            v = first(number_())
+            lines.append(f"{tab}if q{{ phase({v}%8·π/4); }}")
+
+    def list_(n):
+        return "[" + ",".join(str(rng.randrange(30)) for _ in range(n)) + "]"
+
+    lines.append(f"\ta:={list_(rng.randint(1, 6))}:!ℕ[]; b:={list_(rng.randint(1, 6))}:!ℕ[]; x:={rng.randrange(9)}:!ℕ; y:={rng.randrange(9)}:!ℕ; q:=H(0:𝔹);")
+    lines.append(f"\tc:=[{','.join(list_(rng.randint(1, 4)) for _ in range(rng.randint(1, 3)))}]:!ℕ[][]; d:=[{list_(2)},{list_(3)}]:!ℕ[][]; v:={list_(k)}:!ℕ^{k}; t:=({list_(3)},{rng.randrange(9)}):!ℕ[]×!ℕ;")
+    for _ in range(rng.randint(4, 14)):
+        statement(0, 1)
+    helpers = """def sum(a:!ℕ[])lifted:!ℕ{ r:=0:!ℕ; for i in 0..a.length{ r+=a[i]; } return r%89; }
+def put(moved a:!ℕ[],x:!ℕ)qfree:!ℕ[]{ a[x%a.length]=x; return a; }
+def fill(moved a:!ℕ[],x:!ℕ)qfree:!ℕ[]{ b:=a; for i in 0..a.length{ if i%2=0{ a[i]=x+i; }else{ b[i]=a[i-1]; } } if x%2=0{ return a; } return b; }
+def twice(moved a:!ℕ[],x:!ℕ)qfree:!ℕ[]{ b:=put(a,x); c:=put(b,x+1); c[0]=b[0]+a[0]; return c; }
+"""
+    return helpers + "def main(){\n" + "\n".join(lines) + "\n\treturn (a,b,c,d,v,t,x,y,q);\n}\n"
+
+
+KINDS = {"conditions": random_conditions.program, "rounds": random_rounds.program, "words": words, "looks": looks, "arrays": arrays}
 KINDS.update({f"{kind}-x": lambda number, program=program: program(number).replace("H(", "X(") for kind, program in list(KINDS.items())})
 # (Silq's library computes the bits that residues need as ceil(log₂(N)) with floating-point numbers: that is one bit too
 # few for numbers a little above a power of two, from 2⁴⁹+1 on. In HQIR the residue has only these.)

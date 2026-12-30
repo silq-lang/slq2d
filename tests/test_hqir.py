@@ -146,8 +146,8 @@ def apart(){ a:=vector(1000,0:uint[20]); b:=dup(a); b[17]+=1; forget(b=a); retur
         folder = self.work / "random"
         folder.mkdir()
         moves = {"SLQ_QASM_MOVES": "1", "SLQ_FULL_ROWS": "1", "SLQ_HOLES": "64", "SLQ_CHECK": "1"}
-        for kind, first, settings in (("words", 0, {}), ("conditions", 0, {}), ("rounds", 0, {}), ("words", 100, moves), ("looks", 0, {}), ("looks", 100, moves), ("looks", 200, {"SLQ2D_HQ_NATIVE": "0"}),
-                                      ("words-x", 0, {}), ("conditions-x", 0, {}), ("rounds-x", 0, {})):
+        for kind, first, settings in (("words", 0, {}), ("conditions", 0, {}), ("rounds", 0, {}), ("words", 100, moves), ("looks", 0, {}), ("looks", 100, moves), ("looks", 200, {"SLQ2D_HQ_NATIVE": "0"}), ("arrays", 0, {}),
+                                      ("words-x", 0, {}), ("conditions-x", 0, {}), ("rounds-x", 0, {}), ("arrays-x", 100, {})):
             with mock.patch.dict(os.environ, {"SLQ2D_CACHE": str(self.work / "cache"), **settings}):
                 for number in range(first, first + 8):
                     with self.subTest(kind=kind, number=number):

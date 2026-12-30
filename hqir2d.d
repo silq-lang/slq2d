@@ -987,7 +987,7 @@ immutable string vmShared=q"EOD
 enum VOp: ubyte{ lit, cond, abort, cb, csplit, cmerge, qsplit, qmerge, forget, callCls, callAsC, callQ }
 // `gin`: the half of a garbage pair that uncomputes (it checks nothing that goes); `errPath`: on the state, a
 // qubit of its condition or a value it only reads can be an error.
-enum VFl: ubyte{ gin=1, errPath=2, whole=4 }
+enum VFl: ubyte{ gin=1, errPath=2, whole=4, owns=8 }
 // The classical builtins.
 enum CB: ushort{
 	boolXor, intLinear, intMul, intDiv, intMod, intPow, intGcd, intEq, intLt, intXor, intOr, intAnd,
@@ -1549,7 +1549,7 @@ final class Lowering{
 		}
 		w~=cast(uint)bodies.length;
 		foreach(b;bodies) w~=b;
-		uint[] sw=[vmMagic,2,cast(uint)strs.length];
+		uint[] sw=[vmMagic,3,cast(uint)strs.length];
 		foreach(s;strs){
 			sw~=cast(uint)s.length;
 			auto padded=cast(ubyte[])s.dup~new ubyte[(4-s.length%4)%4];
@@ -1623,10 +1623,107 @@ final class Lowering{
 		immutable retC=!reversed&&v!=Variant.fwd&&v!=Variant.asCFwd;
 		list(retC?ids(f.cret):null);
 		w~=retC?1:0;
+		size_t left=0;
+		foreach(ref s;stmts) if(stays(mode,s)) stmts[left++]=s;
+		stmts=stmts[0..left];
+		auto own=owned(f,stmts,retC);
+		list(own.args); list(own.rets);
 		uint[] code;
-		foreach(ref s;stmts) statement(f,v,s,slots,code);
+		foreach(k,ref s;stmts) statement(f,v,s,slots,own.given[k],own.made[k],code);
 		list(code);
 		return w;
+	}
+	// ---- Arrays that nothing else has ----
+	// `t[i] = x` is a `box_replace` in HQIR, which gives another array: a copy, for each round of a loop. If only one register has
+	// the array, and it is not asked for as it was any more, the machine changes it where it is. When a statement asks for
+	// a register for the last time, and can take what that has, is found out here; whether nothing else has it, when the program runs (see
+	// `HV.own`). `given`, `made`: for the classical arguments and results of each statement, and `args`, `rets` for those of the function,
+	// a number for the register, or `noOwn`.
+	enum uint noOwn=255;
+	bool noOwned; // (for tests: `SLQ2D_HQ_OWNED=0`)
+	struct Owned{ uint[][] given, made; uint[] args, rets; }
+	Owned owned(Fn f,Stmt[] stmts,bool retC){
+		Owned r;
+		r.given=new uint[][stmts.length]; r.made=new uint[][stmts.length];
+		static struct Use{ uint at, arg; }
+		// The arguments that a statement hands on, or changes, as they are.
+		bool takes(ref const Stmt s,size_t j){
+			if(s.kind==Kind.cond) return j==1||j==2;
+			if(s.kind==Kind.builtin) switch(s.fn){
+				case "box": return true;
+				case "box_replace": return j==1||j==3;
+				case "box_index", "box_slice": return j==1;
+				case "box_cat": return j%2==1;
+				default: return false;
+			}
+			return s.kind==Kind.call&&s.fn.length&&!isBuiltin(s.fn)&&s.mode!=Mode.asClassical&&s.save<0&&s.restore<0;
+		}
+		static bool looks(ref const Stmt s,size_t j){ return s.kind==Kind.builtin&&s.fn=="box_index"&&j==1; }
+		// (Not both of them run.)
+		static bool apart(ref const Stmt a,ref const Stmt b){
+			foreach(ref x;a.cond) if(!x.r.q) foreach(ref y;b.cond) if(!y.r.q&&x.r.id==y.r.id&&x.v!=y.v) return true;
+			return false;
+		}
+		auto uses=new Use[][f.ncregs];
+		auto boxes=new bool[f.ncregs], returned=new ubyte[f.ncregs];
+		string[uint] numbers;
+		foreach(x;f.cargs) boxes[x.id]=true;
+		bool any=false;
+		foreach(k,ref s;stmts){
+			if(s.kind==Kind.literal&&!s.cond.length&&s.cret.length&&s.lit.k==Lit.K.int_) numbers[s.cret[0].id]=text(s.lit.i);
+			foreach(j,x;s.cargs) uses[x.id]~=Use(cast(uint)k,cast(uint)j);
+			if(s.kind==Kind.cond||s.kind==Kind.call||s.kind==Kind.builtin&&s.fn.startsWith("box")) foreach(x;s.cret) boxes[x.id]=true;
+			any|=s.kind==Kind.builtin&&s.fn=="box_replace"||s.kind==Kind.call;
+		}
+		if(noOwned||!any) return r;
+		if(retC) foreach(x;f.cret) if(returned[x.id]<2) returned[x.id]++;
+		// Whether two registers are the same number (1), or two (-1).
+		int same(uint a,uint b){ if(a==b) return 1; auto x=a in numbers, y=b in numbers; return x&&y?*x==*y?1:-1:0; }
+		uint[uint] ids;
+		uint idOf(uint reg){
+			if(auto p=reg in ids) return *p;
+			if(ids.length==64) return noOwn;
+			immutable n=cast(uint)ids.length;
+			return ids[reg]=n;
+		}
+		bool last(size_t k,size_t j){
+			auto s=&stmts[k];
+			immutable reg=s.cargs[j].id;
+			if(returned[reg]) return false;
+			auto all=uses[reg];
+			immutable index=looks(*s,j);
+			if(index&&all.length>64) return false;
+			foreach(ref u;all){
+				if(u.at==k){ if(u.arg!=j) return false; continue; }
+				auto t=&stmts[u.at];
+				if(apart(*s,*t)) continue;
+				if(u.at<k){ if(!looks(*t,u.arg)) return false; continue; }
+				// (Of an array of arrays, one of these is taken out, and after that the others are asked for, or another one is put there.)
+				if(!index) return false;
+				if(looks(*t,u.arg)){ if(t.cargs.length!=3||same(t.cargs[2].id,s.cargs[2].id)!=-1) return false; continue; }
+				if(t.kind!=Kind.builtin||t.fn!="box_replace"||u.arg!=1||t.cargs.length!=4||same(t.cargs[2].id,s.cargs[2].id)!=1) return false;
+				foreach(ref w;all) if(w.at>u.at||w.at==u.at&&w.arg!=u.arg) return false;
+			}
+			return true;
+		}
+		foreach(k,ref s;stmts){
+			if(s.kind==Kind.builtin&&s.fn=="box_index"&&s.cargs.length!=3) continue;
+			foreach(j,x;s.cargs) if(boxes[x.id]&&takes(s,j)&&last(k,j)){
+				immutable n=idOf(x.id);
+				if(n==noOwn) continue;
+				if(!r.given[k].length){ r.given[k]=new uint[s.cargs.length]; r.given[k][]=noOwn; }
+				r.given[k][j]=n;
+			}
+		}
+		if(retC) foreach(j,x;f.cret){
+			uint n=noOwn;
+			if(boxes[x.id]&&returned[x.id]==1&&uses[x.id].all!(u=>looks(stmts[u.at],u.arg))) n=idOf(x.id);
+			r.rets~=n;
+		}
+		foreach(x;f.cargs) r.args~=ids.get(x.id,noOwn);
+		foreach(k,ref s;stmts) if(s.kind==Kind.cond||s.kind==Kind.call||s.kind==Kind.builtin&&s.fn.startsWith("box")) if(s.cret.any!(x=>(x.id in ids)!is null))
+			r.made[k]=s.cret.map!(x=>ids.get(x.id,noOwn)).array;
+		return r;
 	}
 	// Whether a function is one of Silq's library that the machine does itself: by its name and what it takes and gives.
 	bool noNative; // (for tests: `SLQ2D_HQ_NATIVE=0`)
@@ -1669,18 +1766,21 @@ final class Lowering{
 		if(r) foreach(g;seen.byKey) onlyClassicals[g]=true; else onlyClassicals[name]=false;
 		return r;
 	}
-	// One statement: its kind and flags, its length, its conditions, its registers, then what its kind needs.
-	void statement(Fn f,Variant v,ref Stmt s_,uint[uint] slots,ref uint[] code){
-		if(s_.never) return;
-		immutable mode=modeOf(v);
-		Stmt s=s_;
+	// Whether there is something left of a statement, as it is then.
+	bool stays(VMode mode,ref Stmt s){
+		if(s.never) return false;
 		if(mode!=VMode.cls&&s.kind==Kind.call&&s.mode!=Mode.classical&&s.mode!=Mode.asClassical&&s.save<0&&s.restore<0&&s.fn.length&&!isBuiltin(s.fn)&&onlyClassical(s.fn)){
 			// (The classical part does it all, wherever the classical part of the condition holds. Of its quantum part nothing is left.)
-			if(s.mode!=Mode.measure) return;
+			if(s.mode!=Mode.measure) return false;
 			s.mode=Mode.classical;
 			s.whole=false;
 			s.cond=s.cond.filter!(x=>!x.r.q).array;
 		}
+		return true;
+	}
+	// One statement: its kind and flags, its length, its conditions, its registers, then what its kind needs.
+	void statement(Fn f,Variant v,ref Stmt s,uint[uint] slots,const(uint)[] given,const(uint)[] made,ref uint[] code){
+		immutable mode=modeOf(v);
 		// (What is classical, an abort included, runs where the classical part of the condition holds: as in hqir,
 		// the quantum part says nothing to it. And on what is only classical, there is no quantum part.)
 		immutable classicalOp=s.kind==Kind.abort||s.kind==Kind.literal||s.kind==Kind.cond||s.kind==Kind.builtin;
@@ -1717,6 +1817,7 @@ final class Lowering{
 		// A qubit of the condition, or a value that the statement only reads, that is an error: as in hqir, what it
 		// would take goes as an error, and what it would make is one. (A split by a classical value takes what it is.)
 		if(mode==VMode.state&&s.kind!=Kind.csplit&&!classicalOp&&(qc.length||s.qcargs.length)) fl|=VFl.errPath;
+		if(given.length||made.length) fl|=VFl.owns;
 		static uint[] ids(Reg[] rs){ return rs.map!(r=>r.id).array; }
 		uint[] w=[op|fl<<8|aux<<16,0,where(f,s)];
 		void list(const(uint)[] xs){ w~=cast(uint)xs.length; w~=xs; }
@@ -1724,6 +1825,7 @@ final class Lowering{
 		list(ids(s.cargs));
 		if(mode==VMode.cls){ list(null); list(null); list(ids(s.cret)); list(null); }
 		else{ list(ids(s.qcargs)); list(ids(s.qiargs)); list(ids(s.cret)); list(ids(s.qret)); }
+		if(fl&VFl.owns){ list(given); list(made); }
 		w~=more;
 		w[1]=cast(uint)w.length;
 		code~=w;
@@ -1948,6 +2050,7 @@ const(ubyte)[] lowerProgram(Program prog,string entry,string print,string view=n
 	t.noMemo=environment.get("SLQ2D_HQ_MEMO","")=="0";
 	t.noBits=environment.get("SLQ2D_HQ_BITS","")=="0";
 	t.noNative=environment.get("SLQ2D_HQ_NATIVE","")=="0";
+	t.noOwned=environment.get("SLQ2D_HQ_OWNED","")=="0";
 	t.noShort=environment.get("SLQ2D_HQ_SHORT","")=="0";
 	t.view=view; t.json=json;
 	return t.lower(entry,print);
@@ -2192,6 +2295,7 @@ struct HV{
 	HK k;
 	bool b;
 	bool told;   // depends on what a circuit measured (see `hqFollow`)
+	bool own;    // of a component of a box, a box itself: nothing but this place has its items, if nothing but one place has those of the box (see `hqVmOwned`)
 	uint tag;    // of a box; of a function value, its function
 	union{       // (what the kind says)
 		HV[] items; // of a box; what a function value has been given
@@ -2430,13 +2534,20 @@ HV hqIndex(uint tag,HV n,HV b,HV ix){
 	auto i=hvZ(ix);
 	auto items=b.k==HK.null_?null:hvItems(b,tag,len);
 	if(i<Z(0)||i>=Z(cast(long)len)) slqFail("box index out of bounds");
-	return items.length?items[cast(size_t)i.toLong()]:HV.init;
+	if(!items.length) return HV.init;
+	// (Two have it now, or it goes.)
+	auto r=&items[cast(size_t)i.toLong()];
+	auto x=*r;
+	if(x.own) x.own=r.own=false;
+	return x;
 }
-HV hqReplace(uint tag,HV n,HV b,HV ix,HV v){
+// (`own`: nothing asks for the box as it was, and nothing else has it.)
+HV hqReplace(uint tag,HV n,HV b,HV ix,HV v,bool own=false){
 	immutable len=hvN(n,"box length negative");
-	auto items=hvItems(b,tag,len).dup;
+	auto items=hvItems(b,tag,len);
 	auto i=hvZ(ix);
 	if(i<Z(0)||i>=Z(cast(long)len)) slqFail("box index out of bounds");
+	if(!own){ items=items.dup; foreach(ref x;items) x.own=false; }
 	items[cast(size_t)i.toLong()]=v;
 	return hvBox(tag,items);
 }
@@ -5716,6 +5827,7 @@ struct VFn{
 	uint ncregs, nqregs, nsaves;
 	const(uint)[] cargs, qcargs, qins, qouts, crets;
 	bool retC;           // whether it gives back its classical results
+	const(uint)[] argOwn, retOwn; // (see `owned` in the translator)
 	const(uint)[] code;
 	VS[] stated;         // its statements, taken out of the words when it is first called, but
 	VC[] fixed;          // for the constants that it has in any case
@@ -5754,7 +5866,7 @@ void hqVmLoad(const(ubyte)[] blob){
 	size_t at=0;
 	uint next(){ if(at>=w.length) slqFail("slq2d: a lowered program of HQIR that is not whole"); return w[at++]; }
 	const(uint)[] list(){ immutable n=next(); if(at+n>w.length) slqFail("slq2d: a lowered program of HQIR that is not whole"); auto r=w[at..at+n]; at+=n; return r; }
-	if(next()!=vmMagic||next()!=2) slqFail("slq2d: not a lowered program of HQIR of this version");
+	if(next()!=vmMagic||next()!=3) slqFail("slq2d: not a lowered program of HQIR of this version");
 	hqVStrs=new string[next()];
 	foreach(ref s;hqVStrs){
 		immutable n=next();
@@ -5799,6 +5911,7 @@ void hqVmLoad(const(ubyte)[] blob){
 		f.ncregs=next(); f.nqregs=next(); f.nsaves=next();
 		f.cargs=list(); f.qcargs=list(); f.qins=list(); f.qouts=list(); f.crets=list();
 		f.retC=next()!=0;
+		f.argOwn=list(); f.retOwn=list();
 		f.code=list();
 	}
 }
@@ -6172,8 +6285,10 @@ void hqMemoKeep(size_t h,uint fi,const(HV)[] args,const(HV)[] rets){
 	hqMemoHeld+=n;
 }
 // A classical call of a lowered function, from the registers of the caller to them.
-void hqVmClsAt(uint fi,const(uint)[] args,const(uint)[] rets,HV[] callerCv){
+void hqVmClsAt(uint fi,ref VS s,HV[] callerCv){
+	auto args=s.ca, rets=s.crt;
 	auto f=&hqVFns[fi];
+	ulong mine=s.fl&VFl.owns?hqAllMine(s):0;
 	if(f.kind!=VKind.code||f.mode!=VMode.cls){
 		HV* m;
 		auto c=hqCStack.take(args.length,m); scope(exit) hqCStack.give(c,m);
@@ -6191,6 +6306,13 @@ void hqVmClsAt(uint fi,const(uint)[] args,const(uint)[] rets,HV[] callerCv){
 	size_t h=0;
 	if(f.memo){
 		h=hqMemoHash(fi,args.length,(size_t j)=>callerCv[args[j]]);
+		if(h&&mine){
+			// (A large array that nothing else has cannot be there: the table knows it by where it is. The others stay as they are for the table.)
+			static bool large(ref const HV v){ if(v.k!=HK.box) return false; if(v.items.length>64) return true; foreach(ref x;v.items) if(x.own&&large(x)) return true; return false; }
+			bool any=false;
+			foreach(j,r;args) if(j<64&&(mine>>j&1)&&large(callerCv[r])){ any=true; break; }
+			if(any) h=0; else mine=0;
+		}
 		if(hqFollowing) foreach(r;args) if(hvTold(callerCv[r])){ h=0; break; }
 		if(h) if(auto got=hqMemoFind(h,fi,args.length,(size_t j)=>callerCv[args[j]])){
 			if(rets.length>got.rets) slqFail("slq2d: a call that gives back fewer classical results than it has; this is a bug in slq2d");
@@ -6199,7 +6321,9 @@ void hqVmClsAt(uint fi,const(uint)[] args,const(uint)[] rets,HV[] callerCv){
 		}
 	}
 	HQ[] qv; HQ[][] sv;
+	hqGivenOwn=mine;
 	hqVmRun!(VMode.cls)(f,cv,qv,sv,null,fi);
+	if(!h&&s.fl&VFl.owns) hqAllMade(s,hqGaveOwn);
 	if(rets.length&&(!f.retC||f.crets.length<rets.length)) slqFail("slq2d: a call that gives back fewer classical results than it has; this is a bug in slq2d");
 	if(h){
 		HV* m;
@@ -6290,10 +6414,14 @@ void hqVmRun(VMode mode,Q)(VFn* f,HV[] cv,Q[] qv,Q[][] sv,HC ctl,uint fi=uint.ma
 		hqVmCur=fi;
 	}
 	HqFrame here=HqFrame(hqFrame,f,0);
+	if(immutable given=hqGivenOwn){ hqGivenOwn=0; foreach(j,x;f.argOwn) if(j<64&&x!=255&&(given>>j&1)) here.own|=1UL<<x; }
 	hqFrame=&here;
 	scope(exit){ if(hqVmProfiling&&fi!=uint.max){ hqVmStack=hqVmStack[0..$-1]; hqVmStack.assumeSafeAppend(); } hqVmCur=outer; hqFrame=here.up; }
 	foreach(ref x;f.fixed) cv[x.r]=x.v;
 	foreach(k,ref s;f.stated){ here.at=k; hqVmStmt!mode(s,cv,qv,sv,ctl); }
+	ulong gave=0;
+	if(here.own) foreach(j,x;f.retOwn) if(j<64&&x!=255&&(here.own>>x&1)) gave|=1UL<<j;
+	hqGaveOwn=gave;
 }
 void hqVmRead(VFn* f){
 	size_t k=0, n=0;
@@ -6309,8 +6437,61 @@ void hqVmRead(VFn* f){
 	f.read=true;
 }
 // The functions that are running, each at one of its statements, the innermost first. (`node`: that as a number, see `hqNode`.)
-struct HqFrame{ HqFrame* up; VFn* f; size_t at; size_t nodeAt; ulong nodeTime; uint node; }
+struct HqFrame{ HqFrame* up; VFn* f; size_t at; size_t nodeAt; ulong nodeTime; uint node; ulong own; }
 __gshared HqFrame* hqFrame;
+// Arrays that nothing else has (see `owned` in the translator). `HqFrame.own`: which registers have such a one, by the numbers that
+// they have for that, 0 to 63: what `box` or `box_replace` has made, or what such a register has handed on when it was asked for
+// for the last time. A component of an array that has an array of its own says it itself (`HV.own`).
+__gshared ulong hqGivenOwn, hqGaveOwn; // of the arguments and the results of a call, by their places, for the function that it calls and from it
+private bool hqMine(ref const VS s,size_t j){ return j<s.given.length&&s.given[j]!=255&&(hqFrame.own>>s.given[j]&1)!=0; }
+private void hqMade(ref const VS s,size_t j){ if(j<s.made.length&&s.made[j]!=255) hqFrame.own|=1UL<<s.made[j]; }
+private ulong hqAllMine(ref const VS s){
+	ulong r=0;
+	if(!hqFollowing) foreach(j;0..s.given.length<64?s.given.length:64) if(hqMine(s,j)) r|=1UL<<j;
+	return r;
+}
+private void hqAllMade(ref const VS s,ulong own){ if(own&&!hqFollowing) foreach(j;0..s.made.length<64?s.made.length:64) if(own>>j&1) hqMade(s,j); }
+private void hqVmOwned(ref VS s,HV[] cv){
+	HV a(size_t j){ return cv[s.ca[j]]; }
+	HV r;
+	bool own=true;
+	switch(cast(CB)s.aux){
+		case CB.box:
+			auto items=new HV[s.ca.length];
+			foreach(j,x;s.ca){ items[j]=cv[x]; items[j].own=hqMine(s,j); }
+			r=hvBox(hqVTags[s.more[0]],items);
+			break;
+		case CB.boxReplace:
+			auto v=a(3);
+			v.own=hqMine(s,3);
+			r=hqReplace(hqVTags[s.more[0]],a(0),a(1),a(2),v,hqMine(s,1));
+			break;
+		case CB.boxIndex:
+			auto b=a(1);
+			own=false;
+			if(hqMine(s,1)&&b.k==HK.box){
+				auto i=hvZ(a(2));
+				if(i>=Z(0)&&i<Z(cast(long)b.items.length)) own=b.items[cast(size_t)i.toLong()].own;
+			}
+			r=hqIndex(hqVTags[s.more[0]],a(0),b,a(2));
+			break;
+		case CB.boxSlice:
+			own=hqMine(s,1);
+			goto default;
+		case CB.boxCat:
+			// (What goes on behind the first one's items is that one.)
+			own=s.ca.length>1&&hqMine(s,1)&&a(1).k==HK.box&&a(1).items.length;
+			r=hqVmBuiltin(CB.boxCat,s.more,s.ca,cv);
+			if(own) foreach(ref x;r.items[a(1).items.length..$]) x.own=false;
+			break;
+		default:
+			if(s.aux!=CB.boxSlice) own=false;
+			r=hqVmBuiltin(cast(CB)s.aux,s.more,s.ca,cv);
+			break;
+	}
+	cv[s.crt[0]]=r;
+	if(own) hqMade(s,0);
+}
 // Where the program was at a check that waits: a statement, and the call that its function was running for.
 struct HqNode{ uint up; uint where; bool loop; }
 __gshared HqNode[] hqNodes=[HqNode.init];
@@ -6361,7 +6542,7 @@ void hqWhere(SlqError e){
 }
 private struct VS{
 	VOp op; uint fl, aux, where;
-	const(uint)[] cc, qc, ca, qca, qia, crt, qrt, more;
+	const(uint)[] cc, qc, ca, qca, qia, crt, qrt, more, given, made;
 }
 private VS hqVmParse(const(uint)[] s){
 	VS r;
@@ -6369,6 +6550,7 @@ private VS hqVmParse(const(uint)[] s){
 	size_t at=3;
 	const(uint)[] list(){ immutable n=s[at]; auto x=s[at+1..at+1+n]; at+=1+n; return x; }
 	r.cc=list(); r.qc=list(); r.ca=list(); r.qca=list(); r.qia=list(); r.crt=list(); r.qrt=list();
+	if(r.fl&VFl.owns){ r.given=list(); r.made=list(); }
 	r.more=s[at..$];
 	return r;
 }
@@ -6403,12 +6585,15 @@ private void hqVmStmt(VMode mode,Q)(ref VS s,HV[] cv,Q[] qv,Q[][] sv,HC ctl){
 	final switch(s.op){
 		case VOp.lit: cv[s.crt[0]]=hqVLits[s.more[0]]; return;
 		case VOp.cond:
-			cv[s.crt[0]]=hvB(cv[s.ca[0]])?cv[s.ca[2]]:cv[s.ca[1]];
-			if(hqFollowing&&cv[s.ca[0]].told) cv[s.crt[0]]=hvTell(cv[s.crt[0]]);
+			immutable which=hvB(cv[s.ca[0]])?2:1;
+			cv[s.crt[0]]=cv[s.ca[which]];
+			if(hqFollowing){ if(cv[s.ca[0]].told) cv[s.crt[0]]=hvTell(cv[s.crt[0]]); }
+			else if(s.fl&VFl.owns&&hqMine(s,which)) hqMade(s,0);
 			return;
 		case VOp.abort: hqAbort(hqVStrs[s.more[0]],0);
 		case VOp.cb:
 			if(hqFollowing) hqVmTelling(s,cv);
+			else if(s.fl&VFl.owns) hqVmOwned(s,cv);
 			else cv[s.crt[0]]=hqVmBuiltin(cast(CB)s.aux,s.more,s.ca,cv);
 			return;
 		case VOp.csplit:
@@ -6459,7 +6644,7 @@ private void hqVmTelling(ref VS s,HV[] cv){
 // The classical part of a whole call (see `mergeCalls` in slq2d), for where its quantum part does not run.
 private void hqVmWholeCls(ref VS s,HV[] cv){
 	immutable target=cast(VTarget)s.aux;
-	if(target==VTarget.fn){ hqVmClsAt(s.more[5],s.ca,s.crt,cv); return; }
+	if(target==VTarget.fn){ hqVmClsAt(s.more[5],s,cv); return; }
 	auto c=new HV[s.ca.length];
 	foreach(j,r;s.ca) c[j]=cv[r];
 	HV[] rc;
@@ -6489,7 +6674,7 @@ private void hqVmCall(VMode mode,Q)(ref VS s,HV[] cv,Q[] qv,Q[][] sv,HC k){
 			sv[save-1]=kept;
 		}
 	}
-	if(s.op==VOp.callCls&&target==VTarget.fn){ hqVmClsAt(what,s.ca,s.crt,cv); return; }
+	if(s.op==VOp.callCls&&target==VTarget.fn){ hqVmClsAt(what,s,cv); return; }
 	static if(mode!=VMode.cls) if(s.op==VOp.callQ&&target==VTarget.fn&&hqVFns[what].kind==VKind.code){ hqVmFnAt!mode(s,what,cv,qv,k); return; }
 	// (A single argument is given where it is.)
 	HV* cm;
@@ -6627,7 +6812,9 @@ private void hqVmFnAt(VMode mode,Q)(ref VS s,uint fi,HV[] cv,Q[] qv,HC k){
 	foreach(j,r;f.cargs) c[r]=cv[s.ca[j]];
 	foreach(j,r;f.qcargs) q[r]=qv[s.qca[j]];
 	foreach(j,r;f.qins) q[r]=qv[s.qia[j]];
+	if(s.fl&VFl.owns) hqGivenOwn=hqAllMine(s);
 	hqVmRun!mode(f,c,q,kept,k,fi);
+	if(s.fl&VFl.owns) hqAllMade(s,hqGaveOwn);
 	if(s.crt.length&&(!f.retC||f.crets.length<s.crt.length)) slqFail("slq2d: a call that gives back fewer classical results than it has; this is a bug in slq2d");
 	if(f.qouts.length<s.qrt.length) slqFail("slq2d: a call that gives back fewer quantum results than it has; this is a bug in slq2d");
 	foreach(j,r;s.crt) cv[r]=c[f.crets[j]];
