@@ -18,6 +18,8 @@ import random_ands  # noqa: E402
 import random_coins  # noqa: E402
 import random_groups  # noqa: E402
 import random_qasm  # noqa: E402
+from random_circuits import states  # noqa: E402
+from random_walks import apart  # noqa: E402
 
 PROGRAMS = Path(__file__).resolve().parent / "qasm"
 
@@ -243,6 +245,16 @@ class QasmTests(unittest.TestCase):
         for number in range(100):
             with self.subTest(number=number):
                 self.assertIsNone(random_groups.check(self.slq2d, number, self.work))
+
+    def test_gates_that_change_places(self):
+        # Many rotations on some qubits and then other gates on others: in a pass over the state, the latter can come first. (Amplitudes were lost there.)
+        lines = [f"ry({1 + k / 10:.1f}) q[{k}];" for k in range(17)] + [f"cx q[{k}],q[{k + 1}];" for k in range(16)]
+        lines += [f"ry(2.15) q[{10 + k}]; cx q[{10 + k}],q[{10 + (k + 1) % 7}];" for _ in range(8) for k in range(7)]
+        lines += [f"h q[{k}]; t q[{k}]; cx q[{k}],q[{(k + 1) % 4}];" for _ in range(8) for k in range(4)]
+        source = self.file("places.qasm", 'OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[17];\n' + "\n".join(lines) + "\n")
+        found, right = (states(self.output("--print-format=json-stream", source, SLQ_FULL_ROWS=rows))[0] for rows in ("16", "0"))
+        self.assertEqual(len(found), len(right))
+        self.assertLess(apart(found, right), 1e-9)
 
     def test_measurements_that_take_something_back(self):
         # The sum of two registers with a carry that is taken back bit by bit: the outcomes are coins, and the state is never larger than it is without them.

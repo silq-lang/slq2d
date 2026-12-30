@@ -34095,7 +34095,8 @@ uint qTurnPairs(double* re,double* im,size_t n,ref const QStep g,bool looks){
 		static foreach(at;0..3) if(g.at==at) return qTurnInPairs!at(re,im,n,g,0,0,looks?g.least:-1);
 		switch(g.kind){
 			static foreach(k;[QKind.ones,QKind.tanX,QKind.tanY,QKind.swap]) case k: return looks?qTurnPairsBy!(k,true)(re,im,n,g):qTurnPairsBy!(k,false)(re,im,n,g);
-			default: return qTurnPairsBy!(QKind.any,true)(re,im,n,g);
+			// (In a round, gates have changed places: what is nothing by then is not what `least` says.)
+			default: return looks?qTurnPairsBy!(QKind.any,true)(re,im,n,g):qTurnPairsBy!(QKind.any,false)(re,im,n,g);
 		}
 	}
 	return qTurnOneByOne(re,im,n,g,0,0,looks?g.least:-1);
