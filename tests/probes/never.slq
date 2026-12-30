@@ -31,3 +31,15 @@ def n18(){ x:=vector(2,0:𝔹); x[0]:=H(x[0]); x[0]:=H(x[0]); x[1]:=H(x[1]); if 
 // (With an assertion before it on a parameter that the frontend puts back with
 // the component, `x[k]:=…`: it is not a value of the block.)
 def n19(const k:!ℕ){ x:=vector(4,0:𝔹); if x[3] { assert(k<2); with { t:=(x[k] coerce ⊥); } do { t:=X(t); } } return x; }
+// Which part it is that cannot be converted: the simulator takes the components
+// one after the other and names the first one, by its type and by the one that
+// it is to have. (slq2d named the whole type, and ⊥.)
+def c1[n:!ℕ](x:!ℕ^n){ return x coerce ⊥^n; }
+def c2[n:!ℕ](x:uint[n]){ return (x,1) coerce uint[n]×⊥; }
+def c3[n:!ℕ](x:uint[n]){ return (x,1) coerce ⊥×!ℕ; }
+def c4(x:!ℕ[]){ return x coerce ⊥[]; }
+def c5(){ return (1,(2,3)) coerce !ℕ×(!ℕ×⊥); }
+def c6(){ return (1,(2,3)) coerce (!ℕ×⊥)×⊥; }
+def c7(){ x:=2:!ℤmod[5]; return x coerce [ℤstar][_]; }
+def c8(){ x:=(1:𝔹,2:uint[3]); y:=H(0:𝔹); return (y,x coerce 𝔹×⊥); }
+def c9(){ x:=(1:!𝔹,2:!ℕ); y:=H(0:𝔹); if y { z:=x coerce !𝔹×⊥; } return y; }

@@ -24,3 +24,16 @@ def n2(){ z:=vector(70,1:!𝔹); vector(70,6):=z; return 1; }
 def n3(n:!ℕ){ y:=[1,1]:!𝔹[]; vector(n,2):=y; return 1; }
 def n4(n:!ℕ){ y:=[1,1]:!𝔹[]; vector(n,1):=y; return 1; }
 def n5(k:!ℕ){ y:=vector(2,(true,true)); vector(2,(1,k)):=y; return 1; }
+// (The simulator goes through both component by component: what is said is the first length or value that differs.)
+def v1(){ y:=[1,1]:!𝔹[]; vector(3,1):=y; return 1; }
+def v2(){ y:=[[1,1],[1,1]]:!𝔹[][]; vector(3,vector(2,1)):=y; return 1; }
+def v3(){ y:=[[1,0],[1]]:!𝔹[][]; vector(2,vector(2,1)):=y; return 1; }
+def v4(){ y:=[[1,1],[1]]:!𝔹[][]; vector(2,vector(2,1)):=y; return 1; }
+def v5(){ y:=[[1,0],[1]]:!ℕ[][]; vector(2,vector(2,1)):=y; return 1; }
+def v6(){ y:=[[1,1],[1]]:!ℕ[][]; vector(2,vector(2,1)):=y; return 1; }
+def v7(){ y:=(1,[1,1]:!𝔹[]); (1,vector(3,1)):=y; return 1; }
+def v8(){ y:=[(1,[1,1]:!𝔹[]),(0,[1]:!𝔹[])]; vector(2,(1,vector(2,1))):=y; return 1; }
+def v9(){ y:=[(1,[1,1]:!𝔹[]),(1,[1]:!𝔹[])]; vector(2,(1,vector(2,1))):=y; return 1; }
+def v10(){ y:=[(1,[1,1]:!𝔹[]),(1,[1,1]:!𝔹[])]; vector(2,(1,vector(2,1))):=y; return 1; }
+def v11(){ q:=H(0:𝔹); y:=[1,1]:!𝔹[]; if q { vector(2,1):=y; }else{ vector(2,1):=y; } return q; }
+def v12(){ q:=0:𝔹; y:=[1,1]:!𝔹[]; if q { vector(3,1):=y; }else{ vector(2,1):=y; } return q; }

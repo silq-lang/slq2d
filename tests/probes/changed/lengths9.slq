@@ -1,0 +1,24 @@
+// Numbers inside of something that become the vectors of their bits: a number has as many components as it has bits, as the
+// type says (all of these failed).
+// (6 of these fail.)
+def hid(n:!ℕ){ return n+measure(0:𝔹); }
+def a[k:!ℕ,l:!ℕ](q:int[k]^l)mfree{ return q as (𝔹^k)^l; }
+def b[k:!ℕ,l:!ℕ](q:(𝔹^k)^l)mfree:(𝔹^k)^l{ for i in 0..l{ q[i][0]:=H(q[i][0]); } return q; }
+def c[k:!ℕ,l:!ℕ](q:int[k]^l)mfree{ return b(q as (𝔹^k)^l) as int[k]^l; }
+def f1(){ return a(vector(3,1:int[2])); }
+def f2(){ return a(vector(3,1:int[2])) as int[2]^3; }
+def f3(){ return c(vector(2,1:int[2])); }
+def f4(){ m:=hid(2); n:=hid(3); return c(vector(m,1:int[n])); }
+def d1(n:!ℕ,m:!ℕ){ x:=vector(2,1:int[n]); return x coerce (𝔹^m)^2; }
+def f5(){ return d1(2,2); }
+def f6(){ return d1(2,3); }
+def f7(){ return d1(hid(2),hid(2)); }
+def f8(){ return d1(hid(3),hid(2)); }
+def d2(n:!ℕ,m:!ℕ){ x:=(1:int[n],2); return x coerce 𝔹^m×!ℕ; }
+def f9(){ return d2(3,3); }
+def f10(){ return d2(3,2); }
+def f11(){ return d2(hid(2),hid(3)); }
+def d3(n:!ℕ,m:!ℕ){ x:=[(H(0:𝔹),2:!uint[n]),(0:𝔹,3:!uint[n])]; return x coerce (𝔹×!𝔹^m)^2; }
+def f12(){ return d3(2,2); }
+def f13(){ return d3(2,3); }
+def f14(){ return d3(hid(3),hid(2)); }

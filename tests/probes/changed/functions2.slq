@@ -1,0 +1,18 @@
+// A function that holds a number, as a component of a tuple with something quantum in it, is what another function is given; and
+// what comes of it where functions with parameters in brackets are run backwards, and backwards again.
+// (0 of these fail.)
+def o[n:!ℕ](const a:int[2],c:𝔹)mfree{ phase(π·n/2); return c; }
+def k(const g:((const int[2]×𝔹)!→mfree 𝔹),const t:int[2])mfree{ c:=0:𝔹; c:=g(t,c); return c; }
+def p1(const p:((const int[2]×𝔹)!→mfree 𝔹)×int[2])mfree{ return k(p[0],p[1]); }
+def q1(const p:(((const int[2]×𝔹)!→mfree 𝔹)×int[2])^2)mfree{ return (k(p[0][0],p[0][1]),k(p[1][0],p[1][1])); }
+def reg(){ t:=0:int[2]; t[0]:=H(t[0]); return t; }
+def f1(){ t:=reg(); c:=p1(o[3],t); return (c,t); }
+def f2(){ t:=reg(); s:=reg(); c:=q1([(o[3],t),(o[2],s)]); return (c,t,s); }
+def f3(){ t:=reg(); c:=H(0:𝔹); if c{ d:=p1(o[1],t); forget(d=0); } return (c,t); }
+def w[n:!ℕ](const g:((const int[n]×𝔹)!→mfree 𝔹),const t:int[n])mfree{ c:=0:𝔹; c:=g(t,c); phase(π/2); return c; }
+def u[n:!ℕ](const g:((const int[n]×𝔹)!→mfree 𝔹),const t:int[n])mfree{ c:=w(g,t); d:=dup(c); reverse(w[n])(g,t,c); return d; }
+def v[n:!ℕ](const g:((const int[n]×𝔹)!→mfree 𝔹),const t:int[n],c:𝔹)mfree{ reverse(w[n])(g,t,c); }
+def f4(){ t:=reg(); d:=u[2](o[1],t); return (d,t); }
+def f5(){ t:=reg(); d:=u[2](o[1],t); reverse(u[2])(o[1],t,d); return t; }
+def f6(){ t:=reg(); c:=reverse(v[2])(o[1],t); return (t,c); }
+def f7(){ t:=reg(); d:=u[2](o[1],t); reverse(u[2])(o[1],t,d); d:=u[2](o[3],t); return (d,t); }

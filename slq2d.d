@@ -5659,15 +5659,23 @@ final class Emitter{
 				kernelNowClassical[name]=key;
 				return key;
 			}
-			if(define&&key in enclosing&&key !in locals) throw new Exception("slq2d: unsupported: classical variable `"~name~"` assigned by a statement that runs once per branch");
 			if(define&&name in quantumNames) throw new Exception("slq2d: unsupported: classical variable `"~name~"` that a quantum condition turns quantum");
+			if(define&&key in enclosing&&key !in locals){
+				// (Nothing can ask for it behind the condition: it would be a quantum variable then.)
+				kernelClassical[key]=ClassicalDef(name,t,true,false,true);
+				locals[key]=t.cname()~" "~key~";"; rowLocal[key]=true;
+				kernelNowClassical[name]=key;
+				return key;
+			}
+			if(!define&&key !in locals&&key in lostClassical) throw new Exception("slq2d: unsupported: classical variable `"~name~"` read after a statement that some basis states have changed it in");
 			if(key !in locals&&key !in enclosing){
 				if(!define) throw new Exception("slq2d: read of `"~name~"` before any definition");
 				locals[key]=t.cname()~" "~key~";"; rowLocal[key]=true;
 			}
 			return key;
 		}
-		if(define) holds[name]=t;
+		if(define){ holds[name]=t; lostClassical.remove(key); }
+		else if(key in lostClassical) throw new Exception("slq2d: unsupported: classical variable `"~name~"` read after a statement that some basis states have changed it in");
 		if(key !in locals){
 			if(key in rowLocal&&!define) throw new Exception("slq2d: unsupported: classical variable `"~name~"` defined by a statement that runs once per branch");
 			// A slot that is read but never written would be a conversion that went missing.
@@ -5759,7 +5767,9 @@ final class Emitter{
 		return integer(a)&&integer(b)&&a.signed==b.signed;
 	}
 	bool declaring;            // the variable that is being defined is a new one, whatever else has its name
-	static struct ClassicalDef{ string name; CTy t; bool outer; bool copied; }
+	// (`lost`: only the rows of a condition have it, and nothing has it after the statement.)
+	static struct ClassicalDef{ string name; CTy t; bool outer; bool copied; bool lost; }
+	bool[string] lostClassical; // those that are lost so far
 	ClassicalDef[string] kernelClassical; // the classical variables that the per-row statement being emitted defines
 	string[string] kernelNowClassical;    // those among them that are what their names stand for at this point: name -> what holds the value
 	bool kernelProbes;         // the statement being emitted takes something from the first row
@@ -5768,11 +5778,16 @@ final class Emitter{
 	// Of two blocks, one runs, or each on a state of its own: the second starts
 	// with the variables in what they were in before the first, and after
 	// them they are in what the blocks that go on have left them in.
-	// (So do the copies that a block has which runs as a ghost, see `ghostCopy`.)
-	static struct Turns{ CTy[string] before, first, ghostBefore, ghostFirst; bool gone; }
-	Turns turns(){ Turns r; r.before=holds.dup; r.ghostBefore=ghostTypes.dup; return r; }
-	void nextTurn(ref Turns r){ r.first=holds; r.ghostFirst=ghostTypes; r.gone=failed; holds=r.before.dup; ghostTypes=r.ghostBefore.dup; }
+	// (So do the copies that a block has which runs as a ghost, see `ghostCopy`; and what only some rows of the first block change is lost
+	// after it, but not for the second one.)
+	static struct Turns{ CTy[string] before, first, ghostBefore, ghostFirst; bool gone; bool[string] lost, lostFirst; }
+	Turns turns(){ Turns r; r.before=holds.dup; r.ghostBefore=ghostTypes.dup; r.lost=lostClassical.dup; return r; }
+	void nextTurn(ref Turns r){
+		r.first=holds; r.ghostFirst=ghostTypes; r.lostFirst=lostClassical; r.gone=failed;
+		holds=r.before.dup; ghostTypes=r.ghostBefore.dup; lostClassical=r.lost.dup;
+	}
 	void endTurns(ref Turns r){
+		foreach(k;r.lostFirst.byKey) lostClassical[k]=true;
 		if(r.gone) return;
 		if(failed){ holds=r.first; ghostTypes=r.ghostFirst; return; }
 		static void changed(CTy[string] before,CTy[string] first,ref CTy[string] now){
@@ -6888,15 +6903,14 @@ final class Emitter{
 	// statement that runs once per row (`with { a:=xs[k]; } do { j-=1;
 	// a:=X(a); }`): every row makes the same of what it was, and has a
 	// variable of its own for that (see `kernelClassical`; with storage of its
-	// own, if a component is written). False where only some rows run the
-	// statement.
+	// own, if a component is written). Where only some rows run the statement, nothing asks for it after that.
 	bool ownWrite(string name,CTy t,bool component=false){
 		if(!outer(slotKey(name,t))){
 			// (The other block may have given it a value as a whole, and here it is still what it was: `if q { w=v; } else { w[0]=1; }`.)
 			if(component&&stored(t)) if(auto own=slotKey(name,t) in kernelClassical) own.copied=true;
 			return true;
 		}
-		if(mask!="null"||declaring) return false;
+		if(declaring||mask!="null"&&name in quantumNames) return false;
 		local(name,t,true);
 		if(component&&stored(t)) kernelClassical[slotKey(name,t)].copied=true;
 		return true;
@@ -8263,6 +8277,13 @@ final class Emitter{
 		foreach(key;classical.keys.sort()){
 			auto c=classical[key];
 			auto got="hc"~key, kept="pc"~key, was="oc"~key;
+			if(c.lost){
+				locals[was]=c.t.cname()~" "~was~";";
+				before~=was~" = "~key~";";
+				start~=c.copied?format("%s = slqDup(%s);",key,was):key~" = "~was~";";
+				lostClassical[key]=true;
+				continue;
+			}
 			locals[got]="bool "~got~";"; locals[kept]=c.t.cname()~" "~kept~";";
 			before~=got~" = false;";
 			if(c.outer){
@@ -9846,8 +9867,15 @@ final class Emitter{
 		auto m=rowsWhere(()=>"("~expr(ie.cond)~")!=0");
 		auto m2=ie.othw&&ie.othw.s.length?rowsWhere(()=>m~".v[qi]==0"):null;
 		mask=m;
+		// (A variable without a quantum type that only some rows of the first block change is still what it was for the second one.)
+		auto lostBefore=lostClassical.dup;
 		emit(ie.then);
-		if(m2){ mask=m2; emit(ie.othw); }
+		if(m2){
+			auto lostThere=lostClassical;
+			lostClassical=lostBefore;
+			scope(exit) foreach(k;lostThere.byKey) lostClassical[k]=true;
+			mask=m2; emit(ie.othw);
+		}
 	}
 	// What `emitBody` emits, stretch by stretch: statements per row that
 	// cannot fail, one after the other. One that `waits` changes nothing but
@@ -10717,16 +10745,18 @@ final class Emitter{
 		apart++;
 		rebinds~=(bool[string]).init;
 		auto held=holds.dup;
+		auto lostBefore=lostClassical.dup;
 		immutable goesOn=then();
 		if(goesOn) keepAssigned([ie.then,ie.othw],format("d%s",id),after,back); // (where the first block has left them)
 		auto left=holds;
-		holds=held;
+		auto lostThere=lostClassical;
+		holds=held; lostClassical=lostBefore;
 		if(after.length) line(after.stripRight);
 		if(restore.length) line(restore.stripRight);
 		immutable atElse=lines.length;
 		line("qOther();");
 		othw();
-		holds=left;
+		holds=left; lostClassical=lostThere;
 		immutable atRest=lines.length;
 		line("qOther();");
 		if(goesOn){
@@ -11619,7 +11649,11 @@ final class Emitter{
 				}
 			}
 			// (A variable whose type is one of several, of which this one is classical: `x:[𝔹,!ℕ][i]` for a function on `!ℕ`.)
-			if(!isQuantum(pt)&&!isFunTy(pt)&&!typeLike(pt)&&cast(void*)a !in lifted&&mentionsQuantum(a)) fromOneRow(a,cty(ty(a),a));
+			// (And a function that holds nothing quantum, as a component of something that is: `p[0]` for a `p:(𝔹!→𝔹)×𝔹`.)
+			if(!isQuantum(pt)&&!typeLike(pt)&&cast(void*)a !in lifted&&mentionsQuantum(a)){
+				auto at=cty(ty(a),a);
+				if(!isFunTy(pt)||at.kind==K.fn&&!fnQ(at)) fromOneRow(a,at);
+			}
 			if(isQuantum(pt)&&isFunTy(pt)){
 				// A function that holds quantum variables is handed over as what holds it.
 				bool fskip;
@@ -11910,6 +11944,56 @@ final class Emitter{
 	// simulator, a number keeps its kind across such a boundary, and only an
 	// `explicit` conversion (an annotation, a return, a join of branches)
 	// turns an exact number of type ℝ into a float.
+	// What the simulator says where the annotation `at` makes a value one of a type that has none: it converts the
+	// components one after the other, and names the first one that cannot be converted, by its type and by the one it is to have.
+	string noValueMessage(Expression at){
+		Expression from=null, to=null;
+		if(auto ta=cast(TypeAnnotationExp)at) if(ta.e&&ta.e.type){ from=ta.e.type; to=ta.type; }
+		return noValueMessage(from,to,at);
+	}
+	string noValueMessage(Expression from,Expression to,Expression at){
+		bool none(Expression t){
+			if(!t) return false;
+			if(cast(BottomTy)unclassical(t)||noType(t)) return true;
+			if(auto vt=cast(VectorTy)unclassical(t)) return none(vt.next);
+			if(auto rt=cast(ArrayTy)unclassical(t)) return none(rt.next);
+			if(cast(ProductTy)unclassical(t)) return false;
+			if(auto tt=t.isTupleTy()) return iota(tt.length).any!(i=>none(tt[i]));
+			return false;
+		}
+		static Expression partOf(Expression t,size_t i){
+			auto of=unclassical(t);
+			Expression made(Expression next){ if(of is t) return next; auto c=next.getClassical(); return c?c:next; }
+			if(auto vt=cast(VectorTy)of) return made(vt.next);
+			if(auto rt=cast(ArrayTy)of) return made(rt.next);
+			if(cast(ProductTy)of) return null;
+			if(auto tt=t.isTupleTy()) return i<tt.length?tt[i]:null;
+			return null;
+		}
+		while(from&&to&&!cast(BottomTy)unclassical(to)&&!noType(to)){
+			Expression next=null, part=null;
+			auto of=unclassical(to);
+			if(auto vt=cast(VectorTy)of){ next=vt.next; part=partOf(from,0); }
+			else if(auto rt=cast(ArrayTy)of){ next=rt.next; part=partOf(from,0); }
+			else if(!cast(ProductTy)of) if(auto tt=to.isTupleTy()) foreach(i;0..tt.length) if(none(tt[i])){ next=tt[i]; part=partOf(from,i); break; }
+			if(!next||!part||!none(next)) break;
+			from=part;
+			to=next;
+		}
+		// (The simulator names the type of the value: an integer is a `!ℤ` to it.)
+		string what=from?from.toString():"a value", as=to?to.toString():"⊥";
+		if(what=="!ℕ") what="!ℤ";
+		auto message=dString("cannot convert `"~what~"` to `"~as~"`");
+		// (With the numbers that a length or a width is while the program runs.)
+		if(from&&{ foreach(id;from.freeIdentifiers) return true; return false; }()){
+			immutable mark=lines.length, depth=indent, saved=anyNumber;
+			anyNumber=true;
+			scope(exit) anyNumber=saved;
+			try message=format("\"cannot convert `\"~(%s).text~%s",typeValueOf(rt(from),at),dString("` to `"~as~"`"));
+			catch(Exception){ lines.length=mark; indent=depth; }
+		}
+		return message;
+	}
 	string coerce(string code,CTy from,CTy to,Expression at,bool explicit=false){
 		// (What the type of the value was: a value of a union can need it, see `repack`.)
 		auto savedPacking=packing;
@@ -11921,22 +12005,7 @@ final class Emitter{
 		// value can be converted to it, which the simulator says when it tries.
 		if(from.never) return to.never?code:format("slqNever!(%s)(%s)",to.cname(),code);
 		if(empty(from)&&from.key()!=to.key()) return format("slqNever!(%s)(slqNeverOf(false,0,%s))",to.cname(),code);
-		if(to.never){
-			string what=null;
-			if(auto ta=cast(TypeAnnotationExp)at) if(ta.e&&ta.e.type) what=ta.e.type.toString();
-			// (The simulator names the type of the value: an integer is a `!ℤ` to it.)
-			if(what=="!ℕ") what="!ℤ";
-			auto message=dString("cannot convert `"~(what?what:"a value")~"` to `⊥`");
-			// (With the numbers that a length or a width is while the program runs.)
-			if(auto ta=cast(TypeAnnotationExp)at) if(what&&{ foreach(id;ta.e.type.freeIdentifiers) return true; return false; }()){
-				immutable mark=lines.length, depth=indent, saved=anyNumber;
-				anyNumber=true;
-				scope(exit) anyNumber=saved;
-				try message=format("\"cannot convert `\"~(%s).text~\"` to `⊥`\"",typeValueOf(rt(ta.e.type),at));
-				catch(Exception){ lines.length=mark; indent=depth; }
-			}
-			return format("slqNoValue(%s,%s,%s)",code,message,at?siteCode(at.loc,failsClassically(at,"slqNoValue")):"0");
-		}
+		if(to.never) return format("slqNoValue(%s,%s,%s)",code,noValueMessage(at),at?siteCode(at.loc,failsClassically(at,"slqNoValue")):"0");
 		if(from.pair||to.pair) return repack(code,from,to,at,explicit);
 		if((from.kind==K.sum||to.kind==K.sum)&&from.key()!=to.key()) return from.kind==K.sum?unpick(code,from,to,at,explicit):pick(code,from,to,at,explicit);
 		if(from.key()==to.key()){
@@ -12145,6 +12214,8 @@ final class Emitter{
 			return coerce(code2,bits,to,at,false);
 		}
 		if(from.kind==K.fn&&to.kind==K.fn) return widen(code,shapeList[from.fn],shapeList[to.fn],at);
+		// (A number that is to be a tuple with a component that no value has, say.)
+		if(empty(to)) return format("slqNever!(%s)(slqNoValue(%s,%s,%s))",to.cname(),code,noValueMessage(at),at?siteCode(at.loc,failsClassically(at,"slqNoValue")):"0");
 		unsupported(at,format("conversion from %s to %s",from.key(),to.key()));
 		assert(0);
 	}
@@ -17353,18 +17424,8 @@ final class Emitter{
 				}
 				line(format("cast(void)slqSplit(%s,%s,-1L);",vt.kind==K.array?value~".length":text(vt.kind==K.bits?vt.bits:vt.elems.length),takes));
 			}
-			string what=given&&given.type?given.type.toString():null;
-			if(what=="!ℕ") what="!ℤ";
 			auto at=definition&&definition.e1 is lhs?cast(Expression)definition:lhs;
-			auto message=dString("cannot convert `"~(what?what:"a value")~"` to `⊥`");
-			// (With the numbers that a length or a width is while the program runs.)
-			if(what&&{ foreach(id;given.type.freeIdentifiers) return true; return false; }()){
-				immutable mark=lines.length, depth=indent, saved=anyNumber;
-				anyNumber=true;
-				scope(exit) anyNumber=saved;
-				try message=format("\"cannot convert `\"~(%s).text~\"` to `⊥`\"",typeValueOf(rt(given.type),given));
-				catch(Exception){ lines.length=mark; indent=depth; }
-			}
+			auto message=noValueMessage(given?given.type:null,lhs.type,given?given:at);
 			assign(lhs,format("slqNoValue(%s,%s,%s)",value,message,siteCode(at.loc,failsClassically(at,"slqNoValue"))),(){ auto r=CTy(K.tuple); r.never=true; return r; }(),define);
 			return;
 		}
@@ -17792,9 +17853,13 @@ final class Emitter{
 		auto f=partTypes(from), t=partTypes(to);
 		if(!t.length){ line("slqNat("~v~");"); return; }
 		if(lengths&&inside) if(auto vt=cast(VectorTy)unclassical(to)){
-			auto fv=cast(VectorTy)unclassical(from);
-			if(!(fv&&sameLength(fv.num,vt.num)))
-				line(c.kind==K.array?format("slqCheckLength(%s,(%s).toLong(),true);",v,sizeCode(vt.num)):format("slqCheckCount(%s,%s);",c.vector?c.count:c.elems.length,sizeCode(vt.num)));
+			auto n=lengthSaid(from);
+			if(!(n&&sameLength(n,vt.num))){
+				// (A number has as many components as it has bits.)
+				auto it=isFixedIntTy(unclassical(from));
+				line(c.kind==K.array?format("slqCheckLength(%s,(%s).toLong(),true);",v,sizeCode(vt.num))
+				     :format("slqCheckCount(%s,%s);",it&&c.kind!=K.tuple?format("(%s).toLong()",sizeCode(it.bits)):text(c.vector?c.count:c.elems.length),sizeCode(vt.num)));
+			}
 		}
 		if(c.kind==K.tuple){ foreach(i;0..c.elems.length) naturals(format("%s.f%s",v,i),f[$==1?0:i],t[$==1?0:min(i,$-1)],c.elems[i],lengths,true); return; }
 		if(c.kind!=K.array) return;
@@ -17829,13 +17894,20 @@ final class Emitter{
 
 	// Whether that is asked for somewhere in a value (`inside`: also of the value itself).
 	private static bool sameLength(Expression a,Expression b){ return a is b||a==b; }
+	// How many components a type says that its values have: a vector's length, or the width of a number, which can become the vector of its bits.
+	private static Expression lengthSaid(Expression t){
+		t=unclassical(t);
+		if(auto vt=cast(VectorTy)t) return vt.num;
+		auto it=isFixedIntTy(t);
+		return it?it.bits:null;
+	}
 	bool lengthsAsked(Expression from,Expression to,bool inside=false){
 		from=unclassical(from); to=unclassical(to);
 		if(from is to||from==to) return false;
 		auto vt=cast(VectorTy)to;
 		if(!vt&&!cast(ArrayTy)to&&!to.isTupleTy()) return false;
-		auto fv=cast(VectorTy)from;
-		if(vt&&inside&&!(fv&&sameLength(fv.num,vt.num))) return true;
+		auto n=lengthSaid(from);
+		if(vt&&inside&&!(n&&sameLength(n,vt.num))) return true;
 		auto f=partTypes(from), t=partTypes(to);
 		if(!f.length||!t.length||f.length>1&&t.length>1&&f.length!=t.length) return false;
 		foreach(i;0..max(f.length,t.length)) if(lengthsAsked(f[$==1?0:i],t[$==1?0:i],true)) return true;
@@ -19634,21 +19706,65 @@ final class Emitter{
 			string l,r; both(l,r,expr(fe.var),expr(fe.val));
 			auto x=freshLocal(t), y=freshLocal(given);
 			line(x~" = "~viewed(t,l)~"; "~y~" = "~viewed(given,r)~";");
-			if(t.kind==K.array&&given.kind==K.array) line(format("slqSameLengths(%s,%s,%s);",x,y,siteCode(fe.loc,true)));
 			auto was=lifted.dup;
 			scope(exit) lifted=was;
 			lifted[cast(void*)fe.var]=Lifted(x,false,t); lifted[cast(void*)fe.val]=Lifted(y,false,given);
-			return "("~equality("==",fe.var,fe.val)~"==0)";
+			return firstWrong("("~equality("==",fe.var,fe.val)~"==0)",t,x,given,y,fe,message);
 		}
 		string a,b; both(a,b,expr(fe.var),exprAs(fe.val,t,truths(t)&&!hasReals(t)));
 		// (The simulator goes through what is quantum component by component, and looks at the lengths of arrays first.)
 		if((isQuantum(ty(fe.var))||cast(void*)fe in byComponent)&&(t.kind==K.array||t.kind==K.tuple&&!t.typeVal&&t.elems.any!(x=>x.kind==K.array))){
 			auto x=freshLocal(t), y=freshLocal(t);
 			line(x~" = "~viewed(t,a)~"; "~y~" = "~viewed(t,b)~";");
+			if(!isQuantum(ty(fe.var))) return firstWrong("("~x~" != "~y~")",t,x,t,y,fe,message);
 			line(format("slqSameLengths(%s,%s,%s);",x,y,siteCode(fe.loc,true)));
 			a=x; b=y;
 		}
 		return "("~a~" != "~b~")";
+	}
+	// Of two classical values that are not the same, which the simulator goes through component by component: whether that is
+	// the length of an array or a value, whichever comes first. (`differs`: the code that finds out whether they are the same.)
+	string firstWrong(string differs,CTy a,string x,CTy b,string y,Expression at,ref string message){
+		CTy both;
+		if(!loosely(a,b,at,both)||!hasArray(both)) return differs;
+		message=format("t%s",tmpCounter++);
+		locals[message]="string "~message~";";
+		line(message~" = null;");
+		line("if "~differs~" {"); indent++;
+		line(format("%s = slqForgetSays(%s,%s);",message,coerce(x,a,both,at),coerce(y,b,both,at)));
+		indent--; line("}");
+		return "("~message~" !is null)";
+	}
+	static bool hasArray(CTy t){ return t.kind==K.array||t.kind==K.tuple&&t.elems.any!(x=>hasArray(x)); }
+	// The layout in which two values are gone through component by component: vectors are arrays, and numbers that have different
+	// types there are compared as numbers.
+	bool loosely(CTy a,CTy b,Expression at,out CTy both){
+		static bool vector(CTy t){ return t.kind==K.array||t.vector||t.kind==K.tuple&&t.vec; }
+		static bool number(CTy t){ return t.kind==K.scalar||t.kind==K.wide||t.kind==K.big||t.kind==K.rat||t.kind==K.real_||t.kind==K.cplx; }
+		if(vector(a)&&vector(b)){
+			CTy[] parts(CTy t){ return t.vector?[t.part]:t.elems.length?t.elems[0..1]:null; }
+			auto x=parts(a), y=parts(b);
+			if(!x.length||!y.length) return false;
+			CTy part;
+			if(!loosely(x[0],y[0],at,part)) return false;
+			both=CTy(K.array,0,false,[part]);
+			return true;
+		}
+		if(a.kind==K.tuple&&b.kind==K.tuple&&!a.vec&&!b.vec&&!a.typeVal&&!b.typeVal&&!a.pair&&!b.pair&&a.elems.length&&a.elems.length==b.elems.length){
+			auto r=a;
+			r.elems=new CTy[a.elems.length];
+			foreach(i,ref x;r.elems) if(!loosely(a.elems[i],b.elems[i],at,x)) return false;
+			declareStruct(r);
+			both=r;
+			return true;
+		}
+		if(number(a)&&number(b)){
+			both=meet(a,b,at);
+			if(both.kind==K.scalar||both.kind==K.wide) both=CTy(K.big,0,true);
+			return true;
+		}
+		both=a;
+		return a.key()==b.key();
 	}
 	// What is wrong with a value that is forgotten as another one of the same kind: a string that is null if they are the same.
 	// (`plain`: everything is classical, and the simulator compares the two as any two values: then only that something is wrong is said.)
@@ -20523,12 +20639,12 @@ final class Emitter{
 		scope(exit) moved=savedMoved;
 		locals=null; lines=null; indent=1; tmpCounter=0; lifted=null; replaced=null; performed=null;
 		branch=needsBranch(inst); columns=null; mask="null"; kernel=null; enclosing=null; kernelCounter=0;
-		auto savedNames=quantumNames, savedRowLocal=rowLocal, savedBorn=quantumBorn, savedTrees=trees, savedLent=lent, savedTreeKeys=treeKeys, savedTreeDefined=treeDefined;
-		quantumNames=null; rowLocal=null; quantumBorn=null; holds=null; trees=null; lent=null; treeKeys=null; treeDefined=null; sizes=null;
+		auto savedNames=quantumNames, savedLost=lostClassical, savedRowLocal=rowLocal, savedBorn=quantumBorn, savedTrees=trees, savedLent=lent, savedTreeKeys=treeKeys, savedTreeDefined=treeDefined;
+		quantumNames=null; lostClassical=null; rowLocal=null; quantumBorn=null; holds=null; trees=null; lent=null; treeKeys=null; treeDefined=null; sizes=null;
 		auto savedMade=madeAs, savedTaken=takenOut;
 		madeAs=null; takenOut=null;
 		scope(exit){ madeAs=savedMade; takenOut=savedTaken; }
-		scope(exit){ quantumNames=savedNames; rowLocal=savedRowLocal; quantumBorn=savedBorn; trees=savedTrees; lent=savedLent; treeKeys=savedTreeKeys; treeDefined=savedTreeDefined; }
+		scope(exit){ quantumNames=savedNames; lostClassical=savedLost; rowLocal=savedRowLocal; quantumBorn=savedBorn; trees=savedTrees; lent=savedLent; treeKeys=savedTreeKeys; treeDefined=savedTreeDefined; }
 		scope(exit){
 			locals=savedLocals; lines=savedLines; indent=savedIndent; tmpCounter=savedTmp; lifted=savedLifted; replaced=savedReplaced; performed=savedPerformed;
 			branch=savedBranch; columns=savedColumns; mask=savedMask; kernel=savedKernel; enclosing=savedEnclosing; retQuantum=savedRetQuantum; kernelCounter=savedKernels;
@@ -24034,6 +24150,7 @@ string slqPartsDiffer(bool plain,T)(T a,T b){
 		return null;
 	}else return a!=b?"bad forget":null;
 }
+string slqForgetSays(T)(T a,T b){ auto r=slqPartsDiffer!false(a,b); return r is null?"bad forget":r; }
 // (See `sameParts`.)
 bool slqAllSame(alias same,T)(T a,T b){
 	if(a.length!=b.length) return false;

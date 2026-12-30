@@ -779,12 +779,13 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual(random_unions.compare(silq, slq2d, number)[0], [])
 
     def test_values_in_patterns(self):
-        differential.compare_expressions(self, self.tools, self.work, PROBES, ["patterns.slq"], ["p6()", "p7()", "p8()", "l1()", "n4(2)", "n5(1)"], "patterns")
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["patterns.slq"], ["p6()", "p7()", "p8()", "l1()", "n4(2)", "n5(1)", "v10()", "v11()"], "patterns")
         differential.compare_failures(self, self.tools, PROBES, "patterns.slq", [(f"p{k}()", "bad forget") for k in range(1, 6)] + [
             ("n1()", "bad forget"), ("n2()", "bad forget"), ("n3(2)", "bad forget"), ("n4(3)", "inconsistent array lengths for forget"), ("n5(2)", "bad forget"),
             ("r1()", "argument of `ℤstar` cannot be `0`"), ("r2()", "cannot convert to ℤmod[0]"),
             ("r3()", "`2` is not a canonical representative modulo `0`"), ("r4()", "argument of `ℤstar` cannot be `0`"),
-            ("r5()", "`0` is not a canonical representative modulo `0`")])
+            ("r5()", "`0` is not a canonical representative modulo `0`")] + [
+            (f"v{k}()", "bad forget" if k in (3, 5, 8) else "inconsistent array lengths for forget") for k in (*range(1, 10), 12)])
 
     def test_lengths_of_vectors_inside_of_what_is_converted(self):
         # Both ways: also in the mode in which long tuples and vectors of bits are arrays.
@@ -1624,11 +1625,12 @@ class ProbeTests(unittest.TestCase):
         # get to them, they only have to be translated; where it does, the
         # error is the simulator's, with its place.
         calls = ["n1(false)", "n2(false,(1,0))", "n3(false,H(0:𝔹))", "n4(false)", "n5(false)", "n6()", "n7([])", "n8(false)",
-                 "n9(false)", "n10(true)", "n11(false)", "n12(true)", "n13(true)", "n14(false)", "n15(true)", "n16(true)"]
+                 "n9(false)", "n10(true)", "n11(false)", "n12(true)", "n13(true)", "n14(false)", "n15(true)", "n16(true)", "c1([]:!ℕ^0)", "c4([])"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["never.slq"], calls, "never")
         import subprocess
         for call in ["n1(true)", "n2(true,(1,0))", "n3(true,H(0:𝔹))", "n4(true)", "n5(true)", "n8(true)", "n9(true)", "n10(false)", "n11(true)", "n12(false)",
-                     "n13(false)", "n14(true)", "n15(false)", "n16(false)", "n17()", "n18()", "n19(0)"]:
+                     "n13(false)", "n14(true)", "n15(false)", "n16(false)", "n17()", "n18()", "n19(0)",
+                     "c1([1,2])", "c2(3:uint[4])", "c3(3:uint[4])", "c4([2])", "c5()", "c6()", "c7()", "c8()", "c9()"]:
             with self.subTest(call=call):
                 reference, ours = [subprocess.run([tool, f"--run={call}", "never.slq"], cwd=PROBES, text=True, stdout=subprocess.PIPE,
                                                   stderr=subprocess.PIPE, timeout=300, check=False) for tool in (self.tools.silq, self.tools.slq2d)]
@@ -1704,6 +1706,11 @@ class ProbeTests(unittest.TestCase):
             with self.subTest(program=number):
                 wrong, refused = random_blocks.compare(silq, slq2d, number)
                 self.assertTrue(refused or not wrong, wrong)
+
+    def test_what_nothing_has_after_a_condition(self):
+        h = "H(0:𝔹)"
+        self.superposed("nolonger.slq", [f"n1({h},{h},{h})", f"n2({h},{h})", f"n3({h},{h})", f"n4({h},{h},{h})", f"n5({h},{h})", f"n6({h},{h},{h})", f"n7({h},{h},{h})", f"n8({h},{h},{h})",
+                                         f"n9({h},{h},{h},1)", f"n9({h},{h},{h},2)"], "nolonger")
 
     def test_random_changes_match_the_interpreter(self):
         import random_changes
