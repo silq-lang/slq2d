@@ -5769,6 +5769,9 @@ final class Emitter{
 	// What follows a `return` under a quantum condition runs too, whatever is left of the state: it prints,
 	// and an assertion in it fails, also if every basis state has returned.
 	bool returnedSome;        // while a function is looked at: basis states can have returned before
+	// While a function is looked at: in a block that the constants never let run (`if n=0{ … }` for `n=1`). The frontend puts
+	// an `assert(false)` there, which is not the function's.
+	int neverRuns;
 	bool[Inst] afterReturns;  // what is called where they can have
 	bool[Inst] assertsItself; // the functions with an assertion about classical values
 	// Whether an iteration of a loop can end with a `return` under a quantum condition.
@@ -5805,9 +5808,9 @@ final class Emitter{
 		// (`f[τ[]]([x],n sub 1)` in `f[τ:*]`: the running program ends, but there are types without end to translate it for.)
 		if(++exploring>600) unsupported(inst.fd,"function that calls itself with another type or function each time, without end");
 		scope(exit) exploring--;
-		immutable savedBlock=inQuantumBlock, savedReturned=returnedSome;
-		inQuantumBlock=0; returnedSome=false;
-		scope(exit){ inQuantumBlock=savedBlock; returnedSome=savedReturned; }
+		immutable savedBlock=inQuantumBlock, savedReturned=returnedSome, savedNever=neverRuns;
+		inQuantumBlock=0; returnedSome=false; neverRuns=0;
+		scope(exit){ inQuantumBlock=savedBlock; returnedSome=savedReturned; neverRuns=savedNever; }
 		auto savedLoops=scanLoops, savedAround=scanAround, savedConds=scanConds;
 		scanLoops=null; scanAround=null; scanConds=null;
 		scope(exit){ scanLoops=savedLoops; scanAround=savedAround; scanConds=savedConds; }
@@ -6156,7 +6159,7 @@ final class Emitter{
 		if(auto re=cast(ReturnExp)e){
 			scan(re.e,inst);
 			if(re.e&&isInteger(re.e)) foreseenReturns[inst]~=ForeseenReturn(re.e,scanLoops,scanConds);
-			if(inQuantumBlock) returnedSome=true;
+			if(inQuantumBlock&&!neverRuns) returnedSome=true;
 			void returned(Shape sh){
 				// (One of the functions that it returns.)
 				auto j=join(inst.ret,sh);
@@ -6206,7 +6209,7 @@ final class Emitter{
 			if(ce.newFunctionVar) bindFn(ce.newFunctionVar,shapeOf(ce.e));
 			auto t=target(ce);
 			if(t.inst) foreseenCalls[inst]~=ForeseenCall(t.inst,t,null,scanLoops,scanConds);
-			if(t.inst){ callGraph[inst]~=t.inst; if(inQuantumBlock) inQuantumBlocks[t.inst]=true; if(returnedSome) afterReturns[t.inst]=true; explore(t.inst); }
+			if(t.inst){ callGraph[inst]~=t.inst; if(inQuantumBlock) inQuantumBlocks[t.inst]=true; if(returnedSome&&!neverRuns) afterReturns[t.inst]=true; explore(t.inst); }
 			else if(t.fd&&(inQuantumBlock||returnedSome)&&says(t.fd)) saysInQuantumBlock=true;
 			if(!t.inst&&t.fd&&!preludeTemplate(ce,t)) effectMemo[inst]|=gateName(t.fd)?1:measures(t.fd)?2:dumps(t.fd)?8:says(t.fd)?4:0;
 			if(t.inst) works[inst]~=Work(scanAround,0,t.inst);
@@ -6220,8 +6223,8 @@ final class Emitter{
 			return;
 		}
 		// (What always fails says so also where no basis state gets to it: see `failsHere`.)
-		if(failsAlways(e)) effectMemo[inst]|=128;
-		if(auto ae=cast(AssertExp)e) if(ae.e.type&&!isQuantum(ty(ae.e))){
+		if(!neverRuns&&failsAlways(e)) effectMemo[inst]|=128;
+		if(auto ae=cast(AssertExp)e) if(!neverRuns&&ae.e.type&&!isQuantum(ty(ae.e))){
 			auto le=cast(LiteralExp)bare(ae.e);
 			if(!le||le.toString()!="true"&&le.toString()!="1"){
 				assertsItself[inst]=true;
@@ -6261,8 +6264,14 @@ final class Emitter{
 		if(auto ie=cast(IteExp)e){
 			auto before=scanConds;
 			scan(ie.cond,inst);
-			scanConds=before~Cond(ie.cond,true); scan(ie.then,inst);
-			scanConds=before~Cond(ie.cond,false); scan(ie.othw,inst);
+			bool holds;
+			immutable known=decided(ie.cond,holds);
+			void block(CompoundExp b,bool truth){
+				scanConds=before~Cond(ie.cond,truth);
+				immutable never=known&&holds!=truth;
+				neverRuns+=never; scan(b,inst); neverRuns-=never;
+			}
+			block(ie.then,true); block(ie.othw,false);
 			scanConds=before;
 			return;
 		}
@@ -7247,12 +7256,18 @@ final class Emitter{
 	}
 	// What has to be done before the expression can be computed row by row:
 	// an effect, or a `forget` in the middle of it, which is a statement.
-	bool unlifted(Expression e){ return any(e,x=>effectOf(x)!=0||(cast(ForgetExp)x&&cast(void*)x !in lifted)||guards(x)||steps(x)); }
+	bool unlifted(Expression e){ return any(e,x=>effectOf(x)!=0||(cast(ForgetExp)x&&cast(void*)x !in lifted&&!endsClassical(x))||guards(x)||steps(x)); }
+	// The end of classical variables, which takes nothing (the frontend puts `forget((i,))` at the end of a block that has
+	// used up the variable `i` of a loop).
+	bool endsClassical(Expression x){
+		auto fe=cast(ForgetExp)x;
+		return fe&&!fe.val&&!mentionsQuantum(fe.var)&&!hasEffect(fe.var);
+	}
 	// A gate, measurement, forget or return of its own, as opposed to through a call.
 	bool direct(Expression e){
 		bool bad(Expression x){
 			if(cast(void*)x in lifted) return false;
-			if(cast(ForgetExp)x||cast(ReturnExp)x||steps(x)) return true;
+			if(cast(ForgetExp)x&&!endsClassical(x)||cast(ReturnExp)x||steps(x)) return true;
 			auto k=effectOf(x);
 			return k==1||k==2||k==5;
 		}
@@ -7260,7 +7275,7 @@ final class Emitter{
 	}
 	// No gate, measurement, forget or return inside: can run row by row.
 	bool rowwise(Expression e){
-		return !any(e,x=>cast(void*)x !in lifted&&(cast(ForgetExp)x||cast(ReturnExp)x||effectOf(x)!=0||steps(x)));
+		return !any(e,x=>cast(void*)x !in lifted&&(cast(ForgetExp)x&&!endsClassical(x)||cast(ReturnExp)x||effectOf(x)!=0||steps(x)));
 	}
 	string freshLocal(CTy t){
 		auto tmp=format("t%s",tmpCounter++);
@@ -10180,6 +10195,7 @@ final class Emitter{
 		}
 		if(auto ce=cast(CommaExp)e) return inPlace(ce.e1)&&inPlace(ce.e2);
 		if(auto ie=cast(IteExp)e) return !hasEffect(ie.cond)&&inPlace(ie.then)&&inPlace(ie.othw);
+		if(endsClassical(e)) return true;
 		if(cast(ForExp)e||cast(WhileExp)e||cast(DoWhileExp)e||cast(RepeatExp)e||cast(ForgetExp)e||cast(ReturnExp)e) return false;
 		// One statement: a gate only as what a variable becomes, a phase, or
 		// values per row; and every variable that was there is there after it.
@@ -10699,7 +10715,7 @@ final class Emitter{
 		string[] given;
 		auto more=partHeld(ce.e2,t,given);
 		if(!more) return false;
-		line(format("qRebind(%s,qJoined(qTake(%s),%s));",var,var,more));
+		line(format("qExtend(%s,%s);",var,more));
 		foreach(k;given) rebound(k);
 		rebound(var);
 		flags(ce);
@@ -25007,10 +25023,13 @@ void qPlain(){
 	}
 }
 // More columns: every row is copied into a wider one. Rows are of 3, 4, 5, 6
-// or 8 words, and from there on a number of cache lines.
+// or 8 words, and from there on a number of cache lines. (Rows of hundreds of words, as
+// those of long arrays, get a quarter more at once, in a state of up to 64 MiB: else they would be copied for every
+// sixteen components of an array that comes.)
 void qWiden(){
 	immutable oldSlots=qSlots, oldStride=qStride, n=qGhost?qN0:qN;
-	immutable slots=oldSlots<4?oldSlots+1:oldSlots==4?6:oldSlots<30?oldSlots+8:oldSlots+16;
+	immutable long_=oldSlots>=128&&n*oldStride<=1<<23;
+	immutable slots=oldSlots<4?oldSlots+1:oldSlots==4?6:oldSlots<30?oldSlots+8:long_?oldSlots+(oldSlots/4&~size_t(15)):oldSlots+16;
 	qGrow(qOld,qOldBytes,(qN?qN:1)*(slots+2)*8);
 	auto old=qBuf, p=qOld;
 	qCount(n,n);
@@ -25197,9 +25216,12 @@ size_t qPlaceOf(Col c){
 // Whether only a few rows at a time agree on the first live columns, by a
 // sample: then they are put in order again faster than they are dealt out.
 bool qShortBlocks(size_t columns){
-	size_t[] before;
-	foreach(c;qKey[0..columns]) if(c.slot!=size_t.max) before~=c.slot;
-	if(!before.length) return qN<=64;
+	if(qN<=64) return true;
+	auto before=new size_t[columns];
+	size_t n=0;
+	foreach(c;qKey[0..columns]) if(c.slot!=size_t.max) before[n++]=c.slot;
+	if(!n) return false;
+	before=before[0..n];
 	immutable st=qStride;
 	size_t rows=0;
 	enum samples=16;
@@ -25261,6 +25283,34 @@ void qSetLive(Col c,bool on){
 		else qLoose=true; // (The order stays, but rows of a run may be alike now.)
 	}
 	qVerify("a column holds no variable",false);
+}
+// Many columns stop holding a variable at once, as those of an array: what stays among the live columns moves together
+// once, and not once for each of them.
+void qSetDead(scope Col[] cs){
+	foreach(c;cs) if(qLazy.on&&c is qLazy.c) qReal();
+	if(qOwed||qDense) qPay();
+	qFullLost();
+	auto part=qPart;
+	foreach(c;cs) if(c is part&&part !is null){ qReal(); qPart=null; }
+	foreach(c;cs) c.isLive=false;
+	// (What has the same value throughout each run told no rows of it apart. Those at the end leave the order as it is.)
+	bool same(Col c){ return c is part||c is qFix||c is qConst; }
+	auto end=qKey.length;
+	for(;end&&!qKey[end-1].isLive;end--) if(!same(qKey[end-1])) qLoose=true;
+	size_t kept=0, lost=size_t.max;
+	size_t[2] went=0;
+	foreach(k,c;qKey[0..end]){
+		if(c.isLive){ qKey[kept]=c; c.keyAt=kept; kept++; continue; }
+		foreach(r,ref d;qDirty) if(d&&k<d.from) went[r]++;
+		if(lost==size_t.max&&!same(c)) lost=kept;
+	}
+	foreach(r,ref d;qDirty){
+		if(d){ d.from-=went[r]; if(d.from>kept) d.from=kept; }
+		if(lost!=size_t.max) d.lose(lost);
+	}
+	qKey=qKey[0..kept];
+	if(qFix !is null&&!qFix.isLive) qFix=null;
+	qVerify("columns hold no variable",false);
 }
 // SLQ_THREADS sets the number of threads (default: one per CPU that the
 // process may run on). When loops are split, and into what, starts from
@@ -26041,12 +26091,13 @@ double qSum(size_t n,scope double delegate(size_t) term){
 // The places that tell rows apart, the one that counts most first; without
 // that of `skip`, a 0/1 column whose two values a gate is about to bring together.
 size_t[] qKeySlots(Col skip){
-	size_t[] r;
+	auto r=new size_t[qKey.length];
+	size_t n=0;
 	foreach(c;qKey) if(c !is skip){
 		if(c.slot==size_t.max) slqFail("internal error: a column without a place tells rows apart");
-		r~=c.slot;
+		r[n++]=c.slot;
 	}
-	return r;
+	return r[0..n];
 }
 pragma(inline,true) int qCmp(const(long)* a,const(long)* b,const(size_t)[] key){
 	foreach(s;key){
@@ -27357,11 +27408,9 @@ bool qUnfork(){
 	// From where in a row of the other state each place of a row gets its value.
 	auto from=new size_t[as];
 	from[]=size_t.max;
-	foreach(es,x;e.owner) if(x !is null&&x !is c&&there(x).slot!=size_t.max){
-		bool live=false;
-		foreach(y;e.key) if(y is x){ live=true; break; }
-		if(live) from[there(x).slot]=es;
-	}
+	foreach(x;e.key) x.mark=true; // (what is live there)
+	foreach(es,x;e.owner) if(x !is null&&x !is c&&x.mark&&there(x).slot!=size_t.max) from[there(x).slot]=es;
+	foreach(x;e.key) x.mark=false;
 	// Its rows are in order if its live columns count in the same order.
 	bool ordered=true;
 	{
@@ -27484,8 +27533,8 @@ void qSetAside(R)(ref QWait!R[] waiting,R ret){
 			if(x is null) return null;
 			auto c=qNew();
 			c.slot=x.slot; c.isLive=x.isLive; c.bit=x.bit; c.n=x.n;
-			foreach(ref o;qOwner) if(o is x) o=c;
-			foreach(ref k;qKey) if(k is x) k=c;
+			if(x.slot!=size_t.max) qOwner[x.slot]=c;
+			if(x.isLive){ immutable at=qPlaceOf(x); qKey[at]=c; c.keyAt=at; }
 			if(qPart is x) qPart=c;
 			if(qFix is x) qFix=c;
 			if(qConst is x) qConst=c;
@@ -27672,9 +27721,23 @@ void qEach(R)(R q,scope void delegate(Col) dg){
 T qFirst(T,R)(R q){ T v; if(qN) qGather(v,q,0); return v; }
 void qNeedAll(R)(R q,Col mask){ qEach(q,(Col c){ qNeed(c,mask); }); }
 void qLiveAll(R)(R q){ qEach(q,(Col c){ c.live=true; }); }
+// The columns of a variable go, or those of them that are not marked.
+void qLetGo(R)(R q,bool unmarked=false){
+	static if(!is(R==Col)&&!is(R==QS)&&!is(R==QU)) if(qN>1||qPart !is null){
+		size_t n=0;
+		qEach(q,(Col c){ if(c.isLive&&!(unmarked&&c.mark)) n++; });
+		if(n>=(qChecking?2:16)){
+			auto cs=new Col[n];
+			n=0;
+			qEach(q,(Col c){ if(c.isLive&&!(unmarked&&c.mark)) cs[n++]=c; });
+			qSetDead(cs);
+		}
+	}
+	qEach(q,(Col c){ if(!(unmarked&&c.mark)) qRelease(c); });
+}
 // The variable ends: its columns go.
 void qDrop(R)(ref R q){
-	qEach(q,(Col c){ qRelease(c); });
+	qLetGo(q);
 	q=R.init;
 }
 R qTake(R)(ref R q){ auto r=q; q=R.init; return r; }
@@ -27725,12 +27788,17 @@ R qOf(R,V)(V v){
 }
 // What holds two arrays holds the one that they are joined to.
 E[] qJoined(E)(E[] a,E[] b){ auto r=qArray!E(a.length+b.length); r[0..a.length]=a[]; r[a.length..$]=b[]; return r; }
+// The same where the first one goes on as the variable that it is: D leaves room behind an array that has grown, so not every
+// time are all of its components copied.
+void qExtend(E)(ref E[] a,E[] b){ if(b.length) a~=b; }
 // The variable is held in `next` from here on; what it was held in before
 // and is not part of that goes.
 void qRebind(R)(ref R var,R next){
-	qEach(next,(Col c){ c.mark=true; });
-	qEach(var,(Col c){ if(!c.mark) qRelease(c); });
-	qEach(next,(Col c){ c.mark=false; });
+	if(!qUnset(var)){ // (`x := x`, as something else: what held it has been taken already)
+		qEach(next,(Col c){ c.mark=true; });
+		qLetGo(var,true);
+		qEach(next,(Col c){ c.mark=false; });
+	}
 	var=next;
 }
 // The layout again, with the same columns: what a block of a quantum
@@ -28424,9 +28492,11 @@ void qMeasureCols(scope Col[] cs,bool on){
 	}
 	qNarrowNow();
 	qReal();
-	bool among(Col c){ foreach(x;cs) if(x is c) return true; return false; }
+	foreach(c;cs) c.mark=true;
 	bool all=true;
-	foreach(c;qKey) if(!among(c)){ all=false; break; }
+	foreach(c;qKey) if(!c.mark){ all=false; break; }
+	immutable byPart=qPart !is null&&qPart.mark;
+	foreach(c;cs) c.mark=false;
 	auto part=qPart;
 	if(all){
 		// They are all that tells the rows apart: the one that the outcome picks is all that stays.
@@ -28445,7 +28515,7 @@ void qMeasureCols(scope Col[] cs,bool on){
 		qOneRow();
 		return;
 	}
-	if(part !is null&&among(part)){ immutable r=qMeasurePart(); qConst=null; qOutcome(part,r); }
+	if(byPart){ immutable r=qMeasurePart(); qConst=null; qOutcome(part,r); }
 	auto slots=new size_t[cs.length];
 	size_t m=0;
 	foreach(c;cs) if(c !is part) slots[m++]=c.slot;
@@ -30366,10 +30436,9 @@ void qGiveBack(const(long)* from,Col c,size_t lo,size_t n){
 Col[] qWritten;
 void qWritesFirst(scope Col[] cols...){ qWritten=qWritten[0..0]; qWritten.assumeSafeAppend(); foreach(c;cols) qWritten~=c; }
 void qWritesOf(Col[] of,scope const(long)[][] tables...){
-	static bool[] seen;
-	if(seen.length<of.length) seen.length=of.length;
-	seen[0..of.length]=false;
-	foreach(t;tables) foreach(k;t) if(!seen[cast(size_t)k]){ seen[cast(size_t)k]=true; qWritten~=of[cast(size_t)k]; }
+	immutable before=qWritten.length;
+	foreach(t;tables) foreach(k;t){ auto c=of[cast(size_t)k]; if(!c.mark){ c.mark=true; qWritten~=c; } }
+	foreach(c;qWritten[before..$]) c.mark=false;
 }
 void qNeedThose(Col mask){ foreach(c;qWritten) qNeed(c,mask); }
 // The index of such a component, computed before the rows: it has to be one.
@@ -30383,25 +30452,47 @@ long qPlaceIn(I)(I index,size_t length,uint at=0){
 struct QParts{
 	Col[] of;
 	size_t lo, n;
-	long* words;
-	ubyte* state; // 1: it is there, 2: and was written
+	QPartsRoom* room;
 	long* at(long k){
-		auto w=words+cast(size_t)k*qMost;
-		if(!state[cast(size_t)k]){ qTake(w,of[cast(size_t)k],lo,n); state[cast(size_t)k]=1; }
+		immutable p=room.place[cast(size_t)k];
+		if(p) return room.rows(p-1);
+		immutable j=room.count;
+		if(j==room.asked.length) room.asked.length=2*j+16;
+		if(j%16==0&&j/16==room.blocks.length){
+			auto b=(new long[16*qMost+8]).ptr;
+			while(cast(size_t)b&63) b++;
+			room.blocks~=b;
+		}
+		room.asked[j]=QPartsRoom.Asked(cast(size_t)k); room.count=j+1;
+		room.place[cast(size_t)k]=cast(uint)(j+1);
+		auto w=room.rows(j);
+		qTake(w,of[cast(size_t)k],lo,n);
 		return w;
 	}
-	long* to(long k){ auto w=at(k); state[cast(size_t)k]=2; return w; }
-	void back(){ foreach(k,c;of) if(state[k]==2) qGiveBack(words+k*qMost,c,lo,n); }
+	long* to(long k){ auto w=at(k); room.asked[room.place[cast(size_t)k]-1].written=true; return w; }
+	void back(){
+		foreach(j,ref a;room.asked[0..room.count]) if(a.written) qGiveBack(room.rows(j),of[a.k],lo,n);
+		room.empty();
+	}
+}
+// What a thread has for them: which components are there, in the order that they were asked for, and their rows (16 to a
+// block, which stays where it is). An array can have many more components than a statement has to do with.
+struct QPartsRoom{
+	struct Asked{ size_t k; bool written; }
+	uint[] place; // where a component is, counted from 1; 0: it is not there
+	Asked[] asked;
+	size_t count;
+	long*[] blocks;
+	long* rows(size_t j){ return blocks[j/16]+j%16*qMost; }
+	void empty(){ foreach(ref a;asked[0..count]) place[a.k]=0; count=0; }
 }
 QParts qPartsOf(Col[] of,size_t lo,size_t n,size_t number){
-	static long[][] words;
-	static ubyte[][] states;
-	if(words.length<=number){ words.length=number+1; states.length=number+1; }
-	if(states[number].length<of.length){ states[number]=new ubyte[of.length]; words[number]=new long[of.length*qMost+8]; }
-	states[number][0..of.length]=0;
-	auto p=words[number].ptr;
-	while(cast(size_t)p&63) p++;
-	return QParts(of,lo,n,p,states[number].ptr);
+	static QPartsRoom*[] rooms;
+	while(rooms.length<=number) rooms~=new QPartsRoom;
+	auto r=rooms[number];
+	r.empty(); // (if a statement stopped in the middle)
+	if(r.place.length<of.length) r.place.length=of.length;
+	return QParts(of,lo,n,r);
 }
 // (`re` and `im` have room for them, but are elsewhere if they are arrays already.)
 void qTakeAmps(ref double* re,ref double* im,size_t lo,size_t n){

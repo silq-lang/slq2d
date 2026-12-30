@@ -1,0 +1,39 @@
+// Arrays of many components in a superposition: each has a column, and what is done to one of them does not go over the others.
+def zeros(n:!ℕ){ r:=[]:𝔹[]; for i in 0..n{ r~=[0:𝔹]; } return r; }
+def some(n:!ℕ){ r:=zeros(n); for i in 0..n{ if i%9=1{ r[i]:=H(r[i]); } } return r; }
+def words(){ x:=vector(20,0:!int[32]) as int[32]^20; x[1][0]:=H(x[1][0]); x[12][3]:=H(x[12][3]); if x[1][0]{ x[4]+=5; } return x; }
+def kept(const x:int[32]^20)lifted:int[32]^20{ return x; }
+// A loop over the components, under a quantum condition: one statement per row each time.
+def a1(){ k:=H(0:𝔹); x:=vector(20,0:!int[32]) as int[32]^20; for i in 0..20{ if k{ x[i]=i as !int[32]; } } return (k,x); }
+def a2(){ k:=H(0:𝔹); x:=vector(20,0:!int[32]) as int[32]^20; for i in 0..20{ if k{ x[i]=1:int[32]; }else{ x[19-i]=2:int[32]; } } return (k,x); }
+def a3(){ k:=H(0:𝔹); x:=vector(4,0:!int[8]) as int[8]^4; for i in 0..4{ if k{ j:=i+1; x[i]=1:int[8]; if x[j%4]=1{ x[i]=5:int[8]; } } } return (k,x); }
+def a4(){ k:=H(0:𝔹); x:=vector(20,0:!int[32]) as int[32][]; for i in 0..20{ if k{ x[i]=1:int[32]; phase(0.1); } } return (k,x); }
+def a5(){ k:=H(0:𝔹); x:=zeros(20); for i in 0..20{ if k{ x[i]:=X(x[i]); } } for i in 0..19{ if x[19]{ x[i]:=X(x[i]); } } return (k,x); }
+// Arrays that come and go, before others and behind them, and the order of what stays.
+def b1(){ x:=some(20); y:=some(18); z:=dup(x); forget(x=z); y[1]:=H(y[1]); return (y,z); }
+def b2(){ x:=some(20); y:=some(18); z:=dup(x)~dup(y); w:=H(0:𝔹); forget((x,y)=(z[0..20],z[20..38])); w:=H(w); z[10]:=H(z[10]); return (w,z); }
+def b3(){ x:=words(); (a,b):=(x[0..3],x[3..20]); c:=dup(b); forget(b=c); a[1][0]:=H(a[1][0]); return (c,a); }
+def b4(){ x:=some(19); h:=H(0:𝔹); y:=dup(x); if h{ y[1]:=X(y[1]); } forget(x=let{ w:=dup(y); if h{ w[1]:=X(w[1]); } } in w); h:=H(h); return (h,y); }
+def b5(){ x:=some(20); r:=measure(dup(x[0])); y:=some(20); z:=dup(x); forget(x=z); return (y,z,r); }
+def b6(){ x:=some(20); y:=vector(20,0:!int[32]) as int[32]^20; for i in 0..20{ if x[i]{ y[i]+=i; } } z:=kept(y); forget(y=z); return (z,x); }
+// A function that returns under quantum conditions, row by row and on the state.
+def early(const k:𝔹,const x:int[32]^20)qfree:int[32]^20{ y:=dup(x); if k{ y[5]=7:int[32]; return y; } y[6]=8:int[32]; return y; }
+def c1(){ k:=H(0:𝔹); x:=vector(20,1:!int[32]) as int[32]^20; y:=early(k,x); z:=dup(y); forget(y=early(k,x)); k:=H(k); return (k,z,x); }
+def turns(const k:𝔹,x:int[32]^20)mfree:int[32]^20{ if k{ x[5]+=x[4]; phase(π/3); return x; } x[6][1]:=H(x[6][1]); return x; }
+def c2(){ k:=H(0:𝔹); x:=turns(k,words()); return (k,x); }
+def c3(){ k:=H(0:𝔹); x:=turns(k,words()); l:=H(0:𝔹); y:=turns(l,x); return (k,l,y); }
+def loop(const k:uint[2],x:int[32]^20)mfree:int[32]^20{ for i in 0..4{ if k=i{ x[i][0]:=H(x[i][0]); return x; } x[i+4]+=1; } return x; }
+def c4(){ k:=0:uint[2]; k[0]:=H(k[0]); k[1]:=H(k[1]); x:=loop(k,words()); return (k,x); }
+// Appending: what another variable has of the same memory stays what it is.
+def d1(){ x:=words(); (a,b):=(x[0..10] as int[32][],x[10..20] as int[32][]); a~=[7:int[32]]; b~=[8:int[32]]; a~=[dup(b[2])]; return (a,b); }
+def d2(){ x:=words(); (a,b):=(x[0..10] as int[32][],x[10..20] as int[32][]); b~=[1:int[32],0:int[32]]; a~=[1:int[32]]; b~=[9:int[32]]; a[0]+=1; b[0]+=2; return (a,b); }
+def d3(){ x:=[]:𝔹[]; y:=[]:𝔹[]; for i in 0..20{ x~=[H(0:𝔹)]; if i%7≠0{ x[i]:=H(x[i]); } y~=[dup(x[i])]; } return (x,y); }
+def d4(){ x:=some(10); y:=dup(x); x~=y; x~=[0:𝔹]; x[20]⊕=x[1]; return x; }
+def d5(){ r:=[]:𝔹[][]; for i in 0..3{ r~=[some(2)]; r[i]~=[1:𝔹]; } return r; }
+// Measured at once.
+def e1(){ x:=some(20); y:=dup(x); m:=measure(y); r:=dup(x); forget(r=m); forget(x=m); return m.length; }
+def e2(){ x:=some(20); k:=H(0:𝔹); for i in 0..20{ x[i]⊕=k; } m:=measure(x); return (m.length,m[0]⊕measure(k)); }
+// A block that a constant never lets run is nothing that the function does, which returns under a quantum condition before it.
+BOOM:=0;
+def rules(const k:𝔹,const x:int[32]^20)lifted:int[32]^20{ y:=dup(x); if k{ y[1]=1:int[32]; return y; } if BOOM=1{ y[2]=2:int[32]; } y[3]+=1; return y; }
+def f1(){ k:=H(0:𝔹); x:=words(); y:=rules(k,x); return (k,x,y); }

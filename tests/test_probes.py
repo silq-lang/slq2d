@@ -1742,6 +1742,32 @@ class ProbeTests(unittest.TestCase):
                 differential.compare_failures(self, self.tools, PROBES, "inplace.slq",
                                               [(call, "index out of bounds") for call in ("c7(4)", "c7(9)", *(f"f{k}()" for k in range(1, 8)))])
 
+    def test_arrays_of_many_components(self):
+        # Arrays that are a column for each component, as those of a game's level: each statement takes what the components
+        # that it has to do with take, however many there are; and what is done to all of them, once for each.
+        text = (PROBES / "manycolumns.slq").read_text(encoding="utf-8")
+        calls = [f"{name}()" for name in re.findall(r"(?m)^def ([a-f]\d)\(\)", text)]
+        self.assertGreater(len(calls), 20)
+        self.superposed("manycolumns.slq", calls, "manycolumns")
+        shown = subprocess.run([self.tools.slq2d, "--run=f1()", f"--emit-d={self.work / 'shown.d'}", str(PROBES / "manycolumns.slq")],
+                               text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300, check=False,
+                               env={**os.environ, "SLQ2D_SHOW": "1"})
+        self.assertIn("slq_rules", shown.stderr)
+        self.assertNotIn("slq_rules (on a superposition)", shown.stderr)
+        head = "def main(){ k:=H(0:𝔹); x:=vector(N,0:!int[32]) as int[32]^N; "
+        for name, body in {
+                "loops": "for i in 0..N{ if k{ x[i]=1:int[32]; } } for i in 0..N{ if k{ x[i]=0:int[32]; } }",
+                "swaps": "if k{ x[0]=5:int[32]; } for i in 0..N-1{ (x[i],x[i+1]):=(x[i+1],x[i]); } if k{ x[N-1]-=5; }",
+                "copies": "if k{ x[3]=1:int[32]; } y:=dup(x); forget(x=y); x:=y; if k{ x[3]=0:int[32]; }",
+                "appends": "y:=[]:𝔹[]; for i in 0..N{ y~=[dup(k)]; } for i in 0..N{ if k{ y[i]:=X(y[i]); } } forget(y=vector(N,0:!𝔹));"}.items():
+            with self.subTest(name):
+                path = self.work / f"long_{name}.slq"
+                path.write_text((head + body + " forget(x=vector(N,0:!int[32])); k:=H(k); return measure(k); }").replace("N", "20000"), encoding="utf-8")
+                binary = self.work / f"long_{name}"
+                subprocess.run([self.tools.slq2d, "--exe=" + str(binary), str(path)], timeout=300, check=True)
+                # (Each takes some hundredths of a second, and took minutes or gigabytes where a statement went over all components.)
+                self.assertEqual(subprocess.run([str(binary)], text=True, stdout=subprocess.PIPE, timeout=20, check=True).stdout, "0\n")
+
     def test_random_statements_on_components_of_arrays(self):
         # Programs that tests/random_arrays.py makes up.
         import random_arrays
