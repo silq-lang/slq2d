@@ -1,0 +1,28 @@
+// Patterns that split a value of which the program knows the components, where only the running program knows the lengths of
+// the parts: values without components, and with components of several types.
+def a1(){ y:=vector(0,0:𝔹); i:=0; (l:𝔹^i)~(r):=y; return (l,r); }
+def a2(){ y:=vector(1,0:𝔹); i:=0; (l:𝔹^i)~(m,)~(r):=y; return (l,m,r); }
+def a3(i:!ℕ){ x:=(1,2.5); (a:!ℝ^i)~(b:!ℝ^(2 sub i)):=x; return (a,b); }
+def a4(i:!ℕ){ x:=(1,2,2.5); (a:!ℝ^i)~(b:!ℝ^(3 sub i)):=x; return (a,b); }
+def a5(i:!ℕ){ x:=(); (a:!ℝ^i)~(b:!ℝ^(0 sub i)):=x; return (a,b); }
+def a6(i:!ℕ){ x:=(1,2.5); (a:!ℕ^i)~(b:!ℝ^(2 sub i)):=x; return (a,b); }
+def a7(i:!ℕ){ x:=[1,2,3]; (a:!ℝ^i)~(b):=x; return (a,b); }
+def b1(i:!ℕ){ x:=(true:!𝔹,H(0:𝔹)); (a:𝔹^i)~(b:𝔹^(2 sub i)):=x; return (a,b); }
+def b2(i:!ℕ){ y:=vector(2,0:𝔹); with { (l:𝔹^i)~(m,)~(r):=y; } do { m:=H(m); } return y; }
+// These fail: a part is longer than the whole; and of a part that has no type, that is said first.
+def f1(){ y:=vector(0,0:𝔹); i:=0; (l:𝔹^i)~(m,)~(r):=y; return (l,m,r); }
+def f2(i:!ℕ){ y:=vector(0,0:𝔹); with { (l:𝔹^i)~(m,)~(r):=y; } do { m:=H(m); } return y; }
+def f3(i:!ℕ){ x:=(1,2.5); (a:!ℝ^i)~(b):=x; return (a,b); }
+def f4(i:!ℕ){ x:=(1,2,3); (a:!ℝ^i)~(b):=x; return (a,b); }
+// What a call on the left is given is converted to what the function gives: an array for something without components has to have none.
+def same[n:!ℕ](x:𝔹^n){ return x; }
+def with_[n:!ℕ](x:𝔹^n,y:𝔹){ return (x,y); }
+def r1(){ same[0](x):𝔹[]:=[1,0,1]:𝔹[]; return x; }
+def r2(){ same[0](x):=[1,0,1]:𝔹[]; return x; }
+def r3(){ same[2](x):𝔹[]:=[1,0,1]:𝔹[]; return x; }
+def r4(k:!ℕ){ z:=vector(k,0:𝔹):𝔹[]; same[0](x):=z; return x; }
+def r5(k:!ℕ){ z:=(vector(k,0:𝔹):𝔹[],1:𝔹); with_[0](x,y):=z; return (x,y); }
+def r6(n:!ℕ){ same[n](x):𝔹[]:=[1,0,1]:𝔹[]; return x; }
+def r7(){ y:=H(0:𝔹); same[0](x):𝔹[]:=[y]:𝔹[]; return x; }
+def r8(){ y:=H(0:𝔹); same[0](x):=[y]:𝔹[]; return x; }
+def r9(){ y:=H(0:𝔹); same[1](x):=[y]:𝔹[]; return x; }

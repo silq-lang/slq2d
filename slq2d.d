@@ -2469,7 +2469,9 @@ final class Emitter{
 		// A gate is undone where it is, by the gate that undoes it.
 		if(auto s=shapeOf(unwrap(ce.e))) if(!s.isSet&&gateName(s.fd)) return reverseMemo[key]=null;
 		Expression[] r;
-		if(pat !is de.e1&&de.e2.type&&ce.type&&narrows(ty(de.e2),ty(ce))){
+		// (An array for something that has no components, `f[0](x):=ys`: it has to have none.)
+		immutable noParts=de.e2.type&&ce.type&&oneValue(ty(ce))&&anyLength(ty(de.e2));
+		if((pat !is de.e1||noParts)&&de.e2.type&&ce.type&&(narrows(ty(de.e2),ty(ce))||noParts&&isQuantum(ty(de.e2)))){
 			// A qubit where the function gives something classical: it has to be the same in every basis state.
 			auto value=de.e2;
 			if(!cast(Identifier)bare(value)){
@@ -2495,10 +2497,16 @@ final class Emitter{
 			r~=check;
 			de=defined(de.e1,value,de.loc);
 		}
-		try r~=lowerReverse(de,ce);
+		try r~=lowerReverse(de,ce,noParts);
 		catch(ReverseFailure f){ auto fe=new FailExp(f.msg,f.said); fe.loc=de.loc; fe.type=unit; r~=fe; }
 		{ import std.process: environment; if(environment.get("SLQ2D_SHOW","").length) stderr.writeln("// ",e," becomes ",r); }
 		return reverseMemo[key]=r;
+	}
+	// Whether values of a type are arrays or vectors of a length that it does not say, and not all the same.
+	static bool anyLength(Expression t){
+		t=unclassical(t);
+		auto vt=cast(VectorTy)t;
+		return !oneValue(t)&&(cast(ArrayTy)t||vt&&!vt.num.asIntegerConstant());
 	}
 	// Whether something is quantum in a value of the type `have` that is classical in the type `want`.
 	static bool narrows(Expression have,Expression want){
@@ -2521,11 +2529,11 @@ final class Emitter{
 		string said;
 		this(string msg,string said=null){ super(msg); this.said=said; }
 	}
-	Expression[] lowerReverse(DefineExp de,CallExp ce){
+	Expression[] lowerReverse(DefineExp de,CallExp ce,bool noParts=false){
 		static void fail(string msg="reversed function call not yet supported"){ throw new ReverseFailure(msg); }
 		auto loc=de.loc;
 		Expression rhs=de.e2;
-		if(de.e1 !is ce){
+		if(de.e1 !is ce||noParts){
 			// The value is converted to the type of what the call would give.
 			auto ta=new TypeAnnotationExp(rhs,ce.type,TypeAnnotationType.coercion);
 			ta.type=ce.type; ta.loc=loc; // (what fails is the statement)
@@ -10841,6 +10849,9 @@ final class Emitter{
 	// λ(y:!ℕ)⇒y; }`); a value of the type `𝟙` the same.
 	void computeUnused(Expression e){
 		bool inert(Expression x){
+			// (An array that is converted to something else has to be as long as that.)
+			for(auto ta=cast(TypeAnnotationExp)x;ta;ta=cast(TypeAnnotationExp)ta.e)
+				if(ta.type&&ta.e.type&&anyLength(ty(ta.e))&&!anyLength(ty(ta))) return false;
 			x=bare(x);
 			if(!x||cast(Identifier)x||cast(LambdaExp)x||cast(LiteralExp)x||cast(Type)x||cast(HeldExp)x) return true;
 			if(auto ae=cast(AltExp)x) return inert(ae.f);
@@ -12749,6 +12760,12 @@ final class Emitter{
 		if(!a||!b||!isTypeTy(a.dom)) return false;
 		return a==b||a.toString().replace("!","")==b.toString().replace("!","");
 	}
+	// A value that is laid out in another way than the type that it is converted to, with all of its numbers: also those in what is laid
+	// out the same inside. (`number`: of the type that it was made with, `n`: of the other.)
+	string allKinds(string given,CTy from,CTy t,string number,int n,Expression at){
+		auto code=coerce(given,from,t,at,true);
+		return t.elems.any!(e=>(e.kind==K.array||e.kind==K.tuple)&&hasReals(e))?asKinds(code,t,number,n):code;
+	}
 	// The value of an expression (`given`, laid out as its type) converted to
 	// a type. One that has the type already stays as it is (see `kinded`).
 	string converted(Expression x,string given,Expression to,CTy t,Expression at){
@@ -12762,11 +12779,7 @@ final class Emitter{
 			string variable;
 			auto number=valueNumber(x,variable);
 			immutable n=typeNumber(memberFor(to,ty(x)));
-			string all(){
-				if(from.key()==t.key()) return asKinds(given,t,number,n);
-				auto code=coerce(given,from,t,at,true);
-				return t.elems.any!(e=>(e.kind==K.array||e.kind==K.tuple)&&hasReals(e))?asKinds(code,t,number,n):code; // (what is laid out the same inside)
-			}
+			string all(){ return from.key()==t.key()?asKinds(given,t,number,n):allKinds(given,from,t,number,n,at); }
 			if(variable.length){
 				askNumber(variable);
 				auto tmp=freshLocal(t);
@@ -16934,7 +16947,16 @@ final class Emitter{
 		}
 		if(auto ce=cast(CatExp)lhs) if(!vt.never&&(cty(ty(ce.e1),ce.e1).never||cty(ty(ce.e2),ce.e2).never)){
 			// A part that is ⊥ makes the pattern ⊥: the simulator converts the whole value to it, which fails there, for
-			// the whole definition. (It names the type of the value; here that of what gives it.)
+			// the whole definition. (It names the type of the value; here that of what gives it. Before that it looks whether there
+			// are as many components as the other part takes.)
+			if(vt.kind==K.tuple&&!vt.typeVal||vt.kind==K.array||vt.kind==K.bits) if(auto takes=partLength(cty(ty(ce.e1),ce.e1).never?ce.e2:ce.e1)){
+				if(vt.kind==K.array){
+					auto src=freshLocal(vt);
+					line(src~" = "~value~";");
+					value=src;
+				}
+				line(format("cast(void)slqSplit(%s,%s,-1L);",vt.kind==K.array?value~".length":text(vt.kind==K.bits?vt.bits:vt.elems.length),takes));
+			}
 			string what=given&&given.type?given.type.toString():null;
 			if(what=="!ℕ") what="!ℤ";
 			auto at=definition&&definition.e1 is lhs?cast(Expression)definition:lhs;
@@ -16980,6 +17002,19 @@ final class Emitter{
 				scope(exit) splitType=null;
 				assign(lhs,whole,at,define);
 				return;
+			}
+			// (What has no components, or components of several types that all become ones of the type that both parts have, is split as
+			// an array where only the program that runs knows the lengths of the parts.)
+			if(vt.kind==K.tuple&&!vt.typeVal){
+				auto p1=cty(ty(ce.e1),ce.e1), p2=cty(ty(ce.e2),ce.e2);
+				if(p1.kind==K.array&&p2.kind==K.array&&!ty(ce.e1).isTupleTy()&&!ty(ce.e2).isTupleTy()&&(!vt.elems.length||p1.elems[0].key()==p2.elems[0].key())){
+					auto at=CTy(K.array,0,false,[p1.elems[0]]);
+					auto whole=coerce(value,vt,at,lhs);
+					splitType=from;
+					scope(exit) splitType=null;
+					assign(lhs,whole,at,define);
+					return;
+				}
 			}
 			if(vt.kind==K.tuple){
 				auto p1=cty(ty(ce.e1),ce.e1), p2=cty(ty(ce.e2),ce.e2);
@@ -19660,7 +19695,7 @@ final class Emitter{
 					line(format("if (%s) {",isOf(number,asked))); indent++;
 					line(tmp~" = "~coerce(code,st,curRet,re.e,false)~";"); indent--;
 					line("} else {"); indent++;
-					line(tmp~" = "~(slotClass(st)==slotClass(curRet)?asKinds(code,curRet,number,asked):coerce(code,st,curRet,re.e,true))~";"); indent--;
+					line(tmp~" = "~(slotClass(st)==slotClass(curRet)?asKinds(code,curRet,number,asked):allKinds(code,st,curRet,number,asked,re.e))~";"); indent--;
 					line("}");
 					returnNumber=format("%s ? %s : 1",isOf(number,asked),number);
 					returnLine(tmp);
@@ -19680,6 +19715,9 @@ final class Emitter{
 					failed=true;
 					return;
 				}
+				returnLine(allKinds(expr(re.e),cty(ty(re.e),re.e),curRet,number,asked,re.e));
+				failed=true;
+				return;
 			}
 			returnLine(exprAs(re.e,curRet,true));
 			failed=true;

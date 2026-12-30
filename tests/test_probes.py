@@ -715,6 +715,13 @@ class ProbeTests(unittest.TestCase):
     def test_closures_keep_their_arrays(self):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["keptarrays.slq"], [f"a{k}()" for k in range(1, 11)] + ["b1()", "b2()", "b3()"], "keptarrays")
 
+    def test_numbers_in_what_a_function_gives(self):
+        calls = [f"{name}()" for name in re.findall(r"(?m)^def ([a-e]\d)\(\)", (PROBES / "returnedkinds.slq").read_text(encoding="utf-8"))]
+        self.assertGreater(len(calls), 35)
+        for small in ({}, {"SLQ2D_LONG_TUPLE": "2"}):
+            with self.subTest(small=small), mock.patch.dict(os.environ, small):
+                differential.compare_expressions(self, self.tools, self.work, PROBES, ["returnedkinds.slq"], calls, "returnedkinds" + "small" * len(small))
+
     def test_components_that_were_made_with_another_type(self):
         text = (PROBES / "componentkinds.slq").read_text(encoding="utf-8")
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["componentkinds.slq"], [f"{name}()" for name in re.findall(r"(?m)^def ([a-c]\d)\(\)", text)], "componentkinds")
@@ -1105,6 +1112,18 @@ class ProbeTests(unittest.TestCase):
         self.superposed("splitannotations.slq", [f"a{k}()" for k in (16, 17, 19, 21, 22, 23, 25, 26, 35)], "splitannotationstates")
         message = "negative value not representable as a natural number"
         differential.compare_failures(self, self.tools, PROBES, "splitannotations.slq", [(f"a{k}()", message) for k in (1, 4, 5, 7, 11, 12, 18, 20, 27, 31, 37, 39)])
+
+    def test_parts_whose_lengths_the_running_program_knows(self):
+        for small in ({}, {"SLQ2D_LONG_TUPLE": "2"}):
+            with mock.patch.dict(os.environ, small):
+                differential.compare_expressions(self, self.tools, self.work, PROBES, ["splitlengths.slq"], [
+                    "a1()", "a2()", "a3(0)", "a3(1)", "a3(2)", "a4(0)", "a4(1)", "a4(3)", "a5(0)", "a6(0)", "a6(1)", "a6(2)", "a7(1)", "r4(0)", "r5(0)", "r6(3)"], "splitlengths" + "small" * len(small))
+                self.superposed("splitlengths.slq", ["b1(0)", "b1(1)", "b1(2)", "b2(0)", "b2(1)", "r9()"], "splitlengthstates" + "small" * len(small))
+                differential.compare_failures(self, self.tools, PROBES, "splitlengths.slq", [
+                    (call, "result of sub is negative") for call in ("a3(3)", "a4(4)", "a5(1)", "a7(4)", "b1(3)", "b2(2)", "f1()", "f2(0)", "f2(1)")] + [
+                    ("f3(1)", "cannot convert `!𝔹 × !ℚ` to `⊥`"), ("f4(0)", "cannot convert `!𝔹 × !ℕ × !ℕ` to `⊥`"), ("f3(3)", "need at least 3 elements to split, only got 2"), ("f4(4)", "need at least 4 elements to split, only got 3")] + [
+                    (call, "length mismatch for conversion to vector") for call in ("r1()", "r2()", "r3()", "r4(3)", "r5(2)", "r6(0)", "r6(1)")] + [
+                    (call, "cannot convert quantum value to classical value when reversing a function call: the value differs between basis states") for call in ("r7()", "r8()")])
 
     def test_statements_that_move_the_rows_of_a_full_state(self):
         # `x += y` and the like make other rows of the same state: amplitudes change places. Where they do not, as some rows

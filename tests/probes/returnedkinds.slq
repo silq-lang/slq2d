@@ -1,0 +1,75 @@
+// What a function gives is converted to its type, with all the numbers in it: `[p]` for a `p:!ℝ[]` that was made of rational numbers
+// becomes one of the type `!ℝ[][]`, and so does what `p` has. Without a type, it stays as it is.
+def g(p:!ℝ[]×!ℝ):!ℝ[][]{ return [p[0]]; }
+def g1(p:!ℝ[]×!ℝ):!ℝ[]{ return p[0]; }
+def g2(p:!ℝ[]×!ℝ){ return p; }
+def g3(p:!ℝ[]):!ℝ[][]{ return [p]; }
+def g4(p:!ℝ[]×!ℝ){ x:=p[0]; return [x]; }
+def g5(p:!ℝ[]×!ℝ){ return [p[0]]; }
+def g6(p:!ℝ[]×!ℝ):!ℝ[][]{ for i in 0..2{ x:=1; } return [p[0]]; }
+def g7(p:!ℝ[]×!ℝ):!ℝ[]×!ℝ{ return (p[0],1); }
+def h1(p:!ℝ[]){ return [p]:!ℝ[][]; }
+def h2(p:!ℝ[]){ y:=[p]:!ℝ[][]; return y; }
+def h3(p:!ℝ[]){ return (p,1):!ℝ[]×!ℝ; }
+def h4(p:!ℝ[]){ return [p,p]:!ℝ[][]; }
+def h5(p:!ℝ[]){ return [[1.5],p]:!ℝ[][]; }
+def h6(p:!ℝ[]){ return (p,p):(!ℝ[])^2; }
+def h7(p:!ℝ[]):(!ℝ[])^1{ return [p]; }
+def h8(p:!ℝ[]):!ℝ[]×!ℝ[]{ return (p,p); }
+def h9(p:!ℝ[]){ y:=[p]; return y:!ℝ[][]; }
+def i1(p:!ℝ[]):!ℝ[][]{ y:=[p]; return y; }
+def i2(p:!ℝ[]):!ℝ[][]{ y:=[p]; y~=[p]; return y; }
+def i3(p:!ℝ[]):!ℝ[][]{ return [p]~[p]; }
+def i4(p:!ℝ[]):!ℝ[][]{ y:=[p]:!ℝ[][]; return y; }
+def i5(p:!ℝ[]):!ℝ[][]{ return if p.length=1 then [p] else [p,p]; }
+def i6(p:!ℝ^1):(!ℝ^1)[]{ return [p]; }
+def i7(p:!ℝ[]×!ℝ):(!ℝ[]×!ℝ)[]{ return [p]; }
+def i8(p:!ℝ[]){ return ([p],1):!ℝ[][]×!ℝ; }
+def i9(p:!ℝ[]):!ℝ[][]×!ℕ{ return ([p],1); }
+def j1(p:!ℝ[]×!ℝ):!ℝ[][]×!ℝ{ return ([p[0]],p[1]); }
+def j2(p:!ℝ[],q:!ℝ):!ℝ[][][]{ return [[p]]; }
+def j3(p:!ℝ[]):!ℂ[][]{ return [p]; }
+def j4(p:!ℝ[]):!ℝ[][]{ return []; }
+def j5(p:!ℝ[]):!ℝ[][]{ return [p,[]]; }
+def j6(p:!ℝ[]):(!ℝ[]×!ℕ)[]{ return [(p,1)]; }
+def j7(n:!ℕ,p:!ℝ[]):!ℝ[]^n{ return vector(n,p); }
+def j8(p:!ℝ[]):!ℝ[][]{ return vector(2,p); }
+def a0(){ return g(([0.5],1.5)); }
+def a1(){ return g1(([0.5],1.5)); }
+def a2(){ return g2(([0.5],1.5)); }
+def a3(){ return g3([0.5]); }
+def a4(){ return g4(([0.5],1.5)); }
+def a5(){ return g5(([0.5],1.5)); }
+def a6(){ return g6(([0.5],1.5)); }
+def a7(){ return g7(([0.5],1.5)); }
+def b0(){ return g(([0.5]:!ℝ[],1.5)); }
+def b1(){ x:=([0.5],1.5); return g(x); }
+def b2(){ x:=([0.5],1.5):!ℝ[]×!ℝ; return [x[0]]; }
+def b3(){ x:=([0.5],1.5); return [x[0]]; }
+def b4(){ x:=([0.5],1.5):!ℝ[]×!ℝ; return [x[0]]:!ℝ[][]; }
+def c1(){ return h1([0.5]); }
+def c2(){ return h2([0.5]); }
+def c3(){ return h3([0.5]); }
+def c4(){ return h4([0.5]); }
+def c5(){ return h5([0.5]); }
+def c6(){ return h6([0.5]); }
+def c7(){ return h7([0.5]); }
+def c8(){ return h8([0.5]); }
+def c9(){ return h9([0.5]); }
+def d1(){ return i1([0.5]); }
+def d2(){ return i2([0.5]); }
+def d3(){ return i3([0.5]); }
+def d4(){ return i4([0.5]); }
+def d5(){ return i5([0.5]); }
+def d6(){ return i6([0.5]); }
+def d7(){ return i7(([0.5],1.5)); }
+def d8(){ return i8([0.5]); }
+def d9(){ return i9([0.5]); }
+def e1(){ return j1(([0.5],1.5)); }
+def e2(){ return j2([0.5],1.5); }
+def e3(){ return j3([0.5]); }
+def e4(){ return j4([0.5]); }
+def e5(){ return j5([0.5]); }
+def e6(){ return j6([0.5]); }
+def e7(){ return j7(2,[0.5]); }
+def e8(){ return j8([0.5]); }

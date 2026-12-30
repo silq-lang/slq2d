@@ -135,6 +135,12 @@ class QasmTests(unittest.TestCase):
         printed = {self.output(program, f"--seed={seed}") for seed in range(16)}
         self.assertEqual(printed, {f" √1.0000000∠1.5707963 · |([{1 - c},0,0,0],{c})⟩\n" for c in range(2)})
 
+    def test_a_bit_that_is_set_after_a_measurement(self):
+        # (The gates of the `ccx` are written as one, so the table is not in the order of the program.)
+        ccx = "h q[2]; cx q[1], q[2]; tdg q[2]; cx q[0], q[2]; t q[2]; cx q[1], q[2]; tdg q[2]; cx q[0], q[2]; t q[1]; t q[2]; h q[2]; cx q[0], q[1]; t q[0]; tdg q[1]; cx q[0], q[1];"
+        program = self.file("set.qasm", f'OPENQASM 3.0;\ninclude "stdgates.inc";\nqubit[3] q;\nbit[2] c;\nx q[0]; x q[1];\n{ccx}\nc[0] = measure q[2];\nc[0] = 0;\nc[1] = measure q[2];\n')
+        self.assertEqual(self.output(program), " √1.0000000 · |([1,1,1],[0,1])⟩\n")
+
     def test_how_often_outcomes_come(self):
         os.environ.update({"SLQ2D_CACHE": str(self.work / "cache"), "SLQ_QASM_LATE": "1"})
         try:

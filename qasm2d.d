@@ -5512,6 +5512,7 @@ struct QaFuser{
 	uint[] last;                   // the group that touched a qubit last, plus 1
 	uint[] now;                    // which qubit is meant, after the exchanges before
 	bool moved;
+	bool measures;                 // a measurement stands there
 	const(uint)[] code;
 	uint matrix(ref const QaM m){
 		if(auto k=m in matrixAt) return *k;
@@ -5692,6 +5693,7 @@ struct QaFuser{
 		used=count=0;
 		others.n=0;
 		before.n=0;
+		measures=false;
 	}
 	QaList!uint alone, touched; // qubits of others
 	// It is written, after what has to come before it.
@@ -5940,6 +5942,7 @@ struct QaFuser{
 					auto w=c[p..p+1+2*n].dup;
 					foreach(ref x;w[1..1+n]) x=now[x];
 					stands(w,w[1..1+n],true);
+					measures=true;
 					p+=1+2*n;
 					break;
 				}
@@ -5952,7 +5955,8 @@ struct QaFuser{
 				}
 				case QaT.test: end(); to.put(c[p..p+7]); p+=7; jumps~=Jump(to[].length-1,to[].length,p+c[p-1]); break;
 				case QaT.jump: end(); to.put(c[p..p+2]); p+=2; jumps~=Jump(to[].length-1,to[].length,p+c[p-1]); break;
-				case QaT.set: to.put(c[p..p+6]); p+=6; break;
+				// (A bit can be one that something was measured into before.)
+				case QaT.set: if(measures) end(); to.put(c[p..p+6]); p+=6; break;
 				default: end(); to.put(c[p]); p++; break;
 			}
 		}
