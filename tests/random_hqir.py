@@ -139,7 +139,7 @@ def looks(number: int) -> str:
     """Tables, vectors of registers and of qubits, and indices in superposition: components are read, written and exchanged there."""
     rng = random.Random(f"looks {number}")
     w = rng.choice([1, 2, 2, 3, 3, 4])
-    n = 2**w if rng.random() < 0.8 else rng.randint(2, 2**w + 3)
+    n = 2**w if rng.random() < 0.6 else rng.randint(2, 2**w + 3)
     m = rng.choice([1, 2, 3, 5, 8, 33, 64, 70]) if rng.random() < 0.8 else rng.randint(1, 9)
     lines, loops = [], 0
     vectors = ["a", "b"][:rng.randint(1, 2)]
@@ -170,9 +170,14 @@ def looks(number: int) -> str:
         nonlocal loops
         tab = "\t" * indent
         x, v = rng.choice(indices), rng.choice(vectors)
-        kind = rng.randrange(16)
+        kind = rng.randrange(18)
         if kind <= 3:
             lines.append(f"{tab}y{rng.choice(['⊕', '+', '-'])}={value(x)};")
+        elif kind >= 16 and depth < 2:  # (nothing looks beyond the end)
+            lines.append(f"{tab}if {x}<{n}{{")
+            for _ in range(rng.randint(1, 2)):
+                statement(depth + 1, [*fixed, x], indent + 1)
+            lines.append(f"{tab}}}")
         elif kind <= 5:
             lines.append(f"{tab}{v}[{x}]{rng.choice(['⊕', '+', '-'])}={rng.choice(['y', str(rng.getrandbits(m)), f't[{x}]'])};")
         elif kind == 6:

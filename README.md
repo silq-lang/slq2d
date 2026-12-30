@@ -356,6 +356,7 @@ Several files are read as one program. The function that runs is `main` (`silq_f
 - A copy (`qbuiltin.dup`) has no bit. It is the original, until one of the two changes or the original goes.
 - A value that is split for the two blocks of a condition on a qubit keeps its bits in both, and where the halves are merged, only those that a block made are moved.
 - A word of the rows is there once something in it is not the same in all of them, and goes when its last qubit does.
+- A statement in a block that no row can be in, as its condition is known not to hold or two conditions contradict each other, is passed over, but for what is classical in it.
 
 **An index in a superposition.** HQIR has `t[i]` as a tree of copies under conditions on each bit of `i`, over all components of `t`, and a change of `x[i]` as one of exchanges. The machine makes one step of the list of it: each row looks for itself. In a state of few rows, or where the index could be beyond the end or the array is not known, it asks the rows first which components they want. What these have in common stays known, and of an array that changes only these get places in the rows, also if it has a million components. (If some row wants one that there is not, the functions run as they are written, up to the failure.) A hundred rounds of `x[i] += 3; i += 5;` for an `x` of 1,024 numbers in a state of four rows took 13.8 s before slq2d did that, and take 0.02 s.
 

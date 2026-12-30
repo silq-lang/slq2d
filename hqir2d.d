@@ -5044,11 +5044,13 @@ bool hqNativeQ(VFn* f,ref VS s,HV[] cv,HQ[] qv,HC h){
 			auto arr=swap?&qv[s.qia[0]]:&qv[s.qca[0]], ix=&qv[s.qca[swap?0:1]];
 			ulong i;
 			if(ix.t is null||ix.err||ix.t.n!=k||!fine(*arr,HT.vector(n,t))) return false;
-			if(!hqNumber(*ix,i)){
+			immutable known=hqNumber(*ix,i);
+			if(!known||i>=n){
 				if(!n||!t.n||(swap||f.rev)&&!fine(qv[s.qia[swap?1:0]],t)) return false;
-				if(ix.form==HQForm.known) return false; // (too large)
 				HqPick p;
-				immutable picked=hqPick(p,*ix,n,swap||arr.form!=HQForm.known?n*t.n:0,h,i);
+				// (There can be no such component where no row asks for one: `if i<n { … t[i] … }` for an `i` that is known.)
+				immutable beyond=known||ix.form==HQForm.known;
+				immutable picked=!beyond?hqPick(p,*ix,n,swap||arr.form!=HQForm.known?n*t.n:0,h,i):p.asked(h,1).any?HqPicked.no:HqPicked.none;
 				if(picked==HqPicked.no) return false;
 				if(picked!=HqPicked.one){
 					immutable none=picked==HqPicked.none;
@@ -6640,6 +6642,9 @@ private void hqVmStmt(VMode mode,Q)(ref VS s,HV[] cv,Q[] qv,Q[][] sv,HC ctl){
 			// what it would take goes as an error, and what it would make is one.)
 			bool err=s.qc.length&&k.err;
 			foreach(r;s.qca) err|=qv[r].err;
+			// (Nor is there anything to do where no row can be, as in a block whose condition is known not to hold: what
+			// the statement would make is not looked at by anything that rows get to.)
+			if(hcNever(k)&&(!s.crt.length||s.fl&VFl.whole)) err=true;
 			if(err){
 				foreach(r;s.qia) hqDropAll(qv[r],k);
 				if(s.fl&VFl.whole) hqVmWholeCls(s,cv);
