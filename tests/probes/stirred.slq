@@ -1,0 +1,17 @@
+// A counter that is made first and changes all the time, beside registers that are made after it and never change: it goes
+// behind them in the order of the rows. And two registers that change in turn, which stay where they are.
+def s1(){
+	k:=0:uint[4]; x:=0:uint[4]; y:=0:uint[3];
+	for i in 0..4 { x[i]:=H(x[i]); }
+	for i in 0..3 { y[i]:=H(y[i]); }
+	for i in 0..12 { if x[i%4] { k+=1; } if y[i%3] { k⊕=3; } k[i%4]:=rotX(0.3,k[i%4]); }
+	for i in 0..4 { x[i]:=H(x[i]); }
+	return (k,x,y);
+}
+def s2(){
+	x:=0:uint[4]; y:=0:uint[4]; f:=0:uint[2];
+	for i in 0..4 { x[i]:=H(x[i]); y[i]:=H(y[i]); }
+	if x[0]&&y[1] { f+=1; }
+	for i in 0..8 { x+=y; y⊕=5; if f[0] { y+=x; } x[i%4]:=rotY(0.2,x[i%4]); }
+	return (x,y,f);
+}

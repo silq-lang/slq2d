@@ -25714,6 +25714,8 @@ final class Col{
 	ulong born;             // when it began to hold the variable that it holds (see `qKeyBack`)
 	size_t goneAt=size_t.max; // when it stopped holding a variable, until it is written again (see `qReuse`)
 	bool taken;             // its place has gone to another one since then
+	bool stirred;           // its values have changed since the rows were in order
+	uint stirs;             // how often that has been so when they were put in order, the last times counting most (see `qKeyByStirs`)
 	Z n;                    // the modulus, for a column of residues
 	ulong fixed;            // bits that are known to be the same in all rows
 	ulong aside;            // and those of them that are in a superposition by themselves, which the rows do not say (see `QAside`)
@@ -26365,6 +26367,7 @@ void qTouch(Col c,Col mask){
 	}
 	if(!second) qDirty[0].lose(at);
 	qDirty[1].lose(at);
+	c.stirred=true;
 }
 // Which of the live columns one is.
 // (From the end: what came last is what is asked for most, as an ancilla.)
@@ -27909,12 +27912,40 @@ void qBucketSort(size_t lo,size_t hi,const(size_t)[] key){
 	auto src=qBuf+lo*st;
 	if(hi-lo>=2) qBucketInto(QRows(src,st),hi-lo,src,key);
 }
+// A program tends to change the same variables again and again, and others hardly ever. Rows that are out of order can be
+// put in any order that the columns make: a column that has changed much more often than another one of late counts less than
+// that one from here on, so that what counts more than what changes next is in order then, and only rows that agree on it are
+// sorted. (Much more often: twice as often and more than once. Of variables that change in turn, whichever counts more has
+// all rows sorted when it changes, and the others do not. Were each to go to the end as it changes, all of them would.)
+enum size_t qStirRows=64; // (in fewer rows it says nothing for the time)
+void qKeyByStirs(){
+	foreach(c;qKey){
+		c.stirs-=c.stirs/8;
+		if(c.stirred){ c.stirs+=32; c.stirred=false; }
+	}
+	if(qN0!=0&&qN0!=qN&&!(qDirty[0]&&qDirty[1])) return; // (one of two runs stays as it is)
+	size_t least=qKey.length;
+	foreach(r;0..2) if((r?qN-qN0:qN0)&&qDirty[r]&&qDirty[r].from<least) least=qDirty[r].from;
+	bool moved=false;
+	foreach(i;least..qKey.length){
+		auto c=qKey[i];
+		size_t at=i;
+		while(at>least&&qKey[at-1].stirs>=2*c.stirs+48){ qKey[at]=qKey[at-1]; at--; }
+		if(at==i) continue;
+		qKey[at]=c;
+		moved=true;
+	}
+	if(!moved) return;
+	foreach(j;least..qKey.length) qKey[j].keyAt=j;
+	foreach(ref d;qDirty) if(d&&d.from>least) d.from=least;
+}
 // Puts the runs that are not in order in order. Within a run the column that
 // tells the runs apart, or did, says nothing.
 void qSortRuns(){
 	if(!qDirty[0]&&!qDirty[1]) return;
 	auto outer=qCurrent;
 	qProfile("sorting rows");
+	if(qN>=qStirRows) qKeyByStirs();
 	auto temps=qTemps();
 	auto key=qKeySlots(temps,qPart !is null?qPart:qFix);
 	if(key.length) foreach(r;0..2) if(qDirty[r]){

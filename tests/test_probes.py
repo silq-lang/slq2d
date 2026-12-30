@@ -1864,6 +1864,18 @@ class ProbeTests(unittest.TestCase):
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300, check=False)
                 self.assertRegex(ran.stderr, rf"largest state {rows} rows")
 
+    def test_what_changes_often_counts_least(self):
+        # The order of the columns by which the rows are sorted, as the trace of the runtime has it.
+        import os
+        import subprocess
+        self.superposed("stirred.slq", ["s1()", "s2()"], "stirred")
+        for call, orders in {"s1()": ["0 1 2", "1 2 0"], "s2()": ["0 1 2"]}.items():
+            with self.subTest(call=call):
+                ran = subprocess.run([self.tools.slq2d, f"--run={call}", str(PROBES / "stirred.slq")], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     timeout=300, check=False, env={**os.environ, "SLQ_FULL_ROWS": "0", "SLQ_CHECK": "2"})
+                self.assertEqual(ran.returncode, 0, ran.stderr[-2000:])
+                self.assertEqual(sorted(set(re.findall(r"the runs in order: .* key ([\d ]+), out", ran.stderr))), orders)
+
     def test_random_programs_that_ask_late(self):
         # Programs that tests/random_asides.py makes up.
         import random_asides
