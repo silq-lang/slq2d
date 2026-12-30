@@ -2665,14 +2665,43 @@ final class Emitter{
 			if(!val) unsupported(ce,"reversed call with an argument of a type with one value whose size is computed");
 			units~=defined(arg,val,loc);
 		}
+		// Arguments that the function consumes, and that the type which it has here takes as classical ones, `1` and `0` in
+		// `f(1,0) := y;` for an `f := g:!𝔹×!𝔹 !→mfree 𝔹×𝔹` of a `g` on qubits: the statement has their values, and what the reversed
+		// function gives back is forgotten as these.
+		auto taken=oft.isConstForReverse.array;
+		bool given(size_t i){ return fc.length==taken.length&&!fc[i]&&taken[i]; }
+		immutable anyGiven=iota(taken.length).any!(i=>given(i));
+		Expression[] forgets;
+		Expression forgottenAs(Expression arg,Expression type){
+			type=rtIn(s.env,type);
+			auto name=new Identifier(Id.intern(format("`given%s_%s",reverseMemo.length,forgets.length)));
+			name.loc=arg.loc;
+			auto decl=new VarDecl(name);
+			decl.vtype=type; decl.loc=arg.loc;
+			decl.setSemCompleted();
+			Identifier use(){
+				auto x=new Identifier(name.id);
+				x.loc=arg.loc; x.meaning=decl; x.type=decl.vtype; x.constLookup=false;
+				x.setSemCompleted();
+				return x;
+			}
+			Expression.CopyArgs same={preserveSemantic:true};
+			auto value=new TypeAnnotationExp(arg.copy(same),type,TypeAnnotationType.coercion);
+			value.type=type; value.loc=loc; value.constLookup=true;
+			auto fe=new ForgetExp(use(),value);
+			fe.type=unit; fe.loc=loc;
+			forgets~=fe;
+			return use();
+		}
 		Expression constArg;
-		if(oft.nargs&&oft.isConstForReverse.all) constArg=ce.arg;
+		if(oft.nargs&&oft.isConstForReverse.all&&!anyGiven) constArg=ce.arg;
 		else if(!oft.isConstForReverse.any&&!fc.any){
 			if(!(rf.params.length==1&&rft.isConst==[false]&&!rft.isTuple)) fail();
 		}else if(!ft.isTuple){
-			if(!fc[0]) fail();
-			unitArg(ce.arg,ft.dom);
-			constArg=ce.arg;
+			if(fc[0]){
+				unitArg(ce.arg,ft.dom);
+				constArg=ce.arg;
+			}else if(!anyGiven) fail();
 		}else{
 			if(!oft.dom.isTupleTy) fail();
 			auto oc=oft.setTuple(true).isConstForReverse.array;
@@ -2720,13 +2749,14 @@ final class Emitter{
 		// What it gives back: the arguments that the function consumes.
 		Expression moved;
 		bool nothing=false;
-		if(!fc.any) moved=ce.arg;
+		if(!fc.any&&!anyGiven) moved=ce.arg;
+		else if(!ft.isTuple&&anyGiven) moved=forgottenAs(ce.arg,ft.dom);
 		else if(ft.nargs&&fc.all) nothing=true;
 		else{
 			auto tpl=cast(TupleExp)ce.arg;
 			if(!tpl||tpl.e.length!=fc.length) fail();
 			Expression[] ms;
-			foreach(i,a;tpl.e) if(!fc[i]) ms~=a;
+			foreach(i,a;tpl.e) if(!fc[i]) ms~=given(i)?forgottenAs(a,ft.argTy(i)):a;
 			if(r.movedTuple) moved=tupleOf(ms,ce.arg.loc);
 			else{
 				if(ms.length!=1) fail("wrong number of moved arguments to reversed call");
@@ -2739,7 +2769,7 @@ final class Emitter{
 		call.loc=ce.loc;
 		call.type=nothing?unit:moved.type;
 		if(!call.type) unsupported(ce,"reversed call whose arguments the frontend left without a type");
-		return units~dropped~[nothing?call:defined(moved,call,loc)]~units;
+		return units~dropped~[nothing?call:defined(moved,call,loc)]~forgets~units;
 	}
 	// The result type of an instance as its body sees it.
 	Expression codOf(Inst inst){
@@ -6629,7 +6659,7 @@ final class Emitter{
 			auto de=cast(DefineExp)x;
 			if(!de) return;
 			auto c=bare(de.e2);
-			if(!cast(IndexExp)c&&!cast(SliceExp)c) return;
+			if(!cast(IndexExp)c&&!cast(SliceExp)c||c.implicitDup) return; // (a copy leaves the component where it is)
 			Expression root=c;
 			for(;;){
 				if(auto ie=cast(IndexExp)root) root=ie.e;
@@ -14198,6 +14228,23 @@ final class Emitter{
 	bool[void*] readThere; // where they are given what they are
 	bool[string] unchanging; // all variables that keep what they have as long as the function runs, or until they are given something else
 	bool[string] holdsThese; // the functions that hold some of them as they are
+	// Whether a statement of the function gives components of a variable of that name something.
+	bool definesParts(FunctionDef fd,string name){
+		bool r=false;
+		void target(Expression x){
+			if(auto tpl=cast(TupleExp)x){ foreach(y;tpl.e) target(y); return; }
+			if(auto ce=cast(CatExp)x){ target(ce.e1); target(ce.e2); return; }
+			if(auto ta=cast(TypeAnnotationExp)x){ target(ta.e); return; }
+			if(!cast(IndexExp)x&&!cast(SliceExp)x) return;
+			long[] path;
+			if(auto id=LastUses.root(x,path)) if(id.meaning&&id.meaning.getName==name) r=true;
+		}
+		walk(fd.body_,(sub){
+			if(auto de=cast(DefineExp)sub) target(de.e1);
+			else if(auto ae=cast(AssignExp)sub) target(ae.e1);
+		});
+		return r;
+	}
 	void findReadOnly(){
 		readOnly=null; readThere=null; unchanging=null; holdsThese=null;
 		auto defs=mayHandOver?definitions():null;
@@ -19606,12 +19653,13 @@ final class Emitter{
 	// What is wrong with a value that is forgotten as another one of the same kind: a string that is null if they are the same.
 	// (`plain`: everything is classical, and the simulator compares the two as any two values: then only that something is wrong is said.)
 	// (`numbers`: both are classical. Then two numbers are compared as numbers, whatever types they have.)
-	string unequal(CTy a,string ca,CTy b,string cb,bool plain,Expression at,bool numbers=false){
-		if(a.kind==K.fn&&b.kind==K.fn) return format("%s(%s,%s)",differs(shapeList[a.fn],shapeList[b.fn],plain,at),ca,cb);
+	// (`within`: 1 for the components of a tuple or an array, 2 for what a function holds.)
+	string unequal(CTy a,string ca,CTy b,string cb,bool plain,Expression at,bool numbers=false,int within=0){
+		if(a.kind==K.fn&&b.kind==K.fn) return format("%s(%s,%s)",differs(shapeList[a.fn],shapeList[b.fn],plain,at,within),ca,cb);
 		if(hasFn(a)||hasFn(b)){
-			if(a.kind==K.array&&b.kind==K.array) return format("slqEachDiffers!((x,y)=>%s,%s)(%s,%s)",unequal(a.elems[0],"x",b.elems[0],"y",plain,at,numbers),plain,ca,cb);
+			if(a.kind==K.array&&b.kind==K.array) return format("slqEachDiffers!((x,y)=>%s,%s)(%s,%s)",unequal(a.elems[0],"x",b.elems[0],"y",plain,at,numbers,max(within,1)),plain,ca,cb);
 			if(a.kind==K.tuple&&b.kind==K.tuple&&a.elems.length==b.elems.length&&!a.pair&&!b.pair)
-				return format("slqFirstOf(%-(%s,%))",iota(a.elems.length).map!(i=>unequal(a.elems[i],format("%s.f%s",ca,i),b.elems[i],format("%s.f%s",cb,i),plain,at,numbers)));
+				return format("slqFirstOf(%-(%s,%))",iota(a.elems.length).map!(i=>unequal(a.elems[i],format("%s.f%s",ca,i),b.elems[i],format("%s.f%s",cb,i),plain,at,numbers,max(within,1))));
 			unsupported(at,"forget of functions that hold values that are laid out differently");
 		}
 		// (Two aggregates of different lengths are not converted to each other.)
@@ -19628,7 +19676,7 @@ final class Emitter{
 	}
 	// What a function holds, in the order in which the simulator compares it: the captured variables as the analysis first sees them. What
 	// takes no space here (a type, a function that holds nothing) counts as something that it holds.
-	static struct HeldValue{ string name; long k; Shape fn; } // k: which of the fields, less than 0 for none; fn: which function it is, for a function
+	static struct HeldValue{ string name; long k; Shape fn; Expression type; } // k: which of the fields, less than 0 for none; fn: which function it is, for a function
 	HeldValue[] heldValues(Shape s){
 		if(!s.fd.isNested) return null;
 		auto fields=fieldsOf(s);
@@ -19640,6 +19688,7 @@ final class Emitter{
 			if(h.k>=0&&fields[cast(size_t)h.k].t.kind==K.fn) h.fn=shapeList[fields[cast(size_t)h.k].t.fn];
 			else if(auto g=cast(FunctionDef)d){ if(auto de=definingEnv(g)) h.fn=shapeFor(g,de); }
 			else if(auto type=startingType(s,d)) if(isFunTy(rt(type))) h.fn=heldAt(startingVersion(s,d),null);
+			if(!h.fn) if(auto type=startingType(s,d)) h.type=rt(type);
 			r~=h;
 		}
 		auto decls=contextDecls(s.fd);
@@ -19683,11 +19732,53 @@ final class Emitter{
 		auto p=isPrimitive(x), q=isPrimitive(y);
 		return p&&q&&p!=q;
 	}
+	// Whether no value of the one type is the same as one of the other for the simulator, where functions hold them: what has qubits is not what
+	// has none, nor are numbers on qubits the same that have other types or other sizes; other numbers are compared as numbers. (Sizes that only
+	// the running program knows are not looked at here: the function holds what they are made of as well.)
+	bool otherKinds(Expression a,Expression b){
+		if(!a||!b||cast(UnionTy)unclassical(a)||cast(UnionTy)unclassical(b)||isTypeTy(a)||isTypeTy(b)) return false;
+		static Expression next(Expression t){ if(auto at=cast(ArrayTy)t) return at.next; if(auto vt=cast(VectorTy)t) return vt.next; return null; }
+		static bool parts(Expression t){ return t.isTupleTy()||next(t); }
+		long count(Expression t){
+			if(auto tt=t.isTupleTy()) return tt.length;
+			BigInt k;
+			if(auto vt=cast(VectorTy)t) if(constValue(vt.num,k)&&k>=0&&k<=long.max) return k.toLong();
+			return -1;
+		}
+		if(parts(a)!=parts(b)) return true;
+		if(parts(a)){
+			immutable m=count(a), n=count(b), k=max(m,n);
+			if(m>=0&&n>=0&&m!=n) return true;
+			auto x=a.isTupleTy(), y=b.isTupleTy();
+			if(!x&&!y) return k>0&&otherKinds(next(a),next(b));
+			return iota(k).any!(i=>otherKinds(x?x[cast(size_t)i]:next(a),y?y[cast(size_t)i]:next(b)));
+		}
+		if(isQuantum(a)!=isQuantum(b)) return true;
+		auto u=unclassical(a), v=unclassical(b);
+		static int kind(Expression t){ if(isBoolTy(t)) return 1; if(auto it=isFixedIntTy(t)) return it.isSigned?2:3; return isℤmodTy(t)?4:0; }
+		immutable x=kind(u), y=kind(v);
+		if(!isQuantum(a)) return x==4&&(y==2||y==3)||y==4&&(x==2||x==3);
+		if(x!=y) return x&&y;
+		static Expression size(Expression t){ if(auto it=isFixedIntTy(t)) return it.bits; if(auto mt=isℤmodTy(t)) return mt.N; return null; }
+		BigInt i, j;
+		return size(u)&&size(v)&&constValue(size(u),i)&&constValue(size(v),j)&&i!=j;
+	}
+	// Whether that holds for something that two functions hold, or that a function which they hold does.
+	bool neverSame(Shape a,Shape b,bool[string] seen=null){
+		if(a.isSet||b.isSet) return false;
+		auto key=format("%s %s",a.id,b.id);
+		if(key in seen) return false;
+		seen[key]=true;
+		auto x=heldValues(a), y=heldValues(b);
+		if(x.length!=y.length) return true;
+		foreach(i,ref h;x) if(!h.fn!=!y[i].fn||(h.fn?neverSame(h.fn,y[i].fn,seen):otherKinds(h.type,y[i].type))) return true;
+		return false;
+	}
 	// The same for two functions: a function of the program, as such functions can hold one another, and either can be one of several. What
 	// the two hold is held against each other, one after the other; a function is never the same as what is no function.
-	string differs(Shape a,Shape b,bool plain,Expression at){
+	string differs(Shape a,Shape b,bool plain,Expression at,int within){
 		fieldsOf(a); fieldsOf(b);
-		auto name=format("slqDiffer%s_%s%s",a.id,b.id,plain?"p":"");
+		auto name=format("slqDiffer%s_%s%s",a.id,b.id,plain?within?"p":"t":within==2?"i":"");
 		if(name in widenings) return name;
 		widenings[name]="";
 		string code;
@@ -19695,21 +19786,22 @@ final class Emitter{
 			auto set=a.isSet?a:b;
 			code=format("switch(%s.tag){",a.isSet?"a":"b");
 			foreach(i,x;set.alts){
-				if(a.isSet) code~=format(" case %s: return %s(%s,b);",i,differs(x,b,plain,at),altOf(a,"a",i));
-				else code~=format(" case %s: return %s(a,%s);",i,differs(a,x,plain,at),altOf(b,"b",i));
+				if(a.isSet) code~=format(" case %s: return %s(%s,b);",i,differs(x,b,plain,at,within),altOf(a,"a",i));
+				else code~=format(" case %s: return %s(a,%s);",i,differs(a,x,plain,at,within),altOf(b,"b",i));
 			}
 			code~=" default: assert(0); }";
 		}else{
 			auto fa=fieldsOf(a), fb=fieldsOf(b);
 			auto ha=heldValues(a), hb=heldValues(b);
-			// (Where that shows in the names, the simulator says what each of them holds.)
+			// (Where that shows in the names, the simulator says what each of them holds: of classical ones those that are forgotten themselves,
+			// and of others the innermost ones, if there is not one inside that never is what it is compared with.)
 			string bad="bad forget";
-			if(!plain){
+			if(!plain||!within){
 				auto na=contextDecls(a.fd).map!(d=>d.getName).array, nb=contextDecls(b.fd).map!(d=>d.getName).array;
 				static string list(string[] names){ return names.length?format("`%s`",names.join(",")):"nothing"; }
 				if(na!=nb&&!(na~nb).any!(n=>n.startsWith("__"))) bad~=format(": the function captures %s, but the value captures %s",list(na),list(nb));
 			}
-			if(ha.length!=hb.length||iota(ha.length).any!(i=>!ha[i].fn!=!hb[i].fn)) code="return "~dString(bad)~";";
+			if(neverSame(a,b)) code="return "~dString(bad)~";";
 			else if(!ha.length) code=otherPrimitive(a.fd,b.fd)?"return \"bad forget\";":"return null;";
 			else{
 				// (What the conversions compute belongs to the function of the program that is made here.)
@@ -19722,14 +19814,16 @@ final class Emitter{
 					if(x.fn){
 						string held(string v,HeldValue h){ return h.k>=0?format("%s.f%s",v,h.k):format("C%s()",h.fn.id); }
 						fieldsOf(x.fn); fieldsOf(y.fn);
-						what=format("%s(%s,%s)",differs(x.fn,y.fn,plain,at),held("a",x),held("b",y));
+						what=format("%s(%s,%s)",differs(x.fn,y.fn,plain,at,2),held("a",x),held("b",y));
 					}else{
 						if(x.k<0||y.k<0) continue; // (types)
 						auto l=fa[cast(size_t)x.k], r=fb[cast(size_t)y.k];
-						what=unequal(l.t,format("a.f%s",x.k),r.t,format("b.f%s",y.k),plain,at,!l.q&&!r.q);
+						what=unequal(l.t,format("a.f%s",x.k),r.t,format("b.f%s",y.k),plain,at,!l.q&&!r.q,2);
 					}
 					code~=format("%-(%s %)%-(%s %)",locals.byKey.array.sort.map!(k=>locals[k]),lines);
-					code~=format("if(auto r=%s) return %s; ",what,bad=="bad forget"?"r":format("r==\"bad forget\"?%s:r",dString(bad)));
+					enum lengths="inconsistent array lengths for forget"; // (which is one more way not to be comparable)
+					code~=format("if(auto r=%s) return %s; ",what,plain?dString(bad):within==2?bad=="bad forget"?"r":format("r==\"bad forget\"?%s:r",dString(bad)):
+						format("r==\"bad forget\"||r==\"%s\"?%s:r",lengths,dString(bad)));
 				}
 				code~="return null;";
 			}
@@ -20454,7 +20548,7 @@ final class Emitter{
 		auto savedAsked=askedTypes; auto savedNumbers=numberFrom;
 		scope(exit){ askedTypes=savedAsked; numberFrom=savedNumbers; }
 		askedTypes=null; numberFrom=null;
-		string[] ps, lentHere;
+		string[] ps, lentHere, ownParams;
 		string[] memoKeys, memoArgs; // (see `Plain`)
 		bool[string] isParam, handed;
 		// What the function uses from around it comes with its closure.
@@ -20563,7 +20657,13 @@ final class Emitter{
 			if(handed_) handedNames[p.getName]=true;
 			else if(p.isConst||lent_) lentNames[p.getName]=true;
 			if(lent_) lentHere~=p.getName;
-			ps~=(t.kind==K.array&&(p.isConst||lent_)&&!handed_?"const("~t.elems[0].cname()~")[]":t.cname())~" "~key;
+			immutable const_=t.kind==K.array&&(p.isConst||lent_)&&!handed_;
+			if(const_&&p.isConst&&definesParts(bodyFd,p.getName)){
+				// (A reversed function defines what the function takes, and it can be a `const` parameter of its own.)
+				ps~="const("~t.elems[0].cname()~")[] "~key~"_";
+				locals[key]=t.cname()~" "~key~";"; isParam.remove(key);
+				ownParams~=format("%s = %s_.dup;",key,key);
+			}else ps~=(const_?"const("~t.elems[0].cname()~")[]":t.cname())~" "~key;
 			if(auto k=keyOf(vty(p),key)) memoKeys~=k;
 			memoArgs~=key;
 		}
@@ -20571,6 +20671,7 @@ final class Emitter{
 		scope(exit){ readOnly=savedRead; readThere=savedThere; unchanging=savedUnchanging; holdsThese=savedHolds; }
 		findReadOnly();
 		foreach(n;lentHere) readOnly[n]=true; // (what uses it up gets a copy)
+		foreach(l;ownParams) line(l);
 		if(branch){
 			void born(Expression x){
 				if(auto tpl=cast(TupleExp)x){ foreach(y;tpl.e) born(y); return; }

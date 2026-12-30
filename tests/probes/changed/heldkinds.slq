@@ -1,0 +1,62 @@
+// What two functions hold is compared by value, but what has qubits is never what has none, nor is a number on qubits one of another type or size.
+// (39 of these fail.)
+def f1(){ q:=1:𝔹; r:=2:!uint[2]; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&(r==1); forget(f=g); return q; }
+def f2(){ q:=0:𝔹; r:=2:!uint[2]; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&(r==1); forget(f=g); return q; }
+def f3(){ q:=1:𝔹; r:=1:!uint[2]; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&(r==1); forget(f=g); return q; }
+def f4(){ q:=1:𝔹; r:=1:!ℕ; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&(r==1); forget(f=g); return q; }
+def f5(){ q:=1:𝔹; r:=2:!ℕ; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&(r==1); forget(f=g); return q; }
+def f6(){ q:=H(0:𝔹); r:=1:!ℕ; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&(r==1); forget(f=g); return q; }
+def f7(){ q:=1:uint[2]; r:=1:!uint[2]; f:=λ(x:uint[2])lifted⇒x&q; g:=λ(x:uint[2])lifted⇒x&r; forget(f=g); return q; }
+def f8(){ q:=1:uint[2]; r:=1:!uint[3]; f:=λ(x:uint[2])lifted⇒x&q; g:=λ(x:uint[2])lifted⇒(r==1) as uint[2]; forget(f=g); return q; }
+def f9(){ q:=1:𝔹; r:=1:!𝔹; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&r; forget(f=g); return q; }
+def f10(){ q:=1:𝔹; r:=0:!𝔹; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&r; forget(f=g); return q; }
+def f11(){ q:=1:𝔹; r:=1:𝔹; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&r; forget(f=g); return (q,r); }
+def f12(){ q:=1:𝔹; r:=0:𝔹; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&r; forget(f=g); return (q,r); }
+def f13(){ q:=1:uint[2]; r:=1:uint[3]; f:=λ(x:𝔹)lifted⇒x&(q==1); g:=λ(x:𝔹)lifted⇒x&(r==1); forget(f=g); return (q,r); }
+def f14(){ q:=1:uint[2]; r:=1:int[2]; f:=λ(x:𝔹)lifted⇒x&(q==1); g:=λ(x:𝔹)lifted⇒x&(r==1); forget(f=g); return (q,r); }
+def f15(){ q:=1:!ℕ; r:=1:!ℝ; f:=λ(x:𝔹)lifted⇒x&(q==1); g:=λ(x:𝔹)lifted⇒x&(r==1); forget(f=g); return (q,r); }
+def f16(){ q:=1:!ℕ; r:=[1]:!ℕ[]; f:=λ(x:𝔹)lifted⇒x&(q==1); g:=λ(x:𝔹)lifted⇒x&(r[0]==1); forget(f=g); return (q,r); }
+def f17(){ q:=[0,1]:!𝔹^2; r:=[0,1]:!ℕ[]; f:=λ(x:𝔹)lifted⇒x&(q[0]==1); g:=λ(x:𝔹)lifted⇒x&(r[0]==1); forget(f=g); return (q,r); }
+def f18(){ q:=1:!uint[2]; r:=1 coerce !ℤmod[3]; f:=λ(x:𝔹)lifted⇒x&(q==1); g:=λ(x:𝔹)lifted⇒x&(r==(1 coerce !ℤmod[3])); forget(f=g); return (q,r); }
+def f19(){ q:=1:!uint[2]; r:=1:!uint[3]; f:=λ(x:𝔹)lifted⇒x&(q==1); g:=λ(x:𝔹)lifted⇒x&(r==1); forget(f=g); return (q,r); }
+def f20(){ q:=1:!uint[2]; r:=1:!ℕ; f:=λ(x:𝔹)lifted⇒x&(q==1); g:=λ(x:𝔹)lifted⇒x&(r==1); forget(f=g); return (q,r); }
+def f21(){ q:=1:𝔹; r:=2:!uint[2]; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&(r==1); forget((f,1:!𝔹)=(g,1:!𝔹)); return q; }
+def f22(){ q:=1:!𝔹; r:=2:!uint[2]; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&(r==1); forget((f,1:!𝔹)=(g,1:!𝔹)); return q; }
+def f23(){ q:=1:𝔹; r:=0:𝔹; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&r; h:=λ(x:𝔹)lifted⇒f(x)&1; i:=λ(x:𝔹)lifted⇒g(x)&1; forget(h=i); return (q,r); }
+def f24(){ q:=1:!𝔹; r:=0:!𝔹; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&r; h:=λ(x:𝔹)lifted⇒f(x)&1; i:=λ(x:𝔹)lifted⇒g(x)&1; forget(h=i); return (q,r); }
+def f25(){ q:=1:!𝔹; r:=0:!𝔹; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&r; h:=λ(x:𝔹)lifted⇒f(x)&1; f=g; i:=λ(x:𝔹)lifted⇒f(x)&1; forget(h=i); return (q,r); }
+def f26(){ q:=1:𝔹; r:=0:!𝔹; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&r; h:=λ(x:𝔹)lifted⇒f(x)&1; i:=λ(x:𝔹)lifted⇒g(x)&1; forget(h=i); return (q,r); }
+def f27(){ q:=1:𝔹; k:=[1,2]:!ℕ[]; l:=[1,2,3]:!ℕ[]; f:=λ(x:𝔹)lifted⇒x&q&(k[0]==1); g:=λ(x:𝔹)lifted⇒x&q&(l[0]==1); forget(f=g); return (q,k,l); }
+def f28(){ k:=[1,2]:!ℕ[]; l:=[1,2,3]:!ℕ[]; f:=λ(x:𝔹)lifted⇒x&(k[0]==1); g:=λ(x:𝔹)lifted⇒x&(l[0]==1); forget(f=g); return (k,l); }
+def f29(){ k:=[1,2]:!ℕ[]; l:=[1,2]:!ℕ[]; f:=λ(x:𝔹)lifted⇒x&(k[0]==1); g:=λ(x:𝔹)lifted⇒x&(l[0]==1); forget(f=g); return (k,l); }
+def f30(){ k:=(1,2); l:=(1,2,3); f:=λ(x:𝔹)lifted⇒x&(k[0]==1); g:=λ(x:𝔹)lifted⇒x&(l[0]==1); forget(f=g); return (k,l); }
+def f31(){ k:=(1,2); l:=(1.0,2); f:=λ(x:𝔹)lifted⇒x&(k[0]==1); g:=λ(x:𝔹)lifted⇒x&(l[0]==1); forget(f=g); return (k,l); }
+def f32(){ k:=(1,0:𝔹); l:=(1.0,0:!𝔹); f:=λ(x:𝔹)lifted⇒x&(k[0]==1); g:=λ(x:𝔹)lifted⇒x&(l[0]==1); forget(f=g); return (k,l); }
+def f33(){ q:=0:𝔹; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&1; forget(f=g); return q; }
+def f34(){ q:=0:!𝔹; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&1; forget(f=g); return q; }
+def f35(){ f:=λ(x:𝔹)lifted⇒x&0; g:=λ(x:𝔹)lifted⇒x&1; forget(f=g); return 0; }
+def f36(){ q:=1:!𝔹; r:=2:!uint[2]; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&(r==1); fs:=[f,f]; gs:=[g,g]; forget(fs=gs); return q; }
+def f37(){ q:=1:𝔹; r:=1:𝔹; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&r; h:=λ(x:𝔹)lifted⇒x&q; i:=λ(x:𝔹)lifted⇒x&r; forget((f,g)=(i,h)); return (q,r); }
+def f38(){ q:=1:𝔹; r:=0:𝔹; f:=λ(x:𝔹)lifted⇒x&q; g:=λ(x:𝔹)lifted⇒x&r; h:=λ(x:𝔹)lifted⇒x&q; i:=λ(x:𝔹)lifted⇒x&r; forget((f,g)=(i,h)); return (q,r); }
+def f39(){ q:=1:𝔹; r:=2:!uint[2]; f:=λ(x:𝔹)lifted⇒x&q&(r==1); g:=λ(x:𝔹)lifted⇒x&(r==1)&q; forget(f=g); return q; }
+def f40(){ q:=1:𝔹; n:=[]:!ℕ[]; m:=[]:𝔹[]; f:=λ(x:𝔹)lifted⇒x&(n.length==1); g:=λ(x:𝔹)lifted⇒x&(m.length==1); forget(f=g); return (q,n,m); }
+def f41(){ q:=[0,1]:!𝔹^2; r:=[0,1]:!ℕ[]; f:=λ(x:𝔹)lifted⇒x&(q[0]==1); g:=λ(x:𝔹)lifted⇒x&(r[0]==1); forget(f=g); return (q,r); }
+def wb7(k:!ℕ,r:!ℕ[]){ f:=λ(x:𝔹)lifted⇒x&(k==1); g:=λ(x:𝔹)lifted⇒x&(r[0]==1); forget(f=g); return (k,r); }
+def f42(){ return wb7(1,[1]:!ℕ[]); }
+def wc3(n:!ℕ,m:!ℕ){ q:=0:uint[n]; r:=0:uint[m]; f:=λ(x:𝔹)lifted⇒x&(q==1); g:=λ(x:𝔹)lifted⇒x&(r==1); forget(f=g); return (q,r); }
+def f43(){ return wc3(2,3); }
+def f44(){ return wc3(2,2); }
+def wc4(n:!ℕ,m:!ℕ){ q:=vector(n,0:𝔹); r:=vector(m,0:𝔹); f:=λ(x:𝔹)lifted⇒x&(q[0]==1); g:=λ(x:𝔹)lifted⇒x&(r[0]==1); forget(f=g); return (q,r); }
+def f45(){ return wc4(2,3); }
+def f46(){ return wc4(2,2); }
+def wc5(n:!ℕ,m:!ℕ){ q:=vector(n,0:𝔹) coerce 𝔹[]; r:=vector(m,0:𝔹) coerce 𝔹[]; f:=λ(x:𝔹)lifted⇒x&(q[0]==1); g:=λ(x:𝔹)lifted⇒x&(r[0]==1); forget(f=g); return (q,r); }
+def f47(){ return wc5(2,3); }
+def f48(){ return wc5(2,2); }
+def wc6(n:!ℕ,m:!ℕ){ q:=vector(n,0:!𝔹) coerce !𝔹[]; r:=vector(m,0:!𝔹) coerce !𝔹[]; f:=λ(x:𝔹)lifted⇒x&(q[0]==1); g:=λ(x:𝔹)lifted⇒x&(r[0]==1); forget(f=g); return (q,r); }
+def f49(){ return wc6(2,3); }
+def f50(){ return wc6(2,2); }
+def wc7(n:!ℕ,m:!ℕ){ q:=(n,H(0:𝔹)); r:=(0:𝔹,1); f:=λ(x:𝔹)lifted⇒x&q[1]&(q[0]==1); g:=λ(x:𝔹)lifted⇒x&(r[1]==1)&r[0]; forget(f=g); return (q,r); }
+def f51(){ return wc7(0,1); }
+def wc8(n:!ℕ,m:!ℕ){ q:=(n,1:𝔹); r:=(m,1:𝔹); f:=λ(x:𝔹)lifted⇒x&q[1]&(q[0]==1); g:=λ(x:𝔹)lifted⇒x&(r[0]==1)&r[1]; forget(f=g); return (q,r); }
+def f52(){ return wc8(1,2); }
+def f53(){ return wc8(1,1); }

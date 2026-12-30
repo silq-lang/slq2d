@@ -1,0 +1,70 @@
+// Reversed calls of functions whose type here takes as classical what they take as qubits: what comes back is forgotten as the argument; and
+// (8 of these fail.)
+// functions that hold what a `with` has a copy of.
+def plain(x:𝔹)mfree{ return H(x); }
+def tuple(x:𝔹×𝔹)mfree{
+	(a,b):=x;
+	return (H(b),a);
+}
+def two(x:𝔹,y:𝔹)mfree{ return (y,X(x)); }
+def mixed(x:𝔹×!𝔹,y:𝔹)mfree{ return (y,x); }
+def array(x:𝔹[])mfree{ return x; }
+def constant(const x:uint[2]×𝔹)mfree{ return dup(x); }
+def withConst(x:𝔹,const y:𝔹)mfree{ return (H(x),dup(y)); }
+def withNumber(x:𝔹,n:!ℕ)mfree{
+	if n=1{ x:=H(x); }
+	return x;
+}
+def f1(){ f1:=plain:!𝔹 !→ mfree 𝔹; () := reverse(f1)(1,f1(1)); return 0; }
+def f2(){ f2:=tuple:!𝔹×!𝔹 !→ mfree 𝔹×𝔹; () := reverse(f2)(1,0,f2(1,0)); return 0; }
+def f3(){ f3:=two:!𝔹×!𝔹 !→ mfree 𝔹×𝔹; () := reverse(f3)(1,0,f3(1,0)); return 0; }
+def f4(){ f4:=two:!𝔹×𝔹 !→ mfree 𝔹×𝔹; assert(measure(H(reverse(f4)(1,f4(1,H(0:𝔹)))))==0); return 0; }
+def f5(){ f5:=mixed:(!𝔹×!𝔹)×!𝔹 !→ mfree 𝔹×(𝔹×!𝔹); () := reverse(f5)((1,1),0,f5((1,1),0)); return 0; }
+def f6(){ f6:=mixed:(!𝔹×!𝔹)×𝔹 !→ mfree 𝔹×(𝔹×!𝔹); assert(measure(H(reverse(f6)((1,0),f6((1,0),H(0:𝔹)))))==0); return 0; }
+def f7(){ f7:=array:!𝔹[] !→ mfree 𝔹[]; () := reverse(f7)([1,0],f7([1,0])); return 0; }
+def f8(){ f8:=constant:(const (!uint[2]×!𝔹)) !→ mfree uint[2]×𝔹; x:=(2:!uint[2],1:!𝔹); () := reverse(f8)(x,f8(x)); return 0; }
+def f9(){ f9:=withConst:!𝔹×!𝔹 !→ mfree 𝔹×𝔹; () := reverse(f9)(1,0,f9(1,0)); return 0; }
+def f10(){ f10:=withConst:!𝔹×(const !𝔹) !→ mfree 𝔹×𝔹; () := reverse(f10)(0,1,f10(0,1)); return 0; }
+def f11(){ f11:=withNumber:!𝔹×!ℕ !→ mfree 𝔹; () := reverse(f11)(1,1,f11(1,1)); return 0; }
+def f12(){ f1:=plain:!𝔹 !→ mfree 𝔹; () := reverse(f1)(0,f1(1)); return 0; }
+def f13(){ f3:=two:!𝔹×!𝔹 !→ mfree 𝔹×𝔹; () := reverse(f3)(1,1,f3(1,0)); return 0; }
+def unit(u:𝟙,const x:𝔹)qfree{ return (u,X(dup(x))); }
+def number(c:!𝔹,const x:𝔹×!ℕ)qfree{ return (c,dup(x)); }
+def arrayc(const x:𝔹[],u:𝟙,c:!ℕ)qfree{ return (dup(x),u,c); }
+def moved1(x:𝔹,const y:𝔹)qfree{ return (dup(y),x); }
+def f14(){ a:=H(0:𝔹); f1:=unit:(const 𝟙)×(const 𝔹) !→ mfree 𝟙×𝔹; () := reverse(f1)((),a,f1((),a)); return a; }
+def f15(){ b:=(H(0:𝔹),2); f2:=number:(const !𝔹)×(const (𝔹×!ℕ)) !→ mfree !𝔹×(𝔹×!ℕ); () := reverse(f2)(1,b,f2(1,b)); return b; }
+def f16(){ c:=[H(0:𝔹),1:𝔹]:𝔹[]; f3:=arrayc:(const 𝔹[])×(const 𝟙)×(const !ℕ) !→ mfree 𝔹[]×𝟙×!ℕ; () := reverse(f3)(c,(),3,f3(c,(),3)); return c; }
+def f17(){ a:=H(0:𝔹); f4:=moved1:!𝔹×(const 𝔹) !→ mfree 𝔹×𝔹; () := reverse(f4)(1,a,f4(1,a)); return a; }
+def f18(){
+	x:=[1,2,3]:!ℕ[];
+	with{ t:=x[0]; }do{ f:=λ(i:!ℕ)⇒x[i]+t; z:=f(2); }
+	return (x,z);
+}
+def f19(){
+	x:=[1,2,3]:!ℕ[];
+	with{ t:=x[0]; }do{ f:=λ(i:!ℕ)⇒x[i]+t; z:=f(0); }
+	return (x,z);
+}
+def f20(){
+	x:=[1,2,3]:!ℕ[];
+	with{ t:=x[0]; }do{ y:=x; z:=y[0]+t; }
+	return (x,z);
+}
+def f21(){
+	x:=[1,2,3]:!ℕ[];
+	with{ t:=x[0]; }do{ f:=λ(i:!ℕ)⇒x[i]; z:=f(0); }
+	return (x,z);
+}
+def pairOf(x:𝔹×𝔹)mfree{ (a,b):=x; return (H(b),a); }
+def plainOf(x:𝔹)mfree{ return H(x); }
+def twoOf(x:𝔹,y:𝔹)mfree{ return (y,X(x)); }
+def arrayOf(x:𝔹[])mfree{ return x; }
+def f23(){ h:=plainOf:!𝔹 !→ mfree 𝔹; () := reverse(h)(0,h(1)); }
+def f24(){ h:=twoOf:!𝔹×!𝔹 !→ mfree 𝔹×𝔹; () := reverse(h)(1,1,h(1,0)); }
+def f25(){ h:=twoOf:!𝔹×!𝔹 !→ mfree 𝔹×𝔹; () := reverse(h)(0,0,h(1,0)); }
+def f26(){ h:=arrayOf:!𝔹[] !→ mfree 𝔹[]; () := reverse(h)([1,1],h([1,0])); }
+def f27(){ h:=arrayOf:!𝔹[] !→ mfree 𝔹[]; () := reverse(h)([1,0,0],h([1,0])); }
+def f28(){ h:=arrayOf:!𝔹[] !→ mfree 𝔹[]; () := reverse(h)([1,0],h([1,0])); }
+def f29(){ h:=plainOf:!𝔹 !→ mfree 𝔹; g:=reverse(h); () := g(0,h(1)); }
+def f30(){ h:=pairOf:!𝔹×!𝔹 !→ mfree 𝔹×𝔹; () := reverse(h)(1,0,h(1,0)); }
