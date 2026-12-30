@@ -1780,6 +1780,35 @@ class ProbeTests(unittest.TestCase):
                 wrong, refused = random_arrays.compare(silq, slq2d, number)
                 self.assertTrue(refused or not wrong, wrong)
 
+    def test_vectors_of_small_numbers(self):
+        # Vectors of numbers of a few bits, and of vectors of bits: as words, and with a column for each component.
+        text = (PROBES / "smallnumbers.slq").read_text(encoding="utf-8")
+        calls = [f"{name}()" for name in re.findall(r"(?m)^def ([a-jl]\d|m[1-6])\(\)", text)] + ["c7(1)", "j8(0)", "j8(1)"]
+        self.assertGreater(len(calls), 60)
+        for ways in ({}, {"SLQ2D_LANES": "0"}):
+            with self.subTest(ways=ways), mock.patch.dict(os.environ, ways):
+                self.superposed("smallnumbers.slq", calls, "smallnumbers" + "".join(ways))
+                differential.compare_failures(self, self.tools, PROBES, "smallnumbers.slq",
+                                              [(f"k{k}()", "index out of bounds") for k in range(1, 8)] + [("c7(3)", "slice upper bound exceeds array length")])
+        # (Also where some of the components are classical, or the same in all rows.)
+        differential.compare_dumps(self, self.tools, self.work, PROBES, ["smallnumbers.slq"], [f"m{k}()" for k in range(7, 12)], "smalldumps")
+        code = self.work / "smallnumbers.d"
+        subprocess.run([self.tools.slq2d, "--run=(g6(),j2())", f"--emit-d={code}", str(PROBES / "smallnumbers.slq")], stdout=subprocess.PIPE,
+                       timeout=300, check=True)
+        translated = code.read_text(encoding="utf-8")
+        self.assertIn("(long v_x__l4u2, ", translated)
+        # (Two variables that a function gives back are the columns that hold them, though the two are a vector.)
+        self.assertIn(" QT_u8_u8_E slq_added(", translated)
+
+    def test_random_statements_on_vectors_of_small_numbers(self):
+        # Programs that tests/random_vectors.py makes up.
+        import random_vectors
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number in range(1, 21):
+            with self.subTest(program=number):
+                wrong, refused = random_vectors.compare(silq, slq2d, number)
+                self.assertTrue(refused or not wrong, wrong)
+
     def test_random_circuits_have_the_same_amplitudes(self):
         # Circuits that tests/random_circuits.py makes up: whatever waits, on one thread or several, they are those of the
         # simulator, or, in larger states, those when every gate is done at once.

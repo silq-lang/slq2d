@@ -1,0 +1,110 @@
+// Vectors of small numbers, which are words with the numbers side by side, in programs that work on a superposition.
+def ones(const x:uint[2]^4)lifted:uint[2]^4{ y:=dup(x); for i in 0..4{ y[i]+=1; } return y; }
+def h4(){ x:=vector(4,0:!uint[2]) as uint[2]^4; x[1][0]:=H(x[1][0]); x[3][1]:=H(x[3][1]); return x; }
+def s3(){ x:=[1,-2,3]:int[4]^3; x[0][3]:=H(x[0][3]); x[2][0]:=H(x[2][0]); return x; }
+// Read and written: at places that are known, computed, and in a superposition.
+def a1(){ x:=h4(); x[0]+=x[1]; x[2]-=1; return x; }
+def a2(){ x:=h4(); for i in 0..4{ x[i]+=i as !uint[2]; } return x; }
+def a3(){ x:=h4(); i:=H(0:𝔹) as uint[1]; y:=dup(x[i]); x[i]+=1; return (i,x,y); }
+def a4(){ x:=h4(); i:=0:uint[2]; i[1]:=H(i[1]); (x[i],y):=(3:uint[2],x[i]); return (i,x,y); }
+def a5(){ x:=s3(); x[0]-=1; x[1]+=6; y:=x[2]+x[0]; x[2]⊕=-8; return (x,y); }
+def a6(){ x:=h4(); if x[1]=1{ x[2]+=3; }else{ x[0]⊕=3; } return x; }
+def a7(){ x:=s3(); if x[0]<0{ x[1]+=1; phase(0.5); } return x; }
+def a8(){ x:=h4(); (x[0],x[1]):=(x[1],x[0]); (x[2],x[3]):=(x[3],x[2]); x[3][0]:=X(x[3][0]); return x; }
+def a9(){ x:=h4(); i:=2; for j in 0..3{ x[(i+j)%4][j%2]:=X(x[(i+j)%4][j%2]); } return x; }
+// Gates on bits of them, and conditions on these.
+def b1(){ x:=h4(); for i in 0..4{ for j in 0..2{ x[i][j]:=H(x[i][j]); } } for i in 0..3{ if x[i][1]{ x[i+1][0]:=X(x[i+1][0]); } if x[i][0]∧x[i+1][1]{ phase(0.3·(i+1)); } } return x; }
+def b2(){ x:=s3(); x[1][3]:=H(x[1][3]); x[1][3]:=rotZ(0.7,x[1][3]); x[0][0]:=rotX(0.3,x[0][0]); return x; }
+def b3(){ x:=h4(); if x=vector(4,0:!uint[2]){ phase(π); } if x≠vector(4,1:!uint[2]){ phase(0.2); } return x; }
+def b4(){ x:=h4(); c:=0:𝔹; c⊕=x[1][0]; if c{ x[2][1]:=H(x[2][1]); } return (x,c); }
+def b5(){ x:=vector(5,1:!uint[3]) as uint[3]^5; for i in 0..5{ for j in 0..3{ x[i][j]:=H(x[i][j]); } } for i in 0..5{ for j in 0..3{ x[i][j]:=H(x[i][j]); } } return x; }
+// Slices, joined and split.
+def c1(){ x:=h4(); y:=dup(x[1..3]); z:=x~y; return z; }
+def c2(){ x:=h4(); (a,b):=(x[0..1],x[1..4]); b[0]+=1; return (b,a); }
+def c3(){ x:=h4(); (a:uint[2]^1)~(b:uint[2]^3):=x; return (a,b); }
+def c4(){ x:=h4(); [a,b,c,d]:=x; b+=a; return (d,c,b,a); }
+def c5(){ x:=h4(); y:=vector(4,1:!uint[2]) as uint[2]^4; y[1..3]=[3,2]:!uint[2]^2; return (x,y); }
+def c6(){ x:=h4(); (x[0..2],x[2..4]):=(x[2..4],x[0..2]); return x; }
+def c7(n:!ℕ){ x:=h4(); y:=dup(x[n..n+2]); return (x,y); }
+def c8(){ x:=h4(); y:=dup(x):uint[2][]; y~=[1:uint[2]]; return (x,y); }
+def c9(){ x:=[1:uint[2],2:uint[2]]; a:=H(0:𝔹); if a{ x[0]⊕=3; } y:=[dup(x[0]),dup(x[1]),x[0]+x[1]]; return (a,x,y); }
+// Compared, and in order.
+def d1(){ x:=h4(); y:=h4(); c:=x=y; d:=x<y; e:=x≤ones(y); return (x,y,c,d,e); }
+def d2(){ x:=s3(); y:=s3(); c:=x<y; d:=x≠y; return (x,y,c,d); }
+def d3(){ x:=h4(); c:=x=[0,1,0,2]; d:=x=(0:uint[2],0:uint[2],0:uint[2],0:uint[2]); return (x,c,d); }
+// Converted.
+def e1(){ x:=h4(); y:=[(z as 𝔹^2) as int[2] for z in x]; return y; }
+def e2(){ x:=h4(); y:=x coerce uint[2][]; z:=y coerce uint[2]^4; return z; }
+def e3(){ x:=h4(); y:=measure(x); z:=y as !ℕ^4; return z.length+(y as !ℕ[]).length; }
+def e4(){ x:=[1,2,3]:!ℕ^3 as uint[2]^3; x[1][1]:=H(x[1][1]); return x; }
+def e5(){ x:=h4(); y:=(x[0..2],x[2..4]); y[1][1]+=1; return y; }
+// Vectors of vectors, of bits as well.
+def f1(){ x:=vector(3,vector(2,0:𝔹)); x[1][0]:=H(x[1][0]); x[2][0]:=X(x[2][0]); if x[1][0]{ x[0][1]:=X(x[0][1]); } return x; }
+def f2(){ x:=vector(2,vector(3,1:!uint[2]) as uint[2]^3); x[1][2][0]:=H(x[1][2][0]); x[0][1]+=x[1][2]; y:=dup(x[1]); return (x,y); }
+def f3(){ x:=vector(2,vector(2,0:!int[3]) as int[3]^2); i:=H(0:𝔹) as uint[1]; x[i][1]-=1; x[1][i]+=2; return (i,x); }
+def f4(){ xs:=[h4(),h4()]; xs[1][2]+=xs[0][1]; xs[0][3][0]:=X(xs[0][3][0]); return xs; }
+def f5(){ xs:=[h4()]:(uint[2]^4)[]; xs~=[ones(xs[0])]; xs[1][0]⊕=3; return xs; }
+def f6(){ x:=(h4(),H(0:𝔹)); if x[1]{ x[0][0]+=1; } x[0][1][1]:=X(x[0][1][1]); return x; }
+// Handed over, given back, made component by component, and gone through.
+def swapped(x:uint[2]^4):uint[2]^4{ (x[0],x[3]):=(x[3],x[0]); return x; }
+def total(const x:uint[2]^4)lifted:uint[4]{ s:=0:uint[4]; for i in 0..4{ for j in 0..2{ if x[i][j]{ s+=j+1; } } } return s; }
+def g1(){ x:=swapped(h4()); s:=total(x); return (x,s); }
+def g2(){ x:=h4(); y:=[x[i]+1 for i in 0..4]; return (x,y); }
+def g3(){ x:=h4(); y:=[(let{ z⊕=1; } in z) for z in x]; return y; }
+def g4(){ x:=h4(); y:=ones(x); forget(y=ones(x)); z:=dup(x); forget(z=x); return x; }
+def g5(){ x:=h4(); y:=ones(x); forget(x=let{ z:=dup(y); for i in 0..4{ z[i]-=1; } } in z); return y; }
+def pick(const x:uint[2]^4,const i:uint[2])lifted:uint[2]⇒x[i];
+def g6(){ x:=h4(); i:=0:uint[2]; i[0]:=H(i[0]); i[1]:=H(i[1]); p:=pick(x,i); return (x,i,p); }
+// What was classical, or of several types, until something was written.
+def i1(){ x:=vector(4,1:!uint[2]); x[2]:=x[2]:uint[2]; x[2][0]:=H(x[2][0]); return x; }
+def i2(){ x:=vector(4,1:!uint[2]); y:=vector(4,1:!uint[2]) as uint[2]^4; for i in 0..4{ if i%2=0{ y[i][1]:=H(y[i][1]); }else{ y[i]+=x[i]; } } return (x,y); }
+def i3(){ x:=vector(3,1:!uint[2]) as uint[2]^3; a:=H(0:𝔹); if a{ x[0]=0:uint[2]; }else{ x=[3,3,3]:uint[2]^3; } return (a,x); }
+def i4(){ x:=[0,1,2]:!uint[2]^3; r:=0:!uint[2]; for i in 0..3{ r+=x[i]; x[i]=r; } return (x,H(0:𝔹)); }
+// What functions that work on the state give back as several numbers of one type.
+def turned(a:𝔹,b:𝔹){ if a{ b:=X(b); } a:=H(a); return (a,b); }
+def added(x:uint[8],y:uint[8]){ y+=x; x[0]:=H(x[0]); return (x,y); }
+def added2(x:uint[8],y:uint[8]){ y[7]:=H(y[7]); return added(y,x); }
+def deeper(x:uint[8],y:uint[8],n:!ℕ){ if n=0{ return (x,y); } x[n]:=H(x[n]); return deeper(y,x,n-1); }
+def either(x:uint[8],y:uint[8],n:!ℕ){ z:=(y,x); z[1][n]:=H(z[1][n]); if n=2{ return z; } (a,b):=z; return (a,b); }
+def j1(){ a:=H(0:𝔹); b:=0:𝔹; (a,b):=turned(a,b); (b,a):=turned(b,a); c:=turned(a,b); c[0]:=H(c[0]); return c; }
+def j2(){ x:=3:uint[8]; y:=5:uint[8]; x[2]:=H(x[2]); (x,y):=added(x,y); (y,x):=added2(x,y); return (x,y,1); }
+def j3(){ x:=3:uint[8]; y:=5:uint[8]; (x,y):=deeper(x,y,3); (x,y):=(y,x); z:=deeper(x,y,1); return (dup(z[0]),z); }
+def j4(){ x:=3:uint[8]; y:=5:uint[8]; (x,y):=either(x,y,2); (y,x):=either(y,x,1); return (x,y); }
+def j5(){
+	def f(const c:𝔹,x:uint[8],y:uint[8])mfree{ if c{ x[0]:=H(x[0]); return (x,y); } y[1]:=H(y[1]); return (y,x); }
+	c:=H(0:𝔹); (x,y):=f(c,3:uint[8],5:uint[8]); (x,y):=[y,x]; return (c,x,y);
+}
+def j6(){ x:=0:uint[8]; y:=5:uint[8]; z:=added(x,y); z[1][2]:=H(z[1][2]); if z[0]=1{ z[1]+=z[0]; } return z; }
+def j7(){ x:=0:uint[8]; y:=5:uint[8]; y[1]:=H(y[1]); added(x,y):=added(y,x); return [x,y]; }
+def j8(c:!𝔹){ f:=if c then added else added2; x:=0:uint[8]; y:=5:uint[8]; (x,y):=f(x,y); (x,y):=(y,x); r:=f(x,y); return (r[1],r[0]); }
+def j9(){
+	a:=H(0:𝔹); b:=0:𝔹; c:=1:𝔹; (a,b,c):=(b,c,a); (a,b):=[b,a]; a:=H(a); (a,b,c):=(c,a,b) as 𝔹^3;
+	x:=1:int[4]; y:=-2:int[4]; x[3]:=H(x[3]); (x,y):=(y,x); (x,y):=(y,x) as int[4]^2; y[0]:=H(y[0]); return (x,y,a,b,c);
+}
+// Two that change places, at places that are computed.
+def l1(){ x:=vector(2,vector(3,0:𝔹)); t:=[1,1]:!ℕ[]; x[0][1]:=H(x[0][1]); (x[0],x[t[0]]):=(x[t[0]],x[0]); return x; }
+def l2(){ x:=s3(); i:=H(0:𝔹) as uint[1]; (x[i],x[2]):=(x[2],x[i]); (x[i+1],x[i]):=(x[i],x[i+1]); return (i,x); }
+def l3(){ xs:=[h4(),h4()]; i:=1; (xs[0][i],xs[i][3]):=(xs[i][3],xs[0][i]); (xs[0],xs[i]):=(xs[i],xs[0]); (xs[i][2],xs[i][i]):=(xs[i][i],xs[i][2]); return xs; }
+// With something classical in them, given as several arguments, or asked for their length.
+def paired(x:𝔹^2){ (a,b):=x; return [(0:!𝔹,a),(1:!𝔹,b)]; }
+def crossed(x:uint[8],y:uint[8]){ x[0]:=H(x[0]); y+=x; return (y,x); }
+def summed(const x:uint[2],const y:uint[2],const z:uint[2],const w:uint[2])lifted:uint[2]{ return x+y+z+w; }
+def m1(){ x:=[(0:!𝔹,H(0:𝔹)),(1:!𝔹,H(0:𝔹))]; y:=dup(x[1][0]); return (x,y); }
+def m2(){ x:=[(0:𝔹,H(0:𝔹)),(1:𝔹,H(0:𝔹))]; paired(t):=x; return t; }
+def m3(){ v:=[3:uint[8],5:uint[8]]; w:=crossed(v); u:=crossed(w); return u; }
+def m4(){ x:=h4(); s:=summed(x); return (x,s); }
+def m5(){ x:=h4(); n:=(dup(x)).length; return (x,n); }
+def m6(){ x:=[(0:!𝔹,H(0:𝔹)),(1:!𝔹,H(0:𝔹))]; x[0][1]:=H(x[0][1]); (a,b):=x; c:=dup(b[0]); return (b,a,c); }
+def m7(){ x:=[(1:!uint[2],H(0:𝔹) as uint[2]),(2:!uint[2],1:uint[2])]; dump(); y:=dup(x[0][0]); return (x,y); }
+def m8(){ x:=[(1:!uint[2],2:uint[2]),(2:!uint[2],1:uint[2])]; q:=H(0:𝔹); dump(); if q{ x[0][1]+=1; } dump(); return (x,q); }
+def m9(){ x:=((1:!uint[2],2:!uint[2]),(2:uint[2],1:uint[2])); q:=H(0:𝔹); dump(); if q{ x[1][1]+=1; } dump(); return (x,q); }
+def m10(){ x:=[1:uint[2],3:uint[2]]; q:=H(0:𝔹); dump(); if q{ x[1]+=1; } dump(); return (x,q); }
+def m11(){ x:=((1:!uint[2],2:!uint[2]),(2:uint[2],1:uint[2])); x[1][0][1]:=H(x[1][0][1]); y:=(x[0],x[1]); dump(); return y; }
+// A component that is not there.
+def k1(){ x:=h4(); i:=4; x[i]+=1; return x; }
+def k2(){ x:=h4(); i:=x.length; y:=dup(x[i]); return (x,y); }
+def k3(){ x:=h4(); j:=2; x[1][j]:=H(x[1][j]); return x; }
+def k4(){ x:=h4(); i:=5; x[i][0]:=H(x[i][0]); return x; }
+def k5(){ x:=vector(3,1:!uint[2]) as uint[2]^3; i:=0:uint[2]; i[0]:=H(i[0]); i[1]:=H(i[1]); x[i]+=1; return (x,i); }
+def k6(){ x:=h4(); if x[1]=3{ i:=7; x[i]+=1; } return x; }
+def k7(){ x:=h4(); i:=4; (x[0],x[i]):=(x[i],x[0]); return x; }

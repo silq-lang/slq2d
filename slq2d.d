@@ -49,8 +49,10 @@ struct CTy{
 	// one word; big: ℕ and ℤ; wide: (u)int[n] for any other n; rat, real_, cplx
 	// and mod: ℚ, ℝ, ℂ, and ℤmod[n] or ℤstar[n]; array: elems[0] is the element.
 	// sum: a type that a value picks among several, `[!ℕ,𝔹][i]`: a value of one
-	// of the types in elems, and which it is.
-	enum Kind{ scalar, tuple, bits, array, big, wide, rat, real_, cplx, mod, fn, sum }
+	// of the types in elems, and which it is. lanes: a vector of components that
+	// are words of few bits, `uint[2]^11`, side by side in one word, the first
+	// lowest: elems[0] is the component, `bits` what they have in all.
+	enum Kind{ scalar, tuple, bits, array, big, wide, rat, real_, cplx, mod, fn, sum, lanes }
 	Kind kind;
 	int bits;
 	bool signed;
@@ -67,7 +69,7 @@ struct CTy{
 	string cname()const{
 		final switch(kind){
 			case Kind.fn: return "C"~to!string(fn);
-			case Kind.scalar,Kind.bits: return "long";
+			case Kind.scalar,Kind.bits,Kind.lanes: return "long";
 			case Kind.big,Kind.wide: return "Z";
 			case Kind.rat: return "Q";
 			case Kind.real_: return "R";
@@ -85,6 +87,7 @@ struct CTy{
 			case Kind.fn: return "f"~to!string(fn);
 			case Kind.scalar: return (signed?"s":"u")~to!string(bits);
 			case Kind.bits: return "b"~to!string(bits);
+			case Kind.lanes: return "l"~to!string(count)~elems[0].key();
 			case Kind.big: return "z";
 			case Kind.wide: return signed?"ws":"wu";
 			case Kind.rat: return "q";
@@ -95,7 +98,11 @@ struct CTy{
 			case Kind.tuple,Kind.sum: return tupleName();
 		}
 	}
-	bool word()const{ return kind==Kind.scalar||kind==Kind.bits; } // lives in a long
+	bool word()const{ return kind==Kind.scalar||kind==Kind.bits||kind==Kind.lanes; } // lives in a long
+	// A vector in a word: how many components it has, and what one of them is.
+	bool vector()const{ return kind==Kind.bits||kind==Kind.lanes; }
+	int count()const{ return kind==Kind.lanes?bits/elems[0].bits:bits; }
+	CTy part()const{ return kind==Kind.lanes?cast(CTy)elems[0]:bit(); }
 	bool integral()const{ return kind==Kind.scalar||kind==Kind.big||kind==Kind.wide; }
 }
 
@@ -1018,6 +1025,8 @@ final class Emitter{
 		if(!place.length) env.fns[d]=j; else env.parts[d][place]=j;
 		changed=true;
 	}
+	// What has been worked out from how values are laid out.
+	void layoutsAgain(){ fieldTable=null; fieldBusy=null; boxed=null; structDecls=null; structSeen=null; widenings=null; laid=null; }
 	// The functions are collected again, with what the last round found.
 	void newRound(){
 		changed=false;
@@ -1026,7 +1035,7 @@ final class Emitter{
 		callGraph=null; effectMemo=null; effectsSettled=false; hasGates=false; printsReferences=false;
 		inQuantumBlocks=null; saysInQuantumBlock=false; afterReturns=null; assertsItself=null;
 		targetMemo=null; dispatchMemo=null; reverseMemo=null;
-		fieldTable=null; fieldBusy=null; boxed=null; structDecls=null; structSeen=null; widenings=null; laid=null;
+		layoutsAgain();
 		foreach(_,inst;instTable){ inst.state=0; inst.retClash=null; }
 	}
 	// A type as it is in the instance being emitted: with the type parameters
@@ -2754,7 +2763,38 @@ final class Emitter{
 		auto saved=shapeSource;
 		shapeSource=(long[] place)=>retShapeAt(inst,place);
 		scope(exit) shapeSource=saved;
-		return ctyIn(inst.env,cod,at);
+		auto t=ctyIn(inst.env,cod,at);
+		return t.vector&&givesParts(inst,t)?inParts(t):t;
+	}
+	// `return (a,b);` for two qubits, or for two small numbers of one type, in a function that works on a superposition: that is a
+	// vector, which is a word otherwise, but the function gives back the columns that hold them, as it does for variables of
+	// several types. In a word they would be put together row by row there, and be taken apart row by row by `(a,b):=f(…)`.
+	bool[Inst] partsMemo;
+	bool givesParts(Inst inst,CTy t){
+		if(!frozen||t.count<2||inst in entered||!needsBranch(inst)) return false;
+		if(auto m=inst in partsMemo) return *m;
+		partsMemo[inst]=true; // (for one that calls itself)
+		bool all=true, any_=false;
+		auto fd=inst.merged?templateBody(inst.fd):inst.fd;
+		if(!fd||!fd.name||!fd.body_) all=false;
+		void look(Expression e){
+			if(!e||!all||cast(FunctionDef)e||cast(LambdaExp)e) return;
+			if(auto re=cast(ReturnExp)e){
+				auto x=re.e?bare(re.e):null;
+				if(x is re.e&&(cast(TupleExp)x||cast(VectorExp)x)) any_=true;
+				else if(auto ce=cast(CallExp)x){ auto g=x is re.e&&!dispatch(ce)?target(ce).inst:null; if(!g||!givesParts(g,t)) all=false; }
+				else all=false;
+				return;
+			}
+			foreach(x;e.components) look(x);
+		}
+		{
+			auto c=cur, v=env;
+			scope(exit){ cur=c; env=v; }
+			cur=inst; env=inst.env;
+			if(all) look(fd.body_);
+		}
+		return partsMemo[inst]=all&&any_;
 	}
 	// The representation of a parameter of an instance; `skip` if nothing is
 	// passed for it (a unit, a type, a function that captured nothing).
@@ -3105,7 +3145,7 @@ final class Emitter{
 				if(!t.truth&&t.bits<=64) v=wrapped(v,t.bits,t.signed);
 				if(v>=(BigInt(1)<<64)||v<-(BigInt(1)<<63)) return wrap(t,intLiteral(low64(v),t));
 				return intLiteral(v,t);
-			case K.bits: return wrap(t,intLiteral(low64(v),t));
+			case K.bits,K.lanes: return wrap(t,intLiteral(low64(v),t));
 			case K.big: return bigLiteral(v);
 			case K.wide: return norm(t,bigLiteral(v),at);
 			case K.rat: return "Q("~bigLiteral(v)~")";
@@ -3476,6 +3516,17 @@ final class Emitter{
 			into~=Image.Word(w);
 			return true;
 		}
+		if(t.kind==K.lanes){
+			if(parts.length!=t.count) return false;
+			ulong w=0;
+			foreach(i,p;parts){
+				Image.Word[] one;
+				if(!imageOf(p,t.elems[0],componentType(type,i),image,one)||one.length!=1||one[0].level!=-1) return false;
+				w|=(one[0].number&((1UL<<t.elems[0].bits)-1))<<(i*t.elems[0].bits);
+			}
+			into~=Image.Word(w);
+			return true;
+		}
 		if(t.kind==K.tuple){
 			if(!ofWords(t)&&(!t.elems.length||t.pair||t.never||t.typeVal)||parts.length!=t.elems.length) return false;
 			foreach(i,p;parts) if(!imageOf(p,t.elems[i],componentType(type,i),image,into)) return false;
@@ -3576,6 +3627,7 @@ final class Emitter{
 	// depends on nothing else: on no variable, function or union.)
 	private static struct Laid{ Expression of; bool plain; CTy t; }
 	private Laid[] laid;
+	bool lanes; // vectors of small numbers are words (see `CTy.Kind`)
 	private static bool plainType(Expression t){
 		if(cast(NumericTy)t) return true;
 		if(auto ct=cast(ClassicalTy)t) return plainType(ct.inner);
@@ -3649,6 +3701,10 @@ final class Emitter{
 			BigInt n;
 			bool lit=sizeValue(vt.num,n);
 			if(lit&&isBoolTy(vt.next)&&n>=1&&n<=wordBits) return CTy(K.bits,cast(int)n.toLong(),false);
+			if(lit&&lanes&&n>=2&&n<=wordBits/2&&smallPart(vt.next)){
+				auto el=cty(vt.next,at,place~-1);
+				if(el.word()&&n*el.bits<=wordBits) return CTy(K.lanes,cast(int)n.toLong()*el.bits,false,[el]);
+			}
 			// A long or unknown length is an array; a short one a struct, like a tuple.
 			if(!lit||n>=longTuple) return CTy(K.array,0,false,[cty(vt.next,at,place~-1)]);
 			// (`!ℕ^f(2)` for a function `f`: to the frontend that is no tuple.)
@@ -3659,6 +3715,12 @@ final class Emitter{
 			// `𝔹 × !𝔹` is a subtype of `𝔹^2` with no conversion node: same layout.
 			if(tt.length>=1&&tt.length<=wordBits&&iota(tt.length).all!(i=>isBoolTy(tt[i])))
 				return CTy(K.bits,cast(int)tt.length,false);
+			// (Nor is there one from `uint[2] × !uint[2]`, or `𝔹^2 × (!𝔹 × 𝔹)`, to a vector.)
+			if(lanes&&tt.length>=2&&tt.length<=wordBits/2&&iota(tt.length).all!(i=>smallPart(tt[i]))){
+				auto el=cty(tt[0],at,place~0L);
+				if(el.word()&&tt.length*el.bits<=wordBits&&iota(1,tt.length).all!(i=>cty(tt[i],at,place~cast(long)i).key()==el.key()))
+					return CTy(K.lanes,cast(int)tt.length*el.bits,false,[el]);
+			}
 			if(auto lt=cast(TupleTy)t){ CTy el; if(joined(lt,at,el)) return CTy(K.array,0,false,[el]); }
 			auto r=CTy(K.tuple);
 			r.vec=cast(VectorTy)t!is null;
@@ -4235,6 +4297,36 @@ final class Emitter{
 		structDecls~=s~" }";
 	}
 
+	// A vector that is packed in a word, laid out as a short tuple of its components is: whatever is done with a vector
+	// that has no shorter way for one in a word is done with that.
+	CTy sideBySide(CTy t){ return t.kind==K.lanes?inParts(t):t; }
+	// (Of a vector of bits as well.)
+	CTy inParts(CTy t){
+		auto r=CTy(K.tuple);
+		r.vec=true;
+		foreach(i;0..t.count) r.elems~=t.part;
+		declareStruct(r);
+		return r;
+	}
+	// What can be such a component, if it fits: an integer of a type of so many bits, or several values itself.
+	static bool smallPart(Expression t){
+		t=unclassical(t);
+		return isFixedIntTy(t)||cast(VectorTy)t||cast(TupleTy)t;
+	}
+	string apartCode(string code,CTy t){ return t.kind==K.lanes?format("slqApart!(%s)(%s,%s,%s)",sideBySide(t).cname(),code,t.elems[0].bits,t.elems[0].kind==K.scalar&&t.elems[0].signed):code; }
+	// (And back.)
+	string packedCode(string code,CTy t){ return format("slqPacked(%s,%s)",code,t.elems[0].bits); }
+	// One of the components of a vector in a word, at a place that is there; and the word with another component there.
+	static string laneIn(string word,string i,CTy t){
+		if(t.kind==K.bits) return format("slqBitIn(%s,%s,%s)",word,i,t.bits);
+		auto e=t.elems[0];
+		return format("%s(%s,%s,%s,%s)",e.kind==K.scalar&&e.signed?"slqLaneInS":"slqLaneIn",word,i,t.count,e.bits);
+	}
+	static string lane(string word,string i,CTy t){
+		if(t.kind==K.bits) return format("slqBit(%s,%s,%s)",word,i,t.bits);
+		auto e=t.elems[0];
+		return format("%s(%s,%s,%s,%s)",e.kind==K.scalar&&e.signed?"slqLaneS":"slqLane",word,i,t.count,e.bits);
+	}
 	// Wrap a long expression to the range of a scalar type.
 	static string wrap(CTy t,string code){
 		if(!t.word()||t.bits==64) return code;
@@ -4728,7 +4820,7 @@ final class Emitter{
 			case "slqSetBit", "slqSetBitZ":
 				if(bitTarget&&bitOfInteger(bitTarget)) return false;
 				goto case;
-			case "slqSet", "slqRef", "slqSetQ", "slqRefQ", "slqSetBits", "slqSetSlice", "slqSetSliceQ":
+			case "slqSet", "slqRef", "slqSetQ", "slqRefQ", "slqSetBits", "slqSetSlice", "slqSetSliceQ", "slqSetLane":
 				if(cast(DefineExp)e||cast(AssignExp)e||cast(AAssignExp)e) return indices((cast(ABinaryExp)e).e1);
 				break;
 			// (An array as a vector or a number: of a length that is not known, or that is another one.)
@@ -4961,7 +5053,7 @@ final class Emitter{
 		switch(name){
 			case "slqFail", "slqFailQ", "slqFailLengths", "slqAt", "slqAtAny", "slqAtMoved", "slqSome", "slqSomeMoved", "slqSet", "slqRef", "slqSetQ", "slqRefQ", "slqSetSliceQ", "slqDummyMod", "slqBitAt", "slqSetSlice", "slqSlice", "slqBitsOf", "slqSetBits",
 				"slqSplit", "slqCheckLength", "slqBitsOfWidth", "slqCheckVector", "slqCheckCount", "slqCheckTuple", "slqCheckPattern", "slqArrToBits", "slqBitsSlice", "slqBitsJoined", "slqNSub", "slqNSubU", "slqFill", "slqBit",
-				"slqSetBit", "slqFdiv", "slqFmod", "slqFdivU", "slqFmodU", "slqPow", "slqPowBy", "slqPowBit", "slqDiv", "slqFloor", "slqCeil", "slqRound", "slqFixed", "slqUnit",
+				"slqSetBit", "slqLane", "slqLaneS", "slqSetLane", "slqFdiv", "slqFmod", "slqFdivU", "slqFmodU", "slqPow", "slqPowBy", "slqPowBit", "slqDiv", "slqFloor", "slqCeil", "slqRound", "slqFixed", "slqUnit",
 				"slqSameModulus", "slqWordToMod", "slqModToWord", "slqNat", "slqWrapZ", "slqZToBits", "slqBitsToZ", "slqSetBitZ", "slqBitZ", "slqRealPart",
 				"slqModRaw", "slqWideRaw", "slqTypeNumber", "slqReal1", "slqReal2", "slqHypot3", "slqFloat", "slqResidue", "slqNoFunction": return true;
 			default: return false;
@@ -5103,6 +5195,7 @@ final class Emitter{
 		final switch(t.kind){
 			case K.fn: return "F"~to!string(t.fn);
 			case K.scalar,K.bits: return "L";
+			case K.lanes: return t.key();
 			case K.big,K.wide: return "Z";
 			case K.rat: return "Q";
 			case K.real_: return "R";
@@ -6449,6 +6542,30 @@ final class Emitter{
 		auto tb=cty(ty(ie.e),ie.e);
 		return tb.kind!=K.array||tb.elems[0].key()==cty(ty(ie),ie).key();
 	}
+	// (A component of a vector in a word is written in a variable of its own, which goes back into the word when it has been
+	// written: that is what `lanesBack` is to say, which who asks for a place has said with `putBackAll` after that.)
+	string[] lanesBack;
+	void putBackAll(){ while(lanesBack.length){ auto l=lanesBack[$-1]; lanesBack=lanesBack[0..$-1]; line(l); } }
+	string laneAt(string word,CTy t,Expression index){
+		auto p=format("t%sp",tmpCounter++), i=format("t%s",tmpCounter++), tmp=freshLocal(t.elems[0]);
+		locals[i]="long "~i~";";
+		line(format("auto %s = &%s;",p,word));
+		line(format("%s = slqIdx(%s);",i,expr(index)));
+		line(format("%s = %s;",tmp,lane("*"~p,i,t)));
+		lanesBack~=format("*%s = slqSetLaneIn(*%s,%s,%s,%s,%s);",p,p,i,tmp,t.count,t.elems[0].bits);
+		return tmp;
+	}
+	// The variable that is such a vector, in a statement that writes some of it.
+	string laneWord(Expression e,CTy t){
+		auto id=cast(Identifier)e;
+		if(!id||!id.meaning||cast(FunctionDef)id.meaning) return null;
+		auto name=id.meaning.getName;
+		if(branch&&isQuantum(ty(e))&&!turnsQuantum(name,t)) unsupported(e,"classical vector that a component write turns quantum");
+		auto base=local(name,t,false,isQuantum(ty(e)));
+		if(outer(base)&&!ownWrite(name,t)) unsupported(e,"classical value written by a statement that runs once per branch");
+		writes(e);
+		return base;
+	}
 	// While what holds `e` is looked for, a component of which another component, or a part, is what is being translated: whether
 	// there is an `e` is as classical as its own index (see `failsClassically`), and is said of all of it (see `wholeIndex`).
 	bool enter(Expression e){
@@ -6467,6 +6584,10 @@ final class Emitter{
 	string placeIn(Expression e){
 		if(auto ie=cast(IndexExp)e){
 			auto tb=cty(ty(ie.e),ie.e);
+			if(tb.kind==K.lanes){
+				auto w=cast(Identifier)ie.e?laneWord(ie.e,tb):place(ie.e);
+				return w?laneAt(w,tb,ie.a):null;
+			}
 			if(tb.kind!=K.array&&tb.kind!=K.tuple||!sharedType(ie)) return null;
 			auto b=place(ie.e);
 			if(!b) return null;
@@ -6563,7 +6684,7 @@ final class Emitter{
 		auto t=cty(type,at);
 		auto u=unclassical(type);
 		final switch(t.kind){
-			case K.scalar,K.bits: return "0L";
+			case K.scalar,K.bits,K.lanes: return "0L";
 			case K.big: return "Z(0L)";
 			case K.wide: return "Z(0L)";
 			case K.rat: return "Q(Z(0L))";
@@ -6643,8 +6764,24 @@ final class Emitter{
 	void eachPlace(Expression e,void delegate(string,CTy) dg,void delegate(string,CTy,Expression) bitOf=null){
 		if(auto ie=cast(IndexExp)e){
 			auto tb=cty(ty(ie.e),ie.e);
-			if(tb.kind!=K.array&&tb.kind!=K.tuple) unsupported(e,"component write target");
+			if(tb.kind==K.lanes&&cast(Identifier)ie.e){
+				auto l=laneAt(laneWord(ie.e,tb),tb,ie.a);
+				auto back=lanesBack[$-1];
+				lanesBack=lanesBack[0..$-1];
+				dg(l,tb.elems[0]);
+				line(back);
+				return;
+			}
+			if(tb.kind!=K.array&&tb.kind!=K.tuple&&tb.kind!=K.lanes) unsupported(e,"component write target");
 			eachPlace(ie.e,(string b,CTy bt){
+				if(bt.kind==K.lanes){
+					auto l=laneAt(b,bt,ie.a);
+					auto back=lanesBack[$-1];
+					lanesBack=lanesBack[0..$-1];
+					dg(l,bt.elems[0]);
+					line(back);
+					return;
+				}
 				if(bitOf&&bt.word()){ bitOf(b,bt,ie.a); return; }
 				if(bt.kind==K.array){ dg(format("%s(%s,%s)",refOf(ie.e),someOf(ie,b),expr(ie.a)),bt.elems[0]); return; }
 				if(bt.kind!=K.tuple) unsupported(e,"component write target");
@@ -6702,6 +6839,7 @@ final class Emitter{
 			line("default: slqFailQ(\"index out of bounds\"); break;");
 			indent--; line("}");
 		}
+		else if(tb.kind==K.lanes) line(format("*%s = slqSetLane(*%s,%s,%s,%s,%s);",p,p,expr(index),coerceGiven(value,vt,tb.elems[0],lhs,given),tb.count,tb.elems[0].bits));
 		else if(tb.word()){ auto i=indexCode(index); line(format("*%s = %s;",p,withBit("*"~p,tb,index,i,vt.word()?value:coerce(value,vt,CTy.bit(),lhs)))); }
 		else if(tb.kind==K.wide) line(format("*%s = slqSetBitZ(*%s,%s,%s,%s,%s);",p,p,expr(index),vt.word()?value:coerce(value,vt,CTy.bit(),lhs),widthCode(tb,lhs),tb.signed));
 		else unsupported(lhs,"component write target");
@@ -6829,7 +6967,7 @@ final class Emitter{
 	bool[string] treeKeys;   // every name that `events` has seen for such a variable
 	string qrep(CTy t){
 		final switch(t.kind){
-			case K.scalar,K.bits,K.mod: return "Col";
+			case K.scalar,K.bits,K.lanes,K.mod: return "Col";
 			case K.wide: return t.signed?"QS":"QU";
 			case K.big,K.rat,K.real_,K.cplx: return t.cname();
 			case K.fn:
@@ -7045,6 +7183,8 @@ final class Emitter{
 		if(!path.length) return whole?"("~t.cname()~").init":coerce(code,f,t,at);
 		// (An array whose components all get another type: that type is one that each of them converts to.)
 		if(f.kind==K.array&&t.kind==K.array) return coerce(code,f,t,at);
+		if(f.kind==K.lanes) return relayout(apartCode(code,f),sideBySide(f),t,path,whole,at);
+		if(t.kind==K.lanes) return packedCode(relayout(code,f,sideBySide(t),path,whole,at),t);
 		immutable aggregates=(f.kind==K.tuple||f.kind==K.array||f.kind==K.bits)&&(t.kind==K.tuple||t.kind==K.array||t.kind==K.bits);
 		immutable n=t.kind==K.tuple?t.elems.length:t.kind==K.bits?t.bits:f.kind==K.tuple?f.elems.length:f.kind==K.bits?f.bits:size_t.max;
 		if(!aggregates||n==size_t.max||path[0][1]>n||(f.kind==K.tuple&&f.elems.length!=n)||(f.kind==K.bits&&f.bits!=n))
@@ -8958,6 +9098,30 @@ final class Emitter{
 		if(trace) stillOut=stillOut~takenBy(we.trans);
 		if(!failed){ traced(we.itrans); bstmt(we.itrans); }
 	}
+	// A component of a variable, at an index that is the same in every row, that is a word or a part of one: which column it is
+	// in, or, where each has a column of its own, the array of these.
+	static struct WordAt{
+		string column;
+		CTy t;       // the component,
+		long count;  // of so many (0: that is asked of the array)
+		bool lane;   // all in one word
+	}
+	bool wordAt(IndexExp ie,ref WordAt at){
+		auto v=ie?cast(Identifier)ie.e:null;
+		if(!v||!v.meaning||!ie.a||!ie.type||!isQVar(v)||cast(void*)v in lifted||cast(void*)ie in lifted||!isInteger(ie.a)) return false;
+		auto t=cty(ty(v),v), et=cty(ty(ie),ie);
+		if(isColumn(v)){
+			if(t.kind!=K.lanes||t.elems[0].key()!=et.key()) return false;
+			at=WordAt(columnOf(v),et,t.count,true);
+			return true;
+		}
+		if(!componentsKnown||!isTree(v)||!et.word()) return false;
+		auto tree=treeOf(v);
+		if(tree in lent) return false;
+		if(!columnArray(t)||t.elems[0].key()!=et.key()) return false;
+		at=WordAt(columnsOf(v),et,0);
+		return true;
+	}
 	bool gateOnComponent(WithExp we){
 		static Expression only(CompoundExp ce){
 			while(ce&&ce.s.length==1){
@@ -8974,7 +9138,11 @@ final class Emitter{
 		if(!take||!act||!back) return false;
 		auto tmp=cast(Identifier)take.e1, ie=cast(IndexExp)take.e2, je=cast(IndexExp)back.e1;
 		if(!tmp||!tmp.meaning||!ie||!je||!ie.a||!je.a) return false;
-		auto x=cast(Identifier)ie.e, y=cast(Identifier)je.e;
+		// (Or of a component that is a word itself, `x[i][j]:=H(x[i][j])`.)
+		auto of=cast(IndexExp)ie.e, into=cast(IndexExp)je.e;
+		if(!of!=!into) return false;
+		Expression from=of?of.e:ie.e, to=into?into.e:je.e;
+		auto x=cast(Identifier)from, y=cast(Identifier)to;
 		if(!x||!y||!x.meaning||!y.meaning||x.meaning.getName!=y.meaning.getName) return false;
 		auto ce=cast(CallExp)act.e2;
 		if(!ce||dispatch(ce)) return false;
@@ -8999,6 +9167,29 @@ final class Emitter{
 		if(!plain(ie.a)||angle&&!plain(angle)) return false;
 		string where, n;
 		bool wide=false;
+		if(of){
+			if(!of.a||!into.a||!plain(of.a)) return false;
+			WordAt at;
+			if(!wordAt(of,at)||at.t.bits<2) return false;
+			lift(of.a); lift(ie.a);
+			if(angle) lift(angle);
+			auto matrix=angle?format("qRot%s(%s)",g[1..$],realCode(angle)):"q"~g;
+			auto shift=format("t%s",tmpCounter++), before=at.lane?format("t%s",tmpCounter++):null;
+			locals[shift]="uint "~shift~";";
+			string column;
+			if(at.lane){
+				locals[before]="uint "~before~";";
+				line(format("%s = qBitOf(%s,%s,%s,%s)*%s;",before,expr(of.a),at.count,siteCode(ie.loc,failsClassically(of,"slqLane")),mask,at.t.bits));
+				column=at.column;
+			}else{
+				column=format("t%s",tmpCounter++);
+				line(format("auto %s = slqRef\x02(%s,%s,%s);",column,at.column,expr(of.a),siteCode(ie.loc,failsClassically(of,"slqRef"))));
+			}
+			line(format("%s = qBitOf(%s,%s,%s,%s);",shift,expr(ie.a),at.t.bits,siteCode(ie.loc,failsClassically(ie,"slqBit")),mask));
+			if(at.lane) line(format("qGateBit(%s,%s+%s,1UL<<(%s+%s),%s,%s);",column,before,shift,before,shift,matrix,mask));
+			else line(format("qGateBit(%s,%s,qFlipOf(%s,%s,%s),%s,%s);",column,shift,shift,at.t.bits,at.t.kind==K.scalar&&at.t.signed,matrix,mask));
+			return true;
+		}
 		if(isColumn(x)){
 			// (A word whose width only the running program knows holds its value in the column itself up to 62 bits:
 			// then a gate on one of them is one on a bit of a word, and otherwise the bit is taken out and put back.)
@@ -9061,6 +9252,17 @@ final class Emitter{
 			return true;
 		}
 		auto ie=cast(IndexExp)x;
+		if(ie) if(auto of=cast(IndexExp)ie.e){
+			// (A bit of a component that is in a word with the others.)
+			WordAt at;
+			auto et=cty(ty(ie),ie);
+			if(!ie.a||!of.a||!plainly(ie.a)||!plainly(of.a)||!isInteger(ie.a)||et.kind!=K.scalar||et.bits!=1||!wordAt(of,at)||!at.lane||at.t.bits<2||!sure(ie.a)||!sure(of.a)) return false;
+			auto a=smallWord(of.a), b=smallWord(ie.a);
+			if(!a||!b) return false;
+			p=Place(at.column,format("(((%s)*%s)+(%s))",a,at.t.bits,b),cast(int)at.count*at.t.bits);
+			if(!within(of.a,cast(int)at.count)||!within(ie.a,at.t.bits)) p.there=format("cast(ulong)(%s)<%s&&cast(ulong)(%s)<%s",a,at.count,b,at.t.bits);
+			return true;
+		}
 		auto v=ie?cast(Identifier)ie.e:null;
 		if(!v||!ie.a||!v.meaning||!isQVar(v)||cast(void*)v in lifted||!plainly(ie.a)||!isInteger(ie.a)) return false;
 		auto t=cty(ty(v),v), et=cty(ty(ie),ie);
@@ -9363,7 +9565,7 @@ final class Emitter{
 		}
 		if(!isColumn(x)||cast(void*)x in lifted||mentionsQuantum(v)||hasEffect(v)||unlifted(v)) return false;
 		auto t=cty(ty(x),x);
-		if(!(t.kind==K.scalar&&!t.signed||t.kind==K.bits)||t.bits<2||t.bits>62) return false;
+		if(!(t.kind==K.scalar&&!t.signed||t.vector)||t.bits<2||t.bits>62) return false;
 		string code;
 		BigInt k;
 		if(constValue(v,k)){ if(k<0||k>=(BigInt(1)<<t.bits)) return false; code=text(k)~"L"; }
@@ -9477,7 +9679,7 @@ final class Emitter{
 					if(auto p=cast(void*)e in stmtTables) foreach(x;*p) if(cast(void*)x !in placeOfAnother){
 						if(cast(void*)x in tabledPlaces){
 							auto ie=cast(IndexExp)x;
-							line(format("%s ~= qPlaceIn%s(%s,%s.length,%s);",tableOf[cast(void*)x],placedMark,exprAs(ie.a,CTy(K.big,0,true)),treeOf(ie.e),siteCode(ie.loc,failsClassically(ie,"slqAt"))));
+							line(format("%s ~= qPlaceIn%s(%s,%s.length,%s);",tableOf[cast(void*)x],placedMark,exprAs(ie.a,CTy(K.big,0,true)),columnsOf(ie.e),siteCode(ie.loc,failsClassically(ie,"slqAt"))));
 						}else line(format("%s ~= qTabled(%s);",tableOf[cast(void*)x],exprAs(x,tableTy[cast(void*)x])));
 					}
 				}
@@ -9535,6 +9737,7 @@ final class Emitter{
 						if(cast(void*)x in tabledPlaces){
 							auto ie=cast(IndexExp)x;
 							auto of=treeOf(ie.e), part=format("cp%s",kernelCounter++);
+							columnsIn_[of]=columnsOf(ie.e);
 							immutable writes=(cast(void*)x in written)!is null;
 							if(writes) stretchArrays[of]~=tableOf[cast(void*)x];
 							else if(of !in stretchArrays) stretchArrays[of]=null;
@@ -9642,7 +9845,7 @@ final class Emitter{
 		// (In a full state, what changes columns that are there makes other rows of the same state, as a rule: see `qMoved`.)
 		// (And the components of arrays that it writes, by what the tables say.)
 		string[] arrays=stretchArrays.keys.sort().release, given;
-		foreach(k;arrays) if(stretchArrays[k].length) given~=format("qWritesOf(%s,%-(%s,%));",k,stretchArrays[k]);
+		foreach(k;arrays) if(stretchArrays[k].length) given~=format("qWritesOf(%s,%-(%s,%));",columnsIn_[k],stretchArrays[k]);
 		bool moves=(stretchWrites.length||given.length)&&mask=="null";
 		foreach(k;stretchWrites.byKey) if(k !in stretchColumns||k in runBorn) moves=false;
 		if(moves){
@@ -9678,7 +9881,7 @@ final class Emitter{
 		foreach(k;own) line("\t"~inner[k]);
 		line("\timmutable qn = qhi-qlo;");
 		foreach(k;stretchColumns.keys.sort()) line(format("\talign(64) long[qMost] b_%s = void;",k)~(k in passing?"":format(" qTake(b_%s.ptr,%s,qlo,qn);",k,k)));
-		foreach(k,a;arrays) line(format("\tauto a_%s = qPartsOf(%s,qlo,qn,%s);",a,a,k));
+		foreach(k,a;arrays) line(format("\tauto a_%s = qPartsOf(%s,qlo,qn,%s);",a,columnsIn_[a],k));
 		if(phases) line("\talign(64) double[qMost] a_re = void, a_im = void; double* b_re = a_re.ptr, b_im = a_im.ptr; qTakeAmps(b_re,b_im,qlo,qn);");
 		lines~=body_;
 		foreach(k;stretchWrites.keys.sort()) if(k in stretchColumns) line(format("\tqGiveBack(b_%s.ptr,%s,qlo,qn);",k,k));
@@ -10079,8 +10282,16 @@ final class Emitter{
 		auto v=ie?cast(Identifier)ie.e:null;
 		if(!v||!componentsKnown||skipDead||insideCalls||kernel!is null||!v.meaning||!ie.a||!ie.type||cast(void*)v in lifted||cast(void*)ie in lifted||!isQuantum(ty(ie))||!isTree(v)) return false;
 		auto t=cty(ty(v),v), et=cty(ty(ie),ie);
-		return t.kind==K.array&&et.word()&&t.elems[0].key()==et.key()&&(treeKey(v.meaning.getName,t) in treeDefined)!is null&&plainly(ie.a)&&isInteger(ie.a);
+		return columnArray(t)&&et.word()&&t.elems[0].key()==et.key()&&(treeKey(v.meaning.getName,t) in treeDefined)!is null&&plainly(ie.a)&&isInteger(ie.a);
 	}
+	// Whether what holds a variable has its components as an array, or has them side by side in a struct, which is as good as one:
+	// a vector of up to sixteen numbers that do not fit into a word.
+	static bool columnArray(CTy t){ return t.kind==K.array||t.kind==K.tuple&&!t.pair&&t.elems.length>1&&t.elems[0].word()&&t.elems.all!(x=>x.key()==t.elems[0].key()); }
+	string columnsOf(Expression v){
+		auto t=cty(ty(v),v), tree=treeOf(v);
+		return t.kind==K.array?tree:format("(&%s.f0)[0..%s]",tree,t.elems.length);
+	}
+	string[string] columnsIn_; // of what is in `stretchArrays`
 	bool[void*] tabledPlaces; // those of `tabledOrder` that are such components
 	// Whether an expression or a statement always has a result, and has it from
 	// words by a few operations: bits of words at places that are there,
@@ -10127,10 +10338,11 @@ final class Emitter{
 			return to.kind==K.scalar||to.key()==cty(ty(ta.e),ta.e).key();
 		}
 		if(auto ie=cast(IndexExp)e){
-			if(!ie.a||!cast(Identifier)ie.e||isQuantum(ty(ie.a))||!sure(ie.e)||!sure(ie.a)) return false;
+			auto of=cast(IndexExp)ie.e;
+			if(!ie.a||!cast(Identifier)ie.e&&!(of&&cast(Identifier)of.e&&cty(ty(of.e),of.e).kind==K.lanes)||isQuantum(ty(ie.a))||!sure(ie.e)||!sure(ie.a)) return false;
 			auto t=cty(ty(ie.e),ie.e);
 			auto at=span(ie.a);
-			return (t.kind==K.scalar||t.kind==K.bits)&&at.known&&at.lo>=0&&at.hi<t.bits;
+			return (t.kind==K.scalar||t.vector)&&at.known&&at.lo>=0&&at.hi<t.count;
 		}
 		if(auto x=cast(UNotExp)e) return sure(x.e)&&word(x.e);
 		if(auto x=cast(UMinusExp)e) return sure(x.e)&&word(x.e)&&word(x);
@@ -10140,6 +10352,11 @@ final class Emitter{
 			if(!fd||!ce.arg) return false;
 			auto prim=preludeBuiltin(fd);
 			if(prim=="X"||prim=="dup") return sure(ce.arg)&&word(ce.arg);
+			if(prim=="vector"){
+				// (A vector that is a word, of components that are all the same.)
+				auto two=cast(TupleExp)bare(ce.arg);
+				return two&&two.e.length==2&&cty(ty(ce),ce).vector&&!mentionsQuantum(two.e[0])&&!hasEffect(two.e[0])&&sure(two.e[1])&&word(two.e[1]);
+			}
 			return !prim.length&&!inPrelude(fd)&&surelyReturns(ce);
 		}
 		if(cast(DefineExp)e){
@@ -10646,8 +10863,11 @@ final class Emitter{
 		if(t.kind==K.fn||t.kind==K.sum||t.kind==K.bits&&!cast(Identifier)bare(e)&&cast(void*)e !in lifted) return null;
 		string column(string code){ given~=code; return t.kind==K.wide?format("%s(qGive(%s))",t.signed?"QS":"QU",code):format("qGive(%s)",code); }
 		auto l=cast(void*)e in lifted;
+		// (A vector that is a word otherwise, whose components are to be held one by one: see `givesParts`.)
+		bool apart_=false;
+		if(!l&&e.type&&t.kind==K.tuple&&t.vec&&(cast(TupleExp)e||cast(VectorExp)e)){ auto own=cty(ty(e),e); apart_=own.vector&&inParts(own).key()==t.key(); }
 		if(!l){
-			if(!e.type||!sameLayout(ty(e),e,t)) return null;
+			if(!e.type||!apart_&&!sameLayout(ty(e),e,t)) return null;
 			auto said=e;
 			e=bare(e);
 			l=cast(void*)e in lifted;
@@ -10671,7 +10891,7 @@ final class Emitter{
 			return null;
 		}
 		if(!e.type) return null;
-		if(!sameLayout(ty(e),e,t)&&!(isQVar(e)&&isColumn(e)&&sameWord(ty(e),e,t))) return null;
+		if(!apart_&&!sameLayout(ty(e),e,t)&&!(isQVar(e)&&isColumn(e)&&sameWord(ty(e),e,t))) return null;
 		if(auto id=cast(Identifier)e) if(isQVar(e)){
 			if(id.constLookup||id.implicitDup) return null;
 			if(isColumn(e)) return column(columnOf(e));
@@ -10756,6 +10976,8 @@ final class Emitter{
 		try t=cast(void*)rhs in lifted?lifted[cast(void*)rhs].t:cty(ty(rhs),rhs);
 		catch(Exception) return false;
 		if(cast(BottomTy)unclassical(ty(rhs))) return false;
+		// (`(x,y):=(y,x)`: no word is made of the two, even if they are of one type.)
+		if(t.vector&&cast(void*)rhs !in lifted&&cast(TupleExp)bare(lhs)&&(cast(TupleExp)rhs||cast(VectorExp)rhs)) t=inParts(t);
 		// The variables on the left have to be laid out as their parts of the value are.
 		bool fits(Expression x,CTy t,bool within){
 			while(auto ta=cast(TypeAnnotationExp)x) x=ta.e;
@@ -11032,7 +11254,7 @@ final class Emitter{
 				if(columns&&isQuantum(rtIn(inst.env,p.vtype))) unsupported(ce,"quantum arguments passed as the components of one value");
 				if(pt.kind==K.tuple&&pt.elems.length==t.params.length) cargs~=coerce(format("%s.f%s",tmp,i),pt.elems[i],ct,ce);
 				else if(pt.kind==K.array) cargs~=coerce(format("%s[%s]",tmp,i),pt.elems[0],ct,ce);
-				else if(pt.kind==K.bits&&pt.bits==t.params.length) cargs~=coerce(format("slqBit(%s,%s,%s)",tmp,i,pt.bits),CTy.bit(),ct,ce);
+				else if(pt.vector&&pt.count==t.params.length) cargs~=coerce(laneIn(tmp,text(i),pt),pt.part,ct,ce);
 				else unsupported(ce,"arguments passed as one value of this type");
 			}
 			return cargs;
@@ -11227,7 +11449,7 @@ final class Emitter{
 		string part(string v,Part p){
 			if(tuple) return coerce(format("%s.f%s",v,p.i),pt.elems[p.i],p.ct,ce);
 			if(pt.kind==K.array) return coerce(format("%s[%s]",v,p.i),pt.elems[0],p.ct,ce);
-			if(pt.kind==K.bits&&pt.bits==t.params.length) return coerce(format("slqBit(%s,%s,%s)",v,p.i,pt.bits),CTy.bit(),p.ct,ce);
+			if(pt.vector&&pt.count==t.params.length) return coerce(laneIn(v,text(p.i),pt),pt.part,p.ct,ce);
 			unsupported(ce,"arguments passed as one value of this type");
 			assert(0);
 		}
@@ -11605,6 +11827,11 @@ final class Emitter{
 		final switch(t.kind){
 			case K.scalar: return t.bits==64&&!t.signed?format("(cast(ulong)%s<cast(ulong)%s)",a,b):format("(%s<%s)",a,b);
 			case K.bits: return format("(slqRev(%s,%s)<slqRev(%s,%s))",a,t.bits,b,t.bits);
+			case K.lanes:
+				// (Components that are numbers without a sign: as numbers of their digits, turned round.)
+				if(t.elems[0].kind==K.scalar&&!t.elems[0].signed) return format("(cast(ulong)slqLanesRev(%s,%s,%s)<cast(ulong)slqLanesRev(%s,%s,%s))",a,t.count,t.elems[0].bits,b,t.count,t.elems[0].bits);
+				a="("~apartCode(a,t)~")"; b="("~apartCode(b,t)~")"; t=sideBySide(t);
+				break;
 			case K.big,K.wide,K.rat,K.real_,K.mod: return format("(%s<%s)",a,b);
 			case K.cplx: return "false"; // (always classical, so the same in every term of a state)
 			case K.array:
@@ -11702,6 +11929,9 @@ final class Emitter{
 			}
 			return code;
 		}
+		if(from.kind==K.lanes&&to.kind==K.lanes&&from.count!=to.count) return mismatch(code,to,"vector");
+		if(from.kind==K.lanes) return coerce(apartCode(code,from),sideBySide(from),to,at,explicit);
+		if(to.kind==K.lanes) return packedCode(coerce(code,from,sideBySide(to),at,explicit),to);
 		if(to.kind==K.scalar&&to.truth&&explicit&&!(from.kind==K.scalar&&from.bits==1)&&from.kind!=K.tuple&&from.kind!=K.array&&from.kind!=K.fn){
 			// Any number becomes a truth value by being non-zero.
 			final switch(from.kind){
@@ -11710,7 +11940,7 @@ final class Emitter{
 				case K.mod: return "(cast(long)(("~code~").v!=Z(0)))";
 				case K.rat: return "(cast(long)(("~code~").num!=Z(0)))";
 				case K.real_,K.cplx: return "(cast(long)!("~code~").isZero())";
-				case K.tuple,K.array,K.fn,K.sum: assert(0);
+				case K.tuple,K.array,K.fn,K.sum,K.lanes: assert(0);
 			}
 		}
 		// The value as an unbounded integer, if it is an integer.
@@ -11784,7 +12014,7 @@ final class Emitter{
 					return to.star?"slqUnit("~m~")":m;
 				}
 				break;
-			case K.array,K.tuple,K.fn,K.sum: break;
+			case K.array,K.tuple,K.fn,K.sum,K.lanes: break;
 		}
 		string fresh(CTy t){ return freshLocal(t); }
 		// Items of a fixed-length source, as code.
@@ -12602,7 +12832,7 @@ final class Emitter{
 				case K.rat: return 2;
 				case K.real_: return 3;
 				case K.cplx: return 4;
-				case K.tuple,K.array,K.fn,K.sum: unsupported(at,"arithmetic or comparison on an aggregate or a function"); assert(0);
+				case K.tuple,K.array,K.fn,K.sum,K.lanes: unsupported(at,"arithmetic or comparison on an aggregate or a function"); assert(0);
 			}
 		}
 		auto ra=rank(a),rb=rank(b);
@@ -12622,7 +12852,7 @@ final class Emitter{
 			if(tu.kind==K.scalar&&tu.bits==64&&!tu.signed&&cast(LiteralExp)pair[1]&&constValue(pair[1],lv)&&lv>=0&&lv<(BigInt(1)<<64))
 				return format("(cast(long)((%s)%s(%s)))",expr(pair[0]),op,intLiteral(lv,tu));
 		}
-		static bool agg(CTy t){ return t.kind==K.tuple&&!t.never&&!t.typeVal||t.kind==K.array||t.kind==K.bits; }
+		static bool agg(CTy t){ return t.kind==K.tuple&&!t.never&&!t.typeVal||t.kind==K.array||t.vector; }
 		if(pairs(ta)||pairs(tb)){
 			// (A value of a union type compares as its member.)
 			string ca,cb; both(ca,cb,expr(a),expr(b));
@@ -12630,7 +12860,7 @@ final class Emitter{
 			line(x~" = "~ca~"; "~y~" = "~cb~";");
 			return format("(cast(long)(%s%s1))",sameValue(x,ta,y,tb,a),op);
 		}
-		if(ta.word()&&tb.word()&&!((ta.kind==K.bits||tb.kind==K.bits)&&ta.bits!=tb.bits)){
+		if((ta.kind==K.lanes||tb.kind==K.lanes)?ta.key()==tb.key():ta.word()&&tb.word()&&!((ta.kind==K.bits||tb.kind==K.bits)&&ta.bits!=tb.bits)){
 			string ca,cb; both(ca,cb,expr(a),expr(b));
 			// A long holds uint[64] as a bit pattern: against a signed type, equal bits are not equal values.
 			auto ua=ta.kind==K.scalar&&ta.bits==64&&!ta.signed,ub=tb.kind==K.scalar&&tb.bits==64&&!tb.signed;
@@ -12681,6 +12911,17 @@ final class Emitter{
 			line("default: assert(0,\"slq: a value of no type\");");
 			indent--; line("}");
 			return r;
+		}
+		if(ta.kind==K.lanes&&ta.key()==tb.key()) return format("(cast(long)((%s)==(%s)))",ca,cb);
+		if(ta.kind==K.lanes||tb.kind==K.lanes){
+			void asTuple(ref string c,ref CTy t){
+				if(t.kind!=K.lanes) return;
+				auto v=freshLocal(sideBySide(t));
+				line(v~" = "~apartCode(c,t)~";");
+				c=v; t=sideBySide(t);
+			}
+			asTuple(ca,ta); asTuple(cb,tb);
+			return sameValue(ca,ta,cb,tb,at);
 		}
 		static bool agg(CTy t){ return t.kind==K.tuple&&!t.never&&!t.typeVal||t.kind==K.array||t.kind==K.bits||t.kind==K.sum; }
 		static size_t count(CTy t){ return t.kind==K.tuple?t.elems.length:t.kind==K.bits?t.bits:size_t.max; }
@@ -12766,6 +13007,12 @@ final class Emitter{
 			return "cast("~t.cname()~")["~r.join(",")~"]";
 		}
 		auto tmp=freshLocal(t);
+		if(t.kind==K.lanes){
+			if(items.length!=t.count) unsupported(e,"literal");
+			line(tmp~" = 0;");
+			foreach(i,x;items) line(format("%s = slqSetLaneIn(%s,%s,%s,%s,%s);",tmp,tmp,i,item(x,t.elems[0]),t.count,t.elems[0].bits));
+			return tmp;
+		}
 		if(t.kind==K.bits){
 			enforce(items.length==t.bits,"bit vector literal length mismatch");
 			line(tmp~" = 0;");
@@ -13538,6 +13785,11 @@ final class Emitter{
 	string bitCode(string word,Expression index,string i,int bits){
 		return format(within(index,bits)?"slqBitIn(%s,%s,%s)":"slqBit(%s,%s,%s)",word,i,bits);
 	}
+	// The same for a component of a vector in a word.
+	string laneCode(string word,Expression index,string i,CTy t){ return within(index,t.count)?laneIn(word,i,t):lane(word,i,t); }
+	string withLane(string word,CTy t,Expression index,string i,string value){
+		return format("%s(%s,%s,%s,%s,%s)",within(index,t.count)?"slqSetLaneIn":"slqSetLane",word,i,value,t.count,t.elems[0].bits);
+	}
 	string withBit(string word,CTy t,Expression index,string i,string bit){
 		if(within(index,t.bits)){
 			auto r=format("slqSetBitIn(%s,%s,%s,%s)",word,i,bit,t.bits);
@@ -13730,6 +13982,7 @@ final class Emitter{
 	CTy ordered(CTy a,CTy b,Expression at){
 		while(a.pair) a=a.elems[0];
 		while(b.pair) b=b.elems[0];
+		a=sideBySide(a); b=sideBySide(b);
 		static bool agg(CTy t){ return t.kind==K.tuple||t.kind==K.array||t.kind==K.bits; }
 		if(!agg(a)&&!agg(b)){
 			// (Residues, which only aggregates are compared by: by the numbers from 0 that they are.)
@@ -13769,6 +14022,16 @@ final class Emitter{
 		auto cat=cast(CatExp)e;
 		auto e1=cat?cat.e1:null, e2=cat?cat.e2:null;
 		if(auto ca2=cast(CatAssignExp)e){ e1=ca2.e1; e2=ca2.e2; }
+		if(t.kind==K.lanes&&ta.kind==K.lanes&&tb.kind==K.lanes&&ta.elems[0].key()==t.elems[0].key()&&tb.elems[0].key()==t.elems[0].key()&&ta.bits+tb.bits==t.bits){
+			// (The components of the first below those of the second.)
+			auto a=freshLocal(ta), b=freshLocal(tb);
+			line(a~" = "~ca~";");
+			line(b~" = "~cb~";");
+			return wrap(t,format("slqOr(%s,cast(long)(cast(ulong)(%s)<<%s))",a,b,ta.bits));
+		}
+		if(ta.kind==K.lanes){ ca=apartCode(ca,ta); ta=sideBySide(ta); }
+		if(tb.kind==K.lanes){ cb=apartCode(cb,tb); tb=sideBySide(tb); }
+		if(t.kind==K.lanes) return packedCode(concat(ca,ta,cb,tb,sideBySide(t),e),t);
 		if(t.kind==K.array) return "("~coerceGiven(ca,ta,t,e,e1)~"~"~coerceGiven(cb,tb,t,e,e2)~")";
 		static size_t count(CTy o){ return o.kind==K.tuple?o.elems.length:o.kind==K.bits?o.bits:size_t.max; }
 		immutable n=t.kind==K.tuple?t.elems.length:t.kind==K.bits?t.bits:size_t.max;
@@ -13838,19 +14101,21 @@ final class Emitter{
 			if(ua&&ub){ string x,y; both(x,y,expr(a),expr(b)); return format("(cast(long)(cast(ulong)(%s)%scast(ulong)(%s)))",x,op,y); }
 			if(!ua&&!ub){ string x,y; both(x,y,expr(a),expr(b)); return format("(cast(long)((%s)%s(%s)))",x,op,y); }
 		}
-		if(ta.kind==K.tuple||ta.kind==K.array||tb.kind==K.tuple||tb.kind==K.array||ta.kind==K.bits||tb.kind==K.bits){
+		if(ta.kind==K.tuple||ta.kind==K.array||tb.kind==K.tuple||tb.kind==K.array||ta.vector||tb.vector){
 			// Tuples, vectors and arrays are in order as their first
 			// components that differ are, and a shorter one that the longer
 			// one starts with comes first.
 			static size_t count(CTy t){ return t.kind==K.tuple&&!t.never&&!t.typeVal?t.elems.length:t.kind==K.bits?t.bits:size_t.max; }
+			auto ofA=ta, ofB=tb;
+			ta=sideBySide(ta); tb=sideBySide(tb);
 			immutable la=count(ta), lb=count(tb);
 			if(la!=size_t.max&&lb!=size_t.max&&la!=lb){
 				// Of two lengths that are known: the components that both have, then the lengths.
 				// (What only one of them has is compared with nothing.)
 				auto x=freshLocal(ta), y=freshLocal(tb), r=format("t%s",tmpCounter++);
 				locals[r]="int "~r~";";
-				line(x~" = "~expr(a)~";");
-				line(y~" = "~expr(b)~";");
+				line(x~" = "~apartCode(expr(a),ofA)~";");
+				line(y~" = "~apartCode(expr(b),ofB)~";");
 				line(r~" = 0;");
 				CTy item(CTy t,size_t i){ return t.kind==K.bits?CTy.bit():t.elems[i]; }
 				string part(string v,CTy t,size_t i){ return t.kind==K.bits?format("slqBit(%s,%s,%s)",v,i,t.bits):format("%s.f%s",v,i); }
@@ -14631,7 +14896,7 @@ final class Emitter{
 	// The parts of the runtime that ask whether a ghost runs, which code that knows better tells, see there.
 	static bool asksForGhosts(string name){
 		switch(name){
-			case "slqAt", "slqAtAny", "slqAtMoved", "slqSet", "slqSetQ", "slqRefQ", "slqSetSliceQ", "slqBit", "slqSetBit", "slqFailQ", "slqAssert", "slqNSub", "slqNSubU", "slqFdiv", "slqFmod", "slqFdivU", "slqFmodU", "slqDupQ": return true;
+			case "slqAt", "slqAtAny", "slqAtMoved", "slqSet", "slqSetQ", "slqRefQ", "slqSetSliceQ", "slqBit", "slqSetBit", "slqLane", "slqLaneS", "slqSetLane", "slqFailQ", "slqAssert", "slqNSub", "slqNSubU", "slqFdiv", "slqFmod", "slqFdivU", "slqFmodU", "slqDupQ": return true;
 			default: return false;
 		}
 	}
@@ -15733,7 +15998,7 @@ final class Emitter{
 			if(to_.kind==K.scalar&&to_.truth&&!(from.kind==K.scalar&&from.bits==1)) return coerce(expr(ta.e),from,to_,e,true);
 			if(to_.kind==K.scalar&&from.kind==K.scalar&&constValue(ta.e,cv)) return wrap(to_,intLiteral(low64(cv),to_));
 			if(to_.word()&&from.word()){
-				if((to_.kind==K.bits||from.kind==K.bits)&&to_.bits!=from.bits) return coerce(expr(ta.e),from,to_,e,true);
+				if(to_.kind==K.lanes||from.kind==K.lanes?to_.key()!=from.key():(to_.kind==K.bits||from.kind==K.bits)&&to_.bits!=from.bits) return coerce(expr(ta.e),from,to_,e,true);
 				return wrap(to_,expr(ta.e));
 			}
 			// A qubit that becomes an integer of a width that is computed: the
@@ -15885,6 +16150,14 @@ final class Emitter{
 				auto z=CTy(K.big,0,true);
 				// Out of what is at a place, laid out as `bt`.
 				string from(string base,CTy bt){
+					if(bt.kind==K.lanes){
+						auto tup=freshLocal(sideBySide(bt));
+						line(tup~" = "~apartCode(base,bt)~";");
+						auto v=freshLocal(t);
+						line(v~" = "~from(tup,sideBySide(bt))~";");
+						line(base~" = "~packedCode(tup,bt)~";");
+						return v;
+					}
 					immutable uniform=bt.kind==K.tuple&&bt.elems.length&&bt.elems.all!(x=>x.key()==bt.elems[0].key());
 					if(bt.kind==K.array||uniform){
 						auto arr=CTy(K.array);
@@ -15923,7 +16196,7 @@ final class Emitter{
 				// (Bits in one word, which is a variable: that is no place.)
 				auto bid=cast(Identifier)se.e;
 				if(bid&&bid.meaning&&isColumn(se.e)&&tb.word()){ auto base=local(bid.meaning.getName,tb,false,true); writes(se.e); return from(base,tb); }
-				if(tb.kind==K.array||tb.kind==K.tuple||tb.word()) if(auto pl=place(se.e)) return from(at(pl),tb);
+				if(tb.kind==K.array||tb.kind==K.tuple||tb.word()) if(auto pl=place(se.e)){ auto v=from(at(pl),tb); putBackAll(); return v; }
 				// (One of several places, laid out differently: as the type that the expression has.)
 				auto taken=freshLocal(t);
 				eachPlace(se.e,(string pl,CTy bt){ auto v=from(at(pl),bt); line(format("%s = %s;",taken,v)); });
@@ -15937,12 +16210,16 @@ final class Emitter{
 			}
 			BigInt lc, rc;
 			immutable lk=placeValue(se.l,lc), rk=placeValue(se.r,rc);
+			if(t.kind==K.lanes&&tb.kind==K.lanes&&t.elems[0].key()==tb.elems[0].key()&&lk&&lc>=0&&lc+t.count<=tb.count&&(!rk||rc==lc+t.count))
+				return wrap(t,format("cast(long)(cast(ulong)(%s)>>%s)",expr(se.e),lc*tb.elems[0].bits));
 			if(t.kind==K.bits&&tb.kind==K.bits&&lk&&lc>=0&&lc+t.bits<=tb.bits&&(!rk||rc==lc+t.bits)&&lc<64)
 				return wrap(t,format("cast(long)(cast(ulong)(%s)>>%s)",expr(se.e),lc));
+			auto packedBase=tb;
+			tb=sideBySide(tb);
 			if(tb.kind==K.tuple&&lk&&rk&&lc>=0&&lc<=rc&&rc<=tb.elems.length){
 				// Components that are side by side, as they are.
 				auto src=freshLocal(tb);
-				line(src~" = "~expr(se.e)~";");
+				line(src~" = "~apartCode(expr(se.e),packedBase)~";");
 				auto pt=CTy(K.tuple);
 				pt.elems=tb.elems[cast(size_t)lc.toLong()..cast(size_t)rc.toLong()].dup;
 				declareStruct(pt);
@@ -15966,7 +16243,7 @@ final class Emitter{
 			else if(tb.kind==K.tuple&&t.kind==K.bits) arr.elems=[CTy.bit()];
 			else if(tb.kind==K.tuple&&t.kind==K.tuple&&!t.elems.length) arr.elems=[tb.elems.length?tb.elems[0]:CTy(K.big,0,true)];
 			else unsupported(e,"slice");
-			auto whole=coerce(expr(se.e),tb,arr,e);
+			auto whole=coerce(apartCode(expr(se.e),packedBase),tb,arr,e);
 			string l,r; both(l,r,exprAs(se.l,CTy(K.big,0,true)),exprAs(se.r,CTy(K.big,0,true)));
 			return coerce(format("slqSlice(%s,%s,%s)",whole,l,r),arr,t,e);
 		}
@@ -15984,6 +16261,7 @@ final class Emitter{
 					auto p=format("t%sp",tmpCounter++), tmp=freshLocal(et);
 					line(format("auto %s = &%s;",p,pl));
 					line(format("%s = slqDup(*%s); slqZeroOut(*%s);",tmp,p,p));
+					putBackAll();
 					return tmp;
 				}
 				// (One of several components that are laid out differently: as the type that the expression has.)
@@ -16060,6 +16338,7 @@ final class Emitter{
 						line(format("%s = %s;",index,exprAs(ie.a,CTy(K.big,0,true))));
 						line(format("%s = slqBitZ(*%s,%s,%s);",tmp,p,index,widthCode(tb,e)));
 						line(format("*%s = slqSetBitZ(*%s,%s,0,%s,%s);",p,p,index,widthCode(tb,e),tb.signed));
+						putBackAll();
 						return tmp;
 					}
 					auto name=bid.meaning.getName;
@@ -16086,12 +16365,19 @@ final class Emitter{
 					base="(*"~p~")";
 				}else{ base=expr(ie.e); writes(ie.e); }
 				auto index=indexCode(ie.a);
-				auto tmp=freshLocal(CTy.bit());
-				line(format("%s = %s;",tmp,bitCode(base,ie.a,index,tb.bits)));
-				line(format("%s = %s;",base,withBit(base,tb,ie.a,index,"0")));
+				auto tmp=freshLocal(tb.part);
+				if(tb.kind==K.lanes){
+					line(format("%s = %s;",tmp,laneCode(base,ie.a,index,tb)));
+					line(format("%s = %s;",base,withLane(base,tb,ie.a,index,"0L")));
+				}else{
+					line(format("%s = %s;",tmp,bitCode(base,ie.a,index,tb.bits)));
+					line(format("%s = %s;",base,withBit(base,tb,ie.a,index,"0")));
+				}
+				putBackAll();
 				return tmp;
 			}
 			string a,i; both(a,i,expr(ie.e),indexCode(ie.a));
+			if(tb.kind==K.lanes) return laneCode(a,ie.a,i,tb);
 			return bitCode(a,ie.a,i,tb.bits);
 		}
 		if(auto te=cast(TupleExp)e) return aggregate(e,te.e);
@@ -16184,8 +16470,8 @@ final class Emitter{
 			}
 			// A tuple or a vector of bits has as many components as its
 			// type says, once the value is there (which can fail).
-			if(ft.kind!=K.tuple&&ft.kind!=K.bits) unsupported(e,"field access");
-			return format("slqCount(%s,%sL)",expr(fe.e),ft.kind==K.tuple?ft.elems.length:ft.bits);
+			if(ft.kind!=K.tuple&&!ft.vector) unsupported(e,"field access");
+			return format("slqCount(%s,%sL)",expr(fe.e),ft.kind==K.tuple?ft.elems.length:ft.count);
 		}
 		if(auto vfe=cast(VectorForExp)e) return comprehension(vfe);
 		if(auto ce=cast(CallExp)e){
@@ -16372,11 +16658,13 @@ final class Emitter{
 					srcTree=lifted[cast(void*)cnt.e].code;
 				}
 			}else{
-				if(ct.kind!=K.array&&ct.kind!=K.tuple&&ct.kind!=K.bits) unsupported(vfe,"comprehension over this value");
+				if(ct.kind!=K.array&&ct.kind!=K.tuple&&!ct.vector) unsupported(vfe,"comprehension over this value");
 				hoistOnce(cnt.e);
 				if(mentionsQuantum(cnt.e)&&cast(void*)cnt.e !in lifted) fromOneRow(cnt.e,ct);
+				auto packed=ct;
+				ct=sideBySide(ct);
 				src=freshLocal(ct);
-				line(src~" = "~expr(cnt.e)~";");
+				line(src~" = "~apartCode(expr(cnt.e),packed)~";");
 			}
 		}
 		// What the element uses from around it is taken once, and lent to every call.
@@ -16489,8 +16777,10 @@ final class Emitter{
 			// Over the components of a value: each is handed to the element as
 			// it is, or converted if the element asks for another type.
 			auto ct=cty(ty(cnt.e),cnt.e);
-			if(ct.kind!=K.array&&ct.kind!=K.tuple&&ct.kind!=K.bits) unsupported(vfe,"comprehension over this value");
+			if(ct.kind!=K.array&&ct.kind!=K.tuple&&!ct.vector) unsupported(vfe,"comprehension over this value");
 			if(branch&&kernel is null&&mentionsQuantum(cnt.e)&&cast(void*)cnt.e !in lifted) fromOneRow(cnt.e,ct);
+			auto inWord=ct;
+			ct=sideBySide(ct);
 			auto src=freshLocal(ct);
 			// (A value that is used after this is lent to the elements, if they only look at its components.)
 			string version_=null;
@@ -16503,7 +16793,7 @@ final class Emitter{
 				else lends=false;
 			}
 			if(!version_) request(inst);
-			line(src~" = "~(lends?lentTo(cnt.e,ct):expr(cnt.e))~";");
+			line(src~" = "~(lends&&inWord.kind!=K.lanes?lentTo(cnt.e,ct):apartCode(expr(cnt.e),inWord))~";");
 			auto arr=freshLocal(arrT);
 			string[] cargs;
 			if(hasCtx(inst)) cargs~=elementContext(inst,vfe);
@@ -16749,6 +17039,7 @@ final class Emitter{
 				auto a=primArgs(ce,arg,2);
 				if(t.kind==K.array){ auto n=coerce(a[0].code,a[0].t,z,ce),x=coerce(a[1].code,a[1].t,t.elems[0],ce); return format("slqFill(%s,%s)",n,x); }
 				if(t.kind==K.bits) return wrap(t,format("slqSub(0,(%s)&1)",a[1].code));
+				if(t.kind==K.lanes) return format("slqLanesOf(%s,%s,%s)",coerce(a[1].code,a[1].t,t.elems[0],ce),t.count,t.elems[0].bits);
 				if(t.kind==K.tuple){
 					auto tmp=freshLocal(t);
 					// (It can be an array that is only lent: see `lentPart`.)
@@ -16988,6 +17279,21 @@ final class Emitter{
 			line("cast(void)("~value~");");
 			return;
 		}
+		if(vt.kind==K.lanes) if(auto ce=cast(CatExp)lhs){
+			// (Into parts whose lengths are known add up to it: the first part is the lowest bits.)
+			auto p1=cty(ty(ce.e1),ce.e1), p2=cty(ty(ce.e2),ce.e2), e=vt.elems[0];
+			CTy lanesOf(CTy p){ return p.kind==K.lanes&&p.elems[0].key()==e.key()?p:CTy(K.tuple); }
+			auto t1=lanesOf(p1), t2=lanesOf(p2);
+			if(t1.kind==K.lanes&&t2.kind==K.lanes&&t1.bits+t2.bits==vt.bits){
+				auto src=freshLocal(vt);
+				line(src~" = "~value~";");
+				splitType=null;
+				assign(ce.e1,wrap(t1,src),p1,define);
+				assign(ce.e2,wrap(t2,format("cast(long)(cast(ulong)%s>>%s)",src,t1.bits)),p2,define);
+				return;
+			}
+			value=apartCode(value,vt); vt=sideBySide(vt);
+		}
 		if(auto ce=cast(CatExp)lhs) if(!vt.never&&(cty(ty(ce.e1),ce.e1).never||cty(ty(ce.e2),ce.e2).never)){
 			// A part that is ⊥ makes the pattern ⊥: the simulator converts the whole value to it, which fails there, for
 			// the whole definition. (It names the type of the value; here that of what gives it. Before that it looks whether there
@@ -17130,6 +17436,14 @@ final class Emitter{
 			immutable qbase=branch&&isQuantum(ty(se.e));
 			// Components side by side of what a pointer points to, laid out as `bt`.
 			void sliceAt(string p,CTy bt,string value){
+				if(bt.kind==K.lanes){
+					auto tup=freshLocal(sideBySide(bt)), q=format("t%sp",tmpCounter++);
+					line(tup~" = "~apartCode("*"~p,bt)~";");
+					line(format("auto %s = &%s;",q,tup));
+					sliceAt(q,sideBySide(bt),value);
+					line(format("*%s = %s;",p,packedCode(tup,bt)));
+					return;
+				}
 				if(bt.kind==K.array||bt.kind==K.tuple){
 					immutable uniform=bt.kind==K.tuple&&bt.elems.length&&bt.elems.all!(x=>x.key()==bt.elems[0].key());
 					if(bt.kind==K.array||uniform){
@@ -17160,11 +17474,12 @@ final class Emitter{
 				else unsupported(lhs,"assignment target");
 				line(format("*%s = %s;",p,wrap(bt,format("slqSetBits(*%s,%s,%s,%s,%s)",p,l,r,bits,bt.bits))));
 			}
-			if(tb.kind==K.array||tb.kind==K.tuple){
-				if(auto pl=place(se.e)){
+			if(tb.kind==K.array||tb.kind==K.tuple||tb.kind==K.lanes){
+				if(auto pl=tb.kind==K.lanes&&bid?laneWord(se.e,tb):place(se.e)){
 					auto p=format("t%sp",tmpCounter++);
 					line(format("auto %s = &%s;",p,pl));
 					sliceAt(p,tb,value);
+					putBackAll();
 					return;
 				}
 				// (One of several places, laid out differently: the value is computed once.)
@@ -17191,6 +17506,7 @@ final class Emitter{
 				auto p=format("t%sp",tmpCounter++);
 				line(format("auto %s = &%s;",p,pl));
 				line(format("*%s = %s;",p,wrap(tb,format("slqSetBits(*%s,%s,%s,%s,%s)",p,l,r,bits,tb.bits))));
+				putBackAll();
 				return;
 			}
 			auto name=bid.meaning.getName;
@@ -17216,6 +17532,7 @@ final class Emitter{
 					auto p=format("t%sp",tmpCounter++);
 					line(format("auto %s = &%s;",p,pl));
 					writeAt(p,tb,ie.a,value,vt,lhs,given,ie.e);
+					putBackAll();
 					return;
 				}
 				// (One of several places, laid out differently: the value is computed once.)
@@ -17233,7 +17550,7 @@ final class Emitter{
 				if(arr in kernelTrees) treeWrite(arr);
 				else if(!ownWrite(bid.meaning.getName,tb,true)) unsupported(lhs,"classical array written by a statement that runs once per branch");
 				// (A component of another type: then the variable continues as another array.)
-				if(!qbase) if(auto o=bid.meaning.getName in holds) if((o.kind==K.array||o.kind==K.bits||o.kind==K.tuple)&&slotClass(*o)!=slotClass(tb)){
+				if(!qbase) if(auto o=bid.meaning.getName in holds) if((o.kind==K.array||o.vector||o.kind==K.tuple)&&slotClass(*o)!=slotClass(tb)){
 					auto was=local(bid.meaning.getName,*o,false,false);
 					line(format("%s = %s;",local(bid.meaning.getName,tb,true,false),coerce(was,*o,tb,lhs)));
 				}
@@ -17246,6 +17563,8 @@ final class Emitter{
 				// The component may get a type of its own: then the variable continues as another tuple.
 				CTy oldT=tb;
 				if(auto o=bid.meaning.getName in holds) if(o.kind==K.tuple&&o.elems.length==tb.elems.length) oldT=*o;
+				if(auto o=bid.meaning.getName in holds) if(o.kind==K.lanes&&o.count==tb.elems.length)
+					line(format("%s = %s;",local(bid.meaning.getName,tb,true,false),coerce(local(bid.meaning.getName,*o,false,false),*o,tb,lhs)));
 				if(slotClass(oldT)!=slotClass(tb)){
 					auto src=local(bid.meaning.getName,oldT,false,false);
 					string[] fields;
@@ -17303,6 +17622,13 @@ final class Emitter{
 			auto base=local(bid.meaning.getName,tb,false,isQuantum(ty(ie.e)));
 			if(outer(base)&&!ownWrite(bid.meaning.getName,tb)) unsupported(lhs,"classical value written by a statement that runs once per branch");
 			writes(ie.e);
+			if(tb.kind==K.lanes){
+				// (Of a variable that has been a tuple, or an array, until its components got one type.)
+				if(!qbase) if(auto o=bid.meaning.getName in holds) if((o.kind==K.array||o.kind==K.bits||o.kind==K.tuple)&&slotClass(*o)!=slotClass(tb))
+					line(format("%s = %s;",base,coerce(local(bid.meaning.getName,*o,false,false),*o,tb,lhs)));
+				line(format("%s = %s;",base,withLane(base,tb,ie.a,indexCode(ie.a),coerceGiven(value,vt,tb.elems[0],lhs,given))));
+				return;
+			}
 			auto i=indexCode(ie.a), bit=vt.word()?value:coerce(value,vt,CTy.bit(),lhs);
 			bitTarget=ie;
 			scope(exit) bitTarget=null;
@@ -17327,7 +17653,7 @@ final class Emitter{
 			immutable same=slotClass(vt)==slotClass(t);
 			if(same) line(local(name,vt,true,q)~" = "~value~";");
 			else line(local(name,t,true,q)~" = "~coerce(value,vt,t,lhs)~";");
-			if(!(q&&branch)&&(t.kind==K.array||t.kind==K.tuple||t.kind==K.sum||t.kind==K.bits)&&!holdsFunctions(type)&&!typeLike(type)){
+			if(!(q&&branch)&&(t.kind==K.array||t.kind==K.tuple||t.kind==K.sum||t.vector)&&!holdsFunctions(type)&&!typeLike(type)){
 				string from=null;
 				justCalled=true;
 				auto number=given?valueNumber(given,from):told.number.length?told.number:same?text(typeNumber(type)):"0";
@@ -17341,6 +17667,11 @@ final class Emitter{
 			auto tmp=freshLocal(vt);
 			line(tmp~" = "~value~";");
 			// (A length that is known and another one, as in `n:=3; [x]:=vector(n,0);`, is an error when the program runs.)
+			if(vt.kind==K.lanes){
+				if(vt.count!=tpl.e.length) line(format("slqCheckPattern(%s,%s);",vt.count,tpl.e.length));
+				foreach(i,x;tpl.e) assign(x,i<vt.count?laneIn(tmp,text(i),vt):"0L",vt.elems[0],define);
+				return;
+			}
 			if(vt.kind==K.bits){
 				if(vt.bits!=tpl.e.length) line(format("slqCheckPattern(%s,%s);",vt.bits,tpl.e.length));
 				foreach(i,x;tpl.e) assign(x,i<vt.bits?format("cast(long)((cast(ulong)%s>>%s)&1)",tmp,i):"0L",CTy.bit(),define);
@@ -17416,7 +17747,7 @@ final class Emitter{
 		if(lengths&&inside) if(auto vt=cast(VectorTy)unclassical(to)){
 			auto fv=cast(VectorTy)unclassical(from);
 			if(!(fv&&sameLength(fv.num,vt.num)))
-				line(c.kind==K.array?format("slqCheckLength(%s,(%s).toLong(),true);",v,sizeCode(vt.num)):format("slqCheckCount(%s,%s);",c.kind==K.bits?c.bits:c.elems.length,sizeCode(vt.num)));
+				line(c.kind==K.array?format("slqCheckLength(%s,(%s).toLong(),true);",v,sizeCode(vt.num)):format("slqCheckCount(%s,%s);",c.vector?c.count:c.elems.length,sizeCode(vt.num)));
 		}
 		if(c.kind==K.tuple){ foreach(i;0..c.elems.length) naturals(format("%s.f%s",v,i),f[$==1?0:i],t[$==1?0:min(i,$-1)],c.elems[i],lengths,true); return; }
 		if(c.kind!=K.array) return;
@@ -17597,7 +17928,7 @@ final class Emitter{
 				if(auto vt=cast(VectorTy)t){
 					if(!([u]~layers).any!(l=>occurrences(vt.num,l.name)!=0)) return;
 					if(ct.kind==K.array) lens~=tiny(format("cast(long)(%s).length",code));
-					else if(ct.kind==K.bits) lens~=format("Z(%sL)",ct.bits);
+					else if(ct.vector) lens~=format("Z(%sL)",ct.count);
 					else if(ct.kind==K.tuple) lens~=format("Z(%sL)",ct.elems.length);
 					else return;
 					nums~=vt.num;
@@ -17612,7 +17943,7 @@ final class Emitter{
 		if(auto vt=cast(VectorTy)type){
 			string len;
 			if(ct.kind==K.array) len=tiny(format("cast(long)(%s).length",code));
-			else if(ct.kind==K.bits) len=format("Z(%sL)",ct.bits);
+			else if(ct.vector) len=format("Z(%sL)",ct.count);
 			else if(ct.kind==K.tuple) len=format("Z(%sL)",ct.elems.length);
 			if(len&&mentions(vt.num)){
 				// A length that is linear in the names of this union and of the
@@ -17917,23 +18248,18 @@ final class Emitter{
 	string sameParts(Expression as,CTy t,string a,string b){
 		if(t.kind==K.fn||t.kind==K.sum) return null;
 		if(!isQuantum(as)) return format("%s==%s",a,b);
-		if(t.kind==K.bits){
+		if(t.vector){
 			ulong bits=0;
-			int at=0;
-			bool rec(Expression x){
-				if(auto tt=cast(TupleTy)x){ foreach(y;tt.types) if(!rec(y)) return false; return true; }
-				if(auto vt=cast(VectorTy)x){
-					auto n=vt.num.asIntegerConstant();
-					if(!n) return false;
-					foreach(i;0..to!size_t(n.get())) if(!rec(vt.next)) return false;
-					return true;
-				}
-				if(at>=64) return false;
-				if(!isQuantum(x)) bits|=1UL<<at;
-				at++;
+			bool rec(Expression x,CTy t,int at){
+				if(!isQuantum(x)){ bits|=((t.bits<64?1UL<<t.bits:0)-1)<<at; return true; }
+				if(!t.vector) return true;
+				auto tt=cast(TupleTy)x; auto vt=cast(VectorTy)x;
+				if(vt){ auto n=vt.num.asIntegerConstant(); if(!n||n.get()!=t.count) return false; }
+				else if(!tt||tt.length!=t.count) return false;
+				foreach(i;0..t.count) if(!rec(tt?tt.types[i]:vt.next,t.part,at+i*t.part.bits)) return false;
 				return true;
 			}
-			if(!rec(as)||at!=t.bits) unsupported(null,"what is classical in "~as.toString()~", of a value of "~at.to!string~" qubits");
+			if(!rec(as,t,0)) unsupported(null,"what is classical in "~as.toString()~", of a value of "~t.bits.to!string~" qubits");
 			return bits?format("((%s^%s)&0x%xL)==0",a,b,bits):null;
 		}
 		auto tt=cast(TupleTy)as;
@@ -19253,7 +19579,7 @@ final class Emitter{
 		}
 		// (A number that is compared with a truth value is one by not being zero, except where both are classical and compared
 		// component by component: then two numbers are compared as numbers, `vector(2,2):=x` is wrong for `x:=vector(2,true)`.)
-		static bool truths(CTy t){ return t.kind==K.bits||t.kind==K.scalar&&t.truth||(t.kind==K.array||t.kind==K.tuple)&&t.elems.any!(x=>truths(x)); }
+		static bool truths(CTy t){ return t.kind==K.bits||t.kind==K.scalar&&t.truth||(t.kind==K.array||t.kind==K.tuple||t.kind==K.lanes)&&t.elems.any!(x=>truths(x)); }
 		// (A `const` parameter that is an array is a view of one that cannot be written; these are only looked at.)
 		static string viewed(CTy t,string v){ return t.kind==K.array?"cast("~t.cname()~")("~v~")":v; }
 		auto given=cty(ty(fe.val),fe.val);
@@ -19289,7 +19615,7 @@ final class Emitter{
 			unsupported(at,"forget of functions that hold values that are laid out differently");
 		}
 		// (Two aggregates of different lengths are not converted to each other.)
-		static long lengthOf(CTy t){ return t.kind==K.tuple&&!t.pair&&!t.typeVal&&!t.never?t.elems.length:t.kind==K.bits?t.bits:-1; }
+		static long lengthOf(CTy t){ return t.kind==K.tuple&&!t.pair&&!t.typeVal&&!t.never?t.elems.length:t.vector?t.count:-1; }
 		if(lengthOf(a)>=0&&lengthOf(b)>=0&&lengthOf(a)!=lengthOf(b)) return dString(plain?"bad forget":"inconsistent array lengths for forget");
 		if(lengthOf(a)>=0&&b.kind==K.array) return format("slqPartsDiffer!%s(%s,%s)",plain,coerce(ca,a,b,at),cb);
 		static bool number(CTy t){ return t.kind==K.scalar||t.kind==K.wide||t.kind==K.big||t.kind==K.rat||t.kind==K.real_||t.kind==K.cplx; }
@@ -19458,7 +19784,7 @@ final class Emitter{
 			string i,j; both(i,j,expr(a.a),expr(b.a));
 			// (Where there is no such bit, that is said of the component; or of the statement, if it is one of a number at a
 			// classical index, which the simulator computes with the number.)
-			auto n=ta.kind==K.wide?widthCode(ta,de):text(ta.bits);
+			auto n=ta.kind==K.wide?widthCode(ta,de):text(ta.kind==K.lanes?ta.count:ta.bits);
 			immutable number=!isBoolTy(ty(a.e))&&isFixedIntTy(unclassical(ty(a.e)));
 			string there(IndexExp x,string k){
 				translating[$-1]=number&&!isQuantum(ty(x.a))?de:x;
@@ -19471,7 +19797,8 @@ final class Emitter{
 			}
 			auto base=local(name,ta,false,q);
 			writes(a.e);
-			line(format("%s = %s;",base,wrap(ta,format("slqSwapBits(%s,%s,%s)",base,i,j)))); // (one of them can be the sign)
+			if(ta.kind==K.lanes) line(format("%s = slqSwapLanes(%s,%s,%s,%s);",base,base,i,j,ta.part.bits));
+			else line(format("%s = %s;",base,wrap(ta,format("slqSwapBits(%s,%s,%s)",base,i,j)))); // (one of them can be the sign)
 			return;
 		}
 		auto t0=cty(ty(x[0]),x[0]), t1=cty(ty(x[1]),x[1]);
@@ -19952,7 +20279,7 @@ final class Emitter{
 			auto name=id.meaning.getName;
 			if(t.kind!=K.array){
 				// A tuple or a vector of bits: the variable is the longer value from here on.
-				if(t.kind!=K.tuple&&t.kind!=K.bits) unsupported(e,"concatenating assignment");
+				if(t.kind!=K.tuple&&!t.vector) unsupported(e,"concatenating assignment");
 				immutable q0=isQuantum(ty(ce.e1)), q1=isQuantum(newType);
 				if(!q1&&!ownWrite(name,old)) unsupported(e,"classical variable updated by a statement that runs once per branch");
 				auto cur=readLocal(name,old,q0);
@@ -21081,6 +21408,16 @@ final class Emitter{
 	// `refs`: `v` is what holds a quantum variable, not a value of it, and its
 	// quantum values are printed as references (see `emitDump`).
 	bool refs;
+	// `printedAs`: how the whole of what is printed is held, where its type does not say so: a `!uint[2] × uint[2]` has a column for each
+	// number, also where it is the same in all rows and is printed as a `!uint[2]^2`, which is a word otherwise.
+	CTy* printedAs;
+	CTy heldAt(CTy t,long[] place){
+		foreach(i;place){
+			if(!t.elems.length) break;
+			t=t.kind==K.tuple&&i>=0&&i<t.elems.length?t.elems[cast(size_t)i]:t.elems[0];
+		}
+		return t;
+	}
 	// Components of the variable being printed that have been taken out and not yet put back:
 	// under which condition the value is part of one, and the indices from there on.
 	// (An index `a..b` stands for all from `a` on that are before `b`.)
@@ -21140,7 +21477,7 @@ final class Emitter{
 			// A classical part of a variable that is held in columns: the same in every row.
 			refs=false;
 			scope(exit) refs=true;
-			auto ct=cty(type,type,place);
+			auto ct=printedAs?heldAt(*printedAs,place):cty(type,type,place);
 			auto x=format("p%s",printDepth);
 			printDepth++;
 			scope(exit) printDepth--;
@@ -21173,9 +21510,32 @@ final class Emitter{
 		fmt=unclassical(fmt);
 		auto t=cty(type,type,place);
 		if(t.kind==K.tuple&&t.typeVal) return "slqPut(("~v~").text);";
+		if(t.kind==K.lanes&&!refs&&printedAs&&heldAt(*printedAs,place).kind==K.tuple) t=sideBySide(t);
+		else if(t.kind==K.lanes&&!refs){ v="("~apartCode(v,t)~")"; if(vv) vv="("~apartCode(vv,t)~")"; t=sideBySide(t); }
 		if(refs) switch(t.kind){
 			case K.scalar: return format("qPutRef(%s,-1,%s);",v,t.bits==64&&!t.signed?"QAs.unsigned":"QAs.signed");
 			case K.wide,K.mod: return format("qPutRef(%s,-1,QAs.kept);",v);
+			case K.lanes:
+				// Numbers side by side in one word, or vectors of bits: each number and each bit is a reference of its own.
+				// (What is classical there is the same in all rows, and is printed as it is.)
+				static Expression typeOf(Expression type,size_t i){ if(auto vt=cast(VectorTy)type) return vt.next; auto tt=type.isTupleTy(); return tt&&i<tt.length?tt[i]:null; }
+				string within(Expression type,string all){ immutable mixed=mixedBits(type); return format("putchar('%s'); %s putchar('%s');",mixed?'(':'[',all,mixed?')':']'); }
+				string refsAt(Expression type,CTy t,int at){
+					if(type&&!isQuantum(type)){
+						refs=false;
+						scope(exit) refs=true;
+						auto x=format("p%s",printDepth);
+						printDepth++;
+						scope(exit) printDepth--;
+						auto code=format("%s(cast(long)(cast(ulong)qFirst!long(%s)>>%s),0,1,%s)",t.kind==K.scalar&&t.signed?"slqLaneInS":"slqLaneIn",v,at,t.bits);
+						return format("{ qShow(%s); long %s=%s; %s }",v,x,code,printer(type,x,false,closed));
+					}
+					if(t.kind==K.scalar) return format("qPutRef(QBit(%s,%s,%s,%s),0,QAs.signed);",v,at,t.bits,t.signed);
+					return within(type,iota(t.count).map!(i=>refsAt(typeOf(type,i),t.part,at+cast(int)i*t.part.bits)).join(" putchar(','); "));
+				}
+				string[] ps;
+				foreach(i;0..t.count) ps~=part(text(i),true,()=>refsAt(typeOf(type,i),t.part,i*t.part.bits));
+				return within(fmt?fmt:type,ps.join(" putchar(','); "));
 			case K.bits:
 				// Bits in one word: each is a reference of its own.
 				auto bt=cast(VectorTy)type?null:type.isTupleTy();
@@ -21190,6 +21550,7 @@ final class Emitter{
 			case K.big,K.wide,K.rat,K.real_,K.cplx: return "slqPut(("~v~").toString());";
 			case K.mod: return "slqPut(("~v~").v.toString());";
 			case K.fn: return printClosure(shapeList[t.fn],v,spentFn(type));
+			case K.lanes: assert(0);
 			case K.sum: return printPicked(type,v,(Expression x,string y)=>printer(x,y,exact,closed,place));
 			case K.bits:
 				// Bits of mixed classicality are a tuple in a printed state.
@@ -21366,7 +21727,7 @@ final class Emitter{
 			return equalNumbers(number(za.N,x),number(zb.N,y));
 		}
 		// (How many components a value has, as a `Z`.)
-		static string count(CTy t,string v){ return !v.length?null:t.kind==K.array?"Z(cast(long)("~v~").length)":t.kind==K.bits?format("Z(%sL)",t.bits):t.kind==K.tuple?format("Z(%sL)",t.elems.length):null; }
+		static string count(CTy t,string v){ return !v.length?null:t.kind==K.array?"Z(cast(long)("~v~").length)":t.vector?format("Z(%sL)",t.count):t.kind==K.tuple?format("Z(%sL)",t.elems.length):null; }
 		static string first(CTy t,string v){ return !v.length?null:t.kind==K.array?"("~v~")[0]":t.kind==K.tuple&&t.elems.length?"("~v~").f0":null; }
 		auto av=cast(VectorTy)a,bv=cast(VectorTy)b,aa=cast(ArrayTy)a,ba=cast(ArrayTy)b;
 		if(av&&bv||aa&&ba){
@@ -21532,6 +21893,7 @@ final class Emitter{
 		auto t=cty(type,type,place);
 		if(t.never) return "assert(0,\"slq: a value of the type ⊥\");";
 		if(t.kind==K.tuple&&t.typeVal) return quoted(`{"type":"type"}`);
+		if(t.kind==K.lanes){ v="("~apartCode(v,t)~")"; t=sideBySide(t); }
 		string listed(size_t n,string delegate(size_t) component){
 			return "putchar('['); "~iota(n).map!component.join(" putchar(','); ")~" putchar(']');";
 		}
@@ -21543,6 +21905,7 @@ final class Emitter{
 			case K.big,K.wide,K.rat,K.real_,K.cplx: return format("slqJson(%s);",v);
 			case K.mod: return format("slqJson((%s).v);",v);
 			case K.fn: return quoted(`{"type":"function"}`);
+			case K.lanes: assert(0);
 			case K.sum: return printPicked(type,v,(Expression x,string y)=>jsonPrinter(x,y,place));
 			case K.array:
 				if(auto lt=cast(TupleTy)shape(type)) return printRuns(lt,t.elems[0],v,true,true,(Expression et,string x,string i)=>jsonPrinter(et,x,place~-1));
@@ -21584,6 +21947,7 @@ final class Emitter{
 			auto ix=known?text(k):"cast(size_t)("~exprAs(ie.a,CTy(K.big,0,true))~").toLong()";
 			if(t.kind==K.array) return h~"["~ix~"]";
 			if(t.kind==K.bits) return "QBit("~h~",cast(int)("~ix~"))";
+			if(t.kind==K.lanes&&t.elems[0].kind==K.scalar) return format("QBit(%s,cast(int)(%s)*%s,%s,%s)",h,ix,t.elems[0].bits,t.elems[0].bits,t.elems[0].signed);
 			if(t.kind==K.tuple&&known&&k<t.elems.length) return h~".f"~text(k);
 			return null;
 		}
@@ -21903,6 +22267,8 @@ final class Emitter{
 		auto made=startsAs||before?null:madeAsWhole(d,type);
 		auto code=printer(type,held,true,false,null,made);
 		if(startsAs||before||holes.length) return code;
+		printedAs=&t;
+		scope(exit) printedAs=null;
 		return format("if (slqShown(%s)) { %s } else { %s }",shownAs(d.getName,at),printer(type.getClassical(),held,true),code);
 	}
 	// The type that everything has that a variable is made as a whole, where that is another one than it has after a component
@@ -22282,7 +22648,7 @@ final class Emitter{
 			auto x=numberCode(za.N), y=numberCode(zb.N);
 			return za.isStar==zb.isStar&&x&&y?format("(%s==%s)",x,y):"false";
 		}
-		static string count(CTy t,string v){ return t.kind==K.array?"("~v~").length":t.kind==K.bits?text(t.bits):t.kind==K.tuple?text(t.elems.length):null; }
+		static string count(CTy t,string v){ return t.kind==K.array?"("~v~").length":t.vector?text(t.count):t.kind==K.tuple?text(t.elems.length):null; }
 		static string first(CTy t,string v){ return t.kind==K.array?"("~v~")[0]":t.kind==K.tuple&&t.elems.length?"("~v~").f0":null; }
 		auto av=cast(VectorTy)a,bv=cast(VectorTy)b;
 		if(av&&bv){
@@ -23184,6 +23550,30 @@ long slqSetBit(bool W,I)(long v,I index,long b,int n,uint at=0){
 		return cast(long)((cast(ulong)v&~(1UL<<cast(uint)i))|((cast(ulong)b&1)<<cast(uint)i));
 	}
 }
+long slqLane(bool W,I)(long v,I index,int n,int k,uint at=0){
+	static if(W) return slqLane(v,index,n,k,at);
+	else{
+		immutable i=slqIdx(index);
+		if(i<0||i>=n) slqIndexFail(i,n,at);
+		return slqLaneIn(v,i,n,k);
+	}
+}
+long slqLaneS(bool W,I)(long v,I index,int n,int k,uint at=0){
+	static if(W) return slqLaneS(v,index,n,k,at);
+	else{
+		immutable i=slqIdx(index);
+		if(i<0||i>=n) slqIndexFail(i,n,at);
+		return slqLaneInS(v,i,n,k);
+	}
+}
+long slqSetLane(bool W,I)(long v,I index,long x,int n,int k,uint at=0){
+	static if(W) return slqSetLane(v,index,x,n,k,at);
+	else{
+		immutable i=slqIdx(index);
+		if(i<0||i>=n) slqIndexFail(i,n,at);
+		return slqSetLaneIn(v,i,x,n,k);
+	}
+}
 void slqFailQ(bool W)(string msg,uint at){ static if(W) slqFailQ(msg,at); else slqFail(msg,at); }
 void slqAssert(bool W)(long c,uint at){ static if(W) slqAssert(c,at); else if(!c) throw new SlqError("assertion failure",at); }
 pragma(inline,true){
@@ -23216,6 +23606,11 @@ long slqSwapBits(long v,long i,long j){
 	immutable a=(cast(ulong)v>>i)&1, b=(cast(ulong)v>>j)&1;
 	if(a==b) return v;
 	return cast(long)(cast(ulong)v^(1UL<<i)^(1UL<<j));
+}
+// (Two of the components of `k` bits.)
+long slqSwapLanes(long v,long i,long j,int k){
+	immutable a=cast(uint)(i*k), b=cast(uint)(j*k), d=(cast(ulong)v>>a^cast(ulong)v>>b)&((1UL<<k)-1);
+	return cast(long)(cast(ulong)v^d<<a^d<<b);
 }
 pragma(inline,true) Z slqSwapBitsZ(Z v,long i,long j,long n,bool signed){
 	if(n<=61&&v.small){
@@ -23626,7 +24021,54 @@ long slqSetBit(I)(long v,I index,long b,int n,uint at=0){
 	if(i<0||i>=n){ if(slqDrops(at)) return v; slqIndexFail(i,n,at); }
 	return cast(long)((cast(ulong)v&~(1UL<<cast(uint)i))|((cast(ulong)b&1)<<cast(uint)i));
 }
-// The same for a place that is known to be in the word.
+// A vector of `n` small numbers, or of vectors of bits, in a word: `k` bits for each, the first lowest (see `CTy.Kind`). One of
+// them (`S`: a number with a sign), and the word with another one there; at an index that is known to be there (`In`), and at any.
+pragma(inline,true){
+	long slqLaneIn(long v,long i,int n,int k){
+		debug(slqSmall) if(i<0||i>=n) slqFail("slq2d: an index that should be in range is not");
+		return cast(long)((cast(ulong)v>>cast(uint)(i*k))&((1UL<<k)-1));
+	}
+	long slqLaneInS(long v,long i,int n,int k){
+		debug(slqSmall) if(i<0||i>=n) slqFail("slq2d: an index that should be in range is not");
+		return cast(long)(cast(ulong)v<<cast(uint)(64-k-i*k))>>(64-k);
+	}
+	long slqSetLaneIn(long v,long i,long x,int n,int k){
+		debug(slqSmall) if(i<0||i>=n) slqFail("slq2d: an index that should be in range is not");
+		immutable at=cast(uint)(i*k), m=(1UL<<k)-1;
+		return cast(long)((cast(ulong)v&~(m<<at))|((cast(ulong)x&m)<<at));
+	}
+	// All components the same.
+	long slqLanesOf(long x,int n,int k){ ulong r=0; foreach(i;0..n) r|=(cast(ulong)x&((1UL<<k)-1))<<(i*k); return cast(long)r; }
+}
+long slqLane(I)(long v,I index,int n,int k,uint at=0){
+	immutable i=slqIdx(index);
+	if(i<0||i>=n){ if(slqDrops(at)) return 0; slqIndexFail(i,n,at); }
+	return slqLaneIn(v,i,n,k);
+}
+long slqLaneS(I)(long v,I index,int n,int k,uint at=0){
+	immutable i=slqIdx(index);
+	if(i<0||i>=n){ if(slqDrops(at)) return 0; slqIndexFail(i,n,at); }
+	return slqLaneInS(v,i,n,k);
+}
+long slqSetLane(I)(long v,I index,long x,int n,int k,uint at=0){
+	immutable i=slqIdx(index);
+	if(i<0||i>=n){ if(slqDrops(at)) return v; slqIndexFail(i,n,at); }
+	return slqSetLaneIn(v,i,x,n,k);
+}
+// The components in the other order, so that vectors are in order as these words are.
+long slqLanesRev(long v,int n,int k){ ulong r=0; foreach(i;0..n) r|=((cast(ulong)v>>(i*k))&((1UL<<k)-1))<<((n-1-i)*k); return cast(long)r; }
+// Each in a word of its own, as the components of a short tuple are, and back (`s`: numbers with a sign).
+pragma(inline,true) T slqApart(T)(long v,int k,bool s){
+	T r=void;
+	foreach(i,ref x;r.tupleof) x=s?slqLaneInS(v,i,cast(int)T.tupleof.length,k):slqLaneIn(v,i,cast(int)T.tupleof.length,k);
+	return r;
+}
+pragma(inline,true) long slqPacked(T)(T v,int k){
+	ulong r=0;
+	foreach(i,x;v.tupleof) r|=(cast(ulong)x&((1UL<<k)-1))<<(i*k);
+	return cast(long)r;
+}
+// One bit, at a place that is known to be in the word.
 pragma(inline,true) long slqBitIn(long v,long i,int n){
 	debug(slqSmall) if(i<0||i>=n) slqFail("slq2d: an index that should be in range is not");
 	return cast(long)((cast(ulong)v>>cast(uint)i)&1);
@@ -33181,7 +33623,7 @@ long slqRev(long v,int n){ ulong r=0; foreach(i;0..n) if((v>>i)&1) r|=1UL<<(n-1-
 // ---- `dump` ----
 // The quantum values that the variables have, by the numbers that they are
 // printed with: a column, or one bit of a column whose words are several.
-struct QRef{ Col c; int bit; }
+struct QRef{ Col c; int bit; int bits=1; bool sign; } // (or as many bits from there on, a component of a vector of small numbers)
 __gshared QRef[] qRefs;
 enum QAs{ signed, unsigned, kept } // how a word stands for a number (`kept`: see `slqWideOf`)
 __gshared QAs[] qRefAs;
@@ -33189,13 +33631,13 @@ __gshared size_t[QRef] qRefOf;
 __gshared QRef[QRef] qSame;   // a value that is held twice -> the one that it is printed as
 __gshared QRef[]* qLeaves;    // the references are collected, not printed
 __gshared bool[void*] qShown; // the columns that belong to a variable that was printed
-struct QBit{ Col c; int bit; }
-void qPutRef(QBit q,int,QAs how){ qPutRef(q.c,q.bit,how); }
+struct QBit{ Col c; int bit; int bits=1; bool sign; }
+void qPutRef(QBit q,int,QAs how){ qPutRefTo(QRef(q.c,q.bit,q.bits,q.sign),how); }
 void qPutRef(QS q,int bit,QAs how){ qPutRef(q.c,bit,how); }
 void qPutRef(QU q,int bit,QAs how){ qPutRef(q.c,bit,how); }
-void qPutRef(Col c,int bit,QAs how){
+void qPutRef(Col c,int bit,QAs how){ qPutRefTo(QRef(c,bit),how); }
+void qPutRefTo(QRef r,QAs how){
 	import std.conv : text;
-	auto r=QRef(c,bit);
 	if(qLeaves){ *qLeaves~=r; return; }
 	for(;;){
 		qShown[cast(void*)r.c]=true;
@@ -33245,7 +33687,7 @@ void qDumpEnd(){
 	auto vals=new long[n*m];
 	foreach(j,r;qRefs){
 		auto v=qRead(r.c);
-		foreach(i;0..n) vals[i*m+j]=r.bit<0?v[i]:(v[i]>>r.bit)&1;
+		foreach(i;0..n) vals[i*m+j]=r.bit<0?v[i]:r.sign?slqLaneInS(v[i]>>r.bit,0,1,r.bits):slqLaneIn(cast(long)(cast(ulong)v[i]>>r.bit),0,1,r.bits);
 	}
 	int cmp(size_t a,size_t b){
 		foreach(j,r;qRefs){
@@ -35491,6 +35933,9 @@ int main(string[] args){
 			if(round>64) unsupported(null,"functions as values that do not settle");
 		}
 		em.frozen=true;
+		// (Vectors of small numbers are words where the program works on a superposition: a word of a row, and what is done to bits
+		// of words is done to those of its components. The arithmetic of others gets no faster by that.)
+		if(em.hasGates&&environment.get("SLQ2D_LANES","1")!="0"){ em.lanes=true; em.layoutsAgain(); }
 		string[] names;
 		// The functions first, then what prints the results: a function that a result holds is
 		// printed by what was found out where it is made (see `Emitter.madeAs`).
