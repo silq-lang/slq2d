@@ -36112,11 +36112,10 @@ string printView(Expression t,Id[] bound=null){
 }
 // What comes from the standard input.
 string fromStdin(){
-	import std.utf : validate;
 	ubyte[] data;
 	foreach(chunk;stdin.byChunk(1<<16)) data~=chunk;
 	auto text=cast(string)data;
-	validate(text);
+	hqir2d.checkText(text);
 	return text;
 }
 // The file with another extension beside `path`: for `x.hqir`, or `x.o3.hqir` and so on, `x.slq`.

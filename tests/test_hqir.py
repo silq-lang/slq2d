@@ -142,6 +142,40 @@ def apart(){ a:=vector(1000,0:uint[20]); b:=dup(a); b[17]+=1; forget(b=a); retur
                     self.assertEqual(got[:2], (1, ""))
                     self.assertRegex(got[2], rf"{call}\.slq:{line}:\d+: error: {message}")
 
+    def test_functions_that_cannot_be_run(self):
+        # A function that cannot be run, as one that has a value of a function which is not there, fails where it is called, and only then: the ones
+        # after it are read as they are.
+        program = '''def never() <- %q
+    $f := literal[func[nowhere]()]
+    %r := mfree_call($f) <- %q
+    return %r
+
+def look() <- %q
+    $m := call[qbuiltin.measure_qubit] <- %q
+    return $m
+
+def flip() <- %q
+    %r := qfree_call[qbuiltin.X] <- %q
+    return %r
+
+def main()
+    %0 := qfree_call[qbuiltin.alloc_0]
+    $m := call[look] <- %0
+    %1 := qfree_call[qbuiltin.alloc_0]
+    if[$m=1] %2 := mfree_call[never] <- %1
+    if[$m=0] %3 := qfree_call[flip] <- %1
+    %4 := cmerge($m) <- %3, %2
+    return %4
+'''
+        folder = self.work / "never"
+        folder.mkdir()
+        (folder / "a.hqir").write_text(program, encoding="utf-8")
+        (folder / "b.hqir").write_text(program.replace("%0 := qfree_call[qbuiltin.alloc_0]", "%0 := qfree_call[qbuiltin.alloc_1]"), encoding="utf-8")
+        self.assertEqual(self.run_tool([self.tools.slq2d, "a.hqir"], folder), (0, " √1.0000000 · |1⟩\n", ""))
+        code, said, why = self.run_tool([self.tools.slq2d, "b.hqir"], folder)
+        self.assertEqual((code, said), (1, ""))
+        self.assertIn("error: a value of the function nowhere, which is not defined", why)
+
     def test_random_programs(self):
         # (See random_hqir.py, which found the first two of the probes above.)
         folder = self.work / "random"

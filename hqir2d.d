@@ -14,19 +14,59 @@ import std.conv : to, text;
 import std.format : format;
 import std.string : startsWith, endsWith, strip, stripRight;
 
+// A list that grows, with room that can be used again (`length=0`).
+struct List(T){
+	T[] room;
+	size_t length;
+	void put(T x){ if(length==room.length) grow(length+1); room[length++]=x; }
+	static if(T.sizeof>16) void put(ref T x){ if(length==room.length) grow(length+1); room[length++]=x; }
+	static if(is(const(T):T)) alias Some=const(T)[]; else alias Some=T[];
+	void put(Some xs){
+		if(length+xs.length>room.length) grow(length+xs.length);
+		room[length..length+xs.length]=xs[];
+		length+=xs.length;
+	}
+	// `n` times the same, instead of what it has, or up to `n`.
+	void fill(size_t n,T x){ length=0; extend(n,x); }
+	void extend(size_t n,T x){ if(n<=length) return; if(n>room.length) grow(n); room[length..n]=x; length=n; }
+	T pop(){ return room[--length]; }
+	inout(T)[] opSlice() inout { return room[0..length]; }
+	ref inout(T) opIndex(size_t i) inout { return room[0..length][i]; }
+	void grow(size_t n){
+		import core.memory : GC;
+		import std.traits : hasIndirections;
+		if(n<=room.length) return;
+		auto old=room;
+		n=max(n,2*old.length,64);
+		static if(hasIndirections!T) room=new T[](n); else room=uninitializedArray!(T[])(n);
+		room[0..length]=old[0..length];
+		if(old.length) GC.free(GC.addrOf(old.ptr)); // (nothing else has it: what is taken out of a list is a copy)
+	}
+}
+// Copies of small arrays, one after the other in large blocks.
+struct Copies(T){
+	private T[] left;
+	T[] keep(const(T)[] xs){
+		if(!xs.length) return null;
+		if(xs.length>left.length) left=new T[](max(xs.length,4096));
+		auto r=left[0..xs.length];
+		left=left[xs.length..$];
+		r[]=xs[];
+		return r;
+	}
+}
+
 // ---- Tokens ----
-// As hqir has them: a line is a statement, `#` starts a comment, brackets are
-// read as blocks of their own, and a JSON object (of a `!debug` record) is one
-// token.
-enum TK{ op, int_, str, ident, reg, block, json }
+// As hqir has them: a line is a statement, `#` starts a comment, what is in brackets is a
+// block of its own, and a JSON object (of a `!debug` record) is one token.
+enum TK: ubyte{ op, int_, str, ident, reg, block, json }
 struct Tok{
+	string s;        // an operator, an identifier, a string, the name of a register, a number, a JSON object, or what is in a block, as the text has it
 	TK k;
-	uint line;
-	string s;        // an operator, an identifier, a string, the name of a register, the text of a JSON object
 	char sigil;      // of a register; of a block, its opening bracket
-	BigInt i;
-	Tok[] body;      // of a block
-	uint endLine;    // of a block
+	uint line;
+	uint length;     // of a block: how many tokens it has, which come right after it,
+	uint endLine;    // and where it ends
 }
 class HqirError: Exception{
 	string file; uint line;
@@ -36,121 +76,134 @@ private bool identStart(char c){ return c=='.'||c=='_'||isAlpha(c); }
 private bool identCont(char c){ return c=='.'||c=='_'||c=='-'||isAlphaNum(c); }
 private bool regChar(char c){ return c=='.'||c=='_'||isAlphaNum(c); }
 
-Tok[] tokenize(string text,string file){
-	size_t pos=0;
+// A text, read line by line: the tokens of one are there until the next one is read. (A program can have tens of millions of them.)
+final class Lines{
+	string b, file;
+	const string[string] rename; // identifiers that are to be others
+	size_t pos;
 	uint line=1;
-	uint end;
-	return tokenizeBlock(text,pos,line,0,file,end);
-}
-private Tok[] tokenizeBlock(string b,ref size_t pos,ref uint line,char lparen,string file,out uint endLine){
-	Tok[] toks;
-	void fail(string msg){ throw new HqirError(file,line,msg); }
-	for(;;){
-		while(pos<b.length){
-			immutable c=b[pos];
-			if(c==' '||c=='\t'||c=='\r'){ pos++; continue; }
-			if(c=='#'){ while(pos<b.length&&b[pos]!='\n') pos++; continue; }
-			break;
+	private Tok[] room;
+	private uint[] open; // the blocks that are open
+	this(string b,string file,const string[string] rename){ this.b=b; this.file=file; this.rename=rename; }
+	noreturn fail(string msg){ throw new HqirError(file,line,msg); }
+	// The next one, up to the end of a line that is in no brackets; none at the end of the text.
+	Tok[] next(){
+		size_t n=0, depth=0;
+		Tok* put(TK k,string s,char sigil=0){
+			if(n==room.length) room.length=n?2*n:64;
+			auto t=&room[n++];
+			*t=Tok(s,k,sigil,line);
+			return t;
 		}
-		if(pos>=b.length){
-			if(lparen) fail("unexpected end of file");
-			break;
-		}
-		immutable at=line;
-		immutable ch=b[pos];
-		if(ch==')'||ch==']'||ch=='}'){
-			immutable want=lparen=='('?')':lparen=='['?']':0;
-			if(ch!=want) fail(lparen?format("open %s with mismatching %s",lparen,ch):format("%s that closes nothing",ch));
-			pos++;
-			break;
-		}
-		if(ch=='{'){
-			// A JSON object, up to its matching brace (outside its strings).
-			immutable start=pos;
-			int depth=0;
-			bool inString=false, escaped=false;
-			for(;pos<b.length;pos++){
-				immutable d=b[pos];
-				if(d=='\n') line++;
-				if(inString){
-					if(escaped) escaped=false;
-					else if(d=='\\') escaped=true;
-					else if(d=='"') inString=false;
+		for(;;){
+			while(pos<b.length){
+				immutable c=b[pos];
+				if(c==' '||c=='\t'||c=='\r'){ pos++; continue; }
+				if(c=='#'){ while(pos<b.length&&b[pos]!='\n') pos++; continue; }
+				break;
+			}
+			if(pos>=b.length){
+				if(depth) fail("unexpected end of file");
+				return room[0..n];
+			}
+			immutable ch=b[pos], start=pos;
+			switch(ch){
+				case ')', ']', '}':{
+					immutable char by=depth?room[open[depth-1]].sigil:'\0';
+					if(ch!=(by=='('?')':by=='['?']':'\0')) fail(by?format("open %s with mismatching %s",by,ch):format("%s that closes nothing",ch));
+					pos++;
+					auto t=&room[open[--depth]];
+					t.length=cast(uint)(n-open[depth]-1); t.endLine=line;
+					t.s=t.s.ptr[0..b.ptr+start-t.s.ptr];
 					continue;
 				}
-				if(d=='"') inString=true;
-				else if(d=='{'||d=='[') depth++;
-				else if(d=='}'||d==']'){ if(--depth==0){ pos++; break; } }
+				case '(', '[':
+					pos++;
+					if(depth==open.length) open.length=depth?2*depth:16;
+					open[depth++]=cast(uint)n;
+					put(TK.block,b[pos..pos],ch);
+					continue;
+				case '\n':
+					pos++;
+					put(TK.op,"\n");
+					line++;
+					if(!depth) return room[0..n];
+					continue;
+				case '{':{
+					// A JSON object, up to its matching brace (outside its strings).
+					auto t=put(TK.json,null);
+					int braces=0;
+					bool inString=false, escaped=false;
+					for(;pos<b.length;pos++){
+						immutable d=b[pos];
+						if(d=='\n') line++;
+						if(inString){
+							if(escaped) escaped=false;
+							else if(d=='\\') escaped=true;
+							else if(d=='"') inString=false;
+							continue;
+						}
+						if(d=='"') inString=true;
+						else if(d=='{'||d=='[') braces++;
+						else if(d=='}'||d==']'){ if(--braces==0){ pos++; break; } }
+					}
+					if(braces) fail("invalid JSON");
+					t.s=b[start..pos];
+					continue;
+				}
+				case '<', ':':
+					if(pos+1<b.length&&b[pos+1]==(ch=='<'?'-':'=')){ pos+=2; put(TK.op,b[start..pos]); continue; }
+					if(ch==':') goto case '=';
+					break;
+				case '=', ',', '!': pos++; put(TK.op,b[start..pos]); continue;
+				case '$', '%':
+					pos++;
+					while(pos<b.length&&regChar(b[pos])) pos++;
+					if(pos==start+1) fail(format("expected the name of a register after %s",ch));
+					put(TK.reg,b[start+1..pos],ch);
+					continue;
+				case '"': pos++; put(TK.str,readString(b,pos,line,file)); continue;
+				default: break;
 			}
-			if(depth) fail("invalid JSON");
-			Tok t; t.k=TK.json; t.line=at; t.s=b[start..pos];
-			toks~=t;
-			continue;
+			if(isDigit(ch)||(ch=='-'&&pos+1<b.length&&isDigit(b[pos+1]))){
+				pos++;
+				while(pos<b.length&&isDigit(b[pos])) pos++;
+				put(TK.int_,b[start..pos]);
+				continue;
+			}
+			if(identStart(ch)){
+				pos++;
+				while(pos<b.length&&identCont(b[pos])) pos++;
+				auto s=b[start..pos];
+				if(rename.length) if(auto p=s in rename) s=*p;
+				put(TK.ident,s);
+				continue;
+			}
+			fail(format("unexpected %s",ch));
 		}
-		if(ch=='('||ch=='['){
-			pos++;
-			Tok t; t.k=TK.block; t.line=at; t.sigil=ch;
-			t.body=tokenizeBlock(b,pos,line,ch,file,t.endLine);
-			toks~=t;
-			continue;
-		}
-		if(ch=='\n'){
-			pos++;
-			Tok t; t.k=TK.op; t.line=at; t.s="\n";
-			toks~=t;
-			line++;
-			continue;
-		}
-		if((ch=='<'&&pos+1<b.length&&b[pos+1]=='-')||(ch==':'&&pos+1<b.length&&b[pos+1]=='=')){
-			Tok t; t.k=TK.op; t.line=at; t.s=b[pos..pos+2];
-			pos+=2;
-			toks~=t;
-			continue;
-		}
-		if(ch==':'||ch=='='||ch==','||ch=='!'){
-			Tok t; t.k=TK.op; t.line=at; t.s=b[pos..pos+1];
-			pos++;
-			toks~=t;
-			continue;
-		}
-		if(ch=='$'||ch=='%'){
-			pos++;
-			immutable start=pos;
-			while(pos<b.length&&regChar(b[pos])) pos++;
-			if(pos==start) fail(format("expected the name of a register after %s",ch));
-			Tok t; t.k=TK.reg; t.line=at; t.sigil=ch; t.s=b[start..pos];
-			toks~=t;
-			continue;
-		}
-		if(isDigit(ch)||(ch=='-'&&pos+1<b.length&&isDigit(b[pos+1]))){
-			immutable start=pos;
-			if(ch=='-') pos++;
-			while(pos<b.length&&isDigit(b[pos])) pos++;
-			Tok t; t.k=TK.int_; t.line=at; t.i=BigInt(b[start..pos]);
-			toks~=t;
-			continue;
-		}
-		if(identStart(ch)){
-			immutable start=pos;
-			pos++;
-			while(pos<b.length&&identCont(b[pos])) pos++;
-			Tok t; t.k=TK.ident; t.line=at; t.s=b[start..pos];
-			toks~=t;
-			continue;
-		}
-		if(ch=='"'){
-			pos++;
-			Tok t; t.k=TK.str; t.line=at; t.s=readString(b,pos,line,file);
-			toks~=t;
-			continue;
-		}
-		fail(format("unexpected %s",ch));
+		assert(0);
 	}
-	endLine=line;
-	return toks;
+}
+// A whole number of the text. Most fit into 64 bits.
+struct Num{
+	long v;
+	string large; // (one that does not, in digits)
+	this(long v){ this.v=v; }
+	this(string s){
+		immutable neg=s[0]=='-';
+		if(s.length-neg<19){ foreach(c;s[neg..$]) v=10*v+(c-'0'); if(neg) v=-v; return; }
+		auto x=BigInt(s);
+		if(x>=long.min&&x<=long.max) v=x.toLong(); else large=text(x);
+	}
+	bool opEquals(long x) const { return !large.length&&v==x; }
+	bool opEquals(const Num x) const { return v==x.v&&large==x.large; }
+	size_t toHash() const @safe nothrow { return hashOf(large,cast(size_t)v); }
+	string toString() const { return large.length?large:text(v); }
 }
 private string readString(string b,ref size_t pos,uint line,string file){
 	import std.utf : encode;
+	// (Most have nothing that stands for something else.)
+	for(auto i=pos;i<b.length&&b[i]!='\\';i++) if(b[i]=='"'){ auto s=b[pos..i]; pos=i+1; return s; }
 	char[] r;
 	void fail(string msg){ throw new HqirError(file,line,msg); }
 	uint hex(size_t n){
@@ -202,27 +255,40 @@ private string readString(string b,ref size_t pos,uint line,string file){
 		}
 	}
 }
-// A cursor over the tokens of a block.
+// A cursor over the tokens of a block, or over those of a text.
 struct Lex{
 	Tok[] t;
 	size_t p;
 	uint endLine;
 	string file;
-	bool any(){ return p<t.length; }
-	uint line(){ return p<t.length?t[p].line:endLine; }
+	Lines lines; // (where more come from, line by line)
+	string text; // of a block: what is in it
+	bool any(){
+		if(p<t.length) return true;
+		if(!lines) return false;
+		t=lines.next(); p=0; endLine=lines.line;
+		return t.length!=0;
+	}
+	uint line(){ return any()?t[p].line:endLine; }
 	noreturn fail(string msg){ throw new HqirError(file,line,msg); }
-	Tok* peek(){ return p<t.length?&t[p]:null; }
-	bool tryOp(string s){ if(p<t.length&&t[p].k==TK.op&&t[p].s==s){ p++; return true; } return false; }
+	Tok* peek(){ return any()?&t[p]:null; }
+	bool tryOp(string s){
+		if(!any()||t[p].k!=TK.op) return false;
+		auto o=t[p].s;
+		if(o.length!=s.length||o[0]!=s[0]||s.length>1&&o[1]!=s[1]) return false;
+		p++;
+		return true;
+	}
 	void expectOp(string s){ if(!tryOp(s)) fail(format("expected %s",s=="\n"?"the end of the line":"`"~s~"`")); }
-	bool tryIdent(string s){ if(p<t.length&&t[p].k==TK.ident&&t[p].s==s){ p++; return true; } return false; }
-	string tryIdent(){ if(p<t.length&&t[p].k==TK.ident) return t[p++].s; return null; }
-	string expectIdent(){ if(p<t.length&&t[p].k==TK.ident) return t[p++].s; fail("expected a name"); }
-	bool tryInt(out BigInt v){ if(p<t.length&&t[p].k==TK.int_){ v=t[p++].i; return true; } return false; }
-	BigInt expectInt(){ BigInt v; if(!tryInt(v)) fail("expected an integer"); return v; }
-	long expectLong(){ auto v=expectInt(); if(v<long.min||v>long.max) fail("integer out of range"); return v.toLong(); }
-	string expectStr(){ if(p<t.length&&t[p].k==TK.str) return t[p++].s; fail("expected a string"); }
+	bool tryIdent(string s){ if(any()&&t[p].k==TK.ident&&t[p].s==s){ p++; return true; } return false; }
+	string tryIdent(){ if(any()&&t[p].k==TK.ident) return t[p++].s; return null; }
+	string expectIdent(){ if(any()&&t[p].k==TK.ident) return t[p++].s; fail("expected a name"); }
+	bool tryInt(out Num v){ if(any()&&t[p].k==TK.int_){ v=Num(t[p++].s); return true; } return false; }
+	Num expectInt(){ Num v; if(!tryInt(v)) fail("expected an integer"); return v; }
+	long expectLong(){ auto v=expectInt(); if(v.large.length) fail("integer out of range"); return v.v; }
+	string expectStr(){ if(any()&&t[p].k==TK.str) return t[p++].s; fail("expected a string"); }
 	bool tryBlock(char lp,out Lex sub){
-		if(p<t.length&&t[p].k==TK.block&&t[p].sigil==lp){ sub=Lex(t[p].body,0,t[p].endLine,file); p++; return true; }
+		if(any()&&t[p].k==TK.block&&t[p].sigil==lp){ immutable n=t[p].length; sub=Lex(t[p+1..p+1+n],0,t[p].endLine,file,null,t[p].s); p+=1+n; return true; }
 		return false;
 	}
 	Lex expectBlock(char lp){ Lex sub; if(!tryBlock(lp,sub)) fail(format("expected `%s`",lp)); return sub; }
@@ -231,7 +297,7 @@ struct Lex{
 private string describe(ref Tok t){
 	final switch(t.k){
 		case TK.op: return t.s=="\n"?"end of the line":"`"~t.s~"`";
-		case TK.int_: return text(t.i);
+		case TK.int_: return t.s;
 		case TK.str: return format("%(%s%)",[t.s]);
 		case TK.ident: return t.s;
 		case TK.reg: return t.sigil~t.s;
@@ -300,28 +366,31 @@ final class Lit{
 	enum K{ null_, bool_, int_, float_, box, func, qtype }
 	K k;
 	bool b;
-	BigInt i;
+	Num i;
 	double f;
-	string name; // the tag of a box, the function of a func
+	Name name;   // the tag of a box, the function of a func
 	Lit[] items; // of a box; what a func has been given
 	QType qt;
+	uint number; // (its number in the table of the words, plus 1)
 	this(K k){ this.k=k; }
 	override string toString(){
 		final switch(k){
 			case K.null_: return "null";
 			case K.bool_: return b?"true":"false";
-			case K.int_: return text(i);
+			case K.int_: return i.toString();
 			case K.float_: return format("%a",f);
-			case K.box: return format("box[%s](%-(%s,%))",name,items);
-			case K.func: return format("func[%s](%-(%s,%))",name,items);
+			case K.box: return format("box[%s](%-(%s,%))",name.s,items);
+			case K.func: return format("func[%s](%-(%s,%))",name?name.s:"",items);
 			case K.qtype: return qt.toString();
 		}
 	}
 }
 // `float(m, e)` is m·2^e.
-double floatOf(BigInt m,long e){
+double floatOf(Num mantissa,long e){
 	import std.math : ldexp;
 	// (Exactly, where the mantissa fits a double, as hqir writes them.)
+	if(!mantissa.large.length&&mantissa.v>-(1L<<53)&&mantissa.v<1L<<53) return ldexp(cast(double)mantissa.v,cast(int)e);
+	auto m=BigInt(mantissa.toString());
 	immutable neg=m<0;
 	if(neg) m=-m;
 	long shift=0;
@@ -352,7 +421,7 @@ Lit parseLit(ref Lex p){
 				if(s=="box"||sub.any()) name=sub.expectIdent();
 				sub.expectEnd();
 				auto r=new Lit(s=="box"?Lit.K.box:Lit.K.func);
-				r.name=name;
+				if(name.length) r.name=nameOf(name);
 				auto args=p.expectBlock('(');
 				r.items=parseLits(args);
 				return r;
@@ -378,7 +447,7 @@ Lit parseLit(ref Lex p){
 			default: throw new HqirError(p.file,line,"unexpected "~s);
 		}
 	}
-	BigInt v;
+	Num v;
 	if(p.tryInt(v)){ auto r=new Lit(Lit.K.int_); r.i=v; return r; }
 	p.fail(p.any()?"unexpected "~describe(p.t[p.p]):"expected a value");
 }
@@ -401,7 +470,7 @@ Lit[] parseLits(ref Lex p){
 struct Reg{ bool q; uint id; }  // `$` or `%`, numbered in its function
 struct Fact{ Reg r; bool v; }    // a condition: that register is 0 or 1
 // What a call does with its callee (and the statements that are no calls).
-enum Mode{
+enum Mode: ubyte{
 	none,
 	measure,      // `call`: may measure
 	qfree,        // `qfree_call`
@@ -413,45 +482,67 @@ enum Mode{
 	classical,    // `classical_call`: what the callee computes classically, without its quantum part
 	asClassical,  // `call_as_classical`: the callee on classical values for its qubits
 }
-enum Kind{ abort, cond, literal, builtin, call, csplit, qsplit, cmerge, qmerge, forget, garbagePut, garbageGet }
+enum Kind: ubyte{ abort, cond, literal, builtin, call, csplit, qsplit, cmerge, qmerge, forget, garbagePut, garbageGet }
+// A name that the text has: of a function, of a classical builtin, or a tag. Each is there once.
+final class Name{
+	string s;
+	int numbers=int.min; // of a classical builtin: what its brackets take (see `builtinArgs`)
+	bool builtin;        // whether the runtime does the function itself
+	this(string s){ this.s=s; if(auto p=s in builtinArgs) numbers=*p; builtin=isBuiltin(s); }
+	// What the translator knows of it (see `Lowering`).
+	Fn f;                // what the program defines it as
+	bool aborts, prints; // whether the function can (see `knowEffects`)
+	ubyte classical;     // whether it has nothing to do with qubits: 1 if so, 2 if not (see `onlyClassical`)
+	uint seen;           // the last search that got to it
+	uint[7] made;        // the numbers of its lowered functions, plus 1
+	uint value, tag, text; // its numbers in the table of values, in that of the tags and in that of the strings, plus 1
+}
+Name nameOf(string s){
+	static Name[string] all;
+	if(auto p=s in all) return *p;
+	return all[s]=new Name(s);
+}
 struct Stmt{
 	Fact[] cond;
-	bool never;      // `if[0]`
-	long save=-1;    // of a computation that has its uncomputation in the same function: where what it takes is kept (see `pairs`)
-	long place=-1;   // a location record (`!loc N`), until it is resolved
-	long restore=-1; // of that uncomputation: where it finds what it gives back
-	Kind kind;
-	Mode mode;
-	string fn;       // the function a call calls (none: the first classical argument is the function), or the builtin
+	Name to;         // the function a call calls (none: the first classical argument is the function), or the builtin
+	Name tag;        // in a box builtin's brackets, or the function of a `func`
 	Lit lit;         // of a literal
-	BigInt[] ints;   // the numbers in a builtin's brackets: `int_linear[b, c…]`, `int_bit_and[b]`
-	string tag;      // in a box builtin's brackets
+	Num[] ints;      // the numbers in a builtin's brackets: `int_linear[b, c…]`, `int_bit_and[b]`
 	string why;      // of an abort, if it says
 	Reg[] cret, qret, cargs, qcargs, qiargs;
-	long gout=-1, gin=-1; // garbage it puts away or takes back
+	int gout=-1, gin=-1; // garbage it puts away or takes back
+	int save=-1;     // of a computation that has its uncomputation in the same function: where what it takes is kept (see `pairs`)
+	int restore=-1;  // of that uncomputation: where it finds what it gives back
+	uint at;         // where it is in the source that the program was made from (see `Program.places`)
+	uint line;       // and in the file of HQIR
+	Kind kind;
+	Mode mode;
+	bool never;      // `if[0]`
 	bool whole;      // a call of a whole function (`measure`) that was a classical call and a quantum one (see `mergeCalls`)
 	bool qfreeWhole; // of those, one whose quantum call was `qfree`
-	string file;
-	int line;
-	Where[] calls;   // of what hqir has put into the function: the calls that it was in, the innermost first
+	string fn() const { return to?to.s:null; }
 }
 // A place where the function `fn` of HQIR was called, which is there no more.
 struct Where{ string file; int line; string fn; bool loop; }
+// A place in the source: for what hqir has put into another function, with the calls that it was in, the innermost first.
+struct Place{ string file; int line; bool known; Where[] calls; }
 final class Fn{
-	string name, display;
+	string name;
 	Reg[] cargs, qcargs, qiargs, cret, qret;
-	long[] gin, gout;
-	bool[string] attrs;
+	bool loop; // (`[silq-loop]`)
 	Stmt[] body;
 	uint ncregs, nqregs;
-	string[] cnames, qnames; // as the text has them, by number
-	bool[uint] const0, const1;
 	string file;
 	uint line;
+	Stmt[] quantum; bool quantumKnown; // see `quantumPart`
 }
 final class Program{
 	Fn[string] fns;
-	string[] order; // as they come in the files
+	string[] order;             // as they come in the files
+	Place[] places=[Place()];   // where statements are in the source (`Stmt.at`; 0: nothing says it)
+	// The file and the line of a statement, for messages.
+	string fileOf(Fn f,ref const Stmt s){ return s.at&&places[s.at].known?places[s.at].file:f.file; }
+	uint lineOf(ref const Stmt s){ return s.at&&places[s.at].known?places[s.at].line:s.line; }
 }
 // The builtins of `hqir`'s table that are classical, and how many numbers
 // their brackets take (-1: a bias and any number of coefficients; -2: an
@@ -475,250 +566,325 @@ shared static this(){
 }
 // Reads the functions of HQIR `text` (from `file`) into `prog`.
 void read(Program prog,string text,string file,const string[string] rename=null){
-	auto toks=tokenize(text,file);
-	if(rename.length) renameIdents(toks,rename);
-	auto lx=Lex(toks,0,0,file);
-	// The records that `!loc N` refers to: a place, in a function that was put there by the call of `inlined`, and the functions.
-	static struct Place{ string file; int line; long inlined=-1; bool known; Where[] calls; }
-	Place[long] places;
-	long[2][long] inlines; // the function, and the place of the call
-	Where[long] scopes;
-	Where[] callsOf(long at){
-		auto q=at in places;
-		if(!q) return null;
-		if(q.known) return q.calls;
-		q.known=true; // (also if they name each other in a circle)
-		if(auto i=q.inlined in inlines) if(auto o=(*i)[1] in places){
-			auto w=(*i)[0] in scopes;
-			auto here=Where(o.file,o.line,w?w.fn:null,w?w.loop:false);
-			auto more=callsOf((*i)[1]);
-			q=at in places;
-			q.calls=[here]~more;
+	auto quiet=NoCollections(true);
+	(new Reader(prog,text,file,rename)).read();
+}
+// What a program is read into is needed up to the end, and it is translated in lists that are used again: there is next to nothing to collect.
+private struct NoCollections{
+	import core.memory : GC;
+	@disable this(this);
+	this(bool){ GC.disable(); }
+	~this(){ GC.enable(); }
+}
+private final class Reader{
+	Program prog;
+	string file;
+	Lex lx;
+	this(Program prog,string text,string file,const string[string] rename){ this.prog=prog; this.file=file; lx=Lex(null,0,0,file,new Lines(text,file,rename)); }
+	void read(){
+		// The records that `!loc N` refers to: a place, in a function that was put there by the call of `inlined`, and the functions.
+		static struct Record{ string file; int line; long inlined=-1; bool known; Where[] calls; }
+		Record[long] records;
+		long[2][long] inlines; // the function, and the place of the call
+		Where[long] scopes;
+		Where[] callsOf(long at){
+			auto q=at in records;
+			if(!q) return null;
+			if(q.known) return q.calls;
+			q.known=true; // (also if they name each other in a circle)
+			if(auto i=q.inlined in inlines) if(auto o=(*i)[1] in records){
+				auto w=(*i)[0] in scopes;
+				auto here=Where(o.file,o.line,w?w.fn:null,w?w.loop:false);
+				auto more=callsOf((*i)[1]);
+				q=at in records;
+				q.calls=[here]~more;
+			}
+			return q.calls;
 		}
-		return q.calls;
-	}
-	Fn[] read;
-	scope(success) foreach(f;read) foreach(ref s;f.body) if(s.place>=0) if(auto q=s.place in places){ s.file=q.file; s.line=q.line; s.calls=callsOf(s.place); }
-	while(lx.any()){
-		if(lx.tryOp("\n")) continue;
-		if(lx.tryOp("!")){
-			// A `!debug` record: what the text says of scopes and places (`!debug location N {"file":…,"line":…}`,
-			// which statements refer to as `!loc N`).
-			if(!lx.tryIdent("debug")) lx.fail("expected `!debug`");
-			auto what=lx.tryIdent("location")?0:lx.tryIdent("inline_scope")?1:lx.tryIdent("function_scope")?2:-1;
-			if(what>=0){
-				BigInt v;
-				if(lx.tryInt(v)){
-					immutable n=v.toLong();
-					if(auto t=lx.peek()) if(t.k==TK.json){
-						try{
-							import std.json : parseJSON, JSONType;
-							auto j=parseJSON(t.s);
-							string word(string k){ if(auto x=k in j) if(x.type==JSONType.string) return x.str; return null; }
-							long number(string k){ if(auto x=k in j) if(x.type==JSONType.integer) return x.integer; return -1; }
-							if(what==0){ immutable l=number("line"); places[n]=Place(word("file"),l>0&&l<=int.max?cast(int)l:0,number("inlined")); }
-							else if(what==1) inlines[n]=[number("origin"),number("location")];
-							else{
-								bool loop=false;
-								if(auto x="attributes" in j) if(x.type==JSONType.array) foreach(a;x.array) if(a.type==JSONType.string&&a.str=="silq-loop") loop=true;
-								scopes[n]=Where(null,0,word("function"),loop);
-							}
-						}catch(Exception){}
+		scope(success) foreach(n,at;recordAt) if(auto q=n in records) prog.places[at]=Place(q.file,q.line,true,callsOf(n));
+		while(lx.any()){
+			if(lx.tryOp("\n")) continue;
+			if(lx.tryOp("!")){
+				// A `!debug` record: what the text says of scopes and places (`!debug location N {"file":…,"line":…}`,
+				// which statements refer to as `!loc N`).
+				if(!lx.tryIdent("debug")) lx.fail("expected `!debug`");
+				auto what=lx.tryIdent("location")?0:lx.tryIdent("inline_scope")?1:lx.tryIdent("function_scope")?2:-1;
+				if(what>=0){
+					Num v;
+					if(lx.tryInt(v)){
+						immutable n=v.v;
+						if(auto t=lx.peek()) if(t.k==TK.json){
+							try{
+								import std.json : parseJSON, JSONType;
+								auto j=parseJSON(t.s);
+								string word(string k){ if(auto x=k in j) if(x.type==JSONType.string) return x.str; return null; }
+								long number(string k){ if(auto x=k in j) if(x.type==JSONType.integer) return x.integer; return -1; }
+								if(what==0){ immutable l=number("line"); records[n]=Record(word("file"),l>0&&l<=int.max?cast(int)l:0,number("inlined")); }
+								else if(what==1) inlines[n]=[number("origin"),number("location")];
+								else{
+									bool loop=false;
+									if(auto x="attributes" in j) if(x.type==JSONType.array) foreach(a;x.array) if(a.type==JSONType.string&&a.str=="silq-loop") loop=true;
+									scopes[n]=Where(null,0,word("function"),loop);
+								}
+							}catch(Exception){}
+						}
 					}
 				}
+				while(lx.any()&&!lx.tryOp("\n")) lx.p++;
+				continue;
 			}
-			while(lx.any()&&!lx.tryOp("\n")) lx.p++;
-			continue;
+			immutable line=lx.line;
+			if(!lx.tryIdent("def")) lx.fail("expected `def`");
+			auto f=function_(line);
+			if(f.name in prog.fns) throw new HqirError(file,line,format("function %s defined twice",f.name));
+			prog.fns[f.name]=f;
+			prog.order~=f.name;
 		}
-		immutable line=lx.line;
-		if(!lx.tryIdent("def")) lx.fail("expected `def`");
-		auto f=readFunction(lx,file,line);
-		read~=f;
-		if(f.name in prog.fns) throw new HqirError(file,line,format("function %s defined twice",f.name));
-		prog.fns[f.name]=f;
-		prog.order~=f.name;
 	}
-}
-private Fn readFunction(ref Lex p,string file,uint line){
-	auto f=new Fn;
-	f.name=p.expectIdent();
-	f.file=file; f.line=line;
-	uint[string] cnum, qnum;
-	Reg reg(char sigil,string name){
-		if(sigil=='$'){ if(auto r=name in cnum) return Reg(false,*r); f.cnames~=name; return Reg(false,cnum[name]=f.ncregs++); }
-		if(auto r=name in qnum) return Reg(true,*r);
-		f.qnames~=name;
-		return Reg(true,qnum[name]=f.nqregs++);
+	// Places: by their file and line, and by the numbers of the records.
+	static struct Key{ string file; int line; }
+	uint[Key] placeAt; Key lastPlace; uint lastAt;
+	uint[long] recordAt;
+	uint place(string file,int line){
+		if(lastAt&&line==lastPlace.line&&file==lastPlace.file) return lastAt;
+		lastPlace=Key(file,line);
+		if(auto p=lastPlace in placeAt) return lastAt=*p;
+		lastAt=cast(uint)prog.places.length;
+		prog.places~=Place(file,line,true);
+		return placeAt[lastPlace]=lastAt;
 	}
-	Reg[] regs(ref Lex q,bool end){
-		Reg[] r;
-		while(q.any()&&q.peek().k==TK.reg){
-			auto t=q.peek();
-			q.p++;
-			r~=reg(t.sigil,t.s);
+	uint record(long n){
+		if(auto p=n in recordAt) return *p;
+		immutable at=cast(uint)prog.places.length;
+		prog.places~=Place();
+		return recordAt[n]=at;
+	}
+	// The registers of the function that is read: by their names, numbered as they come. Most names are numbers; the others are in a
+	// table with open addressing. (`fn`: what a function that was read before has put there counts as nothing.)
+	Fn f; uint fn;
+	static struct Numbered{ uint fn, id; }
+	Numbered[][2] numbered;
+	static struct Named{ string name; uint fn, id; bool q; }
+	Named[] named; size_t names;
+	uint number(bool q,string name){
+		uint fresh(){ return q?f.nqregs++:f.ncregs++; }
+		if(name.length<7&&(name[0]!='0'||name.length==1)){
+			uint v=0; bool all=true;
+			foreach(c;name){ if(!isDigit(c)){ all=false; break; } v=10*v+(c-'0'); }
+			if(all){
+				if(v>=numbered[q].length) numbered[q].length=max(v+1,2*numbered[q].length,1024);
+				auto t=&numbered[q][v];
+				if(t.fn!=fn) *t=Numbered(fn,fresh());
+				return t.id;
+			}
+		}
+		if(2*(names+1)>named.length){
+			auto old=named;
+			named=new Named[](max(2*old.length,256));
+			foreach(ref o;old) if(o.fn==fn) *find(o.q,o.name)=o;
+		}
+		auto t=find(q,name);
+		if(t.fn!=fn){ *t=Named(name,fn,fresh(),q); names++; }
+		return t.id;
+	}
+	Named* find(bool q,string name){
+		uint h=q;
+		foreach(c;name) h=(h^c)*0x01000193;
+		for(size_t i=h^h>>15;;i++){
+			auto t=&named[i&named.length-1];
+			if(t.fn!=fn||t.q==q&&t.name==name) return t;
+		}
+	}
+	// The registers that come next: classical ones in `cs`, quantum ones in `qs`. Gives whether a classical one comes after a quantum one.
+	List!Reg cs, qs;
+	bool regs(ref Lex q,bool end){
+		cs.length=0; qs.length=0;
+		bool after=false;
+		while(q.any()&&q.t[q.p].k==TK.reg){
+			auto t=&q.t[q.p++];
+			if(t.sigil=='%') qs.put(Reg(true,number(true,t.s)));
+			else{ after|=qs.length!=0; cs.put(Reg(false,number(false,t.s))); }
 			if(!q.tryOp(",")) break;
 		}
 		if(end) q.expectEnd();
-		return r;
+		return after;
 	}
-	long[] garbage(ref Lex q){
-		long[] r;
-		BigInt v;
-		while(q.tryInt(v)){ r~=v.toLong(); if(!q.tryOp(",")) break; }
-		return r;
+	Copies!Reg copies;
+	Reg[] quantumOnes(ref Lex q){
+		regs(q,false);
+		if(cs.length) q.fail("expected a quantum register");
+		return copies.keep(qs[]);
 	}
-	Lex sub;
-	if(p.tryBlock('(',sub)){
-		foreach(r;regs(sub,true)){
-			if(r.q) f.qcargs~=r;
-			else{
-				if(f.qcargs.length) sub.fail("a classical argument after a quantum one");
-				f.cargs~=r;
-			}
+	static void garbage(ref Lex q){ Num v; while(q.tryInt(v)) if(!q.tryOp(",")) break; }
+	int[long] largeNumbers; // (of garbage: numbered, where they are too large)
+	int garbageNumber(ref Lex q){
+		immutable g=q.expectLong();
+		if(g<int.max/2) return g<0?-1:cast(int)g;
+		if(auto p=g in largeNumbers) return *p;
+		return largeNumbers[g]=int.max/2+cast(int)largeNumbers.length;
+	}
+	List!Stmt body;
+	Fn function_(uint line){
+		f=new Fn; fn++; names=0;
+		auto p=&lx;
+		f.name=p.expectIdent();
+		f.file=file; f.line=line;
+		Lex sub;
+		if(p.tryBlock('(',sub)){
+			if(regs(sub,true)) sub.fail("a classical argument after a quantum one");
+			f.cargs=copies.keep(cs[]); f.qcargs=copies.keep(qs[]);
 		}
-	}
-	if(p.tryOp("<-")){
-		foreach(r;regs(p,false)){ if(!r.q) p.fail("expected a quantum register"); f.qiargs~=r; }
-	}
-	if(p.tryOp("!")){ if(!p.tryIdent("garbage_in")) p.fail("expected `garbage_in`"); f.gin=garbage(p); }
-	while(p.tryBlock('[',sub)){ f.attrs[sub.expectIdent()]=true; sub.expectEnd(); }
-	p.expectOp("\n");
-	for(;;){
-		if(p.tryOp("\n")) continue;
-		if(!p.any()) break;
-		if(p.tryOp("!")){ meta(p,f,&reg,&regs); continue; }
-		if(p.tryIdent("return")) break;
-		f.body~=statement(p,f,file,&reg,&regs);
-	}
-	foreach(r;regs(p,false)){ if(r.q) f.qret~=r; else f.cret~=r; }
-	if(p.tryOp("!")){ if(!p.tryIdent("garbage_out")) p.fail("expected `garbage_out`"); f.gout=garbage(p); }
-	if(p.any()) p.expectOp("\n");
-	if(f.display is null) f.display=f.name;
-	return f;
-}
-private void meta(ref Lex p,Fn f,scope Reg delegate(char,string) reg,scope Reg[] delegate(ref Lex,bool) regs){
-	auto kw=p.expectIdent();
-	switch(kw){
-		case "func_name": f.display=p.expectStr(); p.expectOp("\n"); return;
-		case "const_0", "const_1":
-			foreach(r;regs(p,false)) if(r.q) (kw=="const_0"?f.const0:f.const1)[r.id]=true;
-			p.expectOp("\n");
-			return;
-		case "equiv", "var":
-			// What is equivalent to what, and which registers hold which variable of the source: not needed.
-			while(p.any()&&!p.tryOp("\n")) p.p++;
-			return;
-		default: p.fail("unknown `!"~kw~"`");
-	}
-}
-private Stmt statement(ref Lex p,Fn f,string file,scope Reg delegate(char,string) reg,scope Reg[] delegate(ref Lex,bool) regs){
-	Stmt s;
-	s.file=file; s.line=p.line;
-	if(p.tryIdent("if")){
-		auto c=p.expectBlock('[');
-		BigInt v;
-		if(c.tryInt(v)){
-			// `if[0]` never runs, `if[1]` always does.
-			if(v==0) s.never=true;
-			else if(v!=1) c.fail("expected 0 or 1");
-			c.expectEnd();
-		}else{
-			while(c.any()){
-				auto t=c.peek();
-				if(t.k!=TK.reg) c.fail("expected a register");
-				c.p++;
-				auto r=reg(t.sigil,t.s);
-				c.expectOp("=");
-				auto x=c.expectInt();
-				if(x!=0&&x!=1) c.fail("expected 0 or 1");
-				s.cond~=Fact(r,x==1);
-				if(!c.tryOp(",")) break;
-			}
-			c.expectEnd();
+		if(p.tryOp("<-")) f.qiargs=quantumOnes(*p);
+		if(p.tryOp("!")){ if(!p.tryIdent("garbage_in")) p.fail("expected `garbage_in`"); garbage(*p); }
+		while(p.tryBlock('[',sub)){ if(sub.expectIdent()=="silq-loop") f.loop=true; sub.expectEnd(); }
+		p.expectOp("\n");
+		body.length=0;
+		for(;;){
+			if(p.tryOp("\n")) continue;
+			if(!p.any()) break;
+			if(p.tryOp("!")){ meta(); continue; }
+			if(p.tryIdent("return")) break;
+			body.put(Stmt.init);
+			statement(body[body.length-1]);
 		}
+		f.body=body[].dup;
+		regs(*p,false);
+		f.qret=copies.keep(qs[]); f.cret=copies.keep(cs[]);
+		if(p.tryOp("!")){ if(!p.tryIdent("garbage_out")) p.fail("expected `garbage_out`"); garbage(*p); }
+		if(p.any()) p.expectOp("\n");
+		return f;
 	}
-	string name=p.tryIdent();
-	if(name is null){
-		foreach(r;regs(p,false)){ if(r.q) s.qret~=r; else s.cret~=r; }
-		p.expectOp(":=");
-		name=p.expectIdent();
-	}
-	Lex a;
-	immutable bracket=p.tryBlock('[',a);
-	switch(name){
-		case "abort":
-			s.kind=Kind.abort;
-			if(bracket&&a.any()) s.why=a.expectStr();
-			break;
-		case "cond": s.kind=Kind.cond; break;
-		case "csplit": s.kind=Kind.csplit; break;
-		case "qsplit": s.kind=Kind.qsplit; break;
-		case "cmerge": s.kind=Kind.cmerge; break;
-		case "qmerge": s.kind=Kind.qmerge; break;
-		case "autoforget": s.kind=Kind.forget; break;
-		case "garbage_put": s.kind=Kind.garbagePut; break;
-		case "garbage_get": s.kind=Kind.garbageGet; break;
-		case "literal":
-			s.kind=Kind.literal;
-			if(!bracket) p.fail("expected `[`");
-			s.lit=parseLit(a);
-			break;
-		case "call", "qfree_call", "qfree_call_rev", "mfree_call", "mfree_call_rev", "circuit_call", "circuit_call_rev", "classical_call", "call_as_classical":
-			s.kind=Kind.call;
-			s.mode=["call":Mode.measure,"qfree_call":Mode.qfree,"qfree_call_rev":Mode.qfreeRev,"mfree_call":Mode.mfree,"mfree_call_rev":Mode.mfreeRev,
-				"circuit_call":Mode.circuit,"circuit_call_rev":Mode.circuitRev,"classical_call":Mode.classical,"call_as_classical":Mode.asClassical][name];
-			if(bracket&&a.any()) s.fn=a.expectIdent();
-			break;
-		default:
-			auto shape=name in builtinArgs;
-			if(!shape) p.fail("unknown operation "~name);
-			s.kind=Kind.builtin;
-			s.fn=name;
-			if(bracket) switch(*shape){
-				case 0: break;
-				case -1:
-					s.ints~=a.expectInt();
-					while(a.tryOp(",")) s.ints~=a.expectInt();
-					break;
-				case -2:{ BigInt v; if(a.tryInt(v)) s.ints~=v; break; }
-				case -3: s.tag=a.expectIdent(); break;
-				case -4: if(a.any()) s.tag=a.expectIdent(); break;
-				default: assert(0);
-			}
-			if(*shape==-1&&!s.ints.length) p.fail("expected the numbers of int_linear");
-			if(*shape==-3&&!s.tag.length) p.fail("expected a tag");
-			break;
-	}
-	if(bracket) a.expectEnd();
-	Lex b;
-	if(p.tryBlock('(',b)){
-		foreach(r;regs(b,true)){
-			if(r.q) s.qcargs~=r;
-			else{
-				if(s.qcargs.length) b.fail("a classical argument after a quantum one");
-				s.cargs~=r;
-			}
-		}
-	}
-	if(p.tryOp("<-")) foreach(r;regs(p,false)){ if(!r.q) p.fail("expected a quantum register"); s.qiargs~=r; }
-	while(p.tryOp("!")){
-		auto kw=p.expectIdent();
+	// What is said of the function: the name that Silq has for it, registers that are 0 or 1 for certain, what is equivalent
+	// to what, and which registers hold which variable of the source. None of it is needed.
+	void meta(){
+		auto kw=lx.expectIdent();
 		switch(kw){
-			case "loc":{
-				BigInt v;
-				if(p.tryInt(v)){ s.place=v.toLong(); break; } // (a location record: see `read`)
-				s.file=p.expectStr();
-				p.expectOp(",");
-				s.line=cast(int)p.expectLong();
-				break;
-			}
-			case "garbage_out": s.gout=p.expectLong(); break;
-			case "garbage_in": s.gin=p.expectLong(); break;
-			default: p.fail("unknown annotation `!"~kw~"`");
+			case "func_name": lx.expectStr(); lx.expectOp("\n"); return;
+			case "const_0", "const_1": regs(lx,false); lx.expectOp("\n"); return;
+			case "equiv", "var": while(lx.any()&&!lx.tryOp("\n")) lx.p++; return;
+			default: lx.fail("unknown `!"~kw~"`");
 		}
 	}
-	if(p.any()) p.expectOp("\n");
-	return s;
+	// (Many literals are the same ones.)
+	Lit[string] lits;
+	Lit literal(ref Lex a,string text){
+		if(auto p=text in lits){ a.p=a.t.length; return *p; }
+		auto l=parseLit(a);
+		if(!a.any()) lits[text]=l;
+		return l;
+	}
+	List!Fact facts; Copies!Fact factCopies;
+	void statement(ref Stmt s){
+		auto p=&lx;
+		s.line=p.line;
+		if(p.tryIdent("if")){
+			auto c=p.expectBlock('[');
+			Num v;
+			if(c.tryInt(v)){
+				// `if[0]` never runs, `if[1]` always does.
+				if(v==0) s.never=true;
+				else if(!(v==1)) c.fail("expected 0 or 1");
+				c.expectEnd();
+			}else{
+				facts.length=0;
+				while(c.any()){
+					auto t=c.peek();
+					if(t.k!=TK.reg) c.fail("expected a register");
+					c.p++;
+					immutable q=t.sigil=='%';
+					auto r=Reg(q,number(q,t.s));
+					c.expectOp("=");
+					auto x=c.expectInt();
+					if(!(x==0||x==1)) c.fail("expected 0 or 1");
+					facts.put(Fact(r,x==1));
+					if(!c.tryOp(",")) break;
+				}
+				c.expectEnd();
+				s.cond=factCopies.keep(facts[]);
+			}
+		}
+		string name=p.tryIdent();
+		if(name is null){
+			regs(*p,false);
+			s.qret=copies.keep(qs[]); s.cret=copies.keep(cs[]);
+			p.expectOp(":=");
+			name=p.expectIdent();
+		}
+		Lex a;
+		immutable bracket=p.tryBlock('[',a);
+		void call(Mode m){ s.kind=Kind.call; s.mode=m; if(bracket&&a.any()) s.to=nameOf(a.expectIdent()); }
+		switch(name){
+			case "abort":
+				s.kind=Kind.abort;
+				if(bracket&&a.any()) s.why=a.expectStr();
+				break;
+			case "cond": s.kind=Kind.cond; break;
+			case "csplit": s.kind=Kind.csplit; break;
+			case "qsplit": s.kind=Kind.qsplit; break;
+			case "cmerge": s.kind=Kind.cmerge; break;
+			case "qmerge": s.kind=Kind.qmerge; break;
+			case "autoforget": s.kind=Kind.forget; break;
+			case "garbage_put": s.kind=Kind.garbagePut; break;
+			case "garbage_get": s.kind=Kind.garbageGet; break;
+			case "literal":
+				s.kind=Kind.literal;
+				if(!bracket) p.fail("expected `[`");
+				s.lit=literal(a,a.text);
+				break;
+			case "call": call(Mode.measure); break;
+			case "qfree_call": call(Mode.qfree); break;
+			case "qfree_call_rev": call(Mode.qfreeRev); break;
+			case "mfree_call": call(Mode.mfree); break;
+			case "mfree_call_rev": call(Mode.mfreeRev); break;
+			case "circuit_call": call(Mode.circuit); break;
+			case "circuit_call_rev": call(Mode.circuitRev); break;
+			case "classical_call": call(Mode.classical); break;
+			case "call_as_classical": call(Mode.asClassical); break;
+			default:
+				auto b=nameOf(name);
+				if(b.numbers==int.min) p.fail("unknown operation "~name);
+				s.kind=Kind.builtin;
+				s.to=b;
+				if(bracket) switch(b.numbers){
+					case 0: break;
+					case -1:
+						s.ints~=a.expectInt();
+						while(a.tryOp(",")) s.ints~=a.expectInt();
+						break;
+					case -2:{ Num v; if(a.tryInt(v)) s.ints~=v; break; }
+					case -3: s.tag=nameOf(a.expectIdent()); break;
+					case -4: if(a.any()) s.tag=nameOf(a.expectIdent()); break;
+					default: assert(0);
+				}
+				if(b.numbers==-1&&!s.ints.length) p.fail("expected the numbers of int_linear");
+				if(b.numbers==-3&&!s.tag) p.fail("expected a tag");
+				break;
+		}
+		if(bracket) a.expectEnd();
+		Lex b;
+		if(p.tryBlock('(',b)){
+			if(regs(b,true)) b.fail("a classical argument after a quantum one");
+			s.cargs=copies.keep(cs[]); s.qcargs=copies.keep(qs[]);
+		}
+		if(p.tryOp("<-")) s.qiargs=quantumOnes(*p);
+		while(p.tryOp("!")){
+			auto kw=p.expectIdent();
+			switch(kw){
+				case "loc":{
+					Num v;
+					if(p.tryInt(v)){ if(v.v>=0) s.at=record(v.v); break; } // (a location record: see `read`)
+					auto where=p.expectStr();
+					p.expectOp(",");
+					s.at=place(where,cast(int)p.expectLong());
+					break;
+				}
+				case "garbage_out": s.gout=garbageNumber(*p); break;
+				case "garbage_in": s.gin=garbageNumber(*p); break;
+				default: p.fail("unknown annotation `!"~kw~"`");
+			}
+		}
+		if(p.any()) p.expectOp("\n");
+	}
 }
 
 // ---- Forgets as uncomputations ----
@@ -732,42 +898,54 @@ private Stmt statement(ref Lex p,Fn f,string file,scope Reg delegate(char,string
 // is: a forget then goes as one that the rows tell apart (`hqForget`), and the
 // function cannot be reversed.
 private final class Edit{
-	Stmt[] st;            // by key; 0 and 1 are the ends
-	size_t[] next, prev;
-	bool[] dead;
-	size_t[uint] producer, consumer; // of a quantum register: its statement
+	List!Stmt st;                 // by key; 0 and 1 are the ends
+	List!uint next, prev;
+	enum uint none=uint.max;
+	List!uint producer, consumer; // of a quantum register: its statement
 	uint qregs;
-	long gregs;
-	this(Fn f){
-		st=[Stmt.init,Stmt.init]; next=[1,1]; prev=[0,0]; dead=[false,false];
-		qregs=f.nqregs;
-		foreach(ref s;f.body){ insertBefore(1,s); foreach(g;[s.gin,s.gout]) if(g>=gregs) gregs=g+1; }
+	int gregs;
+	// (The lists are used for one function after the other.)
+	void begin(Fn f){
+		st.length=0; st.put(Stmt.init); st.put(Stmt.init);
+		next.length=0; next.put(1); next.put(1);
+		prev.length=0; prev.put(0); prev.put(0);
+		producer.length=0; consumer.length=0;
+		qregs=0; gregs=0;
+		foreach(i;0..f.nqregs) fresh();
+		foreach(ref s;f.body){ insertBefore(1,s); if(s.gin>=gregs) gregs=s.gin+1; if(s.gout>=gregs) gregs=s.gout+1; }
 	}
-	size_t[] keys(){ size_t[] r; for(auto k=next[0];k!=1;k=next[k]) r~=k; return r; }
-	void note(size_t k){ foreach(r;st[k].qret) producer[r.id]=k; foreach(r;st[k].qiargs) consumer[r.id]=k; }
-	void unnote(size_t k){
-		foreach(r;st[k].qret) if(auto p=r.id in producer) if(*p==k) producer.remove(r.id);
-		foreach(r;st[k].qiargs) if(auto p=r.id in consumer) if(*p==k) consumer.remove(r.id);
+	void keys(ref List!uint r){ r.length=0; for(auto k=next[0];k!=1;k=next[k]) r.put(k); }
+	void note(uint k){ foreach(r;st[k].qret) producer[r.id]=k; foreach(r;st[k].qiargs) consumer[r.id]=k; }
+	void unnote(uint k){
+		foreach(r;st[k].qret) if(producer[r.id]==k) producer[r.id]=none;
+		foreach(r;st[k].qiargs) if(consumer[r.id]==k) consumer[r.id]=none;
 	}
-	size_t make(Stmt s){ st~=s; next~=0; prev~=0; dead~=false; return st.length-1; }
-	size_t insertBefore(size_t at,Stmt s){
-		auto k=make(s);
-		auto p=prev[at];
-		next[p]=k; prev[k]=p; next[k]=at; prev[at]=k;
+	uint insertBefore(uint at,Stmt s){
+		immutable k=cast(uint)st.length, p=prev[at];
+		st.put(s);
+		next.put(at); prev.put(p);
+		next[p]=k; prev[at]=k;
 		note(k);
 		return k;
 	}
-	size_t insertAfter(size_t at,Stmt s){ return insertBefore(next[at],s); }
-	void remove(size_t k){ unnote(k); next[prev[k]]=next[k]; prev[next[k]]=prev[k]; dead[k]=true; }
+	uint insertAfter(uint at,Stmt s){ return insertBefore(next[at],s); }
+	void remove(uint k){ unnote(k); next[prev[k]]=next[k]; prev[next[k]]=prev[k]; }
 	// Another statement in its place, with registers renamed (`subst_stmt`).
-	void rename(size_t k,scope Reg delegate(Reg) f){
+	void rename(uint k,uint from,uint to){
 		unnote(k);
 		auto s=&st[k];
-		foreach(ref x;s.cond) if(x.r.q) x.r=f(x.r);
-		foreach(arr;[&s.qcargs,&s.qiargs,&s.qret]) foreach(ref r;*arr) r=f(r);
+		foreach(ref x;s.cond) if(x.r.q&&x.r.id==from) x.r.id=to;
+		void change(Reg[] rs){ foreach(ref r;rs) if(r.id==from) r.id=to; }
+		change(s.qcargs); change(s.qiargs); change(s.qret);
 		note(k);
 	}
-	Reg fresh(){ return Reg(true,qregs++); }
+	Reg fresh(){ producer.put(none); consumer.put(none); return Reg(true,qregs++); }
+	// Of `materializeForgets`: what is known of the quantum registers, and where each is recomputed into; the statements that are undone.
+	enum Is: ubyte{ alive=1, recomputed=2, twice=4, forgotten=8, pending=16, wanted=32 }
+	List!ubyte flags; List!uint into, constant, index, order; List!bool undone;
+	List!uint all, stack, found, wanted; List!(uint[2]) pairs;
+	ref ubyte flag(uint r){ if(flags.length<=r){ flags.extend(r+1,0); into.extend(r+1,none); constant.extend(r+1,none); } return flags[r]; }
+	void number(){ keys(all); index.fill(st.length,none); foreach(i,k;all[]) index[k]=cast(uint)i; }
 }
 // What a statement is: one that maps basis states to basis states, with
 // nothing but a permutation (qfree).
@@ -816,165 +994,165 @@ private Fact[] madeUnder(ref const Stmt s,size_t i){
 }
 private Stmt dupStmt(Reg to,Reg from,Fact[] cond,ref const Stmt at){
 	Stmt d;
-	d.cond=cond; d.kind=Kind.call; d.mode=Mode.qfree; d.fn="qbuiltin.dup";
-	d.qret=[to]; d.qcargs=[from]; d.file=at.file; d.line=at.line;
+	d.cond=cond; d.kind=Kind.call; d.mode=Mode.qfree; d.to=nameOf("qbuiltin.dup");
+	d.qret=[to]; d.qcargs=[from]; d.at=at.at; d.line=at.line;
 	return d;
 }
 bool materializeForgets(Fn f,out string why){
 	bool any=false;
-	foreach(ref s;f.body) if(s.kind==Kind.forget&&!s.never) any=true;
+	foreach(ref s;f.body) if(s.kind==Kind.forget&&!s.never){ any=true; if(!s.qiargs.length){ why="missing quantum argument"; return false; } }
 	if(!any) return true;
-	auto w=new Edit(f);
-	bool[size_t] undone;
-	bool[uint] alive, didRecompute, forceDup, forgotten;
-	uint[uint] into; uint[] intoOrder; // to_recompute_into, in order
-	size_t[2][] pairs;
-	foreach(r;f.qcargs) alive[r.id]=true;
-	foreach(r;f.qret) alive[r.id]=true;
-	struct Fail{ string why; }
+	static Edit w;
+	if(!w) w=new Edit;
+	alias Is=Edit.Is; enum none=Edit.none;
+	w.begin(f);
+	w.flags.length=0; w.into.length=0; w.constant.length=0; w.undone.length=0; w.order.length=0; w.pairs.length=0;
+	w.flag(w.qregs);
+	w.undone.fill(w.st.length,false);
+	foreach(r;f.qcargs) w.flag(r.id)|=Is.alive;
+	foreach(r;f.qret) w.flag(r.id)|=Is.alive;
 	Reg getConst(Reg qr,bool isCond){
-		if(qr.id in alive||qr.id in forgotten||qr.id in forceDup) return qr;
-		auto p=qr.id in into;
-		if(!p) return qr;
-		if(qr.id in didRecompute||isCond){ forceDup[qr.id]=true; return qr; }
-		return Reg(true,*p);
+		if(w.flag(qr.id)&(Is.alive|Is.forgotten|Is.twice)||w.into[qr.id]==none) return qr;
+		if(w.flags[qr.id]&Is.recomputed||isCond){ w.flags[qr.id]|=Is.twice; return qr; }
+		return Reg(true,w.into[qr.id]);
 	}
 	Reg getInput(Reg qr){
-		if(qr.id in forgotten) return qr;
+		if(w.flag(qr.id)&Is.forgotten) return qr;
 		auto qr2=w.fresh();
-		assert(qr.id !in into);
-		into[qr.id]=qr2.id; intoOrder~=qr.id;
+		assert(w.into[qr.id]==none);
+		w.into[qr.id]=qr2.id; w.order.put(qr.id);
 		return qr2;
 	}
 	Reg getOutput(Reg qr){
-		if(qr.id in didRecompute) throw new HqirError(f.file,f.line,"register recomputed twice, where a forget is made an uncomputation");
-		didRecompute[qr.id]=true;
-		auto p=qr.id in into;
-		if(!p) throw new HqirError(f.file,f.line,"register not recorded, where a forget is made an uncomputation");
-		return Reg(true,*p);
+		if(w.flag(qr.id)&Is.recomputed) throw new HqirError(f.file,f.line,"register recomputed twice, where a forget is made an uncomputation");
+		w.flags[qr.id]|=Is.recomputed;
+		if(w.into[qr.id]==none) throw new HqirError(f.file,f.line,"register not recorded, where a forget is made an uncomputation");
+		return Reg(true,w.into[qr.id]);
 	}
 	// The statements that made `start` (and what they took, not alive), to be reversed.
-	bool ensureForgotten(Reg start,ref size_t[] outs){
-		auto stack=[start];
-		while(stack.length){
-			auto qr=stack[$-1]; stack=stack[0..$-1];
-			auto p=qr.id in w.producer;
-			if(!p){ why="Forget depends on consumed argument"; return false; }
-			auto k=*p;
-			if(k in undone) continue;
+	bool ensureForgotten(uint start){
+		w.stack.length=0; w.stack.put(start);
+		while(w.stack.length){
+			immutable k=w.producer[w.stack.pop()];
+			if(k==none){ why="Forget depends on consumed argument"; return false; }
+			if(w.undone[k]) continue;
 			if(!qfreeStmt(w.st[k])){ why="Forget depends on non-qfree statement"; return false; }
-			undone[k]=true;
-			outs~=k;
+			w.undone[k]=true;
+			w.found.put(k);
 			auto s=&w.st[k];
-			foreach(x;s.cond) if(x.r.q&&x.r.id !in alive) stack~=x.r;
-			foreach(r;s.qcargs) if(r.id !in alive) stack~=r;
-			foreach(r;s.qiargs) stack~=r;
+			foreach(x;s.cond) if(x.r.q&&!(w.flag(x.r.id)&Is.alive)) w.stack.put(x.r.id);
+			foreach(r;s.qcargs) if(!(w.flag(r.id)&Is.alive)) w.stack.put(r.id);
+			foreach(r;s.qiargs) w.stack.put(r.id);
 		}
 		return true;
 	}
-	void doUncompute(size_t computeKey,size_t prevKey){
+	void doUncompute(uint computeKey,uint prevKey){
 		auto compute=w.st[computeKey];
 		Stmt u=compute;
-		if(!reversedOp(u)) throw new HqirError(compute.file,compute.line,"a qfree statement that cannot be reversed");
+		if(!reversedOp(u)) throw new HqirError(f.file,compute.line,"a qfree statement that cannot be reversed");
 		foreach(ref x;u.cond) if(x.r.q) x.r=getConst(x.r,true);
 		u.qcargs=compute.qcargs.map!(r=>getConst(r,false)).array;
 		u.qiargs=compute.qret.map!(r=>getInput(r)).array;
 		u.qret=compute.qiargs.map!(r=>getOutput(r)).array;
 		u.cret=null; u.gin=-1; u.gout=-1; u.save=-1; u.restore=-1;
-		auto prev=w.st[prevKey];
-		u.file=prev.file; u.line=prev.line;
-		auto k=w.insertAfter(prevKey,u);
-		pairs~=[computeKey,k];
+		u.at=w.st[prevKey].at; u.line=w.st[prevKey].line;
+		immutable k=w.insertAfter(prevKey,u);
+		w.undone.put(false);
+		w.pairs.put([computeKey,k]);
 	}
-	bool flushForget(bool[uint] regs,size_t prevKey,size_t[size_t] index){
-		size_t[] stmts;
-		foreach(qr;regs.byKey.array.sort) if(!ensureForgotten(Reg(true,qr),stmts)) return false;
-		stmts.sort!((a,b)=>index[a]<index[b]);
-		foreach(k;stmts) doUncompute(k,prevKey);
+	bool flushForget(uint prevKey){
+		w.found.length=0;
+		foreach(qr;w.wanted[].sort) if(!ensureForgotten(qr)) return false;
+		w.found[].sort!((a,b)=>w.index[a]<w.index[b]);
+		foreach(i;0..w.found.length) doUncompute(w.found[i],prevKey);
 		return true;
 	}
 	try{
 		// The forgets go.
-		size_t[] forgets;
-		foreach(k;w.keys) if(w.st[k].kind==Kind.forget&&!w.st[k].never){ forgotten[w.st[k].qiargs[0].id]=true; forgets~=k; }
-		foreach(k;forgets) w.remove(k);
-		size_t[size_t] index;
-		foreach(i,k;w.keys) index[k]=i;
+		size_t pending=0;
+		w.keys(w.all);
+		foreach(k;w.all[]) if(w.st[k].kind==Kind.forget&&!w.st[k].never){
+			auto fl=&w.flag(w.st[k].qiargs[0].id);
+			if(!(*fl&Is.pending)) pending++;
+			*fl|=Is.forgotten|Is.pending;
+			w.remove(k);
+		}
+		w.number();
 		// Backward: each is uncomputed after its last use.
-		auto pending=forgotten.dup;
-		auto snapshot=w.keys;
-		foreach_reverse(k;snapshot){
+		foreach_reverse(k;w.all[]){
 			auto s=w.st[k];
-			foreach(r;s.qret) if(r.id !in forgotten) alive.remove(r.id);
-			bool[uint] toForget;
-			foreach(r;s.qcargs~s.qiargs~s.qret) if(r.id in pending) toForget[r.id]=true;
-			foreach(x;s.cond) if(x.r.q&&x.r.id in pending) toForget[x.r.id]=true;
-			if(!flushForget(toForget,k,index)) return false;
-			foreach(r;toForget.byKey) pending.remove(r);
-			foreach(r;s.qiargs) alive[r.id]=true;
+			foreach(r;s.qret) if(!(w.flag(r.id)&Is.forgotten)) w.flags[r.id]&=~Is.alive;
+			w.wanted.length=0;
+			void want(uint r){ if((w.flag(r)&(Is.pending|Is.wanted))==Is.pending){ w.flags[r]|=Is.wanted; w.wanted.put(r); } }
+			foreach(r;s.qcargs) want(r.id);
+			foreach(r;s.qiargs) want(r.id);
+			foreach(r;s.qret) want(r.id);
+			foreach(x;s.cond) if(x.r.q) want(x.r.id);
+			if(w.wanted.length){
+				if(!flushForget(k)) return false;
+				foreach(r;w.wanted[]){ w.flags[r]&=~(Is.pending|Is.wanted); pending--; }
+			}
+			foreach(r;s.qiargs) w.flags[r.id]|=Is.alive;
 		}
 		// (What computes and what uncomputes are a pair: see `pairs` in the translator.)
-		foreach(p;pairs) if(w.st[p[0]].gout<0&&w.st[p[1]].gin<0){ auto g=w.gregs++; w.st[p[0]].gout=g; w.st[p[1]].gin=g; }
-		if(pending.length){ why="forgotten register not flushed"; return false; }
+		foreach(p;w.pairs[]) if(w.st[p[0]].gout<0&&w.st[p[1]].gin<0){ immutable g=w.gregs++; w.st[p[0]].gout=g; w.st[p[1]].gin=g; }
+		if(pending){ why="forgotten register not flushed"; return false; }
 		// The copies, where what a forget recomputes is needed again.
-		index=null;
-		foreach(i,k;w.keys) index[k]=i;
-		uint[uint] constSubst;
-		foreach(qr;intoOrder){
-			auto qr2=into[qr];
-			auto computeKey=w.producer[qr];
-			auto uncomputeKey=w.consumer[qr2];
-			if(qr !in didRecompute){
-				constSubst[qr2]=qr;
-				auto consume=qr in w.consumer;
-				immutable first=!consume||index[*consume]>index[uncomputeKey];
-				if(first){
+		w.number();
+		bool constants=false;
+		foreach(qr;w.order[]){
+			immutable qr2=w.into[qr], computeKey=w.producer[qr], uncomputeKey=w.consumer[qr2];
+			if(computeKey==none||uncomputeKey==none) throw new HqirError(f.file,f.line,"register without its statement, where a forget is made an uncomputation");
+			if(!(w.flag(qr)&Is.recomputed)){
+				w.flag(qr2); w.constant[qr2]=qr; constants=true;
+				immutable consumeKey=w.consumer[qr];
+				if(consumeKey==none||w.index[consumeKey]>w.index[uncomputeKey]){
 					// (`qr` uncomputed as `qr2`, then consumed as `qr`: a copy right before the uncomputation.)
 					auto at=w.st[uncomputeKey];
 					size_t i=at.qiargs.countUntil!(r=>r.id==qr2);
 					w.insertBefore(uncomputeKey,dupStmt(Reg(true,qr2),Reg(true,qr),consumedUnder(at,i),at));
 				}else{
 					// (`qr` consumed as `qr`, then uncomputed as `qr2`: the consumer takes a copy, `qr` is uncomputed later.)
-					auto consumeKey=*consume;
 					auto qr3=w.fresh();
 					auto c=w.st[consumeKey];
 					size_t i=c.qiargs.countUntil!(r=>r.id==qr);
 					w.insertBefore(consumeKey,dupStmt(qr3,Reg(true,qr),consumedUnder(c,i),c));
-					w.rename(consumeKey,(Reg r)=>r.id==qr?qr3:r);
-					w.rename(uncomputeKey,(Reg r)=>r.id==qr2?Reg(true,qr):r);
+					w.rename(consumeKey,qr,qr3.id);
+					w.rename(uncomputeKey,qr2,qr);
 				}
 			}else{
 				// (`qr` computed and consumed, then `qr2` unconsumed and uncomputed.)
-				if(qr !in forceDup) continue;
-				constSubst[qr2]=qr;
-				auto consumeKey=w.consumer[qr];
-				auto unconsumeKey=w.producer[qr2];
+				if(!(w.flags[qr]&Is.twice)) continue;
+				w.flag(qr2); w.constant[qr2]=qr; constants=true;
+				immutable consumeKey=w.consumer[qr], unconsumeKey=w.producer[qr2];
 				auto qr3=w.fresh();
-				w.rename(consumeKey,(Reg r)=>r.id==qr?qr3:r);
+				w.rename(consumeKey,qr,qr3.id);
 				auto c=w.st[consumeKey];
 				size_t i=c.qiargs.countUntil!(r=>r.id==qr3.id);
-				auto g=w.gregs++;
+				immutable g=w.gregs++;
 				auto d=dupStmt(qr3,Reg(true,qr),consumedUnder(c,i),c);
 				d.gout=g;
 				w.insertBefore(consumeKey,d);
-				w.rename(uncomputeKey,(Reg r)=>r.id==qr2?Reg(true,qr):r);
+				w.rename(uncomputeKey,qr2,qr);
 				auto un=w.st[unconsumeKey];
 				size_t j=un.qret.countUntil!(r=>r.id==qr2);
 				Stmt undo;
-				undo.cond=madeUnder(un,j); undo.kind=Kind.call; undo.mode=Mode.qfreeRev; undo.fn="qbuiltin.dup";
-				undo.qcargs=[Reg(true,qr)]; undo.qiargs=[Reg(true,qr2)]; undo.gin=g; undo.file=un.file; undo.line=un.line;
+				undo.cond=madeUnder(un,j); undo.kind=Kind.call; undo.mode=Mode.qfreeRev; undo.to=nameOf("qbuiltin.dup");
+				undo.qcargs=[Reg(true,qr)]; undo.qiargs=[Reg(true,qr2)]; undo.gin=g; undo.at=un.at; undo.line=un.line;
 				w.insertAfter(unconsumeKey,undo);
 			}
 		}
 		// What is read as a constant: the register it is a copy of.
-		foreach(k;w.keys){
+		w.keys(w.all);
+		if(constants) foreach(k;w.all[]){
 			auto s=&w.st[k];
-			foreach(ref x;s.cond) if(x.r.q) if(auto p=x.r.id in constSubst) x.r=Reg(true,*p);
-			foreach(ref r;s.qcargs) if(auto p=r.id in constSubst) r=Reg(true,*p);
+			void read(ref Reg r){ w.flag(r.id); if(w.constant[r.id]!=none) r.id=w.constant[r.id]; }
+			foreach(ref x;s.cond) if(x.r.q) read(x.r);
+			foreach(ref r;s.qcargs) read(r);
 		}
 	}catch(HqirError e){ why=e.msg; return false; }
-	Stmt[] body;
-	foreach(k;w.keys) body~=w.st[k];
+	auto body=new Stmt[](w.all.length);
+	foreach(i,k;w.all[]) body[i]=w.st[k];
 	f.body=body;
 	f.nqregs=w.qregs;
 	return true;
@@ -1053,17 +1231,15 @@ bool classicalStmt(ref const Stmt s){
 }
 final class Lowering{
 	Program prog;
-	uint[string] fnIds;     // the number of a function in the table of values
-	string[] fnNames;
+	Name[] values;          // the functions that values can be, by their numbers in the table of values
 	bool[7] valueVariants;  // the ways in which the program calls values
-	uint[string] made;      // name|variant: the number of its lowered function
-	string[] madeKeys;      // by number
-	uint[][] bodies;        // by number: the words of each, once lowered
-	string[] queue;
+	static struct Wanted{ Name name; Variant v; }
+	Wanted[] wanted;        // the lowered functions, by number: which functions they are, in which way
+	List!uint code;         // their words, one after the other
 	string view; // how the result of the program is printed (see `hvPutView`), if known
 	bool json;   // `--print-format=json-stream`: the result is a JSON event, as Silq writes it
 	bool noBits; // the program runs on the state in any case (`--project-forget`; for tests: `SLQ2D_HQ_BITS=0`)
-	this(Program prog){ this.prog=prog; }
+	this(Program prog){ this.prog=prog; foreach(n;prog.order) nameOf(n).f=prog.fns[n]; }
 	// Whether a function of the program applies a gate that makes a superposition: then a function that runs on
 	// classical values for its qubits can get to one (a QFT and its inverse inside, as in an adder), and the call
 	// is lowered as the whole function as well, to be run on a state of its own there (see `VOp.callAsC`).
@@ -1072,29 +1248,30 @@ final class Lowering{
 		if(superposesKnown) return superposesMemo;
 		superposesKnown=true;
 		static bool gate(string n){ return n=="qbuiltin.H"||n=="qbuiltin.rX"||n=="qbuiltin.rY"||n=="primitive.H"||n=="primitive.rX"||n=="primitive.rY"; }
-		bool[string] seen;
-		string[] todo;
-		void want(string n){ if(n.length&&n !in seen){ seen[n]=true; todo~=n; } }
+		Name[] todo;
+		search++;
+		void want(Name n){ if(n&&n.seen!=search){ n.seen=search; todo~=n; } }
 		void lit(const Lit l){
-			if(l is null) return;
-			if(l.k==Lit.K.func) want(l.name);
+			if(l.k==Lit.K.func) want(cast(Name)l.name);
 			foreach(x;l.items) lit(x);
 		}
 		foreach(n;roots) want(n);
 		while(todo.length){
 			auto n=todo[$-1];
 			todo=todo[0..$-1];
-			if(gate(n)) return superposesMemo=true;
-			if(auto f=n in prog.fns) foreach(ref st;f.body){
-				if(st.kind==Kind.call) want(st.fn);
+			todo.assumeSafeAppend();
+			if(gate(n.s)) return superposesMemo=true;
+			if(n.f) foreach(ref st;n.f.body){
+				if(st.kind==Kind.call) want(st.to);
 				else if(st.kind==Kind.literal) lit(st.lit);
-				else if(st.kind==Kind.builtin&&st.fn=="func") want(st.tag);
+				else if(st.kind==Kind.builtin&&st.to.numbers==-4) want(st.tag);
 			}
 		}
 		return superposesMemo=false;
 	}
 	bool superposesKnown, superposesMemo;
-	string[] roots; // what the program begins with: the function that runs, and the one that prints
+	Name[] roots; // what the program begins with: the function that runs, and the one that prints
+	uint search;  // (see `Name.seen`)
 	// The strings, literals, numbers and tags that the words name by number.
 	string[] strs; uint[string] strIds;
 	uint str(string s){
@@ -1104,26 +1281,25 @@ final class Lowering{
 		strIds[s]=r;
 		return r;
 	}
-	uint[] lits; uint litCount; uint[string] litIds;
-	uint[] zs; uint zCount;
-	uint[] tags; uint[string] tagIds;
-	uint tag(string name){
-		if(auto p=name in tagIds) return *p;
-		immutable r=cast(uint)tags.length;
-		tags~=str(name);
-		tagIds[name]=r;
-		return r;
+	uint str(Name n){ if(!n.text) n.text=str(n.s)+1; return n.text-1; }
+	List!uint lits; uint litCount; uint[string] litIds;
+	List!uint zs; uint zCount;
+	uint[] tags;
+	uint tag(Name n){
+		if(!n.tag){ tags~=str(n); n.tag=cast(uint)tags.length; }
+		return n.tag-1;
 	}
 	// The places in the Silq files that failures name (`slqPlaces` and `slqLines` of the runtime), by the
 	// statements' locations: HQIR has the line, not the column, so the line is marked from its first character.
 	string[] places, lines;
-	uint[string] siteOf, lineOf;
+	static struct Site{ string file; uint line; }
+	uint[Site] siteOf; uint[string] lineOf;
 	string[][string] sourceLines;
 	uint site(string file,uint line){
 		import std.path : extension;
 		import std.file : exists, readText;
 		if(!file.length||!line||file.extension!=".slq") return 0;
-		auto key=format("%s:%s",file,line);
+		immutable key=Site(file,line);
 		if(auto p=key in siteOf) return *p;
 		if(file !in sourceLines){
 			string[] text;
@@ -1151,193 +1327,199 @@ final class Lowering{
 	// file, and those of the calls that hqir has replaced by what they do, the innermost first; and for a place in Silq's
 	// library, which has no such place, what the simulator says where that function fails. (By number: from where on in this
 	// list, 0 for none.)
-	uint[] wheres; uint[string] whereIds;
+	List!uint wheres; uint[immutable(uint)[]] whereIds;
+	// (Most functions say nothing of their own: then it is the same for all statements of one place, plus 1.)
+	List!uint whereOf; uint[uint] whereIn; Fn whereFn; bool wherePlain;
+	static string says(string fn){
+		import std.string : indexOf;
+		if(!fn.startsWith("silq_function.")&&!fn.startsWith("primitive.")&&!fn.startsWith("silq_builtin.")) return "";
+		auto name=fn[fn.indexOf('.')+1..$];
+		if(name.startsWith("__nsub_")) return "result of sub is negative";
+		foreach(d;["__div_","__idiv_","__mod_","__fdiv_","__pow_","rational.qfromnd","rational.powi","rational.div","int.div","int.fdiv","int.mod"]) if(name.startsWith(d)) return "division by zero";
+		if(name=="qindex"||name=="qswap") return "array index out of bounds";
+		return "";
+	}
+	static bool handsOn(string fn){ return fn.startsWith("silq_indirect."); }
 	uint where(Fn f,ref const Stmt s){
-		static string says(string fn){
-			import std.string : indexOf;
-			if(!fn.startsWith("silq_function.")&&!fn.startsWith("primitive.")&&!fn.startsWith("silq_builtin.")) return "";
-			auto name=fn[fn.indexOf('.')+1..$];
-			if(name.startsWith("__nsub_")) return "result of sub is negative";
-			foreach(d;["__div_","__idiv_","__mod_","__fdiv_","__pow_","rational.qfromnd","rational.powi","rational.div","int.div","int.fdiv","int.mod"]) if(name.startsWith(d)) return "division by zero";
-			if(name=="qindex"||name=="qswap") return "array index out of bounds";
-			return "";
+		if(f !is whereFn){
+			whereFn=f;
+			wherePlain=!says(f.name).length&&!handsOn(f.name);
+			whereIn=null;
 		}
+		if(!wherePlain){
+			if(auto w=s.at in whereIn) return *w;
+			return whereIn[s.at]=wherePlace(f,prog.places[s.at]);
+		}
+		if(whereOf.length<=s.at) whereOf.extend(prog.places.length,0);
+		if(!whereOf[s.at]) whereOf[s.at]=wherePlace(f,prog.places[s.at])+1;
+		return whereOf[s.at]-1;
+	}
+	private uint wherePlace(Fn f,ref const Place place){
 		uint[] w;
 		bool any=false;
-		string within(size_t k){ return k<s.calls.length?s.calls[k].fn:f.name; }
+		string within(size_t k){ return k<place.calls.length?place.calls[k].fn:f.name; }
 		void add(string file,int line,string fn){
 			// (A function value is called by way of a function that hands on what it holds, `silq_indirect.f`: that is no call.)
-			immutable at=line>0&&!fn.startsWith("silq_indirect.")?site(file,cast(uint)line):0;
+			immutable at=line>0&&!handsOn(fn)?site(file,cast(uint)line):0;
 			auto said=at?"":says(fn);
 			w~=[str(said),at];
 			any|=at||said.length;
 		}
-		add(s.file,s.line,within(0));
+		add(place.file,place.line,within(0));
 		// (A loop is a function in HQIR. That it is called is not told.)
-		foreach(k,ref c;s.calls) if(!c.loop) add(c.file,c.line,within(k+1));
+		foreach(k,ref c;place.calls) if(!c.loop) add(c.file,c.line,within(k+1));
 		if(!any) return 0;
 		w=cast(uint)(w.length/2)~w;
-		auto key=cast(string)(cast(ubyte[])w).idup;
-		if(auto q=key in whereIds) return *q;
+		if(auto q=w in whereIds) return *q;
 		immutable id=cast(uint)wheres.length+1;
-		wheres~=w;
-		return whereIds[key]=id;
+		wheres.put(w);
+		return whereIds[w.idup]=id;
 	}
-	noreturn fail(Fn f,ref const Stmt s,string msg){ throw new HqirError(s.file,s.line,msg~(f?" (in "~f.name~")":"")); }
-	uint fnId(string name){
-		if(auto p=name in fnIds) return *p;
-		immutable r=cast(uint)fnNames.length;
-		fnNames~=name;
-		fnIds[name]=r;
+	noreturn fail(Fn f,ref const Stmt s,string msg){ throw new HqirError(prog.fileOf(f,s),prog.lineOf(s),msg~" (in "~f.name~")"); }
+	uint valueOf(Name n){
+		if(n.value) return n.value-1;
+		values~=n;
+		n.value=cast(uint)values.length;
 		// (A function that a value can be may be called in each way in which the program calls values.)
-		foreach(v;0..7) if(valueVariants[v]) need(name,cast(Variant)v);
-		return r;
+		foreach(v;0..7) if(valueVariants[v]) need(n,cast(Variant)v);
+		return cast(uint)n.value-1;
 	}
 	// That values are called so: each function that a value can be is needed so.
 	void valuesCalled(Variant v){
 		if(valueVariants[v]) return;
 		valueVariants[v]=true;
-		foreach(n;fnNames) need(n,v);
+		foreach(n;values) need(n,v);
 	}
-	uint need(string name,Variant v){
-		auto key=name~"|"~variantSuffix[v];
-		if(auto p=key in made) return *p;
-		immutable r=cast(uint)madeKeys.length;
-		made[key]=r;
-		madeKeys~=key;
-		bodies~=null;
-		queue~=key;
-		return r;
+	uint need(Name n,Variant v){
+		if(!n.made[v]){ wanted~=Wanted(n,v); n.made[v]=cast(uint)wanted.length; }
+		return n.made[v]-1;
 	}
 	// A literal, as words (see `hqVmLit`), and its number.
 	uint literal(Lit l){
+		if(l.number) return l.number-1;
 		auto key=l.toString();
-		if(auto p=key in litIds) return *p;
-		immutable r=litCount++;
+		if(auto p=key in litIds){ l.number=*p+1; return *p; }
+		immutable start=lits.length;
+		scope(failure) lits.length=start; // (it names a function that is not defined)
 		litWords(l,lits);
+		immutable r=litCount++;
 		litIds[key]=r;
+		l.number=r+1;
 		return r;
 	}
-	void litWords(Lit l,ref uint[] w){
+	void litWords(Lit l,ref List!uint w){
 		final switch(l.k){
-			case Lit.K.null_: w~=0; return;
-			case Lit.K.bool_: w~=[1,l.b?1:0]; return;
+			case Lit.K.null_: w.put(0); return;
+			case Lit.K.bool_: w.put(1); w.put(l.b?1:0); return;
 			case Lit.K.int_: zWords(l.i,w); return;
-			case Lit.K.float_:{ immutable b=*cast(ulong*)&l.f; w~=[4,cast(uint)b,cast(uint)(b>>32)]; return; }
-			case Lit.K.box:
-				w~=[5,tag(l.name),cast(uint)l.items.length];
+			case Lit.K.float_:{ immutable b=*cast(ulong*)&l.f; w.put(4); w.put(cast(uint)b); w.put(cast(uint)(b>>32)); return; }
+			case Lit.K.box, Lit.K.func:
+				w.put(l.k==Lit.K.box?5:6); w.put(l.k==Lit.K.box?tag(l.name):fnRef(l.name)); w.put(cast(uint)l.items.length);
 				foreach(x;l.items) litWords(x,w);
 				return;
-			case Lit.K.func:
-				w~=[6,fnRef(l.name),cast(uint)l.items.length];
-				foreach(x;l.items) litWords(x,w);
-				return;
-			case Lit.K.qtype: w~=7; qtWords(l.qt,w); return;
+			case Lit.K.qtype: w.put(7); qtWords(l.qt,w); return;
 		}
 	}
-	void zWords(BigInt v,ref uint[] w){
-		if(v>=-(BigInt(1)<<62)&&v<(BigInt(1)<<62)){ immutable x=v.toLong(); w~=[2,cast(uint)x,cast(uint)(cast(ulong)x>>32)]; }
-		else w~=[3,str(text(v))];
+	void zWords(Num v,ref List!uint w){
+		if(!v.large.length&&v.v>=-(1L<<62)&&v.v<1L<<62){ w.put(2); w.put(cast(uint)v.v); w.put(cast(uint)(cast(ulong)v.v>>32)); }
+		else{ w.put(3); w.put(str(v.toString())); }
 	}
-	static void qtWords(QType t,ref uint[] w){
+	static void qtWords(QType t,ref List!uint w){
 		final switch(t.k){
-			case QType.K.unit: w~=0; return;
-			case QType.K.qubit: w~=1; return;
-			case QType.K.vector: w~=[2,t.length]; qtWords(t.item,w); return;
-			case QType.K.tuple: w~=[3,cast(uint)t.items.length]; foreach(x;t.items) qtWords(x,w); return;
+			case QType.K.unit: w.put(0); return;
+			case QType.K.qubit: w.put(1); return;
+			case QType.K.vector: w.put(2); w.put(t.length); qtWords(t.item,w); return;
+			case QType.K.tuple: w.put(3); w.put(cast(uint)t.items.length); foreach(x;t.items) qtWords(x,w); return;
 		}
 	}
 	// Numbers of a builtin's brackets: their place in the table of numbers.
-	uint numbers(BigInt[] k){
+	uint numbers(const(Num)[] k){
 		immutable r=zCount;
 		foreach(x;k){ zWords(x,zs); zCount++; }
 		return r;
 	}
-	uint fnRef(string name){
-		if(name !in prog.fns&&!isBuiltin(name)) throw new HqirError(null,0,"a value of the function "~name~", which is not defined");
-		return fnId(name);
+	uint fnRef(Name n){
+		if(!n||!n.f&&!n.builtin) throw new HqirError(null,0,"a value of the function "~(n?n.s:"")~", which is not defined");
+		return valueOf(n);
 	}
 	// Whether running the classical part of a function, or the function on classical values for its
 	// qubits, can abort or print: as that of a statement that aborts, prints, calls a function value
 	// (which can be anything) or calls classically what can. (hqir has every classical call abort; this
 	// is finer, so that what only computes what nothing needs is not made, as the classical parts of the
 	// quantum arithmetic of Silq's library, whose results are quantum.)
-	bool[string] effects;
 	bool effectsKnown;
-	bool stmtEffect(ref const Stmt s){
+	static bool stmtEffect(ref const Stmt s){
 		if(s.never) return false;
 		if(s.kind==Kind.abort) return true;
 		if(s.kind!=Kind.call) return false;
 		if(s.mode!=Mode.classical&&s.mode!=Mode.asClassical&&s.mode!=Mode.measure) return false; // (the quantum part neither aborts nor prints)
-		if(!s.fn.length) return true;
-		if(isBuiltin(s.fn)) return s.fn=="silq_builtin.print"||s.fn=="qbuiltin.abort";
-		if(auto p=s.fn in effects) return *p;
-		return true; // (a function that is not there fails where it is called)
+		if(!s.to) return true;
+		if(s.to.builtin) return s.to.s=="silq_builtin.print"||s.to.s=="qbuiltin.abort";
+		return !s.to.f||s.to.aborts; // (a function that is not there fails where it is called)
 	}
 	// Whether a function can print, in any way in which it is called: a print in a classical call that its
 	// quantum part needs prints as well. (A function value may print if any function prints.)
-	bool[string] prints;
 	bool anyPrints;
 	bool stmtPrints(ref const Stmt s){
 		if(s.never||s.kind!=Kind.call) return false;
-		if(!s.fn.length) return anyPrints;
-		if(isBuiltin(s.fn)) return s.fn=="silq_builtin.print";
-		if(auto p=s.fn in prints) return *p;
-		return true;
+		if(!s.to) return anyPrints;
+		if(s.to.builtin) return s.to.s=="silq_builtin.print";
+		return !s.to.f||s.to.prints;
 	}
 	void knowEffects(){
 		if(effectsKnown) return;
 		effectsKnown=true;
-		foreach(name;prog.order){ effects[name]=false; prints[name]=false; }
 		// (The functions that values can be: those that a `func` names.)
-		bool[string] values;
+		bool[Name] named;
 		void lit(Lit l){
-			if(!l) return;
-			if(l.k==Lit.K.func) values[l.name]=true;
+			if(l.k==Lit.K.func&&l.name) named[l.name]=true;
 			foreach(x;l.items) lit(x);
 		}
-		foreach(name;prog.order) foreach(ref s;prog.fns[name].body){
-			if(s.kind==Kind.builtin&&s.fn=="func"&&s.tag.length) values[s.tag]=true;
+		auto fns=prog.order.map!(n=>nameOf(n)).array;
+		foreach(n;fns) foreach(ref s;n.f.body){
+			if(s.kind==Kind.builtin&&s.to.numbers==-4&&s.tag) named[s.tag]=true;
 			if(s.kind==Kind.literal) lit(s.lit);
 		}
 		for(bool changed=true;changed;){
 			changed=false;
-			foreach(name;prog.order){
-				if(!effects[name]) foreach(ref s;prog.fns[name].body) if(stmtEffect(s)){ effects[name]=true; changed=true; break; }
-				if(!prints[name]) foreach(ref s;prog.fns[name].body) if(stmtPrints(s)){ prints[name]=true; changed=true; break; }
+			foreach(n;fns){
+				if(!n.aborts) foreach(ref s;n.f.body) if(stmtEffect(s)){ n.aborts=true; changed=true; break; }
+				if(!n.prints) foreach(ref s;n.f.body) if(stmtPrints(s)){ n.prints=true; changed=true; break; }
 			}
-			if(!anyPrints) foreach(v;values.byKey) if(auto p=v in prints) if(*p){ anyPrints=true; changed=true; break; }
+			if(!anyPrints) foreach(n;named.byKey) if(n.f&&n.prints){ anyPrints=true; changed=true; break; }
 		}
 		import std.process : environment;
 		if(environment.get("SLQ2D_HQ_EFFECTS","")=="1"){
 			import std.stdio : stderr;
-			size_t np=0, ne=0;
-			foreach(n;prog.order){ np+=prints[n]; ne+=effects[n]; }
-			stderr.writefln("functions %s, that can print %s, that can abort or print %s, function values can print: %s",prog.order.length,np,ne,anyPrints);
-			foreach(v;values.byKey) if(prints.get(v,false)) stderr.writeln("  a value that prints: ",v);
-			foreach(n;prog.order) if(prints[n]) foreach(ref s;prog.fns[n].body) if(s.kind==Kind.call&&s.fn.length&&!isBuiltin(s.fn)&&s.fn !in prog.fns){ stderr.writeln("  calls what is not there: ",n," -> ",s.fn); break; }
+			stderr.writefln("functions %s, that can print %s, that can abort or print %s, function values can print: %s",fns.length,fns.count!(n=>n.prints),fns.count!(n=>n.aborts),anyPrints);
+			foreach(n;named.byKey) if(n.f&&n.prints) stderr.writeln("  a value that prints: ",n.s);
+			foreach(n;fns) if(n.prints) foreach(ref s;n.f.body) if(s.kind==Kind.call&&s.to&&!s.to.builtin&&!s.to.f){ stderr.writeln("  calls what is not there: ",n.s," -> ",s.fn); break; }
 		}
 	}
+	// Lists that are used for one function after the other.
+	List!Stmt made;        // the statements of the variant that is lowered (see `body`)
+	List!bool keep; List!uint producer, work;
+	enum uint none=uint.max;
 	// What of the statements is needed: what is quantum, what has an effect, and what computes what these
-	// read, or what the function gives back (`rets`, if it gives them back).
-	Stmt[] needed(Stmt[] stmts,const(Reg)[] rets){
+	// read, or what the function gives back (`rets`, if it gives them back). Put into `made` (where they may be already).
+	void needed(Fn f,Stmt[] stmts,const(Reg)[] rets,bool effects=true){
 		knowEffects();
-		auto keep=new bool[stmts.length];
-		size_t[uint] producer;
-		foreach(i,ref s;stmts) if(!s.never) foreach(r;s.cret) producer[r.id]=i;
-		size_t[] work;
-		void need(size_t i){ if(!keep[i]){ keep[i]=true; work~=i; } }
-		foreach(i,ref s;stmts) if(!s.never&&(!classicalStmt(s)||stmtEffect(s))) need(i);
-		foreach(r;rets) if(!r.q) if(auto p=r.id in producer) need(*p);
+		keep.fill(stmts.length,false);
+		producer.fill(f.ncregs,none);
+		foreach(i,ref s;stmts) if(!s.never) foreach(r;s.cret) producer[r.id]=cast(uint)i;
+		work.length=0;
+		void need(uint i){ if(!keep[i]){ keep[i]=true; work.put(i); } }
+		foreach(i,ref s;stmts) if(!s.never&&(!classicalStmt(s)||effects&&stmtEffect(s))) need(cast(uint)i);
+		void use(Reg r){ if(!r.q&&producer[r.id]!=none) need(producer[r.id]); }
+		foreach(r;rets) use(r);
 		while(work.length){
-			auto i=work[$-1]; work=work[0..$-1];
-			void use(Reg r){ if(r.q) return; if(auto p=r.id in producer) need(*p); }
-			foreach(r;stmts[i].cargs) use(r);
-			foreach(x;stmts[i].cond) use(x.r);
+			auto s=&stmts[work.pop()];
+			foreach(r;s.cargs) use(r);
+			foreach(x;s.cond) use(x.r);
 		}
-		Stmt[] r;
-		foreach(i,ref s;stmts) if(keep[i]) r~=s;
-		return r;
+		size_t n=0;
+		if(made.length&&stmts.ptr is made.room.ptr){ foreach(i,ref s;stmts) if(keep[i]){ if(n!=i) made[n]=s; n++; } made.length=n; }
+		else{ made.length=0; foreach(i,ref s;stmts) if(keep[i]) made.put(s); }
 	}
 	// A classical call that gives nothing that is used, and the qfree or mfree call of the same function on
 	// the same classical arguments that comes right after it (where only qubits of nothing are made between
@@ -1349,8 +1531,8 @@ final class Lowering{
 	bool noMerge; // (for tests: `SLQ2D_HQ_MERGE=0`)
 	bool noMemo;  // (for tests: `SLQ2D_HQ_MEMO=0`)
 	bool whyMerge; // (for tests: `SLQ2D_HQ_MERGE=why` says which classical calls stay apart, and why)
-	Stmt[] mergeCalls(Stmt[] stmts,bool onState){
-		if(noMerge) return stmts;
+	void mergeCalls(bool onState){
+		if(noMerge) return;
 		knowEffects();
 		// (The classical call is under classical facts; the quantum call can be under quantum ones as well,
 		// which the whole call is then: on the state, what is classical in it runs where the classical facts
@@ -1361,72 +1543,78 @@ final class Lowering{
 			size_t k=0;
 			foreach(x;b.cond){
 				if(x.r.q) continue;
-				if(k>=a.cond.length||x.r!=a.cond[k].r||x.v!=a.cond[k].v) return false;
+				if(k>=a.cond.length||a.cond[k].r.q||x.r.id!=a.cond[k].r.id||x.v!=a.cond[k].v) return false;
 				k++;
 			}
 			return k==a.cond.length;
 		}
-		static bool nothing(ref const Stmt s){ return s.kind==Kind.call&&s.mode==Mode.qfree&&s.fn=="qbuiltin.alloc_unit"&&!s.cret.length; }
-		auto drop=new bool[stmts.length];
+		static bool sameRegs(const(Reg)[] a,const(Reg)[] b){
+			if(a.length!=b.length) return false;
+			foreach(i,x;a) if(x.q!=b[i].q||x.id!=b[i].id) return false;
+			return true;
+		}
+		static bool nothing(ref const Stmt s){ return s.kind==Kind.call&&s.mode==Mode.qfree&&!s.cret.length&&s.fn=="qbuiltin.alloc_unit"; }
+		auto stmts=made[];
+		keep.fill(stmts.length,true);
 		foreach(i,ref s;stmts){
 			// (What the classical call gives, the whole call gives as well: nothing between them uses it, as
 			// only allocations of nothing are let be there. So a loop, whose classical part gives what it ends
 			// with, is one call, and not its classical parts and then its quantum parts, each of all it calls.)
 			if(s.never||s.kind!=Kind.call||s.mode!=Mode.classical) continue;
-			if(s.fn.length&&isBuiltin(s.fn)) continue;
-			void why(string w){ import std.stdio : stderr; if(whyMerge) stderr.writeln("not merged (",w,"): ",s.fn.length?s.fn:"(value)"); }
+			if(s.to&&s.to.builtin) continue;
+			void why(string w){ import std.stdio : stderr; if(whyMerge) stderr.writeln("not merged (",w,"): ",s.to?s.fn:"(value)"); }
 			if(stmtPrints(s)){ why("prints"); continue; }
 			size_t j=i+1;
 			while(j<stmts.length&&nothing(stmts[j])) j++;
 			if(j>=stmts.length){ why("last"); continue; }
 			auto t=&stmts[j];
-			if(t.never||t.kind!=Kind.call||t.mode!=Mode.qfree&&t.mode!=Mode.mfree){ why(format("next is %s",t.kind==Kind.call?text(t.mode)~" "~t.fn:text(t.kind))); continue; }
-			if(t.fn!=s.fn||t.cargs!=s.cargs||!sameCond(s,*t)||t.gin>=0){
+			if(t.never||t.kind!=Kind.call||t.mode!=Mode.qfree&&t.mode!=Mode.mfree){ if(whyMerge) why(format("next is %s",t.kind==Kind.call?text(t.mode)~" "~t.fn:text(t.kind))); continue; }
+			if(t.to!is s.to||!sameRegs(t.cargs,s.cargs)||!sameCond(s,*t)||t.gin>=0){
 				static string facts(ref const Stmt x){ return x.cond.map!(f=>format("%s%s=%s",f.r.q?"%":"$",f.r.id,f.v?1:0)).join(","); }
-				why(t.fn!=s.fn?"another function":t.cargs!=s.cargs?"other arguments":!sameCond(s,*t)?format("another condition, %s: [%s] [%s]",onState?"state":"bits",facts(s),facts(*t)):"garbage");
+				if(whyMerge) why(t.to!is s.to?"another function":!sameRegs(t.cargs,s.cargs)?"other arguments":!sameCond(s,*t)?format("another condition, %s: [%s] [%s]",onState?"state":"bits",facts(s),facts(*t)):"garbage");
 				continue;
 			}
 			// (A computation whose uncomputation is paired with it stays one: see `pairs`.)
 			t.qfreeWhole=t.mode==Mode.qfree;
 			t.whole=true;
 			t.mode=Mode.measure;
-			t.cret=s.cret.dup;
-			drop[i]=true;
+			t.cret=s.cret;
+			keep[i]=false;
 		}
-		Stmt[] r;
-		foreach(i,ref s;stmts) if(!drop[i]) r~=s;
-		return r;
+		size_t n=0;
+		foreach(i,ref s;stmts) if(keep[i]){ if(n!=i) stmts[n]=s; n++; }
+		made.length=n;
 	}
-	// The statements of a variant of a function: as they are, the classical part, or reversed.
-	Stmt[] body(Fn f,Variant v){
+	// The statements of a variant of a function, in `made`: as they are, the classical part, or reversed.
+	void body(Fn f,Variant v){
 		final switch(v){
-			case Variant.full, Variant.asC: return mergeCalls(needed(f.body,f.cret),v==Variant.full); // (statements of its own: `pairs` marks them)
-			case Variant.fwd, Variant.asCFwd: return quantumPart(f);
+			case Variant.full, Variant.asC: needed(f,f.body,f.cret); mergeCalls(v==Variant.full); return;
+			case Variant.fwd, Variant.asCFwd:{ auto q=quantumPart(f); made.length=0; made.put(q); return; }
 			case Variant.cls:
-				Stmt[] r;
-				foreach(s;f.body){
+				made.length=0;
+				foreach(ref s;f.body){
 					// (As hqir's `make_classical`: what has classical results, and what can abort, which a classical
 					// call can, also one without results, as one of a function that prints.)
 					immutable aborts=s.kind==Kind.abort||s.kind==Kind.call&&(s.mode==Mode.classical||s.mode==Mode.asClassical||s.mode==Mode.measure);
 					if(!s.cret.length&&!aborts) continue;
-					if(s.kind==Kind.call&&s.mode==Mode.measure){
+					immutable measures=s.kind==Kind.call&&s.mode==Mode.measure;
+					if(!measures&&!classicalStmt(s)) fail(f,s,"a classical result of a statement that is not classical, in the classical part of a function");
+					made.put(s);
+					if(measures){
 						// (Of a measurement, the classical part of what is called: no qubit is there to measure.)
-						auto t=s;
+						auto t=&made[made.length-1];
 						t.mode=Mode.classical;
 						t.qret=null; t.qcargs=null; t.qiargs=null;
-						r~=t;
-						continue;
 					}
-					if(!classicalStmt(s)) fail(f,s,"a classical result of a statement that is not classical, in the classical part of a function");
-					r~=s;
 				}
-				return needed(r,f.cret);
+				needed(f,made[],f.cret);
+				return;
 			case Variant.rev, Variant.asCRev:
-				Stmt[] r;
 				// (The reverse of the quantum part, whose calls that measure are a classical call and an mfree call.)
 				auto fwd=quantumPart(f);
-				foreach(s;fwd) if(classicalStmt(s)) r~=s;
-				foreach_reverse(s;fwd){
+				made.length=0;
+				foreach(ref s;fwd) if(classicalStmt(s)) made.put(s);
+				foreach_reverse(ref s;fwd){
 					if(classicalStmt(s)) continue;
 					Stmt t=s;
 					final switch(s.kind){
@@ -1449,117 +1637,97 @@ final class Lowering{
 								case Mode.none, Mode.classical, Mode.asClassical: assert(0);
 							}
 							// (A gate that is its own inverse is called as it is.)
-							if(s.mode==Mode.qfree||s.mode==Mode.mfree) if(["qbuiltin.I","qbuiltin.X","qbuiltin.Y","qbuiltin.H"].canFind(s.fn)) t.mode=s.mode;
+							if((s.mode==Mode.qfree||s.mode==Mode.mfree)&&selfAdjoint(s.fn)) t.mode=s.mode;
 							break;
 						case Kind.abort, Kind.cond, Kind.literal, Kind.builtin: assert(0);
 					}
 					if(t.cret.length) fail(f,s,"cannot reverse a statement with classical results");
-					t.qret=s.qiargs.dup; t.qiargs=s.qret.dup;
+					swap(t.qret,t.qiargs);
 					swap(t.gin,t.gout);
-					r~=t;
+					made.put(t);
 				}
-				return r;
+				return;
 		}
 	}
 	// The quantum part of a function, as hqir's `make_quantum` and `trivial_dce` make it: a call that measures
 	// is a classical call (of its classical part) and an mfree call; what is quantum stays, and of what is
 	// classical what that needs (an abort or a print goes: the classical part has made them).
-	Stmt[][string] quantumParts;
 	Stmt[] quantumPart(Fn f){
-		if(auto p=f.name in quantumParts) return (*p).dup;
-		Stmt[] all;
-		foreach(s;f.body){
+		if(f.quantumKnown) return f.quantum;
+		f.quantumKnown=true;
+		made.length=0;
+		foreach(ref s;f.body){
 			if(s.never) continue;
 			if(s.kind==Kind.call&&s.mode==Mode.measure){
 				if(s.cret.length){
-					Stmt c=s;
+					made.put(s);
+					auto c=&made[made.length-1];
 					c.mode=Mode.classical; c.qret=null; c.qcargs=null; c.qiargs=null; c.gin=-1; c.gout=-1;
-					all~=c;
 				}
-				Stmt q=s;
+				made.put(s);
+				auto q=&made[made.length-1];
 				q.mode=Mode.mfree; q.cret=null;
-				all~=q;
 				continue;
 			}
-			all~=s;
+			made.put(s);
 		}
-		auto needed=new bool[all.length];
-		size_t[uint] producer;
-		foreach(i,ref s;all) foreach(r;s.cret) producer[r.id]=i;
-		size_t[] work;
-		foreach(i,ref s;all) if(!classicalStmt(s)){ needed[i]=true; work~=i; }
-		while(work.length){
-			auto i=work[$-1]; work=work[0..$-1];
-			void use(Reg r){ if(r.q) return; if(auto p=r.id in producer) if(!needed[*p]){ needed[*p]=true; work~=*p; } }
-			foreach(r;all[i].cargs) use(r);
-			foreach(x;all[i].cond) use(x.r);
-		}
-		Stmt[] r;
-		foreach(i,ref s;all) if(needed[i]) r~=s;
-		quantumParts[f.name]=r;
-		return r.dup;
+		needed(f,made[],null,false);
+		return f.quantum=made[].dup;
 	}
 	// Lowers the program: `entry` is run, and `print` makes what it gives a value to print.
 	const(ubyte)[] lower(string entry,string print){
 		auto mf=entry in prog.fns;
 		if(!mf) throw new HqirError(null,0,"no function "~entry~" to run");
-		roots=[entry,print];
+		roots=[nameOf(entry)];
+		if(print.length) roots~=nameOf(print);
 		// (Where no gate makes a superposition, there is one basis state from the start to the end: the bits of the qubits.)
 		immutable onBits=!noBits&&!superposes();
-		immutable mainFn=need(entry,onBits?Variant.asC:Variant.full);
+		immutable mainFn=need(roots[0],onBits?Variant.asC:Variant.full);
 		auto pf=print in prog.fns;
 		uint printFn=vmNone;
 		// (One that takes what the function gives: else what it gives is printed as it is.)
 		if(pf&&pf.cargs.length==mf.cret.length&&!pf.qcargs.length&&pf.qiargs.length==mf.qret.length)
-			printFn=need(print,mf.qret.length?Variant.asC:Variant.cls);
-		while(queue.length){
-			auto key=queue[0];
-			queue=queue[1..$];
-			auto bar=key.length-2;
-			auto name=key[0..bar];
-			immutable v=cast(Variant)variantSuffix[].countUntil(key[bar+1..$]);
-			immutable n=made[key];
-			if(auto f=name in prog.fns){
+			printFn=need(roots[1],mf.qret.length?Variant.asC:Variant.cls);
+		// (Lowering a function can need more.)
+		for(size_t n=0;n<wanted.length;n++){
+			auto name=wanted[n].name;
+			immutable v=wanted[n].v, start=code.length;
+			if(name.f){
 				// (A variant that cannot be made, the reverse of a function that measures,
 				// fails where it is called: a value of the function may never be called so.)
-				// (Lowering it can need more, which makes `bodies` longer: the words are put where it is then.)
-				uint[] b;
-				try b=function_(*f,v);
-				catch(HqirError e) b=header(name,VKind.fails,modeOf(v),false,e.msg);
-				bodies[n]=b;
-			}else bodies[n]=header(name,VKind.builtin,modeOf(v),v==Variant.rev||v==Variant.asCRev,name);
+				try function_(name.f,v);
+				catch(HqirError e){ code.length=start; header(name.s,VKind.fails,modeOf(v),false,e.msg); }
+			}else header(name.s,VKind.builtin,modeOf(v),v==Variant.rev||v==Variant.asCRev,name.s);
 		}
 		// The words: what runs, the numbers, the tags, the literals, the table of values and the functions;
 		// before them the strings, which lowering the rest names.
-		uint[] w;
-		void list(const(uint)[] xs){ w~=cast(uint)xs.length; w~=xs; }
+		List!uint w;
+		void list(const(uint)[] xs){ w.put(cast(uint)xs.length); w.put(xs); }
 		immutable placesId=str(places.join("\n")), linesId=str(lines.join("\n")), viewId=str(view);
-		w~=[mainFn,printFn,(mf.qret.length?1:0)|(onBits?2:0),viewId,json?1:0,placesId,linesId];
-		list(wheres);
-		w~=zCount; list(zs);
-		list(tags);
-		w~=litCount; list(lits);
-		w~=cast(uint)fnNames.length;
-		foreach(n;fnNames){
-			w~=str(n);
-			foreach(v;0..7){
-				auto p=(n~"|"~variantSuffix[v]) in made;
-				w~=p?*p:vmNone;
-			}
-		}
-		w~=cast(uint)bodies.length;
-		foreach(b;bodies) w~=b;
-		uint[] sw=[vmMagic,3,cast(uint)strs.length];
+		foreach(n;values) str(n);
+		w.put([vmMagic,3,cast(uint)strs.length]);
 		foreach(s;strs){
-			sw~=cast(uint)s.length;
-			auto padded=cast(ubyte[])s.dup~new ubyte[(4-s.length%4)%4];
-			sw~=cast(uint[])padded;
+			w.put(cast(uint)s.length);
+			w.put(cast(const(uint)[])s[0..s.length&~3]);
+			if(immutable rest=s.length&3){ ubyte[4] last; last[0..rest]=cast(const(ubyte)[])s[$-rest..$]; w.put(*cast(uint*)last.ptr); }
 		}
-		return cast(const(ubyte)[])(sw~w);
+		w.put([mainFn,printFn,(mf.qret.length?1:0)|(onBits?2:0),viewId,json?1:0,placesId,linesId]);
+		list(wheres[]);
+		w.put(zCount); list(zs[]);
+		list(tags);
+		w.put(litCount); list(lits[]);
+		w.put(cast(uint)values.length);
+		foreach(n;values){
+			w.put(str(n));
+			foreach(v;0..7) w.put(n.made[v]?n.made[v]-1:vmNone);
+		}
+		w.put(cast(uint)wanted.length);
+		w.put(code[]);
+		return cast(const(ubyte)[])w[];
 	}
-	// The words of a function that is no lowered statements: what it is, then no registers, arguments or statements.
-	uint[] header(string name,VKind kind,VMode mode,bool rev,string msg){
-		return [str(name),kind,mode,rev?1:0,str(msg),0,0,0,0,0,0,0,0,0,0];
+	// The words of a function that is no lowered statements: what it is, then no registers, arguments or statements (see `hqVmLoad`).
+	void header(string name,VKind kind,VMode mode,bool rev,string msg){
+		code.put([str(name),kind,mode,rev?1:0,str(msg), 0,0,0, 0,0,0,0,0, 0, 0,0, 0]);
 	}
 	// A call of a function of the program (or of a value) that is qfree, with
 	// its uncomputation in the same function (`!garbage_out g` and `!garbage_in
@@ -1575,33 +1743,44 @@ final class Lowering{
 		static bool qfreeCall(ref const Stmt s){ return s.kind==Kind.call&&(s.mode==Mode.qfree||s.mode==Mode.qfreeRev||s.qfreeWhole&&s.mode==Mode.measure); }
 		foreach(ref s;stmts){ s.save=-1; s.restore=-1; }
 		if(noPairs) return;
-		size_t[long] computes;
+		size_t[int] computes;
 		foreach(i,ref s;stmts) if(s.gout>=0&&!s.never) computes[s.gout]=i;
+		if(!computes.length) return;
 		foreach(i,ref s;stmts){
 			if(s.gin<0||s.never) continue;
 			auto c=s.gin in computes;
 			if(!c||*c>=i) continue;
 			auto t=&stmts[*c];
 			if(!qfreeCall(*t)||!qfreeCall(s)||s.cret.length) continue;
-			if(t.fn.length&&isBuiltin(t.fn)) continue; // (a builtin is quicker made again)
-			if(t.fn!=s.fn||s.qret.length!=t.qiargs.length||s.qiargs.length!=t.qret.length) continue;
+			if(t.to&&t.to.builtin) continue; // (a builtin is quicker made again)
+			if(t.to!is s.to||s.qret.length!=t.qiargs.length||s.qiargs.length!=t.qret.length) continue;
 			// (Under the same classical condition.)
-			static string classical(ref const Stmt x){ string r; foreach(f;x.cond) if(!f.r.q) r~=format("%s=%s,",f.r.id,f.v); return r; }
-			if(classical(*t)!=classical(s)) continue;
+			static bool same(const(Fact)[] a,const(Fact)[] b){
+				for(;;){
+					while(a.length&&a[0].r.q) a=a[1..$];
+					while(b.length&&b[0].r.q) b=b[1..$];
+					if(!a.length||!b.length) return a.length==b.length;
+					if(a[0].r.id!=b[0].r.id||a[0].v!=b[0].v) return false;
+					a=a[1..$]; b=b[1..$];
+				}
+			}
+			if(!same(t.cond,s.cond)) continue;
 			t.save=s.gin; s.restore=s.gin;
 		}
 	}
-	// The words of a lowered function (see `hqVmLoad`).
-	uint[] function_(Fn f,Variant v){
-		auto stmts=body(f,v);
+	// Puts the words of a lowered function (see `hqVmLoad`) into `code`.
+	void function_(Fn f,Variant v){
+		body(f,v);
 		{
 			import std.process : environment;
-			if(environment.get("SLQ2D_HQ_DUMPV","")==f.name~"|"~variantSuffix[v]){ auto g=new Fn; g.name=f.name~"|"~variantSuffix[v]; g.cargs=f.cargs; g.qcargs=f.qcargs; g.qiargs=f.qiargs; g.cret=f.cret; g.qret=f.qret; g.body=stmts; dumpFn(g); }
+			static string dumped; static bool dumpKnown;
+			if(!dumpKnown){ dumpKnown=true; dumped=environment.get("SLQ2D_HQ_DUMPV",""); }
+			if(dumped.length&&dumped==f.name~"|"~variantSuffix[v]){ auto g=new Fn; g.name=f.name~"|"~variantSuffix[v]; g.cargs=f.cargs; g.qcargs=f.qcargs; g.qiargs=f.qiargs; g.cret=f.cret; g.qret=f.qret; g.body=made[]; dumpFn(g); }
 		}
-		if(v!=Variant.cls) pairs(stmts);
+		if(v!=Variant.cls) pairs(made[]);
 		immutable mode=modeOf(v);
-		uint[uint] slots; // of what is kept for an uncomputation, by its garbage
-		foreach(ref s;stmts) if(s.save>=0&&cast(uint)s.save !in slots) slots[cast(uint)s.save]=cast(uint)slots.length;
+		uint[int] slots; // of what is kept for an uncomputation, by its garbage
+		foreach(ref s;made[]) if(s.save>=0&&s.save !in slots) slots[s.save]=cast(uint)slots.length;
 		immutable reversed=v==Variant.rev||v==Variant.asCRev;
 		Reg[] qins=reversed?f.qret:f.qiargs, qouts=reversed?f.qiargs:f.qret;
 		// (The classical part of a function that does not print and calls others is worth remembering: as
@@ -1609,88 +1788,100 @@ final class Lowering{
 		uint flags=0;
 		if(v==Variant.cls&&!noMemo){
 			knowEffects();
-			if(!prints.get(f.name,true)&&stmts.any!(x=>x.kind==Kind.call)) flags|=2;
+			if(!nameOf(f.name).prints&&made[].any!(x=>x.kind==Kind.call)) flags|=2;
 		}
-		if("silq-loop" in f.attrs) flags|=4;
+		if(f.loop) flags|=4;
 		if(mode!=VMode.cls) if(immutable n=native(f)) flags|=n<<8|(reversed?1:0);
-		uint[] w=[str(f.name),VKind.code,mode,flags,str(""),f.ncregs,mode==VMode.cls?0:f.nqregs,cast(uint)slots.length];
-		static uint[] ids(Reg[] rs){ return rs.map!(r=>r.id).array; }
-		void list(const(uint)[] xs){ w~=cast(uint)xs.length; w~=xs; }
-		list(ids(f.cargs));
-		if(mode!=VMode.cls){ list(ids(f.qcargs)); list(ids(qins)); list(ids(qouts)); }
-		else{ list(null); list(null); list(null); }
+		code.put([str(f.name),VKind.code,mode,flags,str(""),f.ncregs,mode==VMode.cls?0:f.nqregs,cast(uint)slots.length]);
+		ids(f.cargs);
+		if(mode!=VMode.cls){ ids(f.qcargs); ids(qins); ids(qouts); }
+		else foreach(i;0..3) code.put(0);
 		// (The reverse and the quantum part give back no classical results.)
 		immutable retC=!reversed&&v!=Variant.fwd&&v!=Variant.asCFwd;
-		list(retC?ids(f.cret):null);
-		w~=retC?1:0;
+		ids(retC?f.cret:null);
+		code.put(retC?1:0);
 		size_t left=0;
-		foreach(ref s;stmts) if(stays(mode,s)) stmts[left++]=s;
-		stmts=stmts[0..left];
-		auto own=owned(f,stmts,retC);
-		list(own.args); list(own.rets);
-		uint[] code;
-		foreach(k,ref s;stmts) statement(f,v,s,slots,own.given[k],own.made[k],code);
-		list(code);
-		return w;
+		foreach(i,ref s;made[]) if(stays(mode,s)){ if(left!=i) made[left]=s; left++; }
+		made.length=left;
+		owned(f,made[],retC);
+		list(ownArgs[]); list(ownRets[]);
+		immutable start=code.length;
+		code.put(0);
+		foreach(k,ref s;made[]) statement(f,v,s,slots,cast(uint)k);
+		code[start]=cast(uint)(code.length-start-1);
 	}
+	void ids(const(Reg)[] rs){
+		code.grow(code.length+1+rs.length);
+		auto to=code.room[code.length..code.length+1+rs.length];
+		to[0]=cast(uint)rs.length;
+		foreach(i,r;rs) to[1+i]=r.id;
+		code.length+=to.length;
+	}
+	void list(const(uint)[] xs){ code.put(cast(uint)xs.length); code.put(xs); }
 	// ---- Arrays that nothing else has ----
 	// `t[i] = x` is a `box_replace` in HQIR, which gives another array: a copy, for each round of a loop. If only one register has
 	// the array, and it is not asked for as it was any more, the machine changes it where it is. When a statement asks for
 	// a register for the last time, and can take what that has, is found out here; whether nothing else has it, when the program runs (see
-	// `HV.own`). `given`, `made`: for the classical arguments and results of each statement, and `args`, `rets` for those of the function,
-	// a number for the register, or `noOwn`.
+	// `HV.own`). `given`, `gives`: for the classical arguments and results of a statement, by where these begin in `owns` (`none`: nothing),
+	// and `ownArgs`, `ownRets` for those of the function, a number for the register, or `noOwn`.
 	enum uint noOwn=255;
 	bool noOwned; // (for tests: `SLQ2D_HQ_OWNED=0`)
-	struct Owned{ uint[][] given, made; uint[] args, rets; }
-	Owned owned(Fn f,Stmt[] stmts,bool retC){
-		Owned r;
-		r.given=new uint[][stmts.length]; r.made=new uint[][stmts.length];
-		static struct Use{ uint at, arg; }
+	List!uint owns, given, gives, ownArgs, ownRets;
+	static struct Use{ uint at, arg; }
+	List!Use uses; List!uint usesAt; // the uses of a register: from `usesAt[r]` to `usesAt[r+1]`
+	List!ubyte boxes, returned; List!Lit literalOf; List!uint ownOf;
+	void owned(Fn f,Stmt[] stmts,bool retC){
+		given.fill(stmts.length,none); gives.fill(stmts.length,none);
+		owns.length=0; ownArgs.length=0; ownRets.length=0;
 		// The arguments that a statement hands on, or changes, as they are.
+		static bool isBox(ref const Stmt s,string name){ return s.kind==Kind.builtin&&s.to.s==name; }
 		bool takes(ref const Stmt s,size_t j){
 			if(s.kind==Kind.cond) return j==1||j==2;
-			if(s.kind==Kind.builtin) switch(s.fn){
+			if(s.kind==Kind.builtin) switch(s.to.s){
 				case "box": return true;
 				case "box_replace": return j==1||j==3;
 				case "box_index", "box_slice": return j==1;
 				case "box_cat": return j%2==1;
 				default: return false;
 			}
-			return s.kind==Kind.call&&s.fn.length&&!isBuiltin(s.fn)&&s.mode!=Mode.asClassical&&s.save<0&&s.restore<0;
+			return s.kind==Kind.call&&s.to&&!s.to.builtin&&s.mode!=Mode.asClassical&&s.save<0&&s.restore<0;
 		}
-		static bool looks(ref const Stmt s,size_t j){ return s.kind==Kind.builtin&&s.fn=="box_index"&&j==1; }
+		static bool looks(ref const Stmt s,size_t j){ return j==1&&isBox(s,"box_index"); }
 		// (Not both of them run.)
 		static bool apart(ref const Stmt a,ref const Stmt b){
 			foreach(ref x;a.cond) if(!x.r.q) foreach(ref y;b.cond) if(!y.r.q&&x.r.id==y.r.id&&x.v!=y.v) return true;
 			return false;
 		}
-		auto uses=new Use[][f.ncregs];
-		auto boxes=new bool[f.ncregs], returned=new ubyte[f.ncregs];
-		string[uint] numbers;
-		foreach(x;f.cargs) boxes[x.id]=true;
+		static bool makesBoxes(ref const Stmt s){ return s.kind==Kind.cond||s.kind==Kind.call||s.kind==Kind.builtin&&s.to.s.startsWith("box"); }
 		bool any=false;
+		foreach(ref s;stmts) if(s.kind==Kind.call||isBox(s,"box_replace")){ any=true; break; }
+		if(noOwned||!any) return;
+		boxes.fill(f.ncregs,cast(ubyte)0); returned.fill(f.ncregs,cast(ubyte)0); literalOf.fill(f.ncregs,cast(Lit)null);
+		usesAt.fill(f.ncregs+2,0);
+		foreach(x;f.cargs) boxes[x.id]=1;
 		foreach(k,ref s;stmts){
-			if(s.kind==Kind.literal&&!s.cond.length&&s.cret.length&&s.lit.k==Lit.K.int_) numbers[s.cret[0].id]=text(s.lit.i);
-			foreach(j,x;s.cargs) uses[x.id]~=Use(cast(uint)k,cast(uint)j);
-			if(s.kind==Kind.cond||s.kind==Kind.call||s.kind==Kind.builtin&&s.fn.startsWith("box")) foreach(x;s.cret) boxes[x.id]=true;
-			any|=s.kind==Kind.builtin&&s.fn=="box_replace"||s.kind==Kind.call;
+			if(s.kind==Kind.literal&&!s.cond.length&&s.cret.length&&s.lit.k==Lit.K.int_) literalOf[s.cret[0].id]=s.lit;
+			foreach(x;s.cargs) usesAt[x.id+2]++;
+			if(makesBoxes(s)) foreach(x;s.cret) boxes[x.id]=1;
 		}
-		if(noOwned||!any) return r;
+		foreach(i;2..usesAt.length) usesAt[i]+=usesAt[i-1];
+		uses.fill(usesAt[usesAt.length-1],Use());
+		foreach(k,ref s;stmts) foreach(j,x;s.cargs) uses[usesAt[x.id+1]++]=Use(cast(uint)k,cast(uint)j);
+		Use[] usesOf(uint r){ return uses.room[usesAt[r]..usesAt[r+1]]; }
 		if(retC) foreach(x;f.cret) if(returned[x.id]<2) returned[x.id]++;
 		// Whether two registers are the same number (1), or two (-1).
-		int same(uint a,uint b){ if(a==b) return 1; auto x=a in numbers, y=b in numbers; return x&&y?*x==*y?1:-1:0; }
-		uint[uint] ids;
+		int same(uint a,uint b){ if(a==b) return 1; auto x=literalOf[a], y=literalOf[b]; return x&&y?x.i==y.i?1:-1:0; }
+		uint owners=0;
+		ownOf.fill(f.ncregs,noOwn);
 		uint idOf(uint reg){
-			if(auto p=reg in ids) return *p;
-			if(ids.length==64) return noOwn;
-			immutable n=cast(uint)ids.length;
-			return ids[reg]=n;
+			if(ownOf[reg]==noOwn&&owners<64) ownOf[reg]=owners++;
+			return ownOf[reg];
 		}
 		bool last(size_t k,size_t j){
 			auto s=&stmts[k];
 			immutable reg=s.cargs[j].id;
 			if(returned[reg]) return false;
-			auto all=uses[reg];
+			auto all=usesOf(reg);
 			immutable index=looks(*s,j);
 			if(index&&all.length>64) return false;
 			foreach(ref u;all){
@@ -1701,29 +1892,30 @@ final class Lowering{
 				// (Of an array of arrays, one of these is taken out, and after that the others are asked for, or another one is put there.)
 				if(!index) return false;
 				if(looks(*t,u.arg)){ if(t.cargs.length!=3||same(t.cargs[2].id,s.cargs[2].id)!=-1) return false; continue; }
-				if(t.kind!=Kind.builtin||t.fn!="box_replace"||u.arg!=1||t.cargs.length!=4||same(t.cargs[2].id,s.cargs[2].id)!=1) return false;
+				if(!isBox(*t,"box_replace")||u.arg!=1||t.cargs.length!=4||same(t.cargs[2].id,s.cargs[2].id)!=1) return false;
 				foreach(ref w;all) if(w.at>u.at||w.at==u.at&&w.arg!=u.arg) return false;
 			}
 			return true;
 		}
 		foreach(k,ref s;stmts){
-			if(s.kind==Kind.builtin&&s.fn=="box_index"&&s.cargs.length!=3) continue;
+			if(s.cargs.length!=3&&isBox(s,"box_index")) continue;
 			foreach(j,x;s.cargs) if(boxes[x.id]&&takes(s,j)&&last(k,j)){
 				immutable n=idOf(x.id);
 				if(n==noOwn) continue;
-				if(!r.given[k].length){ r.given[k]=new uint[s.cargs.length]; r.given[k][]=noOwn; }
-				r.given[k][j]=n;
+				if(given[k]==none){ given[k]=cast(uint)owns.length; foreach(i;0..s.cargs.length) owns.put(noOwn); }
+				owns[given[k]+j]=n;
 			}
 		}
 		if(retC) foreach(j,x;f.cret){
 			uint n=noOwn;
-			if(boxes[x.id]&&returned[x.id]==1&&uses[x.id].all!(u=>looks(stmts[u.at],u.arg))) n=idOf(x.id);
-			r.rets~=n;
+			if(boxes[x.id]&&returned[x.id]==1&&usesOf(x.id).all!(u=>looks(stmts[u.at],u.arg))) n=idOf(x.id);
+			ownRets.put(n);
 		}
-		foreach(x;f.cargs) r.args~=ids.get(x.id,noOwn);
-		foreach(k,ref s;stmts) if(s.kind==Kind.cond||s.kind==Kind.call||s.kind==Kind.builtin&&s.fn.startsWith("box")) if(s.cret.any!(x=>(x.id in ids)!is null))
-			r.made[k]=s.cret.map!(x=>ids.get(x.id,noOwn)).array;
-		return r;
+		foreach(x;f.cargs) ownArgs.put(ownOf[x.id]);
+		if(owners) foreach(k,ref s;stmts) if(makesBoxes(s)&&s.cret.any!(x=>ownOf[x.id]!=noOwn)){
+			gives[k]=cast(uint)owns.length;
+			foreach(x;s.cret) owns.put(ownOf[x.id]);
+		}
 	}
 	// Whether a function is one of Silq's library that the machine does itself: by its name and what it takes and gives.
 	bool noNative; // (for tests: `SLQ2D_HQ_NATIVE=0`)
@@ -1740,63 +1932,55 @@ final class Lowering{
 		}
 	}
 	// Whether a function has nothing to do with qubits: neither it nor what it calls. Its classical part is all of it then.
-	bool[string] onlyClassicals;
 	bool noShort; // (for tests: `SLQ2D_HQ_SHORT=0`)
-	bool onlyClassical(string name){
+	bool onlyClassical(Name name){
 		if(noShort) return false;
-		if(auto p=name in onlyClassicals) return *p;
-		auto f=name in prog.fns;
-		if(!f) return false;
+		if(name.classical) return name.classical==1;
+		if(!name.f) return false;
 		// (Those that call themselves: until something else is found.)
-		bool[string] seen;
-		string[] todo=[name];
-		seen[name]=true;
-		bool r=true;
-		while(r&&todo.length){
-			auto g=todo[$-1]; todo=todo[0..$-1];
-			auto h=g in prog.fns;
-			if(!h||(*h).qcargs.length||(*h).qiargs.length||(*h).qret.length){ r=false; break; }
-			foreach(ref s;(*h).body) if(!s.never){
+		search++;
+		Name[] seen=[name];
+		name.seen=search;
+		for(size_t i=0;i<seen.length;i++){
+			auto h=seen[i].f;
+			bool no=!h||h.qcargs.length||h.qiargs.length||h.qret.length;
+			if(!no) foreach(ref s;h.body) if(!s.never){
 				if(s.kind==Kind.literal||s.kind==Kind.cond||s.kind==Kind.builtin||s.kind==Kind.abort) continue;
-				if(s.kind!=Kind.call||!s.fn.length||isBuiltin(s.fn)||s.cond.any!(x=>x.r.q)){ r=false; break; }
-				if(auto p=s.fn in onlyClassicals){ if(!*p){ r=false; break; } continue; }
-				if(s.fn !in seen){ seen[s.fn]=true; todo~=s.fn; }
+				if(s.kind!=Kind.call||!s.to||s.to.builtin||s.to.classical==2||s.cond.any!(x=>x.r.q)){ no=true; break; }
+				if(!s.to.classical&&s.to.seen!=search){ s.to.seen=search; seen~=s.to; }
 			}
+			if(no){ name.classical=2; return false; }
 		}
-		if(r) foreach(g;seen.byKey) onlyClassicals[g]=true; else onlyClassicals[name]=false;
-		return r;
+		foreach(n;seen) n.classical=1;
+		return true;
 	}
 	// Whether there is something left of a statement, as it is then.
 	bool stays(VMode mode,ref Stmt s){
 		if(s.never) return false;
-		if(mode!=VMode.cls&&s.kind==Kind.call&&s.mode!=Mode.classical&&s.mode!=Mode.asClassical&&s.save<0&&s.restore<0&&s.fn.length&&!isBuiltin(s.fn)&&onlyClassical(s.fn)){
+		if(mode!=VMode.cls&&s.kind==Kind.call&&s.mode!=Mode.classical&&s.mode!=Mode.asClassical&&s.save<0&&s.restore<0&&s.to&&!s.to.builtin&&onlyClassical(s.to)){
 			// (The classical part does it all, wherever the classical part of the condition holds. Of its quantum part nothing is left.)
 			if(s.mode!=Mode.measure) return false;
 			s.mode=Mode.classical;
 			s.whole=false;
-			s.cond=s.cond.filter!(x=>!x.r.q).array;
+			if(s.cond.any!(x=>x.r.q)) s.cond=s.cond.filter!(x=>!x.r.q).array;
 		}
 		return true;
 	}
 	// One statement: its kind and flags, its length, its conditions, its registers, then what its kind needs.
-	void statement(Fn f,Variant v,ref Stmt s,uint[uint] slots,const(uint)[] given,const(uint)[] made,ref uint[] code){
+	List!uint more;
+	void statement(Fn f,Variant v,ref Stmt s,uint[int] slots,uint k){
 		immutable mode=modeOf(v);
 		// (What is classical, an abort included, runs where the classical part of the condition holds: as in hqir,
 		// the quantum part says nothing to it. And on what is only classical, there is no quantum part.)
 		immutable classicalOp=s.kind==Kind.abort||s.kind==Kind.literal||s.kind==Kind.cond||s.kind==Kind.builtin;
-		uint[] cc, qc;
-		foreach(x;s.cond){
-			if(!x.r.q) cc~=x.r.id<<1|(x.v?1:0);
-			else if(!classicalOp&&mode!=VMode.cls) qc~=x.r.id<<1|(x.v?1:0);
-		}
 		VOp op;
 		uint aux=0;
-		uint[] more;
+		more.length=0;
 		final switch(s.kind){
-			case Kind.literal: op=VOp.lit; arity(f,s,0,1); more=[literal(s.lit)]; break;
+			case Kind.literal: op=VOp.lit; arity(f,s,0,1); more.put(literal(s.lit)); break;
 			case Kind.cond: op=VOp.cond; arity(f,s,3,1); break;
-			case Kind.abort: op=VOp.abort; more=[str(s.why)]; break;
-			case Kind.builtin: op=VOp.cb; if(!s.cret.length) fail(f,s,"missing classical result"); builtin(f,s,aux,more); break;
+			case Kind.abort: op=VOp.abort; more.put(str(s.why)); break;
+			case Kind.builtin: op=VOp.cb; if(!s.cret.length) fail(f,s,"missing classical result"); builtin(f,s,aux); break;
 			case Kind.csplit:
 				if(mode==VMode.cls) return;
 				op=VOp.csplit; has(f,s,1,1,0,2,0); break;
@@ -1809,26 +1993,35 @@ final class Lowering{
 				if(mode==VMode.cls) return;
 				op=VOp.forget; has(f,s,0,1,0,0,0); break;
 			case Kind.garbagePut, Kind.garbageGet: fail(f,s,"unsupported garbage_put or garbage_get");
-			case Kind.call: call(f,v,s,slots,op,aux,more); break;
+			case Kind.call: call(f,v,s,slots,op,aux); break;
 		}
+		immutable start=code.length;
+		code.put(0); code.put(0); code.put(where(f,s));
+		void facts(bool q){
+			immutable at=code.length;
+			code.put(0);
+			foreach(x;s.cond) if(x.r.q==q){ code.put(x.r.id<<1|(x.v?1:0)); code[at]++; }
+		}
+		facts(false);
+		if(classicalOp||mode==VMode.cls) code.put(0); else facts(true);
 		uint fl=0;
 		if(mode!=VMode.cls&&s.gin>=0) fl|=VFl.gin;
 		if(wholeApart(s,mode)) fl|=VFl.whole;
 		// A qubit of the condition, or a value that the statement only reads, that is an error: as in hqir, what it
 		// would take goes as an error, and what it would make is one. (A split by a classical value takes what it is.)
-		if(mode==VMode.state&&s.kind!=Kind.csplit&&!classicalOp&&(qc.length||s.qcargs.length)) fl|=VFl.errPath;
-		if(given.length||made.length) fl|=VFl.owns;
-		static uint[] ids(Reg[] rs){ return rs.map!(r=>r.id).array; }
-		uint[] w=[op|fl<<8|aux<<16,0,where(f,s)];
-		void list(const(uint)[] xs){ w~=cast(uint)xs.length; w~=xs; }
-		list(cc); list(qc);
-		list(ids(s.cargs));
-		if(mode==VMode.cls){ list(null); list(null); list(ids(s.cret)); list(null); }
-		else{ list(ids(s.qcargs)); list(ids(s.qiargs)); list(ids(s.cret)); list(ids(s.qret)); }
-		if(fl&VFl.owns){ list(given); list(made); }
-		w~=more;
-		w[1]=cast(uint)w.length;
-		code~=w;
+		if(mode==VMode.state&&s.kind!=Kind.csplit&&!classicalOp&&(s.cond.any!(x=>x.r.q)||s.qcargs.length)) fl|=VFl.errPath;
+		immutable owner=given[k]!=none||gives[k]!=none;
+		if(owner) fl|=VFl.owns;
+		ids(s.cargs);
+		if(mode==VMode.cls){ code.put(0); code.put(0); ids(s.cret); code.put(0); }
+		else{ ids(s.qcargs); ids(s.qiargs); ids(s.cret); ids(s.qret); }
+		if(owner){
+			list(given[k]==none?null:owns[][given[k]..given[k]+s.cargs.length]);
+			list(gives[k]==none?null:owns[][gives[k]..gives[k]+s.cret.length]);
+		}
+		code.put(more[]);
+		code[start]=op|fl<<8|aux<<16;
+		code[start+1]=cast(uint)(code.length-start);
 	}
 	// Whether a whole call can be one whose quantum part does not run: under a fact of a qubit, or, on the state,
 	// with a quantum argument that it reads, which can be an error (see `VFl.errPath`). Its classical part runs
@@ -1847,19 +2040,20 @@ final class Lowering{
 		if(s.qret.length<qr) fail(f,s,"missing quantum result");
 		if(s.cret.length<cr) fail(f,s,"missing classical result");
 	}
-	void builtin(Fn f,ref Stmt s,ref uint aux,ref uint[] more){
+	void builtin(Fn f,ref Stmt s,ref uint aux){
 		void arity(size_t n){ if(s.cargs.length!=n) fail(f,s,format("%s takes %s arguments",s.fn,n)); }
-		auto name=s.fn;
+		auto name=s.to.s;
 		if(name.startsWith("float_")){
 			auto op=name["float_".length..$];
-			if(auto i=vmFloat2.countUntil(op)+1){ arity(2); aux=CB.float2; more=[cast(uint)(i-1)]; return; }
-			if(auto i=vmFloat1.countUntil(op)+1){ arity(1); aux=CB.float1; more=[cast(uint)(i-1)]; return; }
+			if(auto i=vmFloat2.countUntil(op)+1){ arity(2); aux=CB.float2; more.put(cast(uint)(i-1)); return; }
+			if(auto i=vmFloat1.countUntil(op)+1){ arity(1); aux=CB.float1; more.put(cast(uint)(i-1)); return; }
 		}
+		void box(CB op){ aux=op; more.put(tag(s.tag)); }
 		switch(name){
 			case "bool_xor": aux=CB.boolXor; return;
 			case "int_linear":
 				if(s.ints.length!=s.cargs.length+1) fail(f,s,"int_linear has a coefficient for each argument");
-				aux=CB.intLinear; more=[numbers(s.ints)];
+				aux=CB.intLinear; more.put(numbers(s.ints));
 				return;
 			case "int_mul": aux=CB.intMul; return;
 			case "int_div": arity(2); aux=CB.intDiv; return;
@@ -1868,10 +2062,12 @@ final class Lowering{
 			case "int_gcd": arity(2); aux=CB.intGcd; return;
 			case "int_cmp_eq": arity(2); aux=CB.intEq; return;
 			case "int_cmp_lt": arity(2); aux=CB.intLt; return;
-			case "int_bit_xor", "int_bit_or", "int_bit_and":
+			case "int_bit_xor", "int_bit_or", "int_bit_and":{
 				aux=name=="int_bit_xor"?CB.intXor:name=="int_bit_or"?CB.intOr:CB.intAnd;
-				more=[numbers([s.ints.length?s.ints[0]:BigInt(name=="int_bit_and"?-1:0)])];
+				immutable Num[1] bias=s.ints.length?s.ints[0]:Num(name=="int_bit_and"?-1:0);
+				more.put(numbers(bias[]));
 				return;
+			}
 			case "float_hypot3": arity(3); aux=CB.floatHypot3; return;
 			case "float_floor_int": arity(1); aux=CB.floatFloorInt; return;
 			case "float_ceil_int": arity(1); aux=CB.floatCeilInt; return;
@@ -1879,14 +2075,14 @@ final class Lowering{
 			case "float_from_int": arity(1); aux=CB.floatFromInt; return;
 			case "float_cmp_eq": arity(2); aux=CB.floatEq; return;
 			case "float_cmp_lt": arity(2); aux=CB.floatLt; return;
-			case "box": aux=CB.box; more=[tag(s.tag)]; return;
-			case "box_repeat": arity(2); aux=CB.boxRepeat; more=[tag(s.tag)]; return;
-			case "box_cat": aux=CB.boxCat; more=[tag(s.tag)]; return;
-			case "box_index": arity(3); aux=CB.boxIndex; more=[tag(s.tag)]; return;
-			case "box_replace": arity(4); aux=CB.boxReplace; more=[tag(s.tag)]; return;
-			case "box_slice": arity(4); aux=CB.boxSlice; more=[tag(s.tag)]; return;
-			case "box_reverse": arity(2); aux=CB.boxReverse; more=[tag(s.tag)]; return;
-			case "func": aux=CB.func; more=[s.tag.length?fnRef(s.tag):vmNone]; return;
+			case "box": box(CB.box); return;
+			case "box_repeat": arity(2); box(CB.boxRepeat); return;
+			case "box_cat": box(CB.boxCat); return;
+			case "box_index": arity(3); box(CB.boxIndex); return;
+			case "box_replace": arity(4); box(CB.boxReplace); return;
+			case "box_slice": arity(4); box(CB.boxSlice); return;
+			case "box_reverse": arity(2); box(CB.boxReverse); return;
+			case "func": aux=CB.func; more.put(s.tag?fnRef(s.tag):vmNone); return;
 			case "qt_size": arity(1); aux=CB.qtSize; return;
 			case "qt_dummy": arity(1); aux=CB.qtDummy; return;
 			case "qt_tuple": aux=CB.qtTuple; return;
@@ -1895,49 +2091,49 @@ final class Lowering{
 			default: fail(f,s,"unknown builtin "~name);
 		}
 	}
-	void call(Fn f,Variant v,ref Stmt s,uint[uint] slots,ref VOp op,ref uint aux,ref uint[] more){
+	void call(Fn f,Variant v,ref Stmt s,uint[int] slots,ref VOp op,ref uint aux){
 		immutable mode=modeOf(v), bits=mode==VMode.bits;
-		immutable save=s.save>=0?slots[cast(uint)s.save]+1:0, restore=s.restore>=0&&cast(uint)s.restore in slots?slots[cast(uint)s.restore]+1:0;
+		immutable save=s.save>=0?slots[s.save]+1:0, restore=s.restore>=0&&s.restore in slots?slots[s.restore]+1:0;
 		if(s.restore>=0&&!restore) fail(f,s,"an uncomputation without its computation");
-		immutable indirect=s.fn.length==0;
+		immutable indirect=!s.to, builtin=!indirect&&s.to.builtin;
 		if(indirect&&!s.cargs.length) fail(f,s,"missing classical argument");
-		if(!indirect&&s.fn !in prog.fns&&!isBuiltin(s.fn)) fail(f,s,"call of an undefined function "~s.fn);
+		if(!indirect&&!s.to.f&&!builtin) fail(f,s,"call of an undefined function "~s.fn);
 		// What it calls: a value (the ways in which values are called are the ways in which their functions are
 		// needed), a builtin, or a function of the program in the way given.
 		void target(Variant w){
-			if(indirect){ aux=VTarget.indirect; more=[0]; valuesCalled(w); }
-			else if(isBuiltin(s.fn)){ aux=VTarget.builtin; more=[str(s.fn)]; }
-			else{ aux=VTarget.fn; more=[need(s.fn,w)]; }
+			if(indirect){ aux=VTarget.indirect; more.put(0); valuesCalled(w); }
+			else if(builtin){ aux=VTarget.builtin; more.put(str(s.to)); }
+			else{ aux=VTarget.fn; more.put(need(s.to,w)); }
 		}
+		void how(uint a,uint b){ more.put(a); more.put(b); more.put(save); more.put(restore); }
 		final switch(s.mode){
 			case Mode.none: assert(0);
 			case Mode.circuit, Mode.circuitRev: fail(f,s,"unsupported circuit_call");
 			case Mode.classical:
 				op=VOp.callCls; target(Variant.cls);
-				more~=[0,0,save,restore];
+				how(0,0);
 				return;
 			case Mode.asClassical:
 				if(!bits&&(s.qcargs.length||s.qiargs.length||s.qret.length)) fail(f,s,"call_as_classical with quantum arguments outside of a function on classical values");
 				op=VOp.callAsC; target(Variant.asC);
-				more~=[0,0,save,restore];
+				how(0,0);
 				// (The whole function, for where the classical values for its qubits do not do: see `superposes`. Of a
 				// value, each function that it can be is needed as a whole.)
-				if(!isBuiltin(s.fn)&&!s.qcargs.length&&!s.qiargs.length&&!s.qret.length&&superposes()){
-					if(indirect){ valuesCalled(Variant.full); more~=[1]; }
-					else more~=[need(s.fn,Variant.full)+1];
+				if(!builtin&&!s.qcargs.length&&!s.qiargs.length&&!s.qret.length&&superposes()){
+					if(indirect){ valuesCalled(Variant.full); more.put(1); }
+					else more.put(need(s.to,Variant.full)+1);
 				}
 				return;
 			case Mode.measure, Mode.qfree, Mode.mfree, Mode.qfreeRev, Mode.mfreeRev:
 				immutable rev=s.mode==Mode.qfreeRev||s.mode==Mode.mfreeRev;
 				if(mode==VMode.cls) assert(0); // (in the classical part only what has classical results is left: see `body`)
-				immutable how=rev?2:s.mode==Mode.measure?0:1; // (for a value: the full function, its quantum part, or the reverse)
 				op=VOp.callQ;
 				target(bits?(rev?Variant.asCRev:s.mode==Mode.measure?Variant.asC:Variant.asCFwd):(rev?Variant.rev:s.mode==Mode.measure?Variant.full:Variant.fwd));
-				more~=[how,rev?1:0,save,restore];
+				how(rev?2:s.mode==Mode.measure?0:1,rev?1:0); // (for a value: the full function, its quantum part, or the reverse)
 				// (A whole call under facts of qubits: where they do not hold, on classical values for the qubits,
 				// or where one is an error, on the state, the classical part runs, as the classical call did.)
 				if(wholeApart(s,mode)){
-					more~=[indirect?0:need(s.fn,Variant.cls)];
+					more.put(indirect?0:need(s.to,Variant.cls));
 					if(indirect) valuesCalled(Variant.cls);
 				}
 				return;
@@ -1945,13 +2141,6 @@ final class Lowering{
 	}
 }
 
-// The D program of the functions of HQIR files: `entry` is run, `print` makes the value to print of what it gives.
-private void renameIdents(Tok[] ts,const string[string] rename){
-	foreach(ref t;ts){
-		if(t.k==TK.ident) if(auto p=t.s in rename) t.s=*p;
-		if(t.body.length) renameIdents(t.body,rename);
-	}
-}
 // A print function for what the function that runs gives, where the program does not have one (`hqir --dump`
 // leaves out what is not called, as `silq_main_print`): from HQIR that Silq's writer made for it (`text`).
 // The functions that that defines are put in a namespace of their own (`prefix`), but for the builtins of the
@@ -1966,37 +2155,57 @@ string addPrint(Program prog,string text,string prefix){
 	if("silq_main_print" !in rename) return null;
 	auto fresh=new Program;
 	read(fresh,text,"(print function)",rename);
-	Fn* find(string name){ return name in fresh.fns; }
 	// (What it reaches.)
 	bool[string] seen;
-	string[] todo=[rename["silq_main_print"]];
-	seen[todo[0]]=true;
-	void want(string n){ if(n.length&&n !in seen){ seen[n]=true; todo~=n; } }
+	string[] todo;
+	void want(const Name n){ if(n&&n.s !in seen){ seen[n.s]=true; todo~=n.s; } }
 	void lit(const Lit l){
-		if(l is null) return;
 		if(l.k==Lit.K.func) want(l.name);
 		foreach(x;l.items) lit(x);
 	}
+	want(nameOf(rename["silq_main_print"]));
 	while(todo.length){
 		auto n=todo[$-1];
 		todo=todo[0..$-1];
-		auto f=find(n);
+		auto f=n in fresh.fns;
 		if(!f){ if(isBuiltin(n)) continue; return null; }
 		foreach(ref st;f.body){
-			if(st.kind==Kind.call) want(st.fn);
+			if(st.kind==Kind.call) want(st.to);
 			else if(st.kind==Kind.literal) lit(st.lit);
-			else if(st.kind==Kind.builtin&&st.fn=="func") want(st.tag);
+			else if(st.kind==Kind.builtin&&st.to.numbers==-4) want(st.tag);
 		}
 	}
 	foreach(name;fresh.order) if(name in seen&&name in prog.fns) return null; // (not a name of the program's, as it is in the namespace)
-	foreach(name;fresh.order) if(name in seen){ prog.fns[name]=fresh.fns[name]; prog.order~=name; }
+	immutable before=cast(uint)prog.places.length-1;
+	prog.places~=fresh.places[1..$];
+	foreach(name;fresh.order) if(name in seen){
+		auto f=fresh.fns[name];
+		foreach(ref st;f.body) if(st.at) st.at+=before;
+		prog.fns[name]=f;
+		prog.order~=name;
+	}
 	return rename["silq_main_print"];
 }
 Program readFiles(string[] files){
-	import std.file : readText;
 	auto prog=new Program;
-	foreach(f;files) read(prog,readText(f),f);
+	foreach(f;files) read(prog,textOf(f),f);
 	return prog;
+}
+// The text of a file, which has to be UTF-8.
+string textOf(string file){
+	static import std.file;
+	auto s=cast(string)std.file.read(file);
+	checkText(s);
+	return s;
+}
+void checkText(string s){
+	import std.utf : decode;
+	// (Most of it is ASCII.)
+	for(size_t i=0;i<s.length;){
+		if(i+8<=s.length&&!(*cast(const(ulong)*)(s.ptr+i)&0x8080808080808080)) i+=8;
+		else if(s[i]<0x80) i++;
+		else decode(s,i);
+	}
 }
 // The name of the function to run in a program of HQIR: as Silq names it (`main`), or as HQIR does (`silq_function.main`).
 string entryName(Program prog,string entry){
@@ -2038,6 +2247,7 @@ void dumpFn(Fn f){
 // result (see `hvPutView`), or as the value alone says, if there is none.
 const(ubyte)[] lowerProgram(Program prog,string entry,string print,string view=null,bool json=false){
 	entry=entryName(prog,entry);
+	auto quiet=NoCollections(true);
 	// (As hqir does with what it reads: forgets become uncomputations, where they can.)
 	import std.process : environment;
 	if(environment.get("SLQ2D_HQ_FORGETS","")!="0") foreach(name;prog.order) if(auto fn=name in prog.fns){ string why; materializeForgets(*fn,why); }
@@ -2170,14 +2380,19 @@ EOD";
 string sourceOf(Program prog,string entry){
 	auto f=entryName(prog,entry) in prog.fns;
 	if(!f) return null;
-	size_t[string] count;
 	static bool silq(string file){ return file.endsWith(".slq")||file.endsWith(".slq)"); }
-	foreach(ref s;f.body) if(silq(s.file)) count[s.file]++;
-	// (Else those of all functions: the function can have no statement with a place.)
-	if(!count.length) foreach(g;prog.fns.byValue) foreach(ref s;g.body) if(silq(s.file)) count[s.file]++;
-	string best;
-	foreach(k,n;count) if(!best.length||n>count[best]||n==count[best]&&k<best) best=k;
-	return best;
+	string most(R)(R fns){
+		auto uses=new size_t[](prog.places.length);
+		foreach(g;fns) foreach(ref s;g.body) uses[s.at]++;
+		size_t[string] count;
+		foreach(i,n;uses) if(i&&n&&silq(prog.places[i].file)) count[prog.places[i].file]+=n;
+		string best;
+		foreach(k,n;count) if(!best.length||n>count[best]||n==count[best]&&k<best) best=k;
+		return best;
+	}
+	auto r=most([*f]);
+	// (Else that of all functions: the function can have no statement with a place.)
+	return r.length?r:most(prog.fns.byValue);
 }
 
 // The part of the runtime of generated programs (module slqrt) that programs
