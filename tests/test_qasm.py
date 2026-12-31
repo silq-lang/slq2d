@@ -18,6 +18,7 @@ import random_ands  # noqa: E402
 import random_loops  # noqa: E402
 import random_coins  # noqa: E402
 import random_groups  # noqa: E402
+import random_parts  # noqa: E402
 import random_qasm  # noqa: E402
 from random_circuits import states  # noqa: E402
 from random_walks import apart  # noqa: E402
@@ -270,6 +271,12 @@ class QasmTests(unittest.TestCase):
         found, right = (states(self.output("--print-format=json-stream", source, SLQ_FULL_ROWS=rows))[0] for rows in ("16", "0"))
         self.assertEqual(len(found), len(right))
         self.assertLess(apart(found, right), 1e-9)
+
+    def test_random_circuits_of_parts(self):
+        # Many gates on a few qubits each, in states that are full (see random_parts.py; 17, 53 and 61 are ones that lost amplitudes).
+        for number in [1, 2, 3, 4, 17, 53, 61]:
+            with self.subTest(number=number):
+                self.assertIsNone(random_parts.check(self.slq2d, number, self.work))
 
     def test_measurements_that_take_something_back(self):
         # The sum of two registers with a carry that is taken back bit by bit: the outcomes are coins, and the state is never larger than it is without them.

@@ -9783,9 +9783,7 @@ final class Emitter{
 		if(auto we=cast(WithExp)e){
 			// `x[i] := G(x[i])` or `x[i] ⊕= y`, as the frontend takes it apart.
 			auto take=cast(DefineExp)only(we.trans), act=cast(DefineExp)only(we.bdy), back=cast(DefineExp)only(we.itrans);
-			// (Such an update of a bit of a word goes over the rows with those next to it, see `roundsPerStretch`.)
 			auto flip=cast(BitXorAssignExp)only(we.bdy);
-			if(flip&&!(take&&cast(IndexExp)take.e2&&isTree((cast(IndexExp)take.e2).e))) flip=null;
 			if(!take||!act&&!flip||!back||take.isSwap||act&&act.isSwap||back.isSwap||take.witnesses.length||act&&act.witnesses.length||back.witnesses.length) return false;
 			auto ie=cast(IndexExp)take.e2, je=cast(IndexExp)back.e1;
 			auto tmp=nameOf(take.e1);
@@ -32181,7 +32179,7 @@ struct QPass{
 	QStep[qTasks.length] steps, held;
 	uint gates, statements;    // how many there are
 	QStep[] raw; uint rawCount; // the steps as they come, if parts of a block can go through them one after the other: then
-	QStep[] planned;           // these are the steps, `grown` of them for the block as a whole, and after that
+	QStep[] planned, spare;    // these are the steps, `grown` of them for the block as a whole, and after that (`spare`: see `qArrange`)
 	uint grown;                // in
 	QRound[] rounds; uint roundCount; // these rounds, with bits of a place in a part
 	QTurns*[] turns; uint turned; // room for what `many` is, and how much of it is used
@@ -32282,6 +32280,31 @@ void qTakePhase(ref double[8] m,ref Amp phase){
 	}
 	if(qReals(w)||qTurnsX(w)){ m=w; phase=qTimes(phase,u); }
 }
+// Another matrix as a number times one that begins with 1 (see `qArrange`).
+void qFirstOne(ref double[8] m,ref double factor,ref Amp phase){
+	immutable r=m[0]*m[0]+m[1]*m[1];
+	if(!(r>1e-4)) return;
+	immutable f=sqrt(r);
+	immutable u=Amp(m[0]/f,m[1]/f);
+	foreach(j;0..4){ immutable x=qTimes(Amp(m[2*j]/f,m[2*j+1]/f),Amp(u.re,-u.im)); m[2*j]=x.re; m[2*j+1]=x.im; }
+	m[0]=1; m[1]=0;
+	factor*=f; phase=qTimes(phase,u);
+}
+// Such a one as a gate with real numbers, `s` after that, with a factor for the places where the bit is 1 before it and another one
+// after it. False if it is not that, as where it does not keep the norm.
+bool qSplitGate(ref QStep s,ref Amp before,ref Amp after){
+	const m=s.m;
+	if(s.kind!=QKind.any||m[0]!=1||m[1]!=0) return false;
+	immutable b=Amp(m[2],m[3]), c=Amp(m[4],m[5]);
+	immutable tt=b.re*b.re+b.im*b.im, t=sqrt(tt), v=sqrt(c.re*c.re+c.im*c.im);
+	if(!(t>1e-6)||fabs(v-t)>1e-13*(1+t)) return false;
+	immutable d=qTimes(b,c);
+	if(fabs(m[6]*tt+d.re)>1e-13*(1+tt)||fabs(m[7]*tt+d.im)>1e-13*(1+tt)) return false;
+	after=Amp(c.re/t,c.im/t);
+	if(fabs(t-1)<1e-15){ s.kind=QKind.ones; before=Amp(b.re/t,b.im/t); s.m=[1,0,1,0,1,0,-1,0]; }
+	else{ s.kind=QKind.tanY; before=Amp(-b.re/t,-b.im/t); s.m=[1,0,-t,0,t,0,1,0]; }
+	return true;
+}
 // A factor that one bit decides, or two, whichever way that is written.
 bool qTurnsOf(ref const QTask t,ref QStep s){
 	import core.bitop : bsf, popcnt;
@@ -32351,12 +32374,12 @@ void qPlanPass(uint count,ref bool[qTasks.length] done,ref const int[64] now,uin
 				immutable reals=qReals(s.m);
 				if(s.m==qX) s.kind=QKind.swap;
 				else if(reals&&f==s.m[2]&&f==s.m[4]&&f==-s.m[6]){ s.kind=QKind.ones; p.factor*=f; foreach(k,ref x;s.m) x=k&1?0:k==6?-1:1; }
-				else if((reals||qTurnsX(s.m))&&f==s.m[6]&&f*f>0.2){
+				else if((reals||qTurnsX(s.m))&&f==s.m[6]&&f*f>1e-4){
 					s.kind=reals?QKind.tanY:QKind.tanX;
 					p.factor*=f;
 					foreach(ref x;s.m[2..6]) x/=f;
 					s.m[0]=s.m[6]=1;
-				}
+				}else if(!reals) qFirstOne(s.m,p.factor,p.phase);
 			}
 			s.least=1e-30/(p.factor*p.factor);
 		}
@@ -32463,6 +32486,104 @@ void qPlanPass(uint count,ref bool[qTasks.length] done,ref const int[64] now,uin
 		}
 	}
 }
+// The steps of a round, the first `count` of `to`, in an order in which as many gates on different bits as can be go together, and as
+// many factors: a factor waits until a gate on one of its bits comes, and a gate without a condition until there is nothing else that
+// can be done before it. And if there are several gates at once that are more than real numbers, they become some, with factors
+// before and after them: a fourth of the work, and the factors are done together. Says how many steps there are then (three times
+// as many at most).
+uint qArrange(QPass* p,QStep[] to,uint count,uint bits){
+	import core.bitop : bsf;
+	static struct Need{ uint asks, changes; }
+	static Need needOf(ref const QStep s){
+		if(s.rows !is null) return Need(uint.max,0);
+		immutable at=s.at>=0?1u<<s.at:0;
+		if(s.kind==QKind.turns) return Need(at|(s.at2>=0?1u<<s.at2:0),0);
+		return s.kind==QKind.factors?Need(cast(uint)s.care|at,0):Need(cast(uint)s.care,at);
+	}
+	static bool plain(ref const QStep s){ return !s.care&&!s.outerCare&&s.kind<QKind.swap; }
+	static bool isOne(Amp f){ return fabs(f.re-1)<1e-15&&fabs(f.im)<1e-15; }
+	qMore(p.spare,count);
+	auto from=p.spare[0..count];
+	from[]=to[0..count];
+	Need[qTasks.length] needs=void; bool[qTasks.length] gone=void;
+	foreach(i,ref s;from){ needs[i]=needOf(s); gone[i]=false; }
+	uint made=0, kept=0, first=0;
+	uint about=0;  // the bits that those factors ask for which wait
+	double work=0; // to how much of the rows they do something
+	immutable uint every=(1u<<bits)-1;
+	void give(){
+		if(!kept) return;
+		if(work>1){
+			if(p.turned==p.turns.length){ immutable had=p.turns.length; qMore(p.turns,had+1,true); foreach(ref x;p.turns[had..$]) x=null; }
+			if(!p.turns[p.turned]) p.turns[p.turned]=qTurnsNew();
+			auto t=p.turns[p.turned++];
+			t.clear(bits);
+			foreach(ref s;p.held[0..kept]) t.add(s);
+			t.ready();
+			auto s=&to[made++];
+			*s=QStep.init; s.kind=QKind.turns; s.many=t;
+		}else foreach(ref s;p.held[0..kept]) to[made++]=s;
+		kept=0; about=0; work=0;
+	}
+	void keep(ref QStep s){
+		if(kept==p.held.length) give();
+		foreach(k;0..4) if(s.m[2*k]!=1||s.m[2*k+1]!=0) work+=0.25;
+		if(s.at>=0) about|=1u<<s.at;
+		if(s.at2>=0) about|=1u<<s.at2;
+		p.held[kept++]=s;
+	}
+	void factor(int at,Amp f){
+		if(isOne(f)) return;
+		QStep s;
+		s.kind=QKind.turns; s.at=at; s.m=[1,0,1,0,f.re,f.im,f.re,f.im];
+		keep(s);
+	}
+	for(;;){
+		while(first<count&&gone[first]) first++;
+		if(first==count) break;
+		uint asked=0, changed=0;      // of those that have to wait
+		int[qPassBits] gate=-1;       // of those that can go together: which it is, by bits
+		uint those=0;
+		foreach(i;first..count) if(!gone[i]){
+			immutable t=needs[i];
+			auto s=&from[i];
+			if(!((t.changes&(asked|changed))||(t.asks&changed))){
+				if(s.kind==QKind.turns){ keep(*s); gone[i]=true; continue; }
+				if(!t.changes){ to[made++]=*s; gone[i]=true; continue; }
+				if(plain(*s)){ gate[s.at]=i; those|=t.changes; }
+				else if(!(about&t.changes)){ to[made++]=*s; gone[i]=true; continue; }
+			}
+			asked|=t.asks; changed|=t.changes;
+			if((changed&every)==every) break;
+		}
+		if(!those){ give(); continue; } // (a gate with a condition waits for the factors)
+		// Whether the gates among them that are more than real numbers become some.
+		uint more=0, begins=0, ends=0;
+		QStep[qPassBits] split=void; Amp[qPassBits] before=void, after=void;
+		for(uint left=those;left;left&=left-1){
+			immutable b=bsf(left);
+			split[b]=from[gate[b]];
+			if(split[b].kind!=QKind.any||!qSplitGate(split[b],before[b],after[b])) continue;
+			more|=1u<<b;
+			if(!isOne(before[b])) begins++;
+			if(!isOne(after[b])) ends++;
+		}
+		if(more){
+			import core.bitop : popcnt;
+			if(6*popcnt(more)<=(begins&&!(about&those)?8:0)+(ends?8:0)) more=0;
+			for(uint left=more;left;left&=left-1){ immutable b=bsf(left); factor(b,before[b]); }
+		}
+		if(about&those) give();
+		for(uint left=those;left;left&=left-1){
+			immutable b=bsf(left);
+			to[made++]=more>>b&1?split[b]:from[gate[b]];
+			gone[gate[b]]=true;
+		}
+		for(uint left=more;left;left&=left-1){ immutable b=bsf(left); factor(b,after[b]); }
+	}
+	give();
+	return made;
+}
 // Factors that bits decide change places with each other, with statements per row, and with gates on other bits: those that
 // come before a gate on one of their bits go together, right before it.
 uint qTurnTogether(QPass* p,QStep[] steps,uint bits){
@@ -32522,7 +32643,7 @@ void qPlanRounds(QPass* p){
 		return s.kind==QKind.factors?QNeeds(s.care|at,0):QNeeds(s.care,at);
 	}
 	immutable uint count=p.rawCount;
-	qMore(p.planned,count);
+	qMore(p.planned,3*count);
 	auto raw=p.raw[0..count];
 	p.planned[0..p.grown]=raw[0..p.grown];
 	bool[qTasks.length] gone=void;
@@ -32568,10 +32689,25 @@ void qPlanRounds(QPass* p){
 			if(s.at>=0){ to.at=at[s.at]; if(to.at<0) to.outer=qPlaceFrom+s.at; }
 			if(s.at2>=0){ to.at2=at[s.at2]; if(to.at2<0) to.outer2=qPlaceFrom+s.at2; }
 		}
-		made=r.from+qTurnTogether(p,p.planned[r.from..made],r.bits);
+		// (Each step is one of these, or one of a round before: three for each are enough.)
+		made=r.from+qArrange(p,p.planned[r.from..$],made-r.from,r.bits);
 		r.upto=made;
 		qGatesTogether(p.planned[r.from..made],r.bits);
 	}
+	// To take a part out of a block and to put it back costs about what two gates do: with few gates in a round it is better to go over the
+	// block as a whole, which lies in the second-level cache. (In cycles for a place, about, times four.)
+	static double work(ref const QStep s,bool whole){
+		if(s.rows !is null) return 0;
+		if(s.kind==QKind.turns) return whole?12:8;
+		immutable double some=s.care|s.outerCare?0.5:1;
+		if(s.kind==QKind.swap) return some*(whole?8:4);
+		return some*((s.kind==QKind.any?6:0)+(whole&&s.at>=qPartBits?12:whole?6:5));
+	}
+	double all=0, parts=0;
+	foreach(ref s;p.steps[0..p.count]) all+=work(s,true);
+	foreach(ref s;p.planned[0..p.grown]) parts+=work(s,true);
+	foreach(ref r;p.rounds[0..p.roundCount]){ if(r.low<r.bits) parts+=25; foreach(ref s;p.planned[r.from..r.upto]) parts+=work(s,false); }
+	if(parts>=all) p.roundCount=0;
 }
 // A block, all of whose places are there, goes through its rounds.
 void qDoRounds(size_t number,const(long)* row,double* re,double* im){
@@ -33322,7 +33458,7 @@ bool qMovePass(ref const int[64] now,ref bool holes){
 	{
 		align(64) double[qPassRows] re=void, im=void;
 		long[64] words=void;
-		immutable tries=blocks>3&&qTryBlocks();
+		immutable tries=blocks>3?qTryBlocks():qFewBlocks();
 		one(0,re.ptr,im.ptr,words.ptr);
 		if(tries) qTriedBlocks(1);
 		if(tried==2&&!atomicLoad(other)) one(blocks-1,re.ptr,im.ptr,words.ptr);
@@ -33347,6 +33483,9 @@ struct QPart{ size_t start; uint bits; size_t rows; }
 __gshared bool qTrying; __gshared double qTriedWork=0;
 bool qTryBlocks(){ qTrying=qPassAt.rawCount!=0; qTriedWork=0; return qTrying; }
 void qTriedBlocks(uint count){ if(qTrying&&qTriedWork>0.6*count) qPlanRounds(qPassAt); qTrying=false; }
+// If there are too few blocks to try one: what came of the pass before says it.
+__gshared bool qPassLess; // it left fewer rows than there were
+bool qFewBlocks(){ if(qPassAt.rawCount&&!qPassLess) qPlanRounds(qPassAt); return false; }
 // Does all that a pass does to a block. `number`: that of its first row, and `row`: the columns of it. The amplitudes
 // are in `re` and `im` after that, and there already if they `lie` there.
 QPart qDoBlock(size_t number,const(long)* row,double* re,double* im,bool lie=false){
@@ -33394,8 +33533,9 @@ QPart qDoBlock(size_t number,const(long)* row,double* re,double* im,bool lie=fal
 	double work=0;
 	for(size_t q=0;q<steps.length;q++){
 		const s=&steps[q];
-		if(qTrying) work+=cast(double)(size_t(1)<<bits);
-		if(s.together>1&&s.top<bits){
+		immutable several=s.together>1&&s.top<bits;
+		if(qTrying) work+=cast(double)(size_t(1)<<bits)*(several?s.together:1);
+		if(several){
 			// Gates on different bits, one after the other: together, those on the lower bits piece by piece.
 			qTurnMany(re+start,im+start,size_t(1)<<bits,steps[q..q+s.together]);
 			q+=s.together-1;
@@ -33589,7 +33729,7 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 		}
 		qCount(n,n);
 		size_t begin=0; // (the first one is tried)
-		if(blocks>3&&qTryBlocks()){
+		if(blocks>3?qTryBlocks():qFewBlocks()){
 			align(64) double[qPassRows] re=void, im=void;
 			long[64] words=void;
 			one(0,false,re.ptr,im.ptr,words.ptr);
@@ -33652,7 +33792,7 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 		auto at=cast(double*)((cast(size_t)room.ptr+63)&~size_t(63));
 		immutable size_t[3] some=[0,blocks-1,blocks*5/8];
 		long[64] words=void;
-		if(blocks>7) qTryBlocks();
+		if(blocks>7) qTryBlocks(); else qFewBlocks();
 		foreach(i,t;some) if(i<blocks){
 			auto x=&tried[tries++];
 			x.t=t; x.re=at+2*i*qPassRows; x.im=at+(2*i+1)*qPassRows;
@@ -33747,6 +33887,7 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 }
 // (SLQ_CHECK=2: what a pass does, or that it was not done.)
 void qPassSays(bool done,size_t before,bool was){
+	if(done) qPassLess=qN<before;
 	if(!qTracing) return;
 	fprintf(stderr,"slq2d: a pass%s: %llu %s, then %llu %s; blocks of %u bits, the lowest %u, %u others, %u new; %u gates and %u statements in %u rounds\n",done?"".ptr:" that was not done".ptr,
 		cast(ulong)before,was?"amplitudes".ptr:"rows".ptr,cast(ulong)qN,qDense?"amplitudes".ptr:"rows".ptr,qPass.bits,qPass.low,qPass.old-qPass.low,qPass.bits-qPass.old,qPass.gates,qPass.statements,qPass.roundCount);

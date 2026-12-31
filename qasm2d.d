@@ -4449,7 +4449,7 @@ QaRoom qaRoomFor(ref QaWords words){
 	return QaRoom(room,words.place,words.most);
 }
 // A list that waits in a full state.
-__gshared uint qaMovesFrom=16; // so many `X` under conditions, at least, if there is nothing else that gates cannot do
+__gshared uint qaMovesFrom=64; // so many `X` under conditions, at least, if there is nothing else that gates cannot do
 __gshared ubyte[64] qaMisses;
 final class QaHeld{
 	QaWait[] list; QaCond[] conds; QaWords words; QaTurned turned;
