@@ -8912,6 +8912,7 @@ final class Emitter{
 			static bool ofGhost(string l){ l=l.stripLeft; size_t k=l.startsWith("g"); while(k&&k<l.length&&l[k]>='0'&&l[k]<='9') k++; return k>1&&k<l.length&&l[k]=='_'; }
 			foreach(key,ref u;used) if(auto c=key in inPlace) if(!c.fixed||bodyLines.any!(l=>l.canFind("qRowOf(a_"~key~",")&&!ofGhost(l))) asked[u.var]=true;
 			auto said=once?mask!="null"?format("qReads(%s); qRaw = true;",mask):"qRaw = true;":format("qReads(%-(%s,%));",asked.keys.sort());
+			if(bodyLines.any!(l=>l.canFind("qTurnRow")||l.canFind("qTurnParts"))) said~=" qOwedFirst();";
 			lines=lines[0..begins]~("\t".replicate(indent)~said)~lines[begins..$];
 		}
 		auto head=ownCopies(bodyLines,leave,outerLocals,inner,taken,given,blends?mask:null);
@@ -10675,7 +10676,7 @@ final class Emitter{
 			foreach(k;stretchWrites.byKey) asked[k]=true;
 			foreach(k;arrays) asked[columnsIn_[k]]=true;
 			if(mask!="null") asked[mask]=true;
-			line(format("qReads(%-(%s,%));",asked.keys.sort()));
+			line(format("qReads(%-(%s,%));%s",asked.keys.sort(),phases?" qOwedFirst();":""));
 		}
 		if(given.length){
 			line(format("qWritesFirst(%-(%s,%));",stretchWrites.keys.sort()));
@@ -26730,6 +26731,7 @@ void qFlip(size_t n0,size_t n1){
 }
 void qReset(){
 	qConfigure();
+	qExactLeft=qExactMost;
 	qSlots=0; qStride=2;
 	qGrow(qBuf,qBytes,16);
 	qN=1; qN0=1; qA[0]=Amp(1.0,0.0);
@@ -26820,6 +26822,31 @@ void qPlain(){
 		qShare(n,n,(a,b){ foreach(i;lo+a..lo+b){ auto p=&qA[i]; *p=qTimes(*p,f); } });
 		qScale[r]=Amp(1,0);
 	}
+}
+// In a small state every factor is multiplied with the amplitudes by itself, as the simulator does it (see `qExactly`): what is
+// owed to them, they are given before something else is, and before a gate. (Not before what only turns them by quarters: see `qQuarter`.)
+pragma(inline,true) bool qQuarter(Amp a){ return a.im==0&&(a.re==1||a.re==-1)||a.re==0&&(a.im==1||a.im==-1); }
+pragma(inline,true) void qOwedFirst(){
+	import core.stdc.string : memcmp;
+	static immutable Amp[2] nothing=[Amp(1,0),Amp(1,0)];
+	if(memcmp(&qScale,&nothing,nothing.sizeof)) qOwedAlone();
+}
+void qOwedAlone(){
+	import core.bitop : bsr;
+	if(!qN) return;
+	if(qOwed||qDense){
+		// (While gates wait, it waits behind them.)
+		if(!qExactly(bsr(qN)+qFullNews)||qOwed+2>qTasks.length) return;
+		qTasks[qOwed++]=QTask(0,qNoBit,false,true,qTurnAll(qScale[0]),0,0,null);
+		qScale=[Amp(1,0),Amp(1,0)];
+		return;
+	}
+	if(!qExactly(bsr(qN))) return;
+	if(qLazy.on||qGhost&&qScale[0]!=qScale[1]) qReal();
+	immutable f=qScale[0], g=qScale[1];
+	if(!qUnit(f)) foreach(i;0..qN0) qA[i]=qTimes(qA[i],f);
+	if(!qGhost&&!qUnit(g)) foreach(i;qN0..qN) qA[i]=qTimes(qA[i],g);
+	qScale=[Amp(1,0),Amp(1,0)];
 }
 // More columns: every row is copied into a wider one. Rows are of 3, 4, 5, 6
 // or 8 words, and from there on a number of cache lines. (Rows of hundreds of words, as
@@ -27232,6 +27259,7 @@ void qConfigure(){
 	if(auto e=getenv("SLQ_BUCKET_ROWS")) qBucketRows=strtoul(e,null,10);
 	if(auto e=getenv("SLQ_PROFILE")) qProfiling=e[0]!='0'&&e[0]!=0;
 	if(auto e=getenv("SLQ_FULL_ROWS")){ qFullFrom=strtoul(e,null,10); if(!qFullFrom) qFullFrom=size_t.max; }
+	if(auto e=getenv("SLQ_EXACT")) qExactLeft=qExactMost=cast(size_t)strtoul(e,null,10);
 	if(auto e=getenv("SLQ_PASS_BITS")){ qPassMost=cast(uint)strtoul(e,null,10); if(qPassMost<1||qPassMost>qPassBits) qPassMost=qPassBits; qRough=true; }
 	if(auto e=getenv("SLQ_REFLECT_BITS")) qReflectFrom=cast(uint)strtoul(e,null,10);
 	if(auto e=getenv("SLQ_HOLES")){ qHolesMost=cast(uint)strtoul(e,null,10); qHolesFrom=1; }
@@ -29442,7 +29470,11 @@ void qComesBack(Col c){
 void qTimesAll(Amp f){
 	if(qUnit(f)) return;
 	if(qOwed||qDense||qN>size_t(1)<<qExactBits){ foreach(ref s;qScale) s=qTimes(s,f); return; }
-	foreach(i;0..qGhost?qN0:qN) qA[i]=qTimes(qA[i],f);
+	qOwedFirst();
+	immutable n=qGhost?qN0:qN;
+	auto a=&qA[0];
+	if(n==1){ *a=qTimes(*a,f); return; } // (as it is when all qubits that are not the same in all rows are aside)
+	foreach(i;0..n) qA[i]=qTimes(qA[i],f);
 }
 // A gate on a bit that is the same in all rows, or that is aside already, whatever the others are. False: it is for the rows to do.
 bool qAsideGate(Col c,ulong flip,const double[8] m){
@@ -29461,8 +29493,16 @@ bool qAsideGate(Col c,ulong flip,const double[8] m){
 	immutable one=(cast(ulong)(c.away?c.word:qFirstRow()[c.slot])&flip&-flip)!=0;
 	immutable Amp x=there?qAsides[at].same:Amp(1,0), y=there?qAsides[at].other:Amp(0,0);
 	immutable Amp a=one?y:x, b=one?x:y; // what it is multiplied by where it is 0, and where it is 1
-	static Amp sum(Amp p,Amp q){ return Amp(p.re+q.re,p.im+q.im); }
-	immutable Amp p=there?sum(qTimes(qEntry(m,0,0),a),qTimes(qEntry(m,0,1),b)):qEntry(m,0,one), q=there?sum(qTimes(qEntry(m,1,0),a),qTimes(qEntry(m,1,1),b)):qEntry(m,1,one);
+	immutable small=qExactly(bsr(qN)+qAsideCount+(there?0:1));
+	Amp p=void, q=void;
+	if(there){
+		immutable Amp p0=qTimes(qEntry(m,0,0),a), p1=qTimes(qEntry(m,0,1),b), q0=qTimes(qEntry(m,1,0),a), q1=qTimes(qEntry(m,1,1),b);
+		// (In a small state only where an amplitude times the sum of two such factors is the sum of its products with them: where
+		// each part has one of them, or the two are alike.)
+		static bool uneven(double x,double y){ return x!=0&&y!=0&&fabs(x)!=fabs(y); }
+		if(small&&(uneven(p0.re,p1.re)||uneven(p0.im,p1.im)||uneven(q0.re,q1.re)||uneven(q0.im,q1.im))) return false;
+		p=Amp(p0.re+p1.re,p0.im+p1.im); q=Amp(q0.re+q1.re,q0.im+q1.im);
+	}else{ p=qEntry(m,0,one); q=qEntry(m,1,one); }
 	immutable Amp same=one?q:p, other=one?p:q;
 	immutable none=!(qNorm(same)>1e-30), gone=!(qNorm(other)>1e-30);
 	if(none&&gone) return false;
@@ -29482,7 +29522,7 @@ bool qAsideGate(Col c,ulong flip,const double[8] m){
 		if(c.away&&!c.aside) qComesBack(c);
 		return true;
 	}
-	if(qExactly(bsr(qN)+qAsideCount+(there?0:1))){
+	if(small){
 		immutable plus=other==same, minus=other.re==-same.re&&other.im==-same.im;
 		if(!plus&&!minus) return false;
 		if(!there) qAsides[at=qAsideCount++]=QAside(c,flip);
@@ -29875,7 +29915,7 @@ bool qLateGrows(Col c,ulong flip,const double[8] m){
 bool qLateMay(uint more){
 	import core.bitop : bsr;
 	if(!qLateOn||qLateWorks||qPaying||qPhantom||qWhole||qProjecting||qAtOnce||qMasked||qForks.length||qWaits||qOwed||qDense||qLazy.on||!qN) return false;
-	return qLateAlways||!qExactly(bsr(qN)+more);
+	return qLateAlways||!qSmall(bsr(qN)+more);
 }
 // Whether a gate waits from here on, the first one on its qubit.
 bool qLateBegins(Col c,ulong flip,const double[8] m){
@@ -31093,22 +31133,39 @@ immutable double[8] qY=[0,0, 0,-1, 0,1, 0,0];
 immutable double[8] qZ=[1,0, 0,0, 0,0, -1,0];
 immutable double[8] qX=[0,0, 1,0, 1,0, 0,0];
 double[8] qTurnAll(Amp f){ return [f.re,f.im, 0,0, 0,0, f.re,f.im]; }
-double[8] qRotX(double phi){ immutable c=cos(0.5*phi), s=sin(0.5*phi); return [c,0, 0,-s, 0,-s, c,0]; }
-double[8] qRotY(double phi){ immutable c=cos(0.5*phi), s=sin(0.5*phi); return [c,0, -s,0, s,0, c,0]; }
-double[8] qRotZ(double phi){ immutable c=cos(0.5*phi), s=sin(0.5*phi); return [c,-s, 0,0, 0,0, c,s]; }
+// (An amplitude times cos(π/2), which is 6e-17, is nothing: the simulator leaves it out.)
+double qPartOf(double x){ return fabs(x)<=1e-15?0:x; }
+double[8] qRotX(double phi){ immutable c=qPartOf(cos(0.5*phi)), s=qPartOf(sin(0.5*phi)); return [c,0, 0,-s, 0,-s, c,0]; }
+double[8] qRotY(double phi){ immutable c=qPartOf(cos(0.5*phi)), s=qPartOf(sin(0.5*phi)); return [c,0, -s,0, s,0, c,0]; }
+double[8] qRotZ(double phi){ immutable c=qPartOf(cos(0.5*phi)), s=qPartOf(sin(0.5*phi)); return [c,-s, 0,0, 0,0, c,s]; }
 pragma(inline,true) Amp qEntry(const double[8] m,size_t to,size_t from){ return Amp(m[2*(2*to+from)],m[2*(2*to+from)+1]); }
+// The factor for an angle, rounded as the simulator rounds it: from more digits. (Loops ask for the same one again.)
+Amp qExpi(double phi){
+	static import core.stdc.math;
+	static double last; static Amp known;
+	if(phi!=last){
+		last=phi;
+		// (That takes some hundred nanoseconds. So only in a small state, and not after many operations: see `qExactly`.)
+		immutable left=qExactLeft; // (looked at once: several threads can be here)
+		if(left&&qN<1<<qExactBits){ qExactLeft=left-1; known=Amp(cast(double)core.stdc.math.cosl(phi),cast(double)core.stdc.math.sinl(phi)); }
+		else known=Amp(cos(phi),sin(phi));
+	}
+	return known;
+}
 void qPhase(double phi,Col mask){
-	immutable c=cos(phi), s=sin(phi);
+	immutable f=qExpi(phi), c=f.re, s=f.im;
 	if(mask !is null&&mask.late&&!qLateWorks&&qLateGate(mask,1,[1,0, 0,0, 0,0, c,s])) return;
 	if(qAsideCount&&mask !is null&&mask.aside){ if(qAsideGate(mask,1,[1,0, 0,0, 0,0, c,s])) return; qWant(mask); }
 	qProfile("phase");
 	if(mask is null||mask is qPart){
 		// On all rows, or on those of the second run: a factor.
+		qOwedFirst();
 		if(mask is null) qScale[0]=qTimes(qScale[0],Amp(c,s));
 		qScale[1]=qTimes(qScale[1],Amp(c,s));
 		qProfile(null);
 		return;
 	}
+	qOwedFirst();
 	qReal();
 	immutable n=qN;
 	auto m=qRead(mask);
@@ -31146,7 +31203,7 @@ struct QTable(T){
 }
 Amp qTurn(lazy double phi){
 	immutable g=slqGhost;
-	try{ immutable x=phi; return Amp(cos(x),sin(x)); }
+	try return qExpi(phi);
 	catch(SlqError e){ slqGhost=g; if(qTurnFailed is null) qTurnFailed=e; return Amp(1,0); }
 }
 void qTurned(){ if(qTurnFailed !is null){ auto e=qTurnFailed; qTurnFailed=null; throw e; } }
@@ -31703,11 +31760,13 @@ void qGate(Col c,long tm,const double[8] m,Col mask){
 		qProfile("gates without pairing");
 		if(diag&&mask is null&&c is qPart){
 			// A factor for each of the two runs.
+			if(!qQuarter(qEntry(m,0,0))||!qQuarter(qEntry(m,1,1))) qOwedFirst();
 			qScale[0]=qTimes(qScale[0],qEntry(m,0,0));
 			qScale[1]=qTimes(qScale[1],qEntry(m,1,1));
 			qProfile(null);
 			return;
 		}
+		if(anti&&!(qQuarter(qEntry(m,0,1))&&qQuarter(qEntry(m,1,0)))) qOwedFirst();
 		if(anti&&mask is null&&c is qPart&&qGhost&&!qLazy.on){
 			// The runs change places, which, as the second is the first again, is that they change factors.
 			immutable s0=qScale[0], s1=qScale[1];
@@ -31716,6 +31775,7 @@ void qGate(Col c,long tm,const double[8] m,Col mask){
 			qProfile(null);
 			return;
 		}
+		qOwedFirst();
 		qReal();
 		if(anti){
 			// Every row of the mask gets the other value: if these are all
@@ -31774,7 +31834,7 @@ void qGate(Col c,long tm,const double[8] m,Col mask){
 	}
 	qSplitBy(c);
 	if(mask is null&&qN>=qLateLeast&&qLateBegins(c,1,m)){ qProfile(null); return; }
-	if(mask !is null) qPlain();
+	if(mask !is null) qPlain(); else qOwedFirst();
 	// What is owed to the amplitudes of each run goes into the matrix.
 	double[8] em;
 	foreach(t;0..2) foreach(side;0..2){
@@ -32085,7 +32145,7 @@ void qGateInRun(Col c,uint shift,ulong flip,const double[8] m,Col mask,bool qubi
 	qGateAlone(c,shift,flip,m,mask,qubit);
 }
 void qGateAlone(Col c,uint shift,ulong flip,const double[8] m,Col mask,bool qubit){
-	if(mask !is null) qPlain();
+	if(mask !is null) qPlain(); else qOwedFirst();
 	if(c is qConst) qConst=null;
 	if(c.slot==size_t.max) slqFail("internal error: a gate on a column without a place");
 	size_t at=0;
@@ -32476,7 +32536,8 @@ bool qOwe(Col c,ulong flip,const double[8] m,bool qubit,scope QIf[] when...){
 // Whether something can wait at all; sees to it that there is room for two tasks more.
 bool qMoreRoom(){
 	if(qAtOnce) return false;
-	if(qOwed+2>qTasks.length) qPay(true,true);
+	if(qOwed+3>qTasks.length) qPay(true,true);
+	if(qFull) qOwedFirst();
 	return qFull;
 }
 void qCheckFull(){
@@ -32515,6 +32576,7 @@ void qTurnTwo(Col a,uint shiftA,ulong flipA,Col b,uint shiftB,ulong flipB,ref co
 	}
 	if(!qPhantom&&(qOwed||qMayWait()&&qFindFull())&&qOweBits(a,flipA,b,flipB,f)) return;
 	qNarrowNow();
+	qOwedFirst();
 	qReal();
 	qWrites=false;
 	immutable n=qN;
@@ -32610,6 +32672,7 @@ void qPhaseWhere(Col c,uint bits,long v,bool at,Amp f){
 	// (The rows that the state has, and those that gates that wait on bits that are the same in all rows yet will make.)
 	immutable uint known=(qN?bsr(qN):0)+qFullNews;
 	if(!late&&(qExactly(known)||qPhantom||!c.isLive||bits<2||bits>62||(cast(ulong)v&~all)!=0)){
+		qOwedFirst();
 		cast(void)qRowsLater!qPointRows(null,c,v,at,f);
 		return;
 	}
@@ -32670,7 +32733,7 @@ void qGateIf(Col c,uint shift,ulong flip,bool qubit,const double[8] m,scope QIf[
 	Col mask=null;
 	scope(exit) if(mask !is null) qRelease(mask);
 	if(!diag&&!swap) mask=qNew();
-	if(diag) qReal(); else if(swap) qNeedBits(c,flip); else qNeed(mask,null);
+	if(diag){ qOwedFirst(); qReal(); }else if(swap) qNeedBits(c,flip); else qNeed(mask,null);
 	qWrites=false;
 	immutable n=qN;
 	static struct Asked{ Read of; ulong mask, value; }
@@ -32698,6 +32761,8 @@ void qGateIf(Col c,uint shift,ulong flip,bool qubit,const double[8] m,scope QIf[
 bool qOweRows(void delegate(size_t,size_t) rows){
 	if(qOwed==qTasks.length) qPay(true,true);
 	if(qAtOnce||qPhantom||!qOwed&&(qN<qFullFrom||!qFindFull())) return false;
+	qOwedFirst();
+	if(qOwed==qTasks.length) qPay(true,true);
 	auto t=&qTasks[qOwed++];
 	t.bit=0; t.pair=qNoBit; t.rows=rows; t.care=t.value=0;
 	return true;
@@ -32748,10 +32813,19 @@ enum uint qPassBits=14, qFarBits=qPassBits-9;
 __gshared uint qPassMost=qPassBits; // (fewer for tests of what several passes do)
 // Rounding depends on the order of what is done and on how. In a small state, of which somebody may look at every digit,
 // every gate is done by itself and as it is without waiting. A state of 2^12 rows or more, or one that becomes that large, is
-// not looked at like that: gates change places in it, and what they have in common is done once.
+// not looked at like that: gates change places in it, and what they have in common is done once. Nor is what comes after many
+// operations on small states: a program that goes on for long is to be quick. (After 32,768 of them; one on more than 256 rows
+// counts as many times that much. That is a few milliseconds. `SLQ_EXACT`: another number.)
 enum uint qExactBits=12;
-__gshared bool qExact, qRough;      // the former for the passes that are done now; the latter: never (for tests of the others)
-bool qExactly(uint known){ return known<qExactBits&&!qRough; }
+__gshared bool qExact, qRough;      // the former for the passes that are done now; the latter: no state is small (for tests of what is done in others)
+__gshared size_t qExactMost=1<<15, qExactLeft=1<<15;
+bool qSmall(uint known){ return known<qExactBits&&!qRough; }
+bool qExactly(uint known,size_t operations=1){
+	if(known>=qExactBits||qRough||!qExactLeft) return false;
+	immutable cost=operations*(1+(size_t(1)<<known>>8));
+	qExactLeft-=cost<qExactLeft?cost:qExactLeft;
+	return true;
+}
 enum size_t qPassRows=size_t(1)<<qPassBits;
 struct QPass{
 	uint bits;                 // a block has 2^bits places
@@ -33176,9 +33250,11 @@ uint qTurnTogether(QPass* p,QStep[] steps,uint bits){
 	uint made=0, kept=0;
 	size_t about=0;  // the bits of a place that those which are kept ask for
 	double work=0;   // to how much of the rows they do something
+	// (Their product takes as long to make as it takes to go through some thousand rows several times.)
+	immutable enough=1+32768.0/(cast(double)qN*(size_t(1)<<(p.bits-p.old)));
 	void give(){
 		if(!kept) return;
-		if(work>1){
+		if(work>enough){
 			if(p.turned==p.turns.length){ immutable had=p.turns.length; qMore(p.turns,had+1,true); foreach(ref x;p.turns[had..$]) x=null; }
 			if(!p.turns[p.turned]) p.turns[p.turned]=qTurnsNew();
 			auto t=p.turns[p.turned++];
@@ -33294,6 +33370,7 @@ void qPlanRounds(QPass* p){
 	foreach(ref s;p.planned[0..p.grown]) parts+=work(s,true);
 	foreach(ref r;p.rounds[0..p.roundCount]){ if(r.low<r.bits) parts+=25; foreach(ref s;p.planned[r.from..r.upto]) parts+=work(s,false); }
 	if(parts>=all) p.roundCount=0;
+	p.rawCount=0; // (once: a pass that `qMovePass` has begun is done again if the statement after it does not fit)
 }
 // A block, all of whose places are there, goes through its rounds.
 void qDoRounds(size_t number,const(long)* row,double* re,double* im){
@@ -35094,7 +35171,7 @@ void qPay(bool more=false,bool many=false,size_t tail=size_t.max,bool summed=fal
 	qOwed=0;
 	immutable uint had=bsr(qN), known=had+qFullNews;
 	qFullNews=0;
-	qExact=qExactly(known);
+	qExact=qExactly(known,count)||known<5&&!qRough; // (with so few rows it takes longer to plan more than that)
 	int[64] now=-1;
 	foreach(b;0..had) now[b]=b;
 	bool[qTasks.length] done;

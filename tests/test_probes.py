@@ -437,8 +437,10 @@ class ProbeTests(unittest.TestCase):
 
     def superposed(self, source, calls, tag):
         # As it is; with the checks of the runtime, and gates that wait in small states, too, and rows narrowed
-        # wherever columns have gone; and with every loop on several threads and every sort through buckets.
+        # wherever columns have gone; as after many operations, when nothing is done to the last digit any more; and with every
+        # loop on several threads and every sort through buckets.
         for settings in ({}, {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "2", "SLQ_NARROW_WORDS": "0", "SLQ_REUSE": "1"}, {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "0"},
+                         {"SLQ_CHECK": "1", "SLQ_EXACT": "0"},
                          {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "4", "SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2", "SLQ_BUCKET_ROWS": "2"}):
             with self.subTest(settings=settings):
                 differential.compare_expressions(self, self.tools, self.work, PROBES, [source], calls, tag, settings)
@@ -1921,6 +1923,12 @@ class ProbeTests(unittest.TestCase):
                 ran = subprocess.run([self.tools.slq2d, f"--run=t{k}()", "turnedknown.slq"], cwd=PROBES, text=True, capture_output=True, check=True)
                 self.assertRegex(ran.stdout, r"^ √(1\.0000000|0\.9999999|1\.0000001) · \|\[1(,1){13}\]⟩\s*$")
 
+    def test_a_pass_that_is_done_again_without_the_next_statement(self):
+        for call in ("first(7)", "first(9)", "second(7)", "second(9)"):
+            with self.subTest(call=call):
+                ran = subprocess.run([self.tools.slq2d, f"--run={call}", "lastpass.slq"], cwd=PROBES, text=True, capture_output=True, check=True)
+                self.assertRegex(ran.stdout, r"^ √(1\.0000000|0\.9999999|1\.0000001) · \|\(0,0\)⟩\s*$")
+
     def test_gates_that_wait_in_states_that_are_not_full(self):
         import os
         import subprocess
@@ -1954,6 +1962,12 @@ class ProbeTests(unittest.TestCase):
             with self.subTest(program=number):
                 wrong, refused = random_late.compare(silq, slq2d, number)
                 self.assertTrue(refused or not wrong, wrong)
+
+    def test_every_digit_of_small_states(self):
+        # Programs that tests/random_digits.py makes up: in a state of fewer than 4,096 rows, every amplitude is what the simulator computes.
+        import random_digits
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        self.assertEqual(random_digits.compare(silq, slq2d, list(range(1, 61))), [])
 
     def test_functions_of_gates(self):
         calls = [*(f"t{k}()" for k in range(1, 8)), *(f"g{k}()" for k in range(1, 6)), *(f"v{k}()" for k in range(1, 7)), *(f"e{k}(1,0)" for k in (1, 2, 3, 4, 5, 7, 8, 9)), "e6(0,1)"]

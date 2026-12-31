@@ -184,20 +184,22 @@ def compare(silq, slq2d, number, runs=60, options=(), path=None):
             path = os.path.join(work, f"p{number}.slq")
         with open(path, "w", encoding="utf-8") as file:
             file.write(program(number))
-        ran = [subprocess.run(tool + ["--run", f"--repeat={runs}", path], capture_output=True, text=True, timeout=900, check=False)
-               for tool in ([silq], [slq2d, "--dflags=-O0", *options])]
+        # (slq2d also as it does what comes after many operations, and in larger states: SLQ_EXACT=0.)
+        ran = [subprocess.run(tool + ["--run", f"--repeat={runs}", path], capture_output=True, text=True, timeout=900, check=False, env={**os.environ, **settings})
+               for tool, settings in (([silq], {}), ([slq2d, "--dflags=-O0", *options], {}), ([slq2d, "--dflags=-O0", *options], {"SLQ_EXACT": "0"}))]
     if any(run.returncode for run in ran):
-        return [f"{'silq' if ran[0].returncode else 'slq2d'} fails: " + (ran[0].stderr if ran[0].returncode else ran[1].stderr)[:600]], 0
-    theirs, ours = (outcomes(run.stdout) for run in ran)
+        return [f"{'silq' if ran[0].returncode else 'slq2d'} fails: " + next(run.stderr for run in ran if run.returncode)[:600]], 0
+    theirs, *all_ours = (outcomes(run.stdout) for run in ran)
     wrong = []
-    for what in sorted(set(theirs) | set(ours)):
-        a, b = theirs.get(what, {}), ours.get(what, {})
-        times = sum(a.values()) if a else 0, sum(b.values()) if b else 0
-        if a and b and set(a) != set(b):
-            wrong.append(f"after {what}:\n{next(iter(a))[:700]}\n---\n{next(iter(b))[:700]}")
-        elif abs(times[0] - times[1]) > 5 * sum(times) ** 0.5:
-            wrong.append(f"{what} was found {times[0]} times by silq and {times[1]} times by slq2d")
-    return wrong, len(set(theirs) & set(ours))
+    for ours, how in zip(all_ours, ("", " with SLQ_EXACT=0")):
+        for what in sorted(set(theirs) | set(ours)):
+            a, b = theirs.get(what, {}), ours.get(what, {})
+            times = sum(a.values()) if a else 0, sum(b.values()) if b else 0
+            if a and b and set(a) != set(b):
+                wrong.append(f"after {what}{how}:\n{next(iter(a))[:700]}\n---\n{next(iter(b))[:700]}")
+            elif abs(times[0] - times[1]) > 5 * sum(times) ** 0.5:
+                wrong.append(f"{what} was found {times[0]} times by silq and {times[1]} times by slq2d{how}")
+    return wrong, len(set(theirs) & set(all_ours[0]))
 
 
 def main():
