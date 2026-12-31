@@ -37999,6 +37999,14 @@ version(linux) struct CollectLate{
 		thread=pthread_t.init;
 	}
 }
+// What is in the way of a file of this name, if anything is.
+string cannotWrite(string path){
+	import std.file : exists, isDir;
+	import std.path : dirName;
+	if(exists(path)) return isDir(path)?"it is a directory":null;
+	auto folder=dirName(path);
+	return !exists(folder)?"there is no directory "~folder:!isDir(folder)?folder~" is no directory":null;
+}
 int main(string[] args){
 	import util.optparse;
 	import std.file: exists;
@@ -38141,6 +38149,10 @@ int main(string[] args){
 		.add!("check")((bool v){ cli.check=v; return 0; })
 		.parse(args);
 	if(r) return r<0?0:unsupportedOption?3:1;
+	foreach(path;[cli.emitPath=="-"?null:cli.emitPath,cli.exePath,cli.jsonOut=="-"?null:cli.jsonOut]) if(path.length) if(auto why=cannotWrite(path)){
+		stderr.writeln("slq2d: cannot write ",path,": ",why);
+		return 1;
+	}
 	auto files=args[1..$];
 	// (`--match-silq file.slq` for a program that is none of Silq: the file is no program to run then.)
 	immutable machine=cli.useStdin&&cli.stdinLanguage!="silq"||files.any!(f=>f.extension==".hqir"||f.extension.startsWith(".qasm"));

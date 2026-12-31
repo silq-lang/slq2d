@@ -201,6 +201,17 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(first, again)
         self.assertEqual(set(first[1].split()), {"0", "1"})
 
+    def test_what_cannot_be_written(self):
+        folder = self.work / "folder"
+        folder.mkdir()
+        (self.work / "file").write_text("", encoding="utf-8")
+        (self.work / "one.hqir").write_text("", encoding="utf-8")
+        for option in ("--exe", "--emit-d", "--error-json"):
+            for path, why in ((folder, "it is a directory"), (folder / "no" / "x", f"there is no directory {folder / 'no'}"), (self.work / "file" / "x", f"{self.work / 'file'} is no directory")):
+                for program in ("other.slq", "one.hqir"):
+                    with self.subTest(option=option, path=str(path), program=program):
+                        self.assertEqual(self.run_tool(self.tools.slq2d, f"{option}={path}", program), (1, "", f"slq2d: cannot write {path}: {why}\n"))
+
     def test_generated_d_can_be_kept(self):
         code, text, _ = self.run_tool(self.tools.slq2d, "--emit-d", "other.slq")
         self.assertEqual(code, 0)
