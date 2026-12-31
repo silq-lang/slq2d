@@ -1,9 +1,13 @@
 // The same where the result type is a union, and in functions.
 // (19 of these fail.)
-def f1(){ b:=30; return [i%100 for i in b*3..b+11]; }
-def f2(){ b:=30; return ([i%100 for i in b*3..b+11],1); }
-def f3(){ b:=30; x:=[i%100 for i in b*3..b+11]; return x; }
-def f4(){ b:=30; x:=[i%100 for i in b*3..b+11]; return (x,1); }
+def p1(b:!ℕ){ return [i%100 for i in b*3..b+11]; }
+def f1()⇒p1(30);
+def p2(b:!ℕ){ return ([i%100 for i in b*3..b+11],1); }
+def f2()⇒p2(30);
+def p3(b:!ℕ){ x:=[i%100 for i in b*3..b+11]; return x; }
+def f3()⇒p3(30);
+def p4(b:!ℕ){ x:=[i%100 for i in b*3..b+11]; return (x,1); }
+def f4()⇒p4(30);
 def f5(){ b:=30; x:=[i%100 for i in b*3..b+11]; return 1; }
 def g(b:!ℕ){ return [i%100 for i in b*3..b+11]; }
 def f6()⇒g(30);
@@ -15,13 +19,18 @@ def k(b:!ℕ){ c:=b+1; if b=3 { return [i%100 for i in c*3..c+11]; } return [i%1
 def f10()⇒k(30);
 def f11()⇒k(3);
 def f12(){ b:=30; x:=if 1==1 then [i%100 for i in b*3..b+11] else [1]; return x; }
-def f13(){ b:=30; x:=[[i%100 for i in b*3..b+11] for j in 0..2]; return x; }
-def f14(){ b:=30; return [[i%100 for i in b*3..b+11] for j in 0..2]; }
-def f15(){ b:=30; return [[i%100 for i in b*3..b+11] for j in 0..0]; }
+def p13(b:!ℕ){ x:=[[i%100 for i in b*3..b+11] for j in 0..2]; return x; }
+def f13()⇒p13(30);
+def p14(b:!ℕ){ return [[i%100 for i in b*3..b+11] for j in 0..2]; }
+def f14()⇒p14(30);
+def p15(b:!ℕ){ return [[i%100 for i in b*3..b+11] for j in 0..0]; }
+def f15()⇒p15(30);
 def f16(){ b:=30; return [i%100 for i in b*3..b+11]:!ℕ[]; }
 def f17():!ℕ[]{ b:=30; return [i%100 for i in b*3..b+11]; }
-def f18(){ b:=30; q:=H(0:𝔹); return (q,[i%100 for i in b*3..b+11]); }
-def f19(){ b:=30; q:=H(0:𝔹); x:=[i%100 for i in b*3..b+11]; return (q,x); }
+def p18(b:!ℕ){ q:=H(0:𝔹); return (q,[i%100 for i in b*3..b+11]); }
+def f18()⇒p18(30);
+def p19(b:!ℕ){ q:=H(0:𝔹); x:=[i%100 for i in b*3..b+11]; return (q,x); }
+def f19()⇒p19(30);
 def bo(n:!ℕ)⇒[[i for i in 4..n] for j in 0..n];
 def f20()⇒bo(3);
 

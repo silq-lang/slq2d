@@ -390,6 +390,7 @@ What is classical in a block under a quantum condition runs, as in the simulator
 - A function value prints as `<func>`, a type as `_`.
 - `print` in a function prints the value as HQIR has it, which has no type: a value of a type without classical or quantum parts, as `never[]`, prints as `()`, and an `ℝ` that holds an integer that it was given (which the simulator prints as `2`) as `2.0`, in the result as well.
 - `dump()` does nothing, and `exit()` fails as what fails in HQIR, with `Aborted`.
+- A call in a type, as in `x:𝔹^f(n)`, is made more often than in the simulator, which shows if `f` prints something.
 - `silq --compile` writes no check for a `forget` of a classical value or for a classical value on the left of a definition (`forget(g=dup(h))`, `dup(measure(x)):=1`), nor for `pun` to `ℤmod[n]` of a value that is not below `n`, nor for a closure that is taken apart by the reverse of another function than the one that made it: there, such programs go on where the simulator fails.
 - What a type or an argument computes is computed as often as the HQIR computes it, which can be more often than in the simulator, and hqir can make it less often: that shows if it prints.
 - Where the simulator cannot reverse a function (a classical variable that is defined again) the HQIR has the reverse, and the program runs.
@@ -405,7 +406,7 @@ What is classical in a block under a quantum condition runs, as in the simulator
 | `sums`: sums of two registers of 9 qubits | 262,144 | 15,961 | 0.070 | 2.04 |
 | `walk`: a quantum walk, 200 steps | 360 | 2,419 | 0.011 | 0.011 |
 
-`tests/test_hqir.py` compares both kinds of HQIR with the simulator on tests of Silq's suite. Of the 3,089 files of that suite at the pinned commit that run something, through `hqir -O3 --dump`: 2,811 print what the simulator prints; 84 are random with outputs in common and 10 without (they have many outcomes); 59 Silq does not compile, and hqir refuses 11 (7 without a main function and 4 with the fixed-point functions); the 114 others are the differences above. Through `silq --compile`: 2,825 and 81, 10 random without outputs in common, 59 that Silq does not compile, and 114 with these differences.
+`tests/test_hqir.py` compares both kinds of HQIR with the simulator on tests of Silq's suite. Of the 3,146 files of that suite at the pinned commit that run something, through `hqir -O3 --dump`: 2,866 print what the simulator prints; 84 are random with outputs in common and 10 without (they have many outcomes); 59 Silq does not compile, and hqir refuses 11 (7 without a main function and 4 with the fixed-point functions); the 116 others are the differences above. Through `silq --compile`: 2,882 and 75, 14 random without outputs in common, 59 that Silq does not compile, and 116 with these differences.
 
 For tests, the environment can turn parts off: `SLQ2D_HQ_MERGE=0` (no calls made one; `=why` says which stay apart, and why), `SLQ2D_HQ_MEMO=0` (nothing kept), `SLQ2D_HQ_PAIRS=0` (uncomputations made), `SLQ2D_HQ_FORGETS=0` (forgets left as they are), `SLQ2D_HQ_BITS=0` (a program without a superposition runs on a state), `SLQ2D_HQ_NATIVE=0` (functions for arrays run as they are written), `SLQ2D_HQ_OWNED=0` (an array that changes is always copied), `SLQ2D_HQ_SHORT=0` (functions without qubits run as any other), `SLQ2D_HQ_PRINT=0` (no print function made; `=show` writes what Silq's writer made to standard error). `SLQ2D_HQ_DUMP=f` writes the function `f` as slq2d has it, after the forgets, and `SLQ2D_HQ_DUMPV='f|v'` its variant `v` (`f`, `q`, `r`, `c`, `a`, `g`, `b`), to standard error; `SLQ2D_HQ_EFFECTS=1` how many functions can fail or print. With `SLQ_HQ_PROFILE=1` the program counts the statements that each lowered function runs, and writes the forty that ran most to standard error, with the memory in use, the calls that are remembered, the kinds of statements, the calls from where into classical parts, the functions that are running and the calls made most: at the end, at an abort, and as it runs, at 2^28 statements and at each doubling (`SLQ_HQ_PROFILE=20`: from 2^20 on). The constants of a function are not counted: they are there when it starts.
 
@@ -479,7 +480,7 @@ Circuits of [QASMBench](https://github.com/pnnl/QASMBench) (the number at the en
 
 Where the last column says "more than", qblaze was stopped then. `ising`, `dnn` and `qft` measure all their qubits, which is what the few rows come from: without the measurements, or where nothing separates the qubits (`vqe_n24` takes over 400 s in both), a state has the rows that it has. `bench/qasm.py FILE.qasm …` measures this, on one thread and on each power of two up to the number of processors, and `--bits` with only the outcomes; qblaze's side is the program `words` in `bench/circuits/qblaze`, see [there](#large-states).
 
-Of the 3,089 files of Silq's own suite that run something, 2,766 print what the simulator prints when they come here as what `hqir -O3 --qasm` writes, with `--match-silq`; 64 are random with outputs in common and 9 without. 59 Silq does not compile, and for 60 others hqir writes no OpenQASM; 36 fail in the simulator, which a circuit does not say; 94 differ as the HQIR does (see above), and in one a last digit is another where it is a tie.
+Of the 3,146 files of Silq's own suite that run something, 2,822 print what the simulator prints when they come here as what `hqir -O3 --qasm` writes, with `--match-silq`; 64 are random with outputs in common and 9 without. 59 Silq does not compile, and for 59 others hqir writes no OpenQASM; 36 fail in the simulator, which a circuit does not say; 96 differ as the HQIR does (see above), and in one a last digit is another where it is a tie.
 
 For tests, the environment can turn parts off: `SLQ2D_QASM_TABLE=0` (everything is D code), `SLQ_QASM_WAIT=0` (no gate waits), `SLQ_QASM_FUSE=0` (none are put together), `SLQ_QASM_LATE=0` (each is done as soon as it can be; `1`: they are late also in programs of ten qubits and fewer, which are not worth it otherwise), `SLQ_QASM_BASES=0` (qubits stay in the basis that they are in; `1`: whether another one is better is looked at before each gate under conditions), `SLQ_QASM_MOVES=1` (every list that changes qubits moves the rows of a full state, not only one with 64 `X` under conditions or a sum in it). `SLQ_QASM_SHOW=1` writes the table that runs to standard error.
 
@@ -528,15 +529,15 @@ The tests compare slq2d with the simulator; they skip if one of the two is missi
 
 `tests/differential.py` is the harness and can be loaded by other projects. With `SLQ2D_STATES=1` in its environment, slq2d translates every function as one that works on the whole state, as if it had a gate in it, which makes any program a test of that translation as well.
 
-`tests/survey.py` runs a whole directory of `.slq` files through both tools, each file with the options its `// args:` line asks for (or only the files that are named after the directory, the records and the number of jobs). On Silq's own `test/` directory at the pinned commit (4,717 files, of which 3,373 run something):
+`tests/survey.py` runs a whole directory of `.slq` files through both tools, each file with the options its `// args:` line asks for (or only the files that are named after the directory, the records and the number of jobs). On Silq's own `test/` directory at the pinned commit (4,789 files, of which 3,429 run something):
 
 | outcome | files |
 |---|---:|
-| same output and exit status, and the same errors with their places and calls | 3,273 |
+| same output and exit status, and the same errors with their places and calls | 3,327 |
 | same output and exit status, another message or place of the error | 0 |
 | different output or exit status | 0 |
 | the generated D does not compile, or runs too long | 0 |
-| random, and some output of slq2d is one of the simulator's | 98 |
+| random, and some output of slq2d is one of the simulator's | 100 |
 | random, and no output of the one was seen from the other | 2 |
 | refused by slq2d | 0 |
 

@@ -1,7 +1,9 @@
 // Lengths that are no numbers, of what comprehensions make.
 // (12 of these fail.)
-def f1(){ b:=2^65; return [i%100 for i in b*3..b+11]; }
-def f2(){ b:=30; return [i%100 for i in b*3..b+11]; }
+def p1(b:!ℕ){ return [i%100 for i in b*3..b+11]; }
+def f1()⇒p1(2^65);
+def p2(b:!ℕ){ return [i%100 for i in b*3..b+11]; }
+def f2()⇒p2(30);
 def f3(){ b:=30; return [i%100 for i in [b*3..2..b+11)]; }
 def f4(){ b:=30; x:=[i%100 for i in [b*3..2..b+11)]; return x.length; }
 def f5(){ b:=30; for i in [b*3..2..b+11) { print(i); } return 1; }

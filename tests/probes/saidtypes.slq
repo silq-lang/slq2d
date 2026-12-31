@@ -1,0 +1,32 @@
+// What is said about the type of a value that a union has no member for, and about slices that cannot be.
+def h(k:!ℕ,l:!ℕ):⋃[n:!ℕ][m:!ℕ]. !𝔹^n×!𝔹^m⇒(vector(k,1:!𝔹),vector(l,0:!𝔹));
+def u1(){ y:=h(3,0) coerce ⋃[n:!ℕ]. !𝔹[]×!𝔹^(n+1); }
+def u2(){ y:=h(0,1) coerce ⋃[n:!ℕ]. !𝔹^(n+1)×!𝔹[]; }
+def i(k:!ℕ,l:!ℕ):⋃[n:!ℕ]. !𝔹^n×!ℕ⇒(vector(k,1:!𝔹),l);
+def u5(){ y:=i(1,7) coerce ⋃[n:!ℕ]. !𝔹^(n+2)×!ℕ; }
+def j(k:!ℕ,l:!ℕ):⋃[n:!ℕ]. !𝔹^n×!𝔹^(2·n)⇒(vector(k,1:!𝔹),vector(l,0:!𝔹)) coerce ⋃[n:!ℕ]. !𝔹^n×!𝔹^(2·n);
+def u7(){ y:=j(2,4) coerce ⋃[n:!ℕ]. !𝔹^(n+3)×!𝔹[]; }
+def v1(){ y:=vector(1,0:!𝔹) coerce ⋃[n:!ℕ]. !𝔹^(n+2); }
+def v2(){ x:=[0:!𝔹]; y:=x coerce ⋃[n:!ℕ]. !𝔹^(n+2); }
+def v3(){ x:=[0:!𝔹]:!𝔹[]; y:=x coerce ⋃[n:!ℕ]. !𝔹^(n+2); }
+def v4(){ x:=[0:!𝔹]:!𝔹[]; x~=[1:!𝔹]; y:=x coerce ⋃[n:!ℕ]. !𝔹^(n+3); }
+def v5(n:!ℕ){ x:=vector(n,0:!𝔹); y:=x coerce ⋃[n:!ℕ]. !𝔹^(n+3); }
+def v6(x:!𝔹[]){ y:=x coerce ⋃[n:!ℕ]. !𝔹^(n+3); }
+def v7(){ v6([1,0]); }
+def v8(){ x:=vector(3,0:!𝔹); y:=x[0..1] coerce ⋃[n:!ℕ]. !𝔹^(n+3); }
+def v9(){ x:=vector(3,0:!𝔹):!𝔹[]; y:=x[0..1] coerce ⋃[n:!ℕ]. !𝔹^(n+3); }
+def v10(){ x:=[0:!𝔹]:!𝔹[]; y:=(x~x) coerce ⋃[n:!ℕ]. !𝔹^(n+3); }
+def s1(){ x:=[]:!ℕ[]; return dup(x[1..x.length]); }
+def s2(){ x:=[1]:!ℕ[]; return dup(x[1..x.length]); }
+def g[τ:*](x:τ){ return x; }
+def s3(){ x:=[]:!ℕ[]; return g(x[1..x.length]); }
+def s4(){ x:=[]:!ℕ[]; y:=[1,2]:!ℕ[]; return (dup(y[1..y.length]),g(x[1..x.length])); }
+def s5(){ x:=vector(2,0:𝔹):𝔹[]; y:=dup(x[3..x.length]); return (x,y); }
+def s6(n:!ℕ){ x:=vector(n,0:!𝔹); return dup(x[1..x.length]); }
+def s7(){ return s6(0); }
+def s8(){ x:=[]:!ℕ[]; y:=x[1..x.length]; return y; }
+def s9(){ x:=[]:!ℕ[]; print(x[1..x.length]); }
+def s10(){ x:=[]:!ℕ[]; y:=[3]:!ℕ[]; return (x[1..x.length],y)[1]; }
+def h1(x:!ℕ[]):!ℕ{ if x.length=0{ return 0; } return x[0]+h1(x[1..x.length]); }
+def s11() ⇒ h1([1,2,3]);
+def s12(){ x:=[]:!𝔹[]; return measure(x[1..x.length]:𝔹[]); }

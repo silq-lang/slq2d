@@ -1317,6 +1317,34 @@ class ProbeTests(unittest.TestCase):
         differential.compare_failures(self, self.tools, PROBES, "stated.slq", [(f"s{k}()", said) for k, said in
                                       ((16, "result of sub is negative"), (17, "division by zero"), (18, "result of sub is negative"))])
 
+    def test_calls_in_types_are_made_once(self):
+        # The simulator keeps what a call in a type gives: what the function prints, or dumps, is there once for each argument.
+        calls = [f"a{k}()" for k in range(1, 11)] + [f"b{k}()" for k in range(1, 18)] + [f"d{k}()" for k in range(1, 17) if k != 11] + [f"m{k}()" for k in range(1, 7)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["callsintypes.slq"], calls, "callsintypes")
+        differential.compare_failures(self, self.tools, PROBES, "callsintypes.slq", [("d11()", "assertion failure")])
+
+    def test_ranges_with_bounds_that_are_no_integers(self):
+        calls = [f"u{k}()" for k in range(1, 20) if k not in (11, 16)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["unevenranges.slq"], calls, "unevenranges")
+        differential.compare_failures(self, self.tools, PROBES, "unevenranges.slq", [("u11()", "division by zero"), ("u20()", "bad forget")])
+
+    def test_functions_that_take_a_tuple_backwards(self):
+        fails = (2, 4, 8, 10, 13)
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["wholetuple.slq"], [f"p{k}()" for k in range(1, 14) if k not in fails], "wholetuple")
+        differential.compare_failures(self, self.tools, PROBES, "wholetuple.slq", [(f"p{k}()", "bad forget") for k in fails])
+
+    def test_blocks_whose_type_does_not_mention_their_variables(self):
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["letsizes.slq"], [f"l{k}()" for k in range(1, 17)], "letsizes")
+
+    def test_values_that_a_union_has_no_member_for(self):
+        said = {"u1()": "`(!𝔹^3) × (!𝔹^0)` in `⋃[n:!ℕ]. !𝔹[] × !𝔹^(n + 1)`", "u5()": "`(!𝔹^1) × !ℕ` in `⋃[n:!ℕ]. !𝔹^(n + 2) × !ℕ`",
+                "u7()": "`(!𝔹^2) × (!𝔹^4)` in `⋃[n:!ℕ]. !𝔹^(n + 3) × !𝔹[]`", "v3()": "`!𝔹^1` in `⋃[n:!ℕ]. !𝔹^(n + 2)`", "v7()": "`!𝔹^2` in `⋃[n:!ℕ]. !𝔹^(n + 3)`"}
+        differential.compare_failures(self, self.tools, PROBES, "saidtypes.slq", [(call, f"cannot determine the value of `n` for a value of type {of}") for call, of in said.items()])
+        # (A function that is given a slice gets its type first, which can fail as the slice does: the slice says so.)
+        slices = [(f"s{k}()", "slice lower bound exceeds slice upper bound") for k in (1, 3, 4, 5, 7, 8, 9, 10, 12)]
+        differential.compare_failures(self, self.tools, PROBES, "saidtypes.slq", slices)
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["saidtypes.slq"], ["s2()", "s11()"], "saidtypes")
+
     def test_components_that_are_arrays(self):
         # An array that is put into another one is part of two values for the row where that is done, and of none of the next.
         for settings in ({}, {"SLQ_CHECK": "1", "SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2"}):
@@ -1692,11 +1720,11 @@ class ProbeTests(unittest.TestCase):
         # whole has the length that `coerce` says.
         negative = [*range(1, 5), 7, 8, 9, *range(13, 17), *range(18, 26), 29, 30, 34, 38, 40, 41, 42, 45, 47, 51, 52, 54, 56, 57]
         other = [5, 7, 9, 10, 13, 15, 16, 17, 20, 21, 22, *range(35, 41)]
-        self.superposed("typesizes.slq", [*(f"s{k}()" for k in range(1, 58) if k not in negative), *(f"l{k}()" for k in range(1, 41) if k not in other),
+        self.superposed("typesizes.slq", [*(f"s{k}()" for k in range(1, 58) if k not in negative and k != 50), *(f"l{k}()" for k in range(1, 41) if k not in other),
                                       *(f"u{k}()" for k in range(1, 7)), *(f"n{k}()" for k in range(5, 9))], "typesizes")
         differential.compare_failures(self, self.tools, PROBES, "typesizes.slq", [
             *((f"s{k}()", "result of sub is negative") for k in negative), *((f"l{k}()", "length mismatch for conversion to vector") for k in other),
-            *((f"n{k}()", "index out of bounds") for k in range(1, 5))])
+            *((f"n{k}()", "index out of bounds") for k in range(1, 5)), ("s50()", "length mismatch for conversion to vector")])
 
     def test_random_components_match_the_interpreter(self):
         import random_components

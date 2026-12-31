@@ -1,0 +1,24 @@
+// The type of a block does not mention its variables: what it is laid out as differs from what the value in it is.
+def z(n:!ℕ)mfree ⇒ let{ m:=n+1; } in vector(m,0:𝔹);
+def l1(){ x:=z(2); x[0]:=H(x[0]); return x; }
+def zq(n:!ℕ,const q:𝔹)qfree ⇒ let{ m:=n+1; } in vector(m,dup(q));
+def l2(){ q:=H(0:𝔹); x:=zq(2,q); return (q,x); }
+def l3(){ q:=H(0:𝔹); n:=2; x:=let{ m:=n+1; y:=vector(m,dup(q)); } in y; return (q,x); }
+def hall[k:!ℕ](x:𝔹^k)mfree{ for i in 0..k{ x[i]:=H(x[i]); } return x; }
+def l4(){ n:=2; x:=let{ m:=n+1; y:=hall(vector(m,0:𝔹)); } in y; return x; }
+def l5(){ n:=2; x:=let{ m:=n+1; } in hall(vector(m,0:𝔹)); return x; }
+def u(n:!ℕ)mfree ⇒ let{ m:=n+1; } in hall(vector(m,0:𝔹));
+def l6() ⇒ (u(1),u(2));
+def l7(){ q:=H(0:𝔹); x:=if q then let{ m:=2; } in vector(m,1:𝔹) else [0:𝔹,0:𝔹]; return (q,x); }
+def l8(){ q:=H(0:𝔹); n:=2; x:=if q then let{ m:=n+1; } in vector(m,1:𝔹) else vector(n+1,0:𝔹); return (q,x); }
+def w(n:!ℕ) ⇒ let{ m:=n+1; k:=2·m; } in 3:uint[k];
+def l9(){ x:=w(1); y:=x+1; return (x,y); }
+def l10(){ q:=H(0:𝔹); n:=2; x:=let{ m:=n+1; } in (dup(q) coerce uint[m]); return (q,x); }
+def l11(){ n:=2; return measure(let{ m:=n+1; } in hall(vector(m,0:𝔹))).length; }
+def p(n:!ℕ) ⇒ let{ m:=n+1; } in (vector(m,1),vector(n,2),let{ k:=m+1; } in vector(k,3));
+def l12() ⇒ p(1);
+def l13(){ (a,b,c):=p(2); return (a[2],b[1],c[3]); }
+def g(n:!ℕ)⇒λ(x:!ℕ).let{ m:=n+x; } in vector(m,x);
+def l14() ⇒ (g(1)(2),g(2)(1));
+def l15(){ xs:=[let{ m:=2; } in vector(m,i) for i in 0..3]; return xs; }
+def l16(){ q:=H(0:𝔹); xs:=[let{ m:=i+1; } in vector(m,dup(q)) for i in 0..3]; return (q,dup(xs[1]),xs); }

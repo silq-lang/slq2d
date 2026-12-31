@@ -10,7 +10,8 @@ def a7(i:!ℕ){ x:=[1,2,3]; (a:!ℝ^i)~(b):=x; return (a,b); }
 def b1(i:!ℕ){ x:=(true:!𝔹,H(0:𝔹)); (a:𝔹^i)~(b:𝔹^(2 sub i)):=x; return (a,b); }
 def b2(i:!ℕ){ y:=vector(2,0:𝔹); with { (l:𝔹^i)~(m,)~(r):=y; } do { m:=H(m); } return y; }
 // These fail: a part is longer than the whole; and of a part that has no type, that is said first.
-def f1(){ y:=vector(0,0:𝔹); i:=0; (l:𝔹^i)~(m,)~(r):=y; return (l,m,r); }
+def around(i:!ℕ){ y:=vector(i,0:𝔹); (l:𝔹^i)~(m,)~(r):=y; return (l,m,r); }
+def f1()⇒around(0);
 def f2(i:!ℕ){ y:=vector(0,0:𝔹); with { (l:𝔹^i)~(m,)~(r):=y; } do { m:=H(m); } return y; }
 def f3(i:!ℕ){ x:=(1,2.5); (a:!ℝ^i)~(b):=x; return (a,b); }
 def f4(i:!ℕ){ x:=(1,2,3); (a:!ℝ^i)~(b):=x; return (a,b); }

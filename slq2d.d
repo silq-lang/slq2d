@@ -2453,7 +2453,7 @@ final class Emitter{
 		if(auto fe=cast(ForExp)e){
 			auto r=fe.aggr.isRange();
 			immutable by=r?literalStep(r.step):0;
-			if(!r||!r.left||!r.right||by!=1&&by!=-1||fe.pattern) beyond();
+			if(!r||!r.left||!r.right||by!=1&&by!=-1||fe.pattern||!isInteger(r.left)||!isInteger(r.right)) beyond();
 			auto lo=calc(r.left,c), hi=calc(r.right,c);
 			if(r.leftExclusive) lo+=by;
 			if(r.rightExclusive) hi-=by;
@@ -3210,8 +3210,11 @@ final class Emitter{
 		// Arguments that the function consumes, and that the type which it has here takes as classical ones, `1` and `0` in
 		// `f(1,0) := y;` for an `f := g:!𝔹×!𝔹 !→mfree 𝔹×𝔹` of a `g` on qubits: the statement has their values, and what the reversed
 		// function gives back is forgotten as these.
+		// (`components`: the function takes them all as one tuple, as `f` of a `def f(x:𝔹×𝔹)mfree` does for `g(1,y):=g(1,0);`
+		// with `g:=f:!𝔹×𝔹 !→mfree 𝔹×𝔹`, and gives back that tuple.)
 		auto taken=oft.isConstForReverse.array;
-		bool given(size_t i){ return fc.length==taken.length&&!fc[i]&&taken[i]; }
+		immutable components=fc.length==1&&!fc[0]&&oft.nargs>1&&iota(oft.nargs).all!(i=>!taken[i]||isType(oft.argTy(i).getQuantum()));
+		bool given(size_t i){ return components?taken[i]:fc.length==taken.length&&!fc[i]&&taken[i]; }
 		immutable anyGiven=iota(taken.length).any!(i=>given(i));
 		Expression[] forgets;
 		Expression forgottenAs(Expression arg,Expression type){
@@ -3239,7 +3242,7 @@ final class Emitter{
 		if(oft.nargs&&oft.isConstForReverse.all&&!anyGiven) constArg=ce.arg;
 		else if(!oft.isConstForReverse.any&&!fc.any){
 			if(!(rf.params.length==1&&rft.isConst==[false]&&!rft.isTuple)) fail();
-		}else if(!ft.isTuple){
+		}else if(!ft.isTuple||components){
 			if(fc[0]){
 				unitArg(ce.arg,ft.dom);
 				constArg=ce.arg;
@@ -3292,7 +3295,14 @@ final class Emitter{
 		Expression moved;
 		bool nothing=false;
 		if(!fc.any&&!anyGiven) moved=ce.arg;
-		else if(!ft.isTuple&&anyGiven) moved=forgottenAs(ce.arg,ft.dom);
+		else if(components&&!taken.all){
+			auto tpl=cast(TupleExp)ce.arg;
+			auto types=ft.dom.isTupleTy();
+			if(!tpl||!types||tpl.e.length!=taken.length||types.length!=taken.length) fail();
+			Expression[] ms;
+			foreach(i,a;tpl.e) ms~=given(i)?forgottenAs(a,types[i]):a;
+			moved=tupleOf(ms,ce.arg.loc);
+		}else if(!ft.isTuple&&anyGiven) moved=forgottenAs(ce.arg,ft.dom);
 		else if(ft.nargs&&fc.all) nothing=true;
 		else{
 			auto tpl=cast(TupleExp)ce.arg;
@@ -4926,6 +4936,8 @@ final class Emitter{
 	// statement per row asks before it goes over the rows, unless that is only for some of them, or fails for others.
 	string sizeCode(Expression p){
 		auto z=CTy(K.big,0,true);
+		inTypes++;
+		scope(exit) inTypes--;
 		BigInt known;
 		Expression[] reads;
 		if(!constValue(p,known)&&sizeValue(p,known)&&known<(BigInt(1)<<62)) return format("Z(%sL)",known);
@@ -4991,6 +5003,18 @@ final class Emitter{
 			if(reads.all!(x=>same(x))) return outside(()=>computed(sizes));
 		}
 		return computed(kernelSizes);
+	}
+	// A call in a type of a function of the program that is not inside of another one is only made once in the whole program for
+	// what it is given: that shows if the function prints, dumps or measures.
+	int inTypes; // (the code for a number in a type is being written)
+	string typeCall(CallExp ce,Inst inst,string code,CTy t){
+		auto id=inTypes?cast(Identifier)unwrap(ce.e):null, fd=id?cast(FunctionDef)id.meaning:null;
+		if(!fd||!cast(TopScope)fd.scope_||!(effect(inst)&(2|4|8|32))) return code;
+		auto args=splitArgs(fd,ce.arg);
+		if(args.any!(x=>!x.type||typeLike(ty(x))||isFunTy(ty(x))||isQuantum(ty(x)))||isQuantum(ty(ce))) return code;
+		// (An integer that is said to be in ℕ where it is given is another one to the simulator than one that has the type.)
+		static bool coerced(Expression x){ while(auto ta=cast(TypeAnnotationExp)x) x=ta.e; return x.type&&(x.type==ℤt(true)||x.type==ℤt(false)); }
+		return format("slqTypeCall!(%s,%s)(()=>%s%s)",t.cname(),dString(inst.name~args.map!(x=>coerced(x)?" ℤ":"").join),code,args.map!(x=>","~expr(x)).join);
 	}
 	static struct Size{ Expression p; string[] given; string name; }
 	Size[] sizes, kernelSizes; // what holds them, in the function and in the statement per row
@@ -5062,7 +5086,11 @@ final class Emitter{
 	}
 	// A computed value brought into the range of its type.
 	string norm(CTy t,string code,Expression at){
-		if(t.kind==K.wide) return format("slqWrapZ(%s,%s,%s)",code,widthCode(t,at),t.signed);
+		if(t.kind==K.wide){
+			// (A union over functions, `∑lg.!uint[lg(2)]`, for what a function returns that has `lg` inside of it: the value has the width that it had.)
+			if(any(t.param,(Expression x){ auto ce=cast(CallExp)x; auto id=ce?cast(Identifier)unwrap(ce.e):null; return id&&!id.meaning; })) return code;
+			return format("slqWrapZ(%s,%s,%s)",code,widthCode(t,at),t.signed);
+		}
 		return wrap(t,code);
 	}
 
@@ -8074,6 +8102,9 @@ final class Emitter{
 	void lift(Expression e){
 		if(!branch||kernel!is null||e is null) return;
 		if(cast(void*)e in lifted||!unlifted(e)) return;
+		immutable type=e.type&&isTypeTy(e.type);
+		inTypes+=type;
+		scope(exit) inTypes-=type;
 		if(auto dce=cast(CallExp)e) if(auto d=dispatch(dce)){
 			lift(d);
 			if(auto l=cast(void*)d in lifted) lifted[cast(void*)e]=*l;
@@ -8151,27 +8182,28 @@ final class Emitter{
 			foreach(x;le.s.s){ traced(x); stmt(x); if(failed) return; }
 			auto t=cty(ty(e),e);
 			auto key=cast(void*)e;
-			lift(le.e);
-			hoistOnce(le.e);
-			auto v=bare(le.e);
+			auto given=pairs(t)?le.e:valueOf(le,le.e);
+			lift(given);
+			hoistOnce(given);
+			auto v=bare(given);
 			auto vid=cast(Identifier)v;
 			// (As a value of a union it needs a witness, which can be a variable of the block.)
-			if(pairs(t)&&mentionsQuantum(le.e)&&!sameLayout(ty(le.e),le.e,t)){
-				if(!rowwise(le.e)) unsupported(e,"gate or measurement inside a block that is a value");
+			if(pairs(t)&&mentionsQuantum(given)&&!sameLayout(ty(given),given,t)){
+				if(!rowwise(given)) unsupported(e,"gate or measurement inside a block that is a value");
 				auto held=tempTree(t);
-				intoTree(held,le.e,t);
+				intoTree(held,given,t);
 				lifted[key]=Lifted(held,false,t,true);
-			}else if(auto l=cast(void*)le.e in lifted) lifted[key]=*l;
-			else if(!mentionsQuantum(le.e)){
+			}else if(auto l=cast(void*)given in lifted) lifted[key]=*l;
+			else if(!mentionsQuantum(given)){
 				auto tmp=freshLocal(t);
-				line(tmp~" = "~exprAs(le.e,t)~";");
+				line(tmp~" = "~exprAs(given,t)~";");
 				lifted[key]=Lifted(tmp,false,t);
-			}else if(v is le.e&&vid&&isColumn(v)&&!(vid.constLookup||vid.implicitDup)&&cty(ty(v),v).key()==t.key()) lifted[key]=Lifted(columnOf(v),true,t);
-			else if(v is le.e&&vid&&isTree(v)&&!(vid.constLookup||vid.implicitDup)&&cty(ty(v),v).key()==t.key()) lifted[key]=Lifted(treeOf(v),false,t,true);
+			}else if(v is given&&vid&&isColumn(v)&&!(vid.constLookup||vid.implicitDup)&&cty(ty(v),v).key()==t.key()) lifted[key]=Lifted(columnOf(v),true,t);
+			else if(v is given&&vid&&isTree(v)&&!(vid.constLookup||vid.implicitDup)&&cty(ty(v),v).key()==t.key()) lifted[key]=Lifted(treeOf(v),false,t,true);
 			else{
-				if(!rowwise(le.e)) unsupported(e,"gate or measurement inside a block that is a value");
-				materialise(le.e);
-				lifted[key]=lifted[cast(void*)le.e];
+				if(!rowwise(given)) unsupported(e,"gate or measurement inside a block that is a value");
+				materialise(given);
+				lifted[key]=lifted[cast(void*)given];
 			}
 			// What the block forgets when it ends, after its value was taken.
 			if(le.s.blscope_) foreach(d;le.s.blscope_.forgottenVars) if(auto fkey=declColumn(d)){ line(ended(fkey)); line("qCheckDistinct();"); }
@@ -12100,7 +12132,7 @@ final class Emitter{
 			line(tmp~" = "~expr(a)~";");
 			early[t.square+i]=tmp;
 		}
-		typesFail(ce.e);
+		typesFail(ce);
 		if(hasCtx(inst)){
 			if(columns&&holdsQuantum(inst.shape)){
 				// What holds the function is handed over. Columns that the
@@ -12617,7 +12649,7 @@ final class Emitter{
 		}
 		auto code=called(inst,callArgs(ce,t,true),ce.loc);
 		// What is called can get to a `dump`, which prints this function's variables too (see `emitDump`).
-		return framed(inst,code,ce);
+		return typeCall(ce,inst,framed(inst,code,ce),inTypes?retCTy(inst,ce):CTy.init);
 	}
 	void breturn(ReturnExp re){
 		if(tracing&&openRounds.length&&!apart&&!retBlocks.length){
@@ -13470,8 +13502,10 @@ final class Emitter{
 				auto keeping=keepLayers;
 				keepLayers=true;
 				auto before=valueWas;
+				auto textBefore=valueText;
 				valueWas=was;
-				scope(exit){ keepLayers=keeping; valueWas=before; }
+				if(was&&cast(UnionTy)unclassical(was)) valueText=()=>memberText(was,from,src);
+				scope(exit){ keepLayers=keeping; valueWas=before; valueText=textBefore; }
 				auto said=witnessOf(whole,whole.cod,src,from,there?to.elems[1]:CTy(K.big,0,true),at);
 				if(said&&there) witness=said;
 				else if(said){
@@ -14705,7 +14739,7 @@ final class Emitter{
 	}
 	Span spanOfCounter(ForExp fe){
 		auto r=fe.aggr.isRange();
-		if(!r||!r.left||!r.right) return Span.init;
+		if(!r||!r.left||!r.right||!isInteger(r.left)||!isInteger(r.right)) return Span.init;
 		immutable by=literalStep(r.step);
 		if(!by) return Span.init;
 		auto here=loopsAround;
@@ -16421,7 +16455,7 @@ final class Emitter{
 			}
 			// (A value inside a type, a width or a length: computed if that does something.)
 			if(auto tpl=cast(TupleExp)x){ foreach(y;tpl.e) effects(y); return; }
-			if(calls(x)||cast(AssertExp)x) line("cast(void)("~expr(x)~");");
+			if(calls(x)||cast(AssertExp)x){ inTypes++; scope(exit) inTypes--; line("cast(void)("~expr(x)~");"); }
 		}
 		effects(x);
 	}
@@ -16435,11 +16469,21 @@ final class Emitter{
 		});
 		if(does) typeRuns(a,true);
 	}
-	// And what can fail in them (see `sizeFails`).
-	void typesFail(Expression f){
-		for(auto ce=cast(CallExp)bare(f);ce&&ce.isSquare;ce=cast(CallExp)bare(ce.e)){
+	// And what can fail in them (see `sizeFails`). Where the types are those of the arguments, `dup(x[1..x.length])`, it is an
+	// argument that fails then, if it does: so the length of a slice is not computed before the slice.
+	void typesFail(CallExp call){
+		SliceExp[] slices;
+		if(call.inferredArguments){
+			auto tpl=cast(TupleExp)call.arg;
+			foreach(a;tpl?tpl.e:[call.arg]) if(auto sl=cast(SliceExp)bare(a)) slices~=sl;
+		}
+		for(auto ce=cast(CallExp)bare(call.e);ce&&ce.isSquare;ce=cast(CallExp)bare(ce.e)){
 			auto tpl=cast(TupleExp)ce.arg;
-			foreach(a;tpl?tpl.e:[ce.arg]) if(isType(a)) sizesFail(a);
+			foreach(a;tpl?tpl.e:[ce.arg]) if(isType(a)) foreach(n;sizesThatFail(a)){
+				auto s=cast(NSubExp)n;
+				if(s&&slices.any!(x=>x.r==s.e1&&x.l==s.e2)) continue;
+				line("cast(void)("~sizeCode(n)~");");
+			}
 		}
 	}
 	// The same of the types that a function is given before it is called.
@@ -17404,6 +17448,7 @@ final class Emitter{
 			// expression are `v` and what else the block does, which is to
 			// forget.)
 			if(auto fwd=le.isForward(true)){
+				fwd=valueOf(le,fwd);
 				if(le.s.s.length==1) return expr(fwd);
 				auto ft=cty(ty(fwd),fwd);
 				auto tmp=freshLocal(ft);
@@ -17416,7 +17461,7 @@ final class Emitter{
 			foreach(s;le.s.s) stmt(s);
 			auto lt=cty(ty(e),e);
 			hoistOnce(le.e); // (what is classical of a variable with qubits is not there before the block)
-			auto r=pairs(lt)?exprAs(le.e,lt):expr(le.e); // (its witness can be a variable of the block)
+			auto r=pairs(lt)?exprAs(le.e,lt):expr(valueOf(le,le.e)); // (its witness can be a variable of the block)
 			if(le.s.blscope_) closeScope(le.s.blscope_);
 			return r;
 		}
@@ -17499,6 +17544,12 @@ final class Emitter{
 	}
 	// Value of a branch of a conditional expression: statements, then a result
 	// that the simulator converts to the type of the conditional.
+	// The type of a `let` does not mention its variables: it is `!ℕ^(n+1)` for `let{ m:=n+1; } in vector(m,0)`. Where that is
+	// laid out in another way than what the value `v` of the block has, the value is converted.
+	Expression valueOf(LetExp le,Expression v){
+		if(!le.type||!v.type||le.type==v.type||typeLike(ty(le))||typeLike(ty(v))||holdsFunctions(ty(le))||cty(ty(v),v).key()==cty(ty(le),le).key()) return v;
+		return made(new TypeAnnotationExp(v,le.type,TypeAnnotationType.annotation),le.type,v.loc);
+	}
 	string blockValue(CompoundExp c,CTy to,Expression type=null){
 		enforce(c&&c.s.length,"empty branch in conditional expression");
 		foreach(s;c.s[0..$-1]) stmt(s);
@@ -17517,6 +17568,29 @@ final class Emitter{
 		string number;  // the code for the number that the program sees
 		string after;   // what comes behind the loop, or null
 		string goesOn, next; // the condition of the loop and what is done after a round
+		CTy of=CTy(K.big,0,true); // the type of `number`
+	}
+	// Whether a range has a bound that is a rational or a real number: it goes in whole steps then, from the left bound, or
+	// from where that gets to the right one, or to the integer in the middle of the two.
+	bool unevenRange(ForRange r){ return [r.left,r.right].any!((x){ auto t=cty(ty(x),x); return t.kind==K.rat||t.kind==K.real_; }); }
+	Rounds unevenLoop(ForExp fe,scope string delegate(Expression,CTy) code,scope void delegate() entry){
+		auto r=fe.aggr.isRange();
+		auto t=[r.left,r.right].any!(x=>cty(ty(x),x).kind==K.real_)?CTy(K.real_):CTy(K.rat);
+		auto from=freshLocal(t), by=freshLocal(t), to=freshLocal(t), at=freshLocal(t);
+		auto i=format("t%s",tmpCounter++);
+		locals[i]="long "~i~";";
+		line(format("%s = %s;",from,code(r.left,t)));
+		line(format("%s = %s;",by,r.step?code(r.step,t):coerce("Z(1L)",CTy(K.big,0,true),t,fe)));
+		line(format("%s = %s;",to,code(r.right,t)));
+		line(format("%s = slqFirstIn(%s,%s,%s,%s,%s,%s); %s = 0;",at,from,by,to,r.leftExclusive,r.rightExclusive,site(fe.loc),i));
+		if(entry) entry();
+		Rounds c;
+		c.counter=c.round=i; c.number=at; c.of=t;
+		c.goesOn=format("slqIsIn(%s,%s,%s,%s)",at,by,to,r.rightExclusive);
+		c.next=format("%s++, %s = slqAdd(%s,%s)",i,at,at,by);
+		line(format("for (; %s; %s) {",c.goesOn,c.next));
+		indent++;
+		return c;
 	}
 	Rounds rangeLoop(ForExp fe,scope string delegate(Expression) code,scope void delegate() entry=null){
 		auto r=fe.aggr.isRange();
@@ -17901,7 +17975,7 @@ final class Emitter{
 			handedTo=requestHanded(inst,ownArgs,lentArgs);
 			if(ownVia&&handing) handing.calls~=handedTo[1..$];
 		}else request(inst);
-		auto code=resultOf(ce,called(inst,cargs,ce.loc,handedTo,classicalHere(ce,inst)),rc);
+		auto code=resultOf(ce,typeCall(ce,inst,called(inst,cargs,ce.loc,handedTo,classicalHere(ce,inst)),rc),rc);
 		if(branch&&kernel!is null&&hasCtx(inst)&&ce.newFunctionVar&&holdsQuantum(inst.shape)){
 			// A function that could be called once goes on as what it still
 			// holds: what its body consumed is no longer there.
@@ -18006,7 +18080,7 @@ final class Emitter{
 		auto t=cty(ty(ce),ce);
 		auto z=CTy(K.big,0,true),real_=CTy(K.real_);
 		typeArguments(ce.e);
-		typesFail(ce.e);
+		typesFail(ce);
 		switch(prim){
 			case "dup":
 				if(cast(void*)ce in readThere) return expr(arg);
@@ -18893,6 +18967,12 @@ final class Emitter{
 	// `n` for a `𝔹^n`, a `!ℕ^(n+1)`, a `(!ℕ^n)^2` or a `!ℕ × !𝔹^n`.
 	string witnessOf(UnionTy u,Expression type,string code,CTy ct,CTy wt,Expression at,UnionTy[] layers=null,Expression whole=null){
 		type=unclassical(type);
+		auto textBefore=valueText;
+		scope(exit) valueText=textBefore;
+		if(!valueText&&!whole&&!layers.length) if(auto ta=cast(TypeAnnotationExp)conversionOf(at)) if(ta.e&&ta.e.type) if(auto given=cast(UnionTy)unclassical(ty(ta.e))){
+			auto all=ct; auto value=code;
+			valueText=()=>memberText(given,all,value);
+		}
 		auto z=CTy(K.big,0,true);
 		// A member that does not mention the name: any value, the least (as the frontend's `anyWitness`).
 		if(!layers.length&&!u.cod.freeIdentifiers.any!(id=>id.id==u.name)) if(u.dom.isClassical()){
@@ -18988,6 +19068,12 @@ final class Emitter{
 		}
 		return null;
 	}
+	// (A conversion fails, as in the simulator, where the program has it.)
+	Expression conversionOf(Expression at){
+		foreach_reverse(e;translating) if(auto ta=cast(TypeAnnotationExp)e) return ta;
+		if(auto be=cast(ABinaryExp)at) if(cast(DefineExp)at||cast(AssignExp)at) if(auto ta=cast(TypeAnnotationExp)be.e2) return ta;
+		return at;
+	}
 	// The witnesses of the unions of `layers`, the outermost first, of a value
 	// whose length is `len`, a value of `num`: a sum of their names times what
 	// is known, and of what is known (`+`, `·` by what is known, `sub` of what
@@ -19078,10 +19164,7 @@ final class Emitter{
 		auto tmp=format("tW%s",tmpCounter++);
 		line(format("Z[%s] %s;",layers.length,tmp));
 		auto truth=layers.map!(l=>isNumericTy(l.dom)==NumericType.Bool?"true":"false").join(",");
-		// (The conversion fails, as in the simulator: where the program has it.)
-		auto conversion=at;
-		foreach_reverse(e;translating) if(auto ta=cast(TypeAnnotationExp)e){ conversion=ta; break; }
-		if(conversion is at) if(auto be=cast(ABinaryExp)at) if(cast(DefineExp)at||cast(AssignExp)at) if(auto ta=cast(TypeAnnotationExp)be.e2) conversion=ta;
+		auto conversion=conversionOf(at);
 		auto loc=conversion?conversion.loc:layers[0].loc;
 		immutable least=below.any!(b=>b!="Z(-1L)");
 		if(least&&(products||nums.length>1)) return null;
@@ -19095,13 +19178,57 @@ final class Emitter{
 	}
 	// What the simulator says where a union has no witness for a value: as code of a string.
 	Expression valueWas; // (the type of the value, where a conversion knows it)
+	string delegate() valueText; // (and what is said about it, if that is the type of a union: the simulator says the type of its member)
+	// The type of the member of a value of a union, as code of a string: the lengths in it that mention what the unions bind are those of the value.
+	string memberText(Expression t,CTy ct,string code){
+		string[] marks, codes;
+		static bool bound(Expression e){ return e.freeIdentifiers.any!(id=>!id.meaning); }
+		Expression closed(Expression t,CTy ct,string code){
+			if(auto c=cast(ClassicalTy)t){ auto r=closed(c.inner,ct,code), k=r?r.getClassical():null; return k?k:r; }
+			if(auto u=cast(UnionTy)t) return ct.pair?closed(u.cod,ct.elems[0],"("~code~").f0"):closed(u.cod,ct,code);
+			if(!bound(t)) return t;
+			if(auto vt=cast(VectorTy)t){
+				if(bound(vt.next)||!bound(vt.num)) return null;
+				if(ct.kind!=K.array&&!(ct.kind==K.tuple&&!ct.vector)) return null;
+				marks~=text(7_000_001+marks.length*1_000);
+				codes~=ct.kind==K.array?format("Z(cast(long)(%s).length)",code):format("Z(%sL)",ct.elems.length);
+				return vectorTy(vt.next,LiteralExp.makeInteger(ℤ(7_000_001+(marks.length-1)*1_000)));
+			}
+			if(auto tt=cast(TupleTy)t){
+				immutable alike=ct.kind==K.array;
+				if(!alike&&(ct.kind!=K.tuple||ct.vector||ct.elems.length!=tt.length)) return null;
+				Expression[] parts;
+				foreach(i;0..tt.length){
+					auto r=closed(tt[i],ct.elems[alike?0:i],alike?format("slqAt(%s,%sL)",code,i):format("(%s).f%s",code,i));
+					if(!r) return null;
+					parts~=r;
+				}
+				return tupleTy(parts);
+			}
+			return null;
+		}
+		auto r=closed(t,ct,code);
+		if(!r) return null;
+		auto printed=text(r);
+		string[] parts;
+		size_t at=0;
+		foreach(k,m;marks){
+			immutable here=printed.indexOf(m,at);
+			if(here<0) return null;
+			parts~=dString(printed[at..here]);
+			parts~=codes[k]~".toString()";
+			at=here+m.length;
+		}
+		return (parts~dString(printed[at..$])).join("~");
+	}
 	string undetermined(UnionTy u,string len,Expression at){
 		// (The type of the value: of its components and its length.)
 		Expression vt=valueWas;
 		if(!vt) if(auto ta=cast(TypeAnnotationExp)at) if(ta.e&&ta.e.type) vt=ty(ta.e);
 		if(!vt&&at&&at.type&&!cast(UnionTy)unclassical(ty(at))) vt=ty(at);
-		string valueType;
-		if(auto et=vt?elementOf(vt):null) valueType=format("%s~\"^\"~(%s).toString()",dString(text(et)),len);
+		string valueType=valueText?valueText():null;
+		if(valueType.length){}
+		else if(auto et=vt?elementOf(vt):null) valueType=format("%s~\"^\"~(%s).toString()",dString(text(et)),len);
 		else valueType=vt?typeText(vt):dString("?");
 		return format("\"cannot determine the value of `%s` for a value of type `\"~%s~\"` in `\"~%s~\"`\"",u.name,valueType,typeText(u));
 	}
@@ -20307,6 +20434,8 @@ final class Emitter{
 	}
 	// They are computed, whatever has been computed of them before.
 	void sizesNow(Expression[] sizes){
+		inTypes++;
+		scope(exit) inTypes--;
 		foreach(n;sizes){
 			Expression.CopyArgs same={preserveSemantic:true};
 			Expression own;
@@ -21027,7 +21156,8 @@ final class Emitter{
 		auto r=fe.aggr.isRange();
 		if(!r||!r.left||!r.right||!fe.var) unsupported(e,"loop form");
 		auto z=CTy(K.big,0,true);
-		auto rounds=rangeLoop(fe,(Expression x)=>coerce(texpr(x),cty(ty(x),x),z,e),(){ loopEntry(fe.bdy); });
+		auto rounds=unevenRange(r)?unevenLoop(fe,(Expression x,CTy t)=>coerce(texpr(x),cty(ty(x),x),t,e),(){ loopEntry(fe.bdy); })
+			:rangeLoop(fe,(Expression x)=>coerce(texpr(x),cty(ty(x),x),z,e),(){ loopEntry(fe.bdy); });
 		auto turning=startTurning(fe.loc,true);
 		auto vt=fe.loopVar&&fe.loopVar.vtype?cty(vty(fe.loopVar),e):z;
 		// (The variable of a loop inside a per-row statement is that statement's own,
@@ -21041,7 +21171,7 @@ final class Emitter{
 		auto left=openRounds;
 		scope(exit) openRounds=left;
 		if(tracing) openRounds~=(){ tracedLeft(rounds.next,rounds.goesOn,"loop-index: ",rounds.number); };
-		line(counter~" = "~coerce(rounds.number,z,vt,e,true)~";");
+		line(counter~" = "~coerce(rounds.number,rounds.of,vt,e,true)~";");
 		// (Where the name is that of nothing else, its value is that of the counter of the loop in D.)
 		auto around=counters; auto loops=loopsAround;
 		scope(exit){ counters=around; loopsAround=loops; }
@@ -21050,7 +21180,7 @@ final class Emitter{
 			loopsAround=loopsAround.dup;
 			loopsAround[name]=fe;
 			counters=counters.dup; counters.remove(name);
-			if(vt.kind==K.big&&!branch&&kernel is null&&wordIn(rounds.number)) counters[name]=rounds.counter;
+			if(vt.kind==K.big&&rounds.of.kind==K.big&&!branch&&kernel is null&&wordIn(rounds.number)) counters[name]=rounds.counter;
 		}else if(name in counters||name in loopsAround){
 			// (Another variable of the name: not the counter of a loop around this one.)
 			counters=counters.dup; counters.remove(name);
@@ -21674,6 +21804,8 @@ final class Emitter{
 		}
 		// (A type is shared by all that has it: what is done first in a function on the whole state is done for this place alone.)
 		void compute(Expression x){
+			inTypes++;
+			scope(exit) inTypes--;
 			if(branch){
 				Expression.CopyArgs same={preserveSemantic:true};
 				x=x.copy(same);
@@ -22797,6 +22929,8 @@ final class Emitter{
 		// value, which mentions nothing.)
 		if(!x.resolved&&mentionsIn(a,x.env)||!y.resolved&&mentionsIn(b,y.env)) return "false";
 		string number(Expression e,Viewed s){ return boundNumber(e,s.env); }
+		// (A number in a static type in which there is no variable stays as it is written, as `size(1)`: it is none of the type of a value.)
+		bool written(Expression e,Viewed s){ return !s.resolved&&!e.asIntegerConstant()&&!any(e,(x){ auto id=cast(Identifier)x; return id&&(!id.meaning||!cast(FunctionDef)id.meaning); }); }
 		// (Numbers as `Z`, as `boundNumber` gives them: two literals are compared here.)
 		static bool literal(string z){ return z.startsWith("Z(")&&z.endsWith("L)")&&z.length>4&&z[2..$-2].all!(c=>c>='0'&&c<='9'||c=='-'); }
 		static string equalNumbers(string p,string q){
@@ -22806,11 +22940,11 @@ final class Emitter{
 			return format("(%s==%s)",p,q);
 		}
 		if(auto ia=isFixedIntTy(a)) if(auto ib=isFixedIntTy(b)){
-			if(ia.isSigned!=ib.isSigned||exact&&isQuantum(a)!=isQuantum(b)) return "false";
+			if(ia.isSigned!=ib.isSigned||exact&&isQuantum(a)!=isQuantum(b)||written(ia.bits,x)||written(ib.bits,y)) return "false";
 			return equalNumbers(number(ia.bits,x),number(ib.bits,y));
 		}
 		if(auto za=isℤmodTy(a)) if(auto zb=isℤmodTy(b)){
-			if(za.isStar!=zb.isStar||exact&&isQuantum(a)!=isQuantum(b)) return "false";
+			if(za.isStar!=zb.isStar||exact&&isQuantum(a)!=isQuantum(b)||written(za.N,x)||written(zb.N,y)) return "false";
 			return equalNumbers(number(za.N,x),number(zb.N,y));
 		}
 		// (How many components a value has, as a `Z`.)
@@ -22821,6 +22955,7 @@ final class Emitter{
 			string len="true";
 			auto lx=count(x.lt,x.v),ly=count(y.lt,y.v);
 			if(av){
+				if(written(av.num,x)||written(bv.num,y)) return "false";
 				// (A vector of the static type has the length that the type says; one of the type of a value, its own.)
 				if(!x.resolved) if(auto c=number(av.num,x)) lx=c;
 				if(!y.resolved) if(auto c=number(bv.num,y)) ly=c;
@@ -22862,6 +22997,7 @@ final class Emitter{
 			auto vt=av?av:bv;
 			auto tt=(av?b:a).isTupleTy();
 			auto lv=count(vs.lt,vs.v);
+			if(written(vt.num,vs)) return "false";
 			if(!vs.resolved) if(auto c=number(vt.num,vs)) lv=c;
 			auto len=equalNumbers(lv,format("Z(%sL)",tt.length));
 			if(len=="false"||!tt.length) return len;
@@ -24085,6 +24221,27 @@ void slqReport(SlqError e){
 // here: an index that the types know to be out of range, a conversion to ⊥.
 struct Never{ int opCmp(const Never o)const{ return 0; } }
 T slqNever(T)(Never v){ assert(0,"slq: a value of the type ⊥"); }
+// What a call in a type gives (see `typeCall`), and what those before it gave: for the function and the types of its arguments, and for these.
+// (With `--and-run`, each expression begins as a program of its own.)
+__gshared int slqTypeRun;
+template slqTypeCalls(T,string f){ T[string] known; int run; } // (whose name is none of theirs: compilers write declarations of such variables wrongly)
+void slqTypeKey(T)(ref string key,ref T x){
+	static if(is(T==Z)) key~=x.toString();
+	else static if(is(T:const(U)[],U)){ key~="["; foreach(ref y;x) slqTypeKey(key,y); key~="]"; }
+	else static if(is(T==struct)){ key~="("; foreach(ref y;x.tupleof) slqTypeKey(key,y); key~=")"; }
+	else{ import std.conv: text; key~=text(x); }
+	key~=",";
+}
+T slqTypeCall(T,string f,A...)(scope T delegate() call,A given){
+	alias calls=slqTypeCalls!(T,f);
+	if(calls.run!=slqTypeRun){ calls.known=null; calls.run=slqTypeRun; }
+	string key;
+	foreach(ref x;given) slqTypeKey(key,x);
+	if(auto p=key in calls.known) return *p;
+	auto r=call();
+	calls.known[key]=r;
+	return r;
+}
 Never slqNeverOf(A...)(bool index,uint at,A a){
 	if(index) slqFail("index out of bounds",at);
 	assert(0,"slq: a value of the type ⊥");
@@ -26074,6 +26231,22 @@ R slqReal2(string name)(R a,R b,uint at=0){
 // that belongs to the range, or in the middle of a range with both bounds or
 // neither, moved up to the next value that the step reaches from the left
 // bound.
+// Of a range with bounds that are rational or real numbers: the first number in it if there is one, and whether a number that
+// it gets to is one of it.
+T slqFirstIn(T)(T lo,T step,T hi,bool leftExclusive,bool rightExclusive,uint at=0){
+	static T whole(Z n){ static if(is(T==Q)) return Q(n); else return T(Q(n)); }
+	static Z below(T x){ static if(is(T==Q)) return x.floor(); else return slqFloor(x); }
+	auto to=leftExclusive==rightExclusive?whole(below(slqDiv(slqAdd(lo,hi),whole(Z(2L))))):leftExclusive?hi:lo;
+	auto away=slqFmod(slqSub(to,lo),step,at);
+	if(leftExclusive&&away==whole(Z(0L))) away=step;
+	return slqAdd(lo,away);
+}
+bool slqIsIn(T)(T at,T step,T hi,bool rightExclusive){
+	static if(is(T==Q)) auto none=Q(Z(0L)); else auto none=T(Q(Z(0L)));
+	immutable up=none<=step;
+	auto a=up?at:hi, b=up?hi:at;
+	return rightExclusive?a<b:a<=b;
+}
 long slqRangeStart(long lo,long hi,long step,bool leftExclusive,bool rightExclusive){
 	immutable mid=leftExclusive==rightExclusive?(lo+hi)>>1:leftExclusive?hi:lo;
 	auto adj=step?(mid-lo)%step:mid-lo; // (a step of 0 stays there for good)
@@ -26092,7 +26265,8 @@ void slqRange(ref long i,ref long n,ref long by,ref Z from,ref Z scale,Z to,bool
 		return;
 	}
 	auto lo=from.big, hi=to.big, step=scale.big;
-	auto adj=(leftExclusive==rightExclusive?(lo+hi)>>1:leftExclusive?hi:lo)-lo;
+	auto sum=lo+hi;
+	auto adj=(leftExclusive==rightExclusive?sum<0?-((1-sum)/2):sum/2:leftExclusive?hi:lo)-lo; // (rounded down)
 	if(step!=0){ adj%=step; if(adj!=0&&((adj<0)!=(step<0))) adj+=step; }
 	if(leftExclusive&&adj==0) adj=step;
 	lo+=adj;
@@ -38432,6 +38606,7 @@ int main(string[] args){
 			names~="&"~name;
 			em.heldRoots~=inst;
 			auto begin=em.printsState?format("qReset(); slqFirstWay=%s;",em.heldRoots.length-1):"qReset();";
+			if(entries.length>1) begin~=format(" slqTypeRun=%s;",i);
 			auto unlessNone=em.projectForget?"if(qNothingLeft()) return; ":"";
 			// The value in every row, what prints one of them, and which of two comes first;
 			// or, of a result that is classical, the value and what prints it.

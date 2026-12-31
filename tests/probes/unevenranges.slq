@@ -1,0 +1,33 @@
+// Loops over ranges with bounds that are rational or real numbers.
+def s(a:!ℚ,b:!ℚ){ r:=[]:!ℚ[]; for i in a..b{ r~=[i]; } return r; }
+def se(a:!ℚ,b:!ℚ){ r:=[]:!ℚ[]; for i in (a..b){ r~=[i]; } return r; }
+def sr(a:!ℚ,b:!ℚ){ r:=[]:!ℚ[]; for i in (a..b]{ r~=[i]; } return r; }
+def sb(a:!ℚ,b:!ℚ){ r:=[]:!ℚ[]; for i in [a..b]{ r~=[i]; } return r; }
+def st(a:!ℚ,s:!ℤ,b:!ℚ){ r:=[]:!ℚ[]; for i in [a..s..b){ r~=[i]; } return r; }
+def ste(a:!ℚ,s:!ℤ,b:!ℚ){ r:=[]:!ℚ[]; for i in (a..s..b){ r~=[i]; } return r; }
+def str(a:!ℚ,s:!ℤ,b:!ℚ){ r:=[]:!ℚ[]; for i in (a..s..b]{ r~=[i]; } return r; }
+def stb(a:!ℚ,s:!ℤ,b:!ℚ){ r:=[]:!ℚ[]; for i in [a..s..b]{ r~=[i]; } return r; }
+def rs(a:!ℝ,s:!ℤ,b:!ℝ){ r:=[]:!ℝ[]; for i in [a..s..b){ r~=[i]; } return r; }
+def rse(a:!ℝ,s:!ℤ,b:!ℝ){ r:=[]:!ℝ[]; for i in (a..s..b){ r~=[i]; } return r; }
+def rsr(a:!ℝ,s:!ℤ,b:!ℝ){ r:=[]:!ℝ[]; for i in (a..s..b]{ r~=[i]; } return r; }
+def rsb(a:!ℝ,s:!ℤ,b:!ℝ){ r:=[]:!ℝ[]; for i in [a..s..b]{ r~=[i]; } return r; }
+def u1() ⇒ (s(1/2,7/2),se(1/2,7/2),sr(1/2,7/2),sb(1/2,7/2));
+def u2() ⇒ (s(1/3,7/2),se(1/3,7/2),sr(1/3,7/2),sb(1/3,7/2));
+def u3() ⇒ (s(-5/3,1/2),se(-5/3,1/2),sr(-5/3,1/2),sb(-5/3,1/2));
+def u4() ⇒ (st(1/3,2,17/2),ste(1/3,2,17/2),str(1/3,2,17/2),stb(1/3,2,17/2));
+def u5() ⇒ (st(17/2,-2,1/3),ste(17/2,-2,1/3),str(17/2,-2,1/3),stb(17/2,-2,1/3));
+def u6() ⇒ (st(1/2,3,-7/2),ste(1/2,3,-7/2),str(1/2,3,-7/2),stb(1/2,3,-7/2));
+def u7() ⇒ (s(3,3),se(3,3),sr(3,3),sb(3,3),s(1/2,1/2),se(1/2,1/2),sr(1/2,1/2),sb(1/2,1/2));
+def u8() ⇒ (rs(0.1,2,5.5),rse(0.1,2,5.5),rsr(0.1,2,5.5),rsb(0.1,2,5.5));
+def u9() ⇒ (rs(5.5,-1,0.1),rse(5.5,-1,0.1),rsr(5.5,-1,0.1),rsb(5.5,-1,0.1));
+def u10() ⇒ (rs(1/2,1,3),rse(1/2,1,3),rsr(1/2,1,3),rsb(1/2,1,3),rs(1,1,4),rse(1,1,4));
+def u11() ⇒ st(1/2,0,3);
+def u12(){ q:=0:𝔹; for i in 0..5/2{ q:=rotZ(i·π/4,H(q)); } return q; }
+def u13(){ x:=vector(4,0:𝔹); for i in 0..x.length/2{ k:=i coerce !ℕ; x[k]:=H(x[k]); } return x; }
+def u14(){ q:=H(0:𝔹); x:=0:uint[4]; if q{ for i in 0..7/2{ x+=i coerce !ℕ; } } return (q,x); }
+def u15(){ for i in 1/2..3{ print(i); } for i in 0.5..3{ print(i); } }
+def u16(n:!ℕ){ x:=vector(n,0:𝔹); for i in [0..n/2]{ if i=floor(i){ k:=i coerce !ℕ; x[k]:=H(x[k]); } } return x; }
+def u17() ⇒ u16(3);
+def u18(){ for i in 1/2..3{ if i=3/2{ return i; } } return 0; }
+def u19(){ s:=0; for i in 0..4/2{ s+=i; } return s; }
+def u20(){ with{ q:=0:𝔹; for i in 0..5/2{ q:=rotX(i·π/4,q); } }do{ q:=rotZ(π/3,q); } }
