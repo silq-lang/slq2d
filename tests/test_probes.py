@@ -1336,6 +1336,11 @@ class ProbeTests(unittest.TestCase):
     def test_blocks_whose_type_does_not_mention_their_variables(self):
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["letsizes.slq"], [f"l{k}()" for k in range(1, 17)], "letsizes")
 
+    def test_results_with_the_length_that_the_type_says(self):
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["returnedlengths.slq"], ["k7()", "k8(7)", "k10()", "k11()", "k12()"], "returnedlengths")
+        differential.compare_failures(self, self.tools, PROBES, "returnedlengths.slq", [
+            *((call, "length mismatch for conversion to vector") for call in ("k3()", "k4()", "k5()", "k6()", "k8(3)")), ("k13()", "slice lower bound exceeds slice upper bound")])
+
     def test_values_that_a_union_has_no_member_for(self):
         said = {"u1()": "`(!𝔹^3) × (!𝔹^0)` in `⋃[n:!ℕ]. !𝔹[] × !𝔹^(n + 1)`", "u5()": "`(!𝔹^1) × !ℕ` in `⋃[n:!ℕ]. !𝔹^(n + 2) × !ℕ`",
                 "u7()": "`(!𝔹^2) × (!𝔹^4)` in `⋃[n:!ℕ]. !𝔹^(n + 3) × !𝔹[]`", "v3()": "`!𝔹^1` in `⋃[n:!ℕ]. !𝔹^(n + 2)`", "v7()": "`!𝔹^2` in `⋃[n:!ℕ]. !𝔹^(n + 3)`"}

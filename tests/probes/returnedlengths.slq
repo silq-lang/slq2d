@@ -1,0 +1,19 @@
+// What a function returns has the length that the type of the function says, or that fails: `n sub 3` for `[i for i in 4..n]~[1]`.
+def d(n:!ℕ){ x:=[i for i in 4..n]; x~=[1]; return x; }
+def k3() ⇒ d(3);
+def d2(n:!ℕ){ x:=[i for i in 4..n]; x~=[1]; y:=x; return y; }
+def k4() ⇒ d2(3);
+def d3(n:!ℕ){ x:=[i for i in 4..n]; return x~[1]; }
+def k5() ⇒ d3(3);
+def d4(n:!ℕ){ x:=[i for i in 4..n]; x~=[1]; return (x,1); }
+def k6() ⇒ d4(3);
+def d5(n:!ℕ){ x:=[i for i in 4..n]; x~=[1]; print(x); return 0; }
+def k7() ⇒ d5(3);
+def k8(m:!ℕ){ y:=d(m); return y.length; }
+def r(x:!ℕ[]){ if x.length≤1{ return x; } return r(x[1..x.length]); }
+def k10() ⇒ r([1,2,3]);
+def d7(x:!ℕ[]){ return x[1..x.length]; }
+def k11() ⇒ d7(d7([1,2,3]));
+def d8(x:!ℕ[]){ return (x[1..x.length],x[0..x.length sub 1],x.length); }
+def k12() ⇒ (d8([1,2,3]),d8([1]));
+def k13() ⇒ d8([]);

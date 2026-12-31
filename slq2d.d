@@ -20458,17 +20458,40 @@ final class Emitter{
 		look(type);
 		return r;
 	}
+	// The arrays in what a function returns with a length that has a `sub` in it. The value need not have it: for an `n` of 3, the
+	// type of `[i for i in 4..n]~[1]` says `n sub 3`, and the conversion to the type of the function fails. (So it does where the
+	// frontend knows the numbers, and says `-2 coerce !ℕ`.)
+	static struct OfLength{ string code; Expression num; }
+	OfLength[] lengthsWithSub(Expression t,CTy ct,string code){
+		t=unclassical(t);
+		if(auto vt=cast(VectorTy)t){
+			BigInt k;
+			if(ct.kind!=K.array) return null;
+			immutable below=any(vt.num,(Expression x){ auto a=cast(TypeAnnotationExp)x; return a&&constValue(a.e,k)&&k<0; });
+			if(!below&&(constValue(vt.num,k)||constantOf(vt.num)||!any(vt.num,x=>cast(NSubExp)x!is null)||callsProgram(vt.num))) return null;
+			return [OfLength(code,vt.num)];
+		}
+		if(auto tt=cast(TupleTy)t) if(ct.kind==K.tuple&&!ct.vector&&ct.elems.length==tt.length){
+			OfLength[] r;
+			foreach(i;0..tt.length) r~=lengthsWithSub(tt[i],ct.elems[i],format("%s.f%s",code,i));
+			return r;
+		}
+		return null;
+	}
 	// A `return` of what `code` computes.
 	void returnLine(string code){
 		// (The value is converted to the type of the function, which is evaluated for that.)
 		auto again=sizesAgain(returning);
 		Expression[] sizes;
-		if(auto to=returnedAs(returning)) sizes=sizesThatFail(to);
-		if(again.length||sizes.length){
+		auto to=returnedAs(returning);
+		if(to) sizes=sizesThatFail(to);
+		immutable lengths=to&&kernel is null&&!isQuantum(to)&&lengthsWithSub(to,curRet,null).length;
+		if(again.length||sizes.length||lengths){
 			auto tmp=freshLocal(curRet);
 			line(tmp~" = "~code~";");
 			sizesNow(again);
 			foreach(n;sizes) line("cast(void)("~sizeCode(n)~");");
+			if(lengths) foreach(l;lengthsWithSub(to,curRet,tmp)) line(format("slqCheckLength(%s,(%s).toLong(),true);",l.code,sizeCode(l.num)));
 			code=tmp;
 		}
 		if(kernel is null&&!ghosting&&returning&&cur&&curResult&&!isQuantum(curResult)&&kinded(curRet)&&madeOfAggregates(typeNumber(curResult))){
