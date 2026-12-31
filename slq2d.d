@@ -31390,6 +31390,7 @@ bool qOwe(Col c,ulong flip,const double[8] m,bool qubit,scope QIf[] when...){
 	}
 	if(b==known){ qFullCol[b]=c; qFullFlip[b]=flip; qFullNews++; }
 	if(!diag&&c is qConst) qConst=null;
+	if(!diag) c.fixed&=~flip; // (also after X, which leaves it the same in all rows, but not what the first of them says now)
 	if(pairs&&!qUnit(qScale[0])){
 		// What is owed to all amplitudes goes into the matrix, or comes before a gate for some of the rows, as it does if these are done at once.
 		if(when.length) qTasks[qOwed++]=QTask(0,qNoBit,false,true,qTurnAll(qScale[0]),0,0,null);

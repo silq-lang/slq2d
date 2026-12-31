@@ -48,3 +48,8 @@ def g1(n:!ℕ){ q:=vector(n,0:𝔹); for i in 0..n { q[i]:=H(q[i]); } for r in 0
 def g2(n:!ℕ){ q:=[]:𝔹[]; for i in 0..n { q~=[H(0:𝔹)]; } for r in 0..4 { for i in 0..n { q[i]:=H(q[i]); } } for i in 0..n-1 { q[i+1]⊕=q[i]; } for i in 0..n { q[i]:=H(q[i]); } return q; }
 def g3(n:!ℕ){ x:=0:uint[n]; for i in 0..n { x[i]:=H(x[i]); } for i in 0..n { if x[i] { phase(π·2^-i); } } for i in 0..n { x[i]:=H(x[i]); } return x; }
 def g4(){ x:=0:uint[14]; y:=0:uint[3]; for i in 0..14 { x[i]:=H(x[i]); } y[0]:=H(y[0]); if y[0]&&¬x[3] { phase(0.4); } if x[3] { y[1]:=X(y[1]); } for i in 0..14 { x[i]:=H(x[i]); } return (x,y); }
+// X on a qubit that is the same in all rows, while gates wait, and then a gate that makes it another in some, for which it is set aside.
+def h1(){ x:=0:uint[13]; y:=0:𝔹; y:=Y(y); for i in 0..13 { x[i]:=rotY(0.3+i,x[i]); } y:=X(y); y:=H(y); z:=x·x; y:=H(y); return (measure(y),measure(x)<2^13,measure(z)<2^13); }
+def h2(){ x:=0:uint[13]; y:=0:uint[2]; y[1]:=Y(y[1]); for i in 0..13 { x[i]:=rotY(0.3+i,x[i]); } y[1]:=X(y[1]); y[1]:=rotY(0.7,y[1]); z:=x·x; y[1]:=rotY(-0.7,y[1]); return (measure(y),measure(x)<2^13,measure(z)<2^13); }
+def h3(){ x:=0:uint[13]; y:=0:𝔹; y:=Y(y); for i in 0..13 { x[i]:=rotY(0.3+i,x[i]); } y:=X(y); y:=X(y); y:=X(y); y:=rotX(0.7,y); z:=x·x; y:=rotX(-0.7,y); return (measure(y),measure(x)<2^13,measure(z)<2^13); }
+def h4(){ x:=0:uint[4]; y:=0:𝔹; y:=Y(y); for i in 0..4 { x[i]:=rotY(0.3+i,x[i]); } y:=X(y); y:=H(y); z:=x·x; if y { phase(0.4); } return (x,y,z); }

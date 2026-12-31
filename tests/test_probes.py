@@ -1858,7 +1858,7 @@ class ProbeTests(unittest.TestCase):
         # A gate on a bit that is the same in all rows makes no rows until something asks for the bit.
         import os
         import subprocess
-        calls = [*(f"t{k}()" for k in range(1, 9)), *(f"m{k}()" for k in range(1, 6)), *(f"f{k}()" for k in range(1, 6)), "g1(5)", "g1(13)", "g2(5)", "g2(13)", "g3(4)", "g4()"]
+        calls = [*(f"t{k}()" for k in range(1, 9)), *(f"m{k}()" for k in range(1, 6)), *(f"f{k}()" for k in range(1, 6)), "g1(5)", "g1(13)", "g2(5)", "g2(13)", "g3(4)", "g4()", "h1()", "h2()", "h3()", "h4()"]
         self.superposed("aside.slq", calls, "aside")
         with mock.patch.dict(os.environ, {"SLQ_ASIDE": "0"}):
             differential.compare_expressions(self, self.tools, self.work, PROBES, ["aside.slq"], calls, "aside0", {})
@@ -1912,7 +1912,7 @@ class ProbeTests(unittest.TestCase):
         # simulator, or, in larger states, those when every gate is done at once.
         import random_circuits
         silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
-        for number, qubits in [(1, 8), (2, 8), (3, 8), (4, 8), (5, 8), (1, 13), (1, 16), (2, 16)]:
+        for number, qubits in [(1, 8), (2, 8), (3, 8), (4, 8), (5, 8), (90003, 6), (1, 13), (1, 16), (2, 16)]:
             with self.subTest(batch=number, qubits=qubits):
                 self.assertEqual(random_circuits.compare(silq, slq2d, number, qubits), [])
 
