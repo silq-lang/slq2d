@@ -17,6 +17,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import differential  # noqa: E402
 import random_hqir  # noqa: E402
+import random_loops  # noqa: E402
 
 PROBES = Path(__file__).resolve().parent / "probes" / "hqir"
 
@@ -152,6 +153,16 @@ def apart(){ a:=vector(1000,0:uint[20]); b:=dup(a); b[17]+=1; forget(b=a); retur
                 for number in range(first, first + 8):
                     with self.subTest(kind=kind, number=number):
                         self.assertIn(random_hqir.compare(self.tools.silq, self.hqir or "-", self.tools.slq2d, kind, number, folder), ([], ["skipped"]))
+
+    def test_long_loops(self):
+        if not self.hqir:
+            self.skipTest("no hqir")
+        folder = self.work / "loops"
+        folder.mkdir()
+        with mock.patch.dict(os.environ, {"SLQ2D_CACHE": str(self.work / "cache")}):
+            for number in (0, 208, 318):
+                with self.subTest(number=number):
+                    self.assertIsNone(random_loops.check(self.tools.slq2d, number, folder, [self.hqir, "--silq-compiler", self.tools.silq]))
 
     def test_fixed_point_functions(self):
         # The library's fixed-point functions, which hqir does not have, on classical values as the simulator

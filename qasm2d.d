@@ -899,6 +899,24 @@ QaM qaClean(QaM m){
 	foreach(ref x;m) foreach(y;[0.0,0.5,0.70710678118654752440,1.0]) if(abs(abs(x)-y)<=2e-15){ x=x<0?-y:y; if(y==0) x=0; break; }
 	return m;
 }
+// What rounding made of a unitary matrix, as one again. (`qaDagger` is the inverse only of a unitary one. A gate that gets past
+// a matrix which is off by ε would be off by 2ε, and what it leaves in that matrix makes it so as well, twice as much each time.)
+QaM qaSteady(QaM m){
+	import std.math : abs;
+	// What M†M has beside 1.
+	immutable p=m[0]*m[0]+m[1]*m[1]+m[4]*m[4]+m[5]*m[5]-1, q=m[2]*m[2]+m[3]*m[3]+m[6]*m[6]+m[7]*m[7]-1;
+	immutable re=m[0]*m[2]+m[1]*m[3]+m[4]*m[6]+m[5]*m[7], im=m[0]*m[3]-m[1]*m[2]+m[4]*m[7]-m[5]*m[6];
+	if(abs(p)+abs(q)+abs(re)+abs(im)<=1e-15) return m;
+	// M·(3-M†M)/2
+	QaM r;
+	for(uint k=0;k<8;k+=4){
+		r[k]=m[k]-0.5*(m[k]*p+m[k+2]*re+m[k+3]*im);
+		r[k+1]=m[k+1]-0.5*(m[k+1]*p+m[k+3]*re-m[k+2]*im);
+		r[k+2]=m[k+2]-0.5*(m[k+2]*q+m[k]*re-m[k+1]*im);
+		r[k+3]=m[k+3]-0.5*(m[k+3]*q+m[k+1]*re+m[k]*im);
+	}
+	return r;
+}
 // First b, then a.
 QaM qaMul(ref const QaM a,ref const QaM b){
 	QaM r;
@@ -910,7 +928,7 @@ QaM qaMul(ref const QaM a,ref const QaM b){
 		}
 		r[2*(2*i+j)]=re; r[2*(2*i+j)+1]=im;
 	}
-	return qaClean(r);
+	return qaClean(qaSteady(r));
 }
 QaM qaTimes(ref const QaM a,QaCis f){
 	QaM r;

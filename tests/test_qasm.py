@@ -15,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import differential  # noqa: E402
 import random_ands  # noqa: E402
+import random_loops  # noqa: E402
 import random_coins  # noqa: E402
 import random_groups  # noqa: E402
 import random_qasm  # noqa: E402
@@ -191,6 +192,20 @@ class QasmTests(unittest.TestCase):
                 finally:
                     for name in how:
                         del os.environ[name]
+        finally:
+            del os.environ["SLQ2D_CACHE"]
+
+    def test_long_loops(self):
+        # (An error of rounding in what waited for a qubit was twice as large after each round: after 60 the amplitudes were 1e13.)
+        gates = [("x", None, 0, []), ("x", None, 1, []), ("x", None, 2, [0, 1]), ("h", None, 0, []), ("p", -2.7, 2, []), ("x", None, 2, [0, 1])]
+        program = self.file("growing.qasm", random_loops.qasm(3, 60, gates))
+        self.assertEqual(self.output(program, "--run"), " √0.2390067∠0.6814090 · |[0,0,0]⟩\n+√0.2612404∠1.1230016 · |[0,0,1]⟩\n"
+                                                        "+√0.2498764∠0.9705718 · |[1,0,0]⟩\n-√0.2498764∠0.8338389 · |[1,0,1]⟩\n")
+        os.environ["SLQ2D_CACHE"] = str(self.work / "cache")
+        try:
+            for number in (*range(6), 41, 117, 137, 208, 318, 351, 364, 372):
+                with self.subTest(number=number):
+                    self.assertIsNone(random_loops.check(self.slq2d, number, self.work, only_qasm=number > 2))
         finally:
             del os.environ["SLQ2D_CACHE"]
 
