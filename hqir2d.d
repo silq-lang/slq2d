@@ -998,6 +998,30 @@ private Stmt dupStmt(Reg to,Reg from,Fact[] cond,ref const Stmt at){
 	d.qret=[to]; d.qcargs=[from]; d.at=at.at; d.line=at.line;
 	return d;
 }
+// `garbage_put <- %x !garbage_out g` and `%y := garbage_get !garbage_in g` after it: what is put away is there all the time, and has another
+// name from there on.
+void garbageStays(Fn f){
+	if(!f.body.any!((ref s)=>s.kind==Kind.garbageGet)) return;
+	size_t[int] put;
+	uint[uint] now;
+	auto gone=new bool[](f.body.length);
+	void named(Reg[] rs){ foreach(ref r;rs) if(r.q) if(auto p=r.id in now) r.id=*p; }
+	foreach(i,ref s;f.body){
+		foreach(ref x;s.cond) if(x.r.q) if(auto p=x.r.id in now) x.r.id=*p;
+		named(s.qcargs); named(s.qiargs);
+		if(s.never) continue;
+		if(s.kind==Kind.garbagePut&&s.gout>=0&&s.qiargs.length==1) put[s.gout]=i;
+		else if(s.kind==Kind.garbageGet&&s.qret.length==1) if(auto p=s.gin in put){
+			now[s.qret[0].id]=f.body[*p].qiargs[0].id;
+			gone[i]=gone[*p]=true;
+			put.remove(s.gin);
+		}
+	}
+	named(f.qret);
+	size_t n=0;
+	foreach(i,ref s;f.body) if(!gone[i]){ if(n!=i) f.body[n]=s; n++; }
+	f.body=f.body[0..n];
+}
 bool materializeForgets(Fn f,out string why){
 	bool any=false;
 	foreach(ref s;f.body) if(s.kind==Kind.forget&&!s.never){ any=true; if(!s.qiargs.length){ why="missing quantum argument"; return false; } }
@@ -2108,7 +2132,15 @@ final class Lowering{
 		void how(uint a,uint b){ more.put(a); more.put(b); more.put(save); more.put(restore); }
 		final switch(s.mode){
 			case Mode.none: assert(0);
-			case Mode.circuit, Mode.circuitRev: fail(f,s,"unsupported circuit_call");
+			case Mode.circuit, Mode.circuitRev:
+				// (The whole function: it is told what to do, and that is not under the conditions of the call, see `hqCircuit`.)
+				if(mode==VMode.cls) assert(0);
+				if(s.cret.length) fail(f,s,"circuit_call with classical results");
+				if(s.qcargs.length) fail(f,s,"circuit_call with a const quantum argument");
+				if(builtin) fail(f,s,"circuit_call of a builtin");
+				op=VOp.callQ; target(bits?Variant.asC:Variant.full);
+				how(s.mode==Mode.circuitRev?4:3,0);
+				return;
 			case Mode.classical:
 				op=VOp.callCls; target(Variant.cls);
 				how(0,0);
@@ -2251,6 +2283,7 @@ const(ubyte)[] lowerProgram(Program prog,string entry,string print,string view=n
 	// (As hqir does with what it reads: forgets become uncomputations, where they can.)
 	import std.process : environment;
 	if(environment.get("SLQ2D_HQ_FORGETS","")!="0") foreach(name;prog.order) if(auto fn=name in prog.fns){ string why; materializeForgets(*fn,why); }
+	foreach(name;prog.order) if(auto fn=name in prog.fns) garbageStays(*fn);
 	// (For tests: `SLQ2D_HQ_DUMP=f` writes function f after that, as text like HQIR, to standard error.)
 	if(auto only=environment.get("SLQ2D_HQ_DUMP",null)) foreach(name;prog.order) if(auto fn=name in prog.fns) if(name==only) dumpFn(*fn);
 	auto t=new Lowering(prog);
@@ -6395,6 +6428,80 @@ void hpRunBits(uint fi,ref HV[] cr,ref HQ[] qr){
 	qr=new HQ[got.length];
 	foreach(j,ref x;got) qr[j]=HQ(x);
 }
+// `circuit_call[f](x…) <- q…`, also `circuit_call_rev`: a function that applies the conditions of its call itself. It is told how
+// many qubits these are and whether it is to do the reverse, and has them, 1 where the call is to happen, as its first argument,
+// and gives them back: `f(n,rev,x…) <- c,q…`. So it is called without a condition, also for the rows that the call is not for: there it
+// changes nothing, and in the places of `q` can be something else, as the other half of a value. That is why its results come
+// back to these places. (What it gets of the conditions are copies: it can change them for a while, and other copies are told by them
+// in which rows they are.)
+void hqCircuit(uint fi,bool value,HV[] c,HQ[] qi,bool rev,ref HQ[] rq,HC k){
+	foreach(ref v;qi) if(v.err) slqFail("slq2d: a circuit_call on an error; this is a bug in slq2d");
+	if(hcNever(k)){ rq=qi.dup; return; }
+	auto mine=new uint[][](qi.length);
+	foreach(j,ref v;qi){
+		mine[j]=hpKept(hqReal(v,k));
+		foreach(id;mine[j]) hpOwn(id);
+	}
+	void give(){
+		rq=new HQ[qi.length];
+		foreach(j,ref v;qi) rq[j]=v.t.n?HQ(v.t,mine[j],false):HQ(hbSmall(v.t,0));
+	}
+	uint[24] room=void;
+	auto known=hcAll(k is null?null:k.c,null,room[]);
+	if(known is null&&k !is null&&k.c.length){ give(); return; } // (they contradict one another after all)
+	auto on=hpKept(known);
+	auto ct=HT.vector(on.length,HT.qubit);
+	auto args=new HQ[1+qi.length];
+	if(on.length){
+		auto given=hpArray(on.length);
+		foreach(j,u;on){
+			if(!(u&qaZero)){ given[j]=hpCopyOf(u,null,false); continue; }
+			given[j]=hpNew();
+			hpX(given[j],on[j..j+1]);
+		}
+		args[0]=HQ(ct,given,false,true);
+	}else args[0]=HQ(hbSmall(ct,0));
+	foreach(j,ref v;qi){ args[1+j]=v.t.n?HQ(v.t,hpKept(mine[j]),false):HQ(hbSmall(v.t,0)); hqHold(args[1+j]); }
+	HV[] cr; HQ[] got;
+	if(value) hqCallFull(c[0],[hvInt(Z(on.length)),hvBool(rev)]~c[1..$],null,args,cr,got,null,0);
+	else hqVmFull(fi,[hvInt(Z(on.length)),hvBool(rev)]~c,null,args,cr,got,null);
+	if(cr.length||got.length!=args.length) slqFail("Circuit function returned incompatible result count");
+	foreach(j,ref v;got) if(v.err) slqFail("Bad forget in circuit function");
+	if(!got[0].t.eq(ct)) slqFail("Circuit function returned incompatible control type");
+	uint[uint] moved; // what was at a place before a result came there: where that is now
+	uint[] done;
+	foreach(j,ref v;got[1..$]){
+		if(!v.t.eq(qi[j].t)) slqFail("Circuit function returned incompatible qtype");
+		foreach(i,id;hqReal(v,null)){
+			immutable to=hpAt(mine[j][i]), its=hpOwn(id);
+			done~=id;
+			uint at=its;
+			if(auto p=its in moved){ at=*p; moved.remove(its); }
+			if(at==to) continue;
+			immutable uint[1] a=[at], b=[to];
+			hpX(at,b[]); hpX(to,a[]); hpX(at,b[]);
+			moved[to]=at;
+		}
+	}
+	foreach(j,id;hqReal(got[0],null)){
+		if(hpLent(id)&&hpAt(id)==on[j]){ hpReturn(id); continue; }
+		uint at=hpOwn(id);
+		if(auto p=at in moved) at=*p;
+		hpX(at,on[j..j+1]);
+		done~=id;
+	}
+	foreach(id;done){ if(hpHolds(id)>1) hpHolds(id)--; else hpClear(hpEnds(id)); }
+	give();
+}
+// The same where a program has one basis state, or on classical values: there is no condition left then that a qubit decides.
+void hqCircuitOnBits(uint fi,bool value,HV[] c,HB[] qi,bool rev,ref HB[] rq){
+	HV[] cr; HB[] got;
+	auto args=[hbSmall(HT.unit,0)]~qi;
+	if(value) hqCallAsC(c[0],[hvInt(Z(0)),hvBool(rev)]~c[1..$],null,args,cr,got);
+	else hqVmBits(fi,[hvInt(Z(0)),hvBool(rev)]~c,null,args,cr,got);
+	if(cr.length||got.length!=args.length) slqFail("Circuit function returned incompatible result count");
+	rq=got[1..$];
+}
 void hqVmBits(uint fi,HV[] c,HB[] qc,HB[] qi,ref HV[] cr,ref HB[] qr){
 	auto f=&hqVFns[fi];
 	final switch(f.kind){
@@ -6907,7 +7014,7 @@ private void hqVmStmt(VMode mode,Q)(ref VS s,HV[] cv,Q[] qv,Q[][] sv,HC ctl){
 			// (Most calls: of a function, from the registers of this one, or of a builtin on bits. The others go through lists of arguments.)
 			if(!s.more[3]&&!s.more[4]){
 				if(s.op==VOp.callCls&&s.aux==VTarget.fn){ hqVmClsAt(s.more[0],s,cv); return; }
-				static if(mode!=VMode.cls) if(s.op==VOp.callQ){
+				static if(mode!=VMode.cls) if(s.op==VOp.callQ&&s.more[1]<3){
 					if(s.aux==VTarget.fn&&hqVFns[s.more[0]].kind==VKind.code){ hqVmFnAt!mode(s,s.more[0],cv,qv,k); return; }
 					static if(mode==VMode.bits) if(s.aux==VTarget.builtin&&!hqFollowing&&s.ca.length<=hqFew&&s.qca.length<=hqFew&&s.qia.length<=hqFew){
 						hqVmBuiltinOnBits(s,hqVIds[s.more[0]],hqVStrs[s.more[0]],s.more[2]!=0,cv,qv);
@@ -6989,7 +7096,7 @@ private void hqVmCall(VMode mode,Q)(ref VS s,HV[] cv,Q[] qv,Q[][] sv,HC k){
 		}
 	}
 	if(s.op==VOp.callCls&&target==VTarget.fn){ hqVmClsAt(what,s,cv); return; }
-	static if(mode!=VMode.cls) if(s.op==VOp.callQ&&target==VTarget.fn&&hqVFns[what].kind==VKind.code){ hqVmFnAt!mode(s,what,cv,qv,k); return; }
+	static if(mode!=VMode.cls) if(s.op==VOp.callQ&&how<3&&target==VTarget.fn&&hqVFns[what].kind==VKind.code){ hqVmFnAt!mode(s,what,cv,qv,k); return; }
 	// (A single argument is given where it is.)
 	HV* cm;
 	auto c=s.ca.length==1?cv[s.ca[0]..s.ca[0]+1]:hqCStack.take(s.ca.length,cm); scope(exit) if(s.ca.length!=1) hqCStack.give(c,cm);
@@ -7076,6 +7183,11 @@ private void hqVmCall(VMode mode,Q)(ref VS s,HV[] cv,Q[] qv,Q[][] sv,HC k){
 				auto qi=s.qia.length==1?qv[s.qia[0]..s.qia[0]+1]:qs.take(s.qia.length,im); scope(exit) if(s.qia.length!=1) qs.give(qi,im);
 				if(s.qia.length!=1) foreach(j,r;s.qia) qi[j]=qv[r];
 				Q[] rq;
+				if(how>=3){
+					static if(mode==VMode.bits) hqCircuitOnBits(what,target==VTarget.indirect,c,qi,how==4,rq); else hqCircuit(what,target==VTarget.indirect,c,qi,how==4,rq,k);
+					qres(rq);
+					return;
+				}
 				static if(mode==VMode.bits){
 					final switch(target){
 						case VTarget.indirect: hqCallAsCRev(c[0],c[1..$],qa,qi,rc,rq,how); break;

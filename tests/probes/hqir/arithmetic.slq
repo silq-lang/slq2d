@@ -1,0 +1,35 @@
+// What `silq --compile --arithmetic-mbu` and `--arithmetic-no-mbu` make of these has functions that apply the conditions of their calls themselves.
+def sums(x:uint[4],y:uint[4]){
+	if x[0] { y+=2; }
+	y+=x;
+	if x[1]&&¬x[2] { y-=1; }
+	y-=x·2;
+	y+=5;
+	return (x,y);
+}
+// (What decides where the calls are is copied, and what else is copied is told by that.)
+def less[n:!ℕ](x:uint[n],y:uint[n])lifted:uint[n]{
+	if y=0 { return x; }
+	(a,b):=(x,y);
+	(a',b'):=if b<a then (b,a) else (a,b);
+	(a,b)=if a[0] then (b'-a',a') else (a,b);
+	return b;
+}
+def main(){
+	x:=0:uint[4]; y:=3:uint[4]; q:=H(0:𝔹);
+	for i in 0..3 { x[i]:=H(x[i]); }
+	(x,y):=sums(x,y);
+	z:=x·y;
+	b:=y<x;
+	if b { z+=1; }
+	w:=3:ℤmod[11];
+	w+=2;
+	if x[1] { w·=4 coerce !ℤmod[11]; }
+	if q { w-=1; if ¬b { x-=3; } }
+	// (And on numbers that are the same in all basis states.)
+	m:=measure(5:uint[4]); n:=measure(6:uint[4]);
+	k:=m·n; k-=m; k+=n;
+	u:=H(0:𝔹) as uint[1]; v:=H(0:𝔹) as uint[1];
+	l:=less(u,v);
+	return (x,y,z,w,b,q,k,l,u,v);
+}

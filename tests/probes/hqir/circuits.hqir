@@ -1,0 +1,87 @@
+# Functions that apply the conditions of their calls themselves.
+def change1($n, $rev) <- %c, %x, %y
+    $q := literal[qt_qubit]
+    %k := qfree_call_rev[qbuiltin.pack]($q) <- %c
+    %x0, %x1 := qsplit(%k) <- %x
+    %y0, %y1 := qsplit(%k) <- %y
+    %x2 := qmerge(%k) <- %x0, %y1
+    %y2 := qmerge(%k) <- %y0, %x1
+    %c2 := qfree_call[qbuiltin.pack]($q) <- %k
+    return %c2, %x2, %y2
+
+def change2($n, $rev) <- %c, %x, %y
+    $q := literal[qt_qubit]
+    %k, %l := qfree_call_rev[qbuiltin.pack]($q, $q) <- %c
+    %x0, %x1 := qsplit(%k) <- %x
+    if[%k=1] %x2, %x3 := qsplit(%l) <- %x1
+    %y0, %y1 := qsplit(%k) <- %y
+    if[%k=1] %y2, %y3 := qsplit(%l) <- %y1
+    if[%k=1] %x4 := qmerge(%l) <- %x2, %y3
+    if[%k=1] %y4 := qmerge(%l) <- %y2, %x3
+    %x5 := qmerge(%k) <- %x0, %x4
+    %y5 := qmerge(%k) <- %y0, %y4
+    %c2 := qfree_call[qbuiltin.pack]($q, $q) <- %k, %l
+    return %c2, %x5, %y5
+
+def change0($n, $rev) <- %c, %x, %y
+    return %c, %y, %x
+
+def turn($n, $rev, $up, $down) <- %c, %x
+    $q := literal[qt_qubit]
+    $by := cond($rev, $up, $down)
+    %k := qfree_call_rev[qbuiltin.pack]($q) <- %c
+    %x0, %x1 := qsplit(%k) <- %x
+    if[%k=1] %x2 := mfree_call[qbuiltin.rY]($by) <- %x1
+    %x3 := qmerge(%k) <- %x0, %x2
+    %c2 := qfree_call[qbuiltin.pack]($q) <- %k
+    return %c2, %x3
+
+def inner() <- %x, %y
+    %x2, %y2 := circuit_call[change1] <- %x, %y
+    return %x2, %y2
+
+def silq_function.main
+    $up := literal[float(6004799503160661, -53)]
+    $down := literal[float(-6004799503160661, -53)]
+    $a := literal[float(5404319552844595, -53)]
+    $b := literal[float(4503599627370496, -51)]
+    %p0 := qfree_call[qbuiltin.alloc_0]
+    %p := mfree_call[qbuiltin.H] <- %p0
+    %q0 := qfree_call[qbuiltin.alloc_0]
+    %q := mfree_call[qbuiltin.H] <- %q0
+    %x0 := qfree_call[qbuiltin.alloc_0]
+    %x1 := mfree_call[qbuiltin.rY]($a) <- %x0
+    %y0 := qfree_call[qbuiltin.alloc_0]
+    %y1 := mfree_call[qbuiltin.rY]($b) <- %y0
+    # where p is 1
+    %xa, %xb := qsplit(%p) <- %x1
+    %ya, %yb := qsplit(%p) <- %y1
+    if[%p=1] %xc, %yc := circuit_call[change1] <- %xb, %yb
+    %x2 := qmerge(%p) <- %xa, %xc
+    %y2 := qmerge(%p) <- %ya, %yc
+    # where p is 0, and turned
+    %xd, %xe := qsplit(%p) <- %x2
+    if[%p=0] %xf := circuit_call[turn]($up, $down) <- %xd
+    %x3 := qmerge(%p) <- %xf, %xe
+    # where p is 0 and q is 1
+    %xg, %xh := qsplit(%p) <- %x3
+    if[%p=0] %xi, %xj := qsplit(%q) <- %xg
+    %yg, %yh := qsplit(%p) <- %y2
+    if[%p=0] %yi, %yj := qsplit(%q) <- %yg
+    if[%p=0,%q=1] %xk, %yk := circuit_call[change2] <- %xj, %yj
+    if[%p=0] %xl := qmerge(%q) <- %xi, %xk
+    if[%p=0] %yl := qmerge(%q) <- %yi, %yk
+    %x4 := qmerge(%p) <- %xl, %xh
+    %y4 := qmerge(%p) <- %yl, %yh
+    # everywhere
+    %x5, %y5 := circuit_call[change0] <- %x4, %y4
+    # and turned back where p is 1, in a function that is called there
+    %xm, %xn := qsplit(%q) <- %x5
+    if[%q=1] %xo := circuit_call_rev[turn]($up, $down) <- %xn
+    %x6 := qmerge(%q) <- %xm, %xo
+    %xp, %xq := qsplit(%q) <- %x6
+    %yp, %yq := qsplit(%q) <- %y5
+    if[%q=0] %xr, %yr := mfree_call[inner] <- %xp, %yp
+    %x7 := qmerge(%q) <- %xr, %xq
+    %y7 := qmerge(%q) <- %yr, %yq
+    return %p, %q, %x7, %y7

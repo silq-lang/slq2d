@@ -176,6 +176,28 @@ def main()
         self.assertEqual((code, said), (1, ""))
         self.assertIn("error: a value of the function nowhere, which is not defined", why)
 
+    def test_functions_that_apply_their_conditions_themselves(self):
+        # `circuit_call`: functions that are told by which qubits their call is controlled. (`circuits.out`: what hqir has for it.)
+        whole = ({}, {"SLQ_CHECK": "1", "SLQ_QASM_WAIT": "0"}, {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "2"}, {"SLQ2D_HQ_BITS": "0"})
+        for setting in whole:
+            self.assertEqual(self.run_tool([self.tools.slq2d, "circuits.hqir"], PROBES, settings=setting),
+                             (0, (PROBES / "circuits.out").read_text(encoding="utf-8"), ""), setting)
+        # Silq's arithmetic is made of such functions if it is asked for the other two kinds.
+        expected = self.run_tool([self.tools.silq, "--run", "arithmetic.slq"], PROBES)
+        for kind in ("mbu", "no-mbu"):
+            status, text, error = self.run_tool([self.tools.silq, "--compile", f"--arithmetic-{kind}", "arithmetic.slq"], PROBES)
+            self.assertEqual(status, 0, error)
+            made = self.work / f"{kind}.hqir"
+            made.write_text(text, encoding="utf-8")
+            forms = [made]
+            if self.hqir:
+                forms.append(self.work / f"{kind}3.hqir")
+                forms[1].write_text(self.run_tool([self.hqir, "-O3", "--dump", str(made)], PROBES)[1], encoding="utf-8")
+                self.assertIn("circuit_call", forms[1].read_text(encoding="utf-8"))
+            for form in forms:
+                for setting in whole:
+                    self.assertEqual(self.run_tool([self.tools.slq2d, "--match-silq=arithmetic.slq", str(form)], PROBES, settings=setting)[:2], expected[:2], (form, setting))
+
     def test_random_programs(self):
         # (See random_hqir.py, which found the first two of the probes above.)
         folder = self.work / "random"

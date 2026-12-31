@@ -12,7 +12,8 @@ them that change while other variables have them), or of some of these, or of an
 (`conditions-x`, `rounds-x`, `words-x`: nothing is in superposition, and slq2d runs such a program on the bits of its qubits),
 compiles each with `silq --compile` and with `hqir -O3 --dump`, and has slq2d run both. They have to print what `silq --run`
 prints for the program, but for the rounding of phases, and fail where it fails. HQIR is the program of that name; `-` leaves
-its form out. With HQ_QASM=1 in the environment, slq2d also runs the circuit that `hqir -O3 --qasm` writes; and with options in it,
+its form out. With HQ_ARITHMETIC="mbu;no-mbu" in the environment, or one of these, slq2d also runs both forms of what `silq --compile`
+writes with `--arithmetic-mbu` and `--arithmetic-no-mbu`. With HQ_QASM=1, slq2d also runs the circuit that `hqir -O3 --qasm` writes; and with options in it,
 as in HQ_QASM="1;--use-rccx;--use-mbu --lower-mcx", the circuits that it writes with these."""
 from __future__ import annotations
 
@@ -396,6 +397,12 @@ def compare(silq: str, hqir: str, slq2d: str, kind: str, number: int, work: Path
         for options in filter(None, os.environ.get("HQ_QASM", "").split(";")):
             options = [] if options == "1" else options.split()
             forms[" ".join(["hqir -O3 --qasm", *options])] = [hqir, "--silq-compiler", silq, "-O3", "--qasm", *options, "p.slq"]
+    for arithmetic in filter(None, os.environ.get("HQ_ARITHMETIC", "").split(";")):
+        forms[f"silq --compile --arithmetic-{arithmetic}"] = [silq, "--compile", f"--arithmetic-{arithmetic}", "--", "p.slq"]
+        if hqir != "-":
+            made = work / f"{arithmetic}.hqir"
+            made.write_text(run(forms[f"silq --compile --arithmetic-{arithmetic}"], work)[1], encoding="utf-8")
+            forms[f"hqir -O3 after --arithmetic-{arithmetic}"] = [hqir, "-O3", "--dump", "--no-strip", made.name]
     different = []
     for form, command in forms.items():
         code, text, said = run(command, work)
