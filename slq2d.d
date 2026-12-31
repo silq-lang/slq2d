@@ -31404,9 +31404,9 @@ void qMeasureCols(scope Col[] cs,bool on){
 		if(mine.length){ qMeasureCols(rest,true); qLateMeasure(mine); return; }
 	}
 	if(qAsideCount){
-		// (Those that are aside as a whole by themselves, and then the others.)
+		// (Those that are aside as a whole by themselves, and then the others. What they are is read from the rows after that, also if they end.)
 		Col[] rest;
-		foreach(c;cs) if(qAsideAlone(c)) cast(void)qMeasureAside(c,on); else rest~=c;
+		foreach(c;cs) if(qAsideAlone(c)) cast(void)qMeasureAside(c,true); else rest~=c;
 		if(rest.length<cs.length){ qMeasureCols(rest,on); return; }
 	}
 	if(qAsideCount||qGhost) qReads(cs);

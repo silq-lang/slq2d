@@ -1904,6 +1904,16 @@ class ProbeTests(unittest.TestCase):
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300, check=False)
                 self.assertRegex(ran.stderr, rf"largest state {rows} rows")
 
+    def test_qubits_that_nothing_has_asked_for_measured_with_others(self):
+        # Whatever they are measured with, both of their values are found.
+        outcomes = {"a1()": ["[0,1]", "[1,1]"], "a2()": ["[0,1,0,0]", "[0,1,1,0]", "[1,1,0,0]", "[1,1,1,0]"], "a3()": ["[0,0]", "[0,1]", "[1,0]", "[1,1]"],
+                    "a4()": ["(0,[1,0])", "(0,[1,1])", "(1,[1,0])", "(1,[1,1])"], "a5()": ["[1,0]", "[1,1]"], "a6()": ["(0,5)", "(1,5)"],
+                    "a7()": ["[1,0,1]", "[1,1,1]"], "a8()": ["[0,1,1]", "[1,1,1]"]}
+        for call, found in outcomes.items():
+            with self.subTest(call=call):
+                ran = subprocess.run([self.tools.slq2d, f"--run={call}", "--repeat=60", "--seed=1", "asidemeasured.slq"], cwd=PROBES, text=True, capture_output=True, check=True)
+                self.assertEqual(sorted(set(ran.stdout.split())), found)
+
     def test_gates_that_wait_in_states_that_are_not_full(self):
         import os
         import subprocess

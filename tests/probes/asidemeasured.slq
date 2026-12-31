@@ -1,0 +1,17 @@
+// Qubits that nothing has asked for, beside a state that is not small, measured together with others: that has to find each value.
+def big(){
+	x:=0:uint[13];
+	for i in 0..13 { x[i]:=H(x[i]); }
+	if x%3==1 { phase(0.3); }
+	for i in 0..13 { x[i]:=rotY(0.2+0.1·i,x[i]); }
+	if x%5==1 { phase(0.7); }
+	return x;
+}
+def a1(){ x:=big(); p:=1:𝔹; q:=H(0:𝔹); (k,l):=measure((q,p)); measure(x); return (k,l); }
+def a2(){ x:=big(); p:=H(0:𝔹); q:=H(0:𝔹); r:=1:𝔹; (k,l):=measure((q,r)); (m,n):=measure((p,0:𝔹)); measure(x); return (k,l,m,n); }
+def a3(){ x:=big(); p:=H(0:𝔹); q:=H(0:𝔹); (k,l):=measure((q,p)); measure(x); return (k,l); }
+def a4(){ x:=big(); p:=H(0:𝔹); q:=H(0:𝔹); r:=(p,(1:𝔹,q)); (k,l):=measure(r); measure(x); return (k,l); }
+def a5(){ x:=big(); q:=H(0:𝔹); v:=[1:𝔹,q]; k:=measure(v); measure(x); return k; }
+def a6(){ x:=big(); n:=5:uint[4]; q:=H(0:𝔹); (k,l):=measure((q,n)); measure(x); return (k,l as !ℕ); }
+def a7(){ x:=big(); q:=H(0:𝔹); r:=1:𝔹; k:=measure((dup(q),dup(r))); l:=measure(q); m:=measure(r); measure(x); return (k[0]=l,l,m); }
+def a8(){ x:=big(); q:=H(0:𝔹); r:=1:𝔹; b:=x%2; (k,l,m):=measure((q,r,b)); n:=measure(x); return (k,l,m=n%2); }
