@@ -1013,6 +1013,9 @@ class ProbeTests(unittest.TestCase):
                  "s12(0,1)", "s12(2,2)", "s13()", "s14()", "s15()", "s16()", "s17()", "s18(3)",
                  "s19()", "s20(1)", "s20(2)", "s20(4)"]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["swaps.slq"], calls, "swaps")
+        self.superposed("swaps.slq", ["s21()", "s22()", *(f"s{k}({i},{j})" for k in (23, 24, 25, 26) for i, j in ((0, 1), (1, 2), (2, 2))), "s27(0)", "s27(1)", "s27(2)"], "swapped")
+        differential.compare_failures(self, self.tools, PROBES, "swaps.slq", [(f"s{k}({i},{j})", "index out of bounds") for k in (23, 24, 25, 26)
+                                                                              for i, j in ((0, 3), (4, 1))])
 
     def test_conversions_between_lengths(self):
         # A conversion between lengths that are not the same fails when it runs.
@@ -1900,6 +1903,30 @@ class ProbeTests(unittest.TestCase):
         for number in [*range(1, 9), 1179, 1227, 1250]:
             with self.subTest(program=number):
                 wrong, refused = random_late.compare(silq, slq2d, number)
+                self.assertTrue(refused or not wrong, wrong)
+
+    def test_functions_of_gates(self):
+        calls = [*(f"t{k}()" for k in range(1, 8)), *(f"g{k}()" for k in range(1, 6)), *(f"v{k}()" for k in range(1, 7)), *(f"e{k}(1,0)" for k in (1, 2, 3, 4, 5, 7, 8, 9)), "e6(0,1)"]
+        self.superposed("gatefunctions.slq", calls, "gatefunctions")
+        # (A component that there is not is the fault of the call, at the place where the simulator says that it is.)
+        for call in [*(f"e{k}({i},{j})" for k in range(1, 6) for i, j in ((4, 1), (0, 3), (4, 3))), "e6(0,2)", "e6(2,3)", "e6(5,6)",
+                     *(f"e{k}({i},{j})" for k in (7, 8) for i, j in ((5, 1), (0, 6), (4, 3))), *(f"e9({i},{j})" for i, j in ((3, 1), (0, 2), (3, 2), (2, 1), (2, 0)))]:
+            with self.subTest(call=call):
+                said = [subprocess.run([tool, f"--run={call}", str(PROBES / "gatefunctions.slq")], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       timeout=300, check=False) for tool in (self.tools.silq, self.tools.slq2d)]
+                self.assertEqual((said[0].returncode != 0, said[0].stdout, said[0].stderr), (said[1].returncode != 0, said[1].stdout, said[1].stderr))
+        # (None of them is called for a component, and nothing is taken out of a variable for it.)
+        emitted = subprocess.run([self.tools.slq2d, "--emit-d", "--run=t1()", "--and-run=t2()", "--and-run=t3()", "gatefunctions.slq"],
+                                 cwd=PROBES, text=True, capture_output=True, check=True).stdout
+        self.assertNotRegex(emitted, r"slq_(T|S|r|back|both|cphase|is|among)\(")
+
+    def test_random_functions_of_gates(self):
+        # Programs that tests/random_phases.py makes up.
+        import random_phases
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number in range(1, 13):
+            with self.subTest(program=number):
+                wrong, refused = random_phases.compare(silq, slq2d, number)
                 self.assertTrue(refused or not wrong, wrong)
 
     def test_what_changes_often_counts_least(self):

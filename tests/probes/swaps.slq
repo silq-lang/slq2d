@@ -21,3 +21,12 @@ def s18(n:!ℕ){ v:=vector(n,vector(n,0:𝔹)); v[1][0]:=X(v[1][0]); q:=H(0:𝔹
 // holds them in for that was never made, and nothing was there to go (random programs, batch 52011: undefined in D).
 def s19(){ v:=vector(3,([0:int[2],1:int[2]] coerce int[2]^2)); q:=H(0:𝔹); if q { } else { for i in 1..1 { (v[2],v[0]):=(v[0],v[2]); } } return (v,q); }
 def s20(n:!ℕ){ v:=vector(3,([0:int[2],1:int[2]] coerce int[2]^2)); q:=H(0:𝔹); if q { v[1][0]:=v[1][0]; } else { for i in 1..n { (v[2],v[0]):=(v[0],v[2]); } } return (v,q); }
+// Components that are columns of their own, or bits of one number: no row is touched where they change places, and where it is not
+// known that there are such components, the simulator's failure is at the same place.
+def s21(){ q:=array(6,0:𝔹); for i in 0..6 { q[i]:=rotY(0.3+i,q[i]); } for i in 0..3 { (q[i],q[5-i]):=(q[5-i],q[i]); } return q; }
+def s22(){ q:=array(6,0:𝔹); for i in 0..6 { q[i]:=rotY(0.3+i,q[i]); } repeat 2 { for i in 0..5 { (q[i],q[i+1]):=(q[i+1],q[i]); } } return q; }
+def s23(i:!ℕ,j:!ℕ){ q:=vector(3,0:𝔹); q[1]:=H(q[1]); (q[i],q[j]):=(q[j],q[i]); return q; }
+def s24(i:!ℕ,j:!ℕ){ q:=array(3,0:𝔹); q[1]:=H(q[1]); (q[i],q[j]):=(q[j],q[i]); return q; }
+def s25(i:!ℕ,j:!ℕ){ q:=0:uint[3]; q[1]:=H(q[1]); (q[i],q[j]):=(q[j],q[i]); return q; }
+def s26(i:!ℕ,j:!ℕ){ q:=array(3,0:uint[2]); q[1][0]:=H(q[1][0]); (q[i],q[j]):=(q[j],q[i]); return q; }
+def s27(i:!ℕ){ q:=array(4,0:uint[2]); c:=H(0:𝔹); for k in 0..4 { q[k][k%2]:=H(q[k][k%2]); } if c { (q[i],q[3]):=(q[3],q[i]); } (q[1],q[i]):=(q[i],q[1]); if q[0][0] { (q[1][0],q[2][0]):=(q[2][0],q[1][0]); } return (q,c); }

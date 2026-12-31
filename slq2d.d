@@ -1216,6 +1216,7 @@ final class Emitter{
 		// to the functions that would have to be emitted.
 		if(++shapesMade[cast(void*)fd]>300) unsupported(fd,"function that is made again and again with what it was before");
 		heldAccesses(fd);
+		gatesInPlace(fd);
 		auto s=new Shape(fd,e,cast(int)shapeList.length);
 		shapeList~=s;
 		return shapeTable[key]=s;
@@ -1239,12 +1240,338 @@ final class Emitter{
 			if(auto ie=cast(IndexExp)h.node){ ie.e=written?h.e:h.ne; ie.a=written?h.a:h.na; }
 			else if(auto se=cast(SliceExp)h.node){ se.e=written?h.e:h.ne; se.l=written?h.a:h.na; se.r=written?h.r:h.nr; }
 		}
+		foreach(ref h;turnsMade) h.of.s[h.at]=written?h.was:h.now;
 	}
 	string writtenText(FunctionDef fd){
-		if(!heldChanges.length) return fd.toString();
+		if(!heldChanges.length&&!turnsMade.length) return fd.toString();
 		heldAsWritten(true);
 		scope(exit) heldAsWritten(false);
 		return fd.toString();
+	}
+	// ---- Functions of gates, where their qubits are ----
+	// `x[i] := f(x[i])` takes a component out, hands it to the function and puts it back. If all that the function does is gates on the qubits
+	// that it gives back, and phases, as `T` of Silq's library or `def cx(const c:𝔹,t:𝔹){ if c { t := X(t); } return t; }`, then that is said of the
+	// component where it is instead: `if x[i] { phase(π/4); }`, `if x[i] { x[j] := X(x[j]); }`. It needs no column for it, and is one of the gates
+	// that can wait with others. The same for `(x[i],y) := f(x[i],y)`, for variables, and for a call that is a statement, `f(k,x[i],x[j]);`,
+	// of a function that does nothing but that and only looks at what it is given. What takes the place of the statement in the
+	// function around it is there before anything looks at that.
+	bool[void*] turnsSeen;
+	static struct Turned{ CompoundExp of; size_t at; Expression was, now; }
+	Turned[] turnsMade;
+	void gatesInPlace(FunctionDef fd){
+		if(trace||!roundsKnown||!fd||!fd.body_||cast(void*)fd in turnsSeen) return;
+		turnsSeen[cast(void*)fd]=true;
+		// (`value`: what the last statement of a block gives is asked for, as in `t := if c then f(x) else ()`.)
+		void rec(Expression x,bool value){
+			if(!x||cast(FunctionDef)x||cast(LambdaExp)x) return;
+			if(auto ce=cast(CompoundExp)x){
+				foreach(k,s;ce.s){
+					immutable given=value&&k+1==ce.s.length;
+					if(auto now=given?null:saidInPlace(s)){ turnsMade~=Turned(ce,k,s,now); ce.s[k]=now; }
+					else rec(s,given);
+				}
+				return;
+			}
+			if(auto we=cast(WithExp)x){ rec(we.trans,false); rec(we.bdy,value); rec(we.itrans,false); return; }
+			if(auto ie=cast(IteExp)x){ rec(ie.cond,true); rec(ie.then,value); rec(ie.othw,value); return; }
+			if(auto le=cast(LetExp)x){ rec(le.s,false); rec(le.e,true); return; }
+			CompoundExp loops=null;
+			if(auto fe=cast(ForExp)x) loops=fe.bdy;
+			else if(auto we=cast(WhileExp)x) loops=we.bdy;
+			else if(auto re=cast(RepeatExp)x) loops=re.bdy;
+			foreach(c;x.components) rec(c,cast(void*)c !is cast(void*)loops);
+		}
+		rec(fd.body_,false);
+	}
+	// A qubit that a parameter stands for which the function changes.
+	static final class Spot{
+		Expression use;      // where it is looked at: the variable, or the component
+		Identifier was, now; // where a gate is done to it, `now := G(was)`,
+		DefineExp take, back; // which hold the component between these two
+	}
+	// What the names in a function are: `looks` where they are looked at, `spots` where they are changed. (`top`: the names of the function
+	// that the statement is in, each of which is itself.)
+	static struct Meant{ bool top; Expression[string] looks; Spot[string] spots; }
+	private static T made(T)(T e,Expression type,Location loc){ e.type=type; e.loc=loc; e.setSemCompleted(); return e; }
+	private static string named(Expression x){ auto id=cast(Identifier)bare(x); return id&&id.meaning&&!cast(FunctionDef)id.meaning?id.meaning.getName:null; }
+	private static bool quantumTy(Expression t){ return t&&isQuantum(t); }
+	// What can be written in another place, as often as it is there: names, numbers and what is computed from these.
+	private static bool simple(Expression x,ref const Meant m){
+		if(auto id=cast(Identifier)x) return id.meaning?!cast(FunctionDef)id.meaning&&!id.lazyCapture&&(m.top||id.meaning.getName in m.looks):id.name=="π"||id.name=="pi";
+		if(cast(LiteralExp)x) return true;
+		if(auto u=cast(UNotExp)x) return simple(u.e,m);
+		if(auto u=cast(UMinusExp)x) return simple(u.e,m);
+		if(auto ie=cast(IndexExp)x){
+			if(!ie.a||ie.componentCapture||!simple(ie.e,m)||!simple(ie.a,m)) return false;
+			auto at=ie.a;
+			if(auto id=cast(Identifier)at) if(id.meaning) if(auto p=id.meaning.getName in m.looks) at=*cast(Expression*)p;
+			auto k=bare(at).asIntegerConstant();
+			immutable n=ie.e.type?lengthKnown(ie.e.type):-1;
+			return k&&k.get()>=0&&k.get()<n;
+		}
+		if(cast(DefineExp)x||cast(AssignExp)x||cast(AAssignExp)x) return false;
+		// (Nothing that can fail: a function says where it was called from then.)
+		static bool positive(Expression y){
+			y=bare(y);
+			if(auto id=cast(Identifier)y) return !id.meaning&&(id.name=="π"||id.name=="pi");
+			if(auto w=cast(PowExp)y) return positive(w.e1);
+			auto v=y.asIntegerConstant();
+			if(v) return v.get()>0;
+			return cast(LiteralExp)y&&y.toString().length&&y.toString()[0]!='-'&&y.toString().any!(c=>c>='1'&&c<='9');
+		}
+		if(cast(DivExp)x&&!positive((cast(DivExp)x).e2)||cast(PowExp)x&&!positive((cast(PowExp)x).e1)) return false;
+		auto b=cast(ABinaryExp)x;
+		return b&&(cast(AddExp)x||cast(SubExp)x||cast(MulExp)x||cast(DivExp)x||cast(PowExp)x||cast(EqExp)x||cast(NeqExp)x||cast(LtExp)x||cast(LeExp)x||cast(GtExp)x||cast(GeExp)x
+			||cast(AndThenExp)x||cast(OrElseExp)x||cast(AndExp)x||cast(OrExp)x||cast(BitAndExp)x||cast(BitOrExp)x||cast(BitXorExp)x)&&simple(b.e1,m)&&simple(b.e2,m);
+	}
+	private static Expression placed(Expression x,ref Meant m){
+		Expression.CopyArgs same={preserveSemantic:true}, args={preserveSemantic:true};
+		if(m.top) return x.copy(same);
+		args.mapExp=(Expression y,ref Expression.CopyArgs){
+			auto name=named(y);
+			auto p=name.length&&cast(Identifier)y?name in m.looks:null;
+			if(!p) return cast(Expression)null;
+			auto r=(*p).copy(same);
+			r.constLookup=true;
+			return r;
+		};
+		return x.copy(args);
+	}
+	// How many components a variable has, if its type says that with a number, or -1.
+	private static long lengthKnown(Expression type){
+		auto t=unclassical(type);
+		Expression n=null;
+		if(auto vt=cast(VectorTy)t) n=vt.num;
+		else if(auto tt=cast(TupleTy)t) return tt.types.length;
+		else if(auto it=isFixedIntTy(t)) n=it.bits;
+		auto v=n?n.asIntegerConstant():typeof(n.asIntegerConstant()).init;
+		return v&&v.get()>=0&&v.get()<1<<20?v.get().toLong():-1;
+	}
+	// A variable, or a component of one at an index that is the same for all.
+	private static bool isPlace(Expression x,ref const Meant m){
+		if(cast(Identifier)x) return simple(x,m);
+		auto ie=cast(IndexExp)x;
+		return ie&&ie.a&&!ie.componentCapture&&isPlace(ie.e,m)&&ie.a.type&&!quantumTy(ie.a.type)&&simple(ie.a,m);
+	}
+	// Whether two places are never the same: other variables, or components of one whose indices differ by a number.
+	private static bool apartFrom(Expression a,Expression b){
+		static Expression linear(Expression x,ref BigInt c){ // (a variable, or null, and what is added to it)
+			auto v=x.asIntegerConstant();
+			if(v){ c+=v.get(); return null; }
+			if(auto s=cast(AddExp)x){
+				if(auto w=s.e2.asIntegerConstant()){ c+=w.get(); return linear(s.e1,c); }
+				if(auto w=s.e1.asIntegerConstant()){ c+=w.get(); return linear(s.e2,c); }
+			}
+			return x;
+		}
+		auto i=cast(IndexExp)a, j=cast(IndexExp)b;
+		if(!i&&!j) return named(a)!=named(b);
+		Expression ra=a, rb=b;
+		while(auto x=cast(IndexExp)ra) ra=x.e;
+		while(auto x=cast(IndexExp)rb) rb=x.e;
+		if(named(ra)!=named(rb)) return true;
+		if(!i||!j||cast(IndexExp)i.e||cast(IndexExp)j.e) return false;
+		BigInt c=0, d=0;
+		auto x=linear(i.a,c), y=linear(j.a,d);
+		return c!=d&&(!x&&!y||x&&y&&cast(Identifier)x&&named(x).length&&named(x)==named(y));
+	}
+	Expression saidInPlace(Expression e){
+		static DefineExp[] definitions(CompoundExp ce){
+			DefineExp[] r;
+			if(ce) foreach(s;ce.s){
+				if(auto inner=cast(CompoundExp)s){ auto more=definitions(inner); if(!more.length) return null; r~=more; continue; }
+				auto de=cast(DefineExp)s;
+				if(!de||de.isSwap||de.witnesses.length) return null;
+				r~=de;
+			}
+			return r;
+		}
+		Meant m; m.top=true;
+		CallExp ce;
+		DefineExp act;
+		DefineExp[] first; // what it does before the call
+		if(auto we=cast(WithExp)e){
+			auto take=definitions(we.trans), acts=definitions(we.bdy), back=definitions(we.itrans);
+			if(!take.length||acts.length!=1||back.length!=take.length) return null;
+			foreach(t;take){
+				auto name=named(t.e1);
+				auto part=cast(IndexExp)t.e2;
+				if(!name.length||!cast(Identifier)t.e1||name in m.spots||!part||!isPlace(part,m)||!quantumTy(part.type)||!isBoolTy(unclassical(part.type))) return null;
+				auto spot=new Spot;
+				spot.use=part; spot.take=t;
+				foreach(b;back) if(cast(Identifier)b.e2&&named(b.e2)==name&&cast(IndexExp)b.e1) spot.back=b;
+				if(!spot.back) return null;
+				foreach(o;m.spots) if(!apartFrom(o.use,part)) return null;
+				m.spots[name]=spot;
+			}
+			act=acts[0]; first=take;
+			ce=cast(CallExp)act.e2;
+		}else if(auto de=cast(DefineExp)e){
+			if(de.isSwap||de.witnesses.length) return null;
+			act=de; ce=cast(CallExp)de.e2;
+		}else ce=cast(CallExp)e;
+		if(!ce) return null;
+		// (Nor is a gate a function of gates.)
+		string[] gives;
+		if(act){
+			auto to=cast(TupleExp)act.e1;
+			foreach(x;to?to.e:[act.e1]){
+				auto id=cast(Identifier)x;
+				if(!id||!id.meaning||gives.canFind(named(id))) return null;
+				gives~=named(id);
+			}
+			auto args=cast(TupleExp)ce.arg;
+			foreach(name;gives) foreach(a;args?args.e:[ce.arg]) if(cast(Identifier)a&&named(a)==name){
+				auto id=cast(Identifier)a;
+				if(id.constLookup||!quantumTy(id.type)||!isBoolTy(unclassical(id.type))) return null;
+				auto p=name in m.spots;
+				if(!p){ auto spot=new Spot; spot.use=id; m.spots[name]=spot; p=name in m.spots; }
+				p.was=id;
+				foreach(x;to?to.e:[act.e1]) if(named(x)==name){ p.now=cast(Identifier)x; if(x.type!=id.type) return null; }
+			}
+			foreach(name;gives) if(name !in m.spots||!m.spots[name].was) return null;
+			foreach(name,p;m.spots) if(!gives.canFind(name)) return null;
+		}
+		Expression[] r;
+		if(!calledInPlace(ce,gives,m,0,r)) return null;
+		// (If there is no component with such an index, the statement fails, whatever the function does, and says that of itself. So something looks
+		// at each of them before the first gate: `if x[i] { }`.)
+		Expression[] before;
+		void look(Expression x,Location loc){
+			Expression.CopyArgs same={preserveSemantic:true};
+			int depth=0;
+			for(auto ie=cast(IndexExp)x;ie;ie=cast(IndexExp)ie.e) depth++;
+			// (At `x[i][j]`, first whether there is an `x[i]`: that has a place of its own in what is said.)
+			foreach_reverse(others;0..depth){
+				auto y=cast(IndexExp)x.copy(same), z=y;
+				foreach(k;0..others){ z.a=made(LiteralExp.makeInteger(0),ℕt(true),x.loc); z=cast(IndexExp)z.e; }
+				y.constLookup=true; y.loc=others?x.loc:loc;
+				before~=made(new IteExp(y,made(new CompoundExp(null),e.type,y.loc),null),e.type,y.loc);
+			}
+		}
+		foreach(d;first) look(d.e2,d.e2.loc);
+		auto args=cast(TupleExp)ce.arg;
+		// (That a number has no such bit is said of the call, that a vector or an array has no such component of the component.)
+		foreach(a;args?args.e:[ce.arg]) if(auto ie=cast(IndexExp)a) look(a,ie.e.type&&isFixedIntTy(unclassical(ie.e.type))?ce.loc:a.loc);
+		r=before~r;
+		return made(new CompoundExp(r),e.type,e.loc);
+	}
+	// The statements for a call of a function that gives back what stands for `gives`, in this order.
+	private bool calledInPlace(CallExp ce,string[] gives,ref Meant m,int depth,ref Expression[] r){
+		if(depth>6||ce.isSquare||ce.newFunctionVar) return false;
+		auto id=cast(Identifier)unwrap(ce.e);
+		auto fd=id?cast(FunctionDef)id.meaning:null;
+		if(!fd||!fd.body_||!fd.body_.s.length||fd.isSquare||fd.capturedDecls.length||fd.attributes.length&&!inPrelude(fd)||gateName(fd)||isPrimitive(fd)) return false;
+		auto tpl=cast(TupleExp)ce.arg;
+		auto args=fd.params.length==1&&!fd.isTuple?[ce.arg]:tpl?tpl.e:null;
+		if(args.length!=fd.params.length) return false;
+		Meant n;
+		string[] back; // the names of what it gives back
+		foreach(k,p;fd.params){
+			auto a=args[k];
+			if(!p.vtype||!a.type) return false;
+			if(!quantumTy(p.vtype)){
+				if(quantumTy(a.type)||p.vtype!=a.type&&isNumericTy(unclassical(p.vtype))==NumericType.none||!simple(bare(a),m)) return false;
+				auto x=placed(a,m);
+				if(p.vtype!=a.type) x=made(new TypeAnnotationExp(x,p.vtype,TypeAnnotationType.annotation),p.vtype,a.loc);
+				x.constLookup=true;
+				n.looks[p.getName]=x;
+			}else if(p.isConst){
+				if(!isPlace(a,m)||p.vtype!=a.type) return false;
+				n.looks[p.getName]=placed(a,m);
+			}else{
+				auto name=cast(Identifier)a?named(a):null;
+				auto spot=name.length?name in m.spots:null;
+				if(!spot||p.vtype!=a.type||!isBoolTy(unclassical(p.vtype))) return false;
+				foreach(o;n.spots) if(o is *spot) return false;
+				n.spots[p.getName]=*spot; n.looks[p.getName]=spot.use;
+				back~=p.getName;
+			}
+		}
+		auto body_=fd.body_.s;
+		if(auto re=cast(ReturnExp)body_[$-1]){
+			auto parts=cast(TupleExp)re.e;
+			auto given=parts?parts.e:re.e?[re.e]:null;
+			if(given.length!=gives.length||given.length!=back.length) return false;
+			if(!inPlaceAll(body_[0..$-1],n,depth,r)) return false;
+			// (`return H(x);`: as `x := H(x); return x;`.)
+			foreach(k,x;given){
+				string name=named(x);
+				if(given.length==1&&cast(CallExp)x){ name=back[0]; if(!gateOrCall(cast(CallExp)x,[name],n,depth,r)) return false; }
+				if(!name.length||name !in n.spots||gives[k] !in m.spots||n.spots[name] !is m.spots[gives[k]]) return false;
+			}
+			return true;
+		}
+		return !gives.length&&!back.length&&inPlaceAll(body_,n,depth,r);
+	}
+	private bool inPlaceAll(Expression[] body_,ref Meant m,int depth,ref Expression[] r){
+		foreach(s;body_) if(r.length>32||!inPlaceOne(s,m,depth,r)) return false;
+		return true;
+	}
+	private bool inPlaceOne(Expression s,ref Meant m,int depth,ref Expression[] r){
+		if(auto b=cast(CompoundExp)s) return inPlaceAll(b.s,m,depth,r);
+		if(auto i=cast(IteExp)s){
+			if(!simple(i.cond,m)) return false;
+			Expression[] then, othw;
+			if(!inPlaceOne(i.then,m,depth,then)||i.othw&&!inPlaceOne(i.othw,m,depth,othw)) return false;
+			CompoundExp block(CompoundExp was,Expression[] x){ return made(new CompoundExp(x),was.type,was.loc); }
+			r~=made(new IteExp(placed(i.cond,m),block(i.then,then),i.othw?block(i.othw,othw):null),s.type,s.loc);
+			return true;
+		}
+		if(auto c=cast(CallExp)s){
+			auto id=!c.isSquare?cast(Identifier)unwrap(c.e):null;
+			auto fd=id?cast(FunctionDef)id.meaning:null;
+			if(!fd||gateName(fd)!="P") return calledInPlace(c,null,m,depth+1,r);
+			if(!simple(c.arg,m)) return false;
+			r~=placed(c,m);
+			return true;
+		}
+		if(auto de=cast(DefineExp)s){
+			if(de.isSwap||de.witnesses.length||!cast(CallExp)de.e2) return false;
+			auto to=cast(TupleExp)de.e1;
+			string[] gives;
+			foreach(x;to?to.e:[de.e1]){ if(!cast(Identifier)x) return false; gives~=named(x); }
+			return gateOrCall(cast(CallExp)de.e2,gives,m,depth,r);
+		}
+		Expression flips(T)(T ae){
+			auto p=cast(Identifier)ae.e1?named(ae.e1) in m.spots:null;
+			if(!p||!simple(ae.e2,m)||!quantumTy(ae.e2.type)||!isBoolTy(unclassical(ae.e2.type))||any(ae.e2,z=>named(z)==named(ae.e1))) return null;
+			auto n=made(new T(p.was.copy(Expression.CopyArgs(true)),placed(ae.e2,m)),ae.type,ae.loc);
+			n.replacements=[AAssignExp.Replacement(p.was.meaning,p.now.meaning)];
+			return held(*p,n);
+		}
+		if(auto ae=cast(BitXorAssignExp)s) if(auto n=flips(ae)){ r~=n; return true; }
+		if(auto ae=cast(XorAssignExp)s) if(auto n=flips(ae)){ r~=n; return true; }
+		return false;
+	}
+	// A statement on what holds a component, with what takes it out and puts it back.
+	private static Expression held(Spot p,Expression s){
+		if(!p.take) return s;
+		Expression.CopyArgs same={preserveSemantic:true};
+		CompoundExp block(Expression x){ return made(new CompoundExp([x]),s.type,s.loc); }
+		auto w=new WithExp(block(p.take.copy(same)),block(s));
+		w.itrans=block(p.back.copy(same));
+		return made(w,s.type,s.loc);
+	}
+	private bool gateOrCall(CallExp ce,string[] gives,ref Meant m,int depth,ref Expression[] r){
+		auto id=!ce.isSquare?cast(Identifier)unwrap(ce.e):null;
+		auto fd=id?cast(FunctionDef)id.meaning:null;
+		if(!fd) return false;
+		auto g=gateName(fd);
+		if(g=="P") return false;
+		if(!g&&preludeBuiltin(fd)!="X") return calledInPlace(ce,gives,m,depth+1,r);
+		auto p=gives.length==1?gives[0] in m.spots:null;
+		if(!p) return false;
+		Expression.CopyArgs same={preserveSemantic:true};
+		Expression arg=p.was.copy(same);
+		if(g=="rX"||g=="rY"||g=="rZ"){
+			auto tpl=cast(TupleExp)ce.arg;
+			if(!tpl||tpl.e.length!=2||!simple(tpl.e[0],m)||named(tpl.e[1])!=gives[0]||!cast(Identifier)tpl.e[1]) return false;
+			arg=made(new TupleExp([placed(tpl.e[0],m),arg]),ce.arg.type,ce.arg.loc);
+		}else if(!cast(Identifier)ce.arg||named(ce.arg)!=gives[0]) return false;
+		auto call=made(new CallExp(ce.e.copy(same),arg,false,ce.isClassical_),ce.type,ce.loc);
+		r~=held(*p,made(new DefineExp(p.now.copy(same),call),unit,ce.loc));
+		return true;
 	}
 	void heldAccesses(FunctionDef fd){
 		if(!fd||!fd.body_||!fd.componentCaptures.length||cast(void*)fd in heldSeen) return;
@@ -9164,6 +9491,20 @@ final class Emitter{
 	}
 	// A classical real number as a double, for gate angles.
 	string realCode(Expression e){ return "("~exprAs(e,CTy(K.real_))~").toDouble()"; }
+	// `qTurn(φ)`, the factor for a phase, or the matrix of a rotation. What comes of numbers that are written out is computed once.
+	string angleCode(string f,Expression angle,string sign=""){
+		static bool fromNumbers(Expression e){
+			e=bare(e);
+			if(auto id=cast(Identifier)e) return !id.meaning&&(id.name=="π"||id.name=="pi");
+			if(cast(LiteralExp)e) return true;
+			if(auto u=cast(UMinusExp)e) return fromNumbers(u.e);
+			auto b=cast(ABinaryExp)e;
+			return b&&(cast(AddExp)e||cast(SubExp)e||cast(MulExp)e||cast(DivExp)e||cast(PowExp)e)&&fromNumbers(b.e1)&&fromNumbers(b.e2);
+		}
+		immutable before=lines.length;
+		auto code=format("%s(%s%s)",f,sign,realCode(angle));
+		return lines.length==before&&fromNumbers(angle)&&sure(angle)?format("qOnce!(()=>%s)()",code):code;
+	}
 	// The columns a pattern defines get the moduli of their types before the rows are written.
 	void moduli(Expression lhs){
 		lhs=bare(lhs);
@@ -9512,7 +9853,7 @@ final class Emitter{
 			if(!wordAt(of,at)||at.t.bits<2) return false;
 			lift(of.a); lift(ie.a);
 			if(angle) lift(angle);
-			auto matrix=angle?format("qRot%s(%s)",g[1..$],realCode(angle)):"q"~g;
+			auto matrix=angle?angleCode("qRot"~g[1..$],angle):"q"~g;
 			auto shift=format("t%s",tmpCounter++), before=at.lane?format("t%s",tmpCounter++):null;
 			locals[shift]="uint "~shift~";";
 			string column;
@@ -9542,7 +9883,7 @@ final class Emitter{
 		}
 		lift(ie.a);
 		if(angle) lift(angle);
-		auto matrix=angle?format("qRot%s(%s)",g[1..$],realCode(angle)):"q"~g;
+		auto matrix=angle?angleCode("qRot"~g[1..$],angle):"q"~g;
 		auto index=expr(ie.a);
 		if(wide){
 			auto width=format("t%s",tmpCounter++);
@@ -9579,7 +9920,9 @@ final class Emitter{
 	}
 	static struct Circuit{
 		Place at; string matrix; string[] when; string there; bool phase; string turns; Place[] turned;
-		Place[] exchanged; // two bits of a word that change places
+		Place[] exchanged; // two that change places
+		@property bool swapsColumns(){ return exchanged.length&&!exchanged[0].word; }
+		bool looks; // only that there is such a component
 		// The columns that it is on, as far as they have names.
 		void columns(ref bool[string] r){
 			import std.ascii : isAlphaNum;
@@ -9722,7 +10065,7 @@ final class Emitter{
 		c.there=places.map!(p=>p.there).filter!(x=>x.length).join(" && ");
 		c.turned=places;
 		c.turns=format("(%s,%s,(long qu,long qv)%s,%s,%s)",placeCode(places[0]),places.length>1?placeCode(places[1]):"null,0,0,false",
-			first.length?format("{\n%-(%s\n%)\nreturn (%s)!=0; }",first,holds):format("=>(%s)!=0",holds),angles[0]?"qTurn("~realCode(angles[0])~")":"Amp(1,0)",angles[1]?"qTurn("~realCode(angles[1])~")":"Amp(1,0)");
+			first.length?format("{\n%-(%s\n%)\nreturn (%s)!=0; }",first,holds):format("=>(%s)!=0",holds),angles[0]?angleCode("qTurn",angles[0]):"Amp(1,0)",angles[1]?angleCode("qTurn",angles[1]):"Amp(1,0)");
 		c.phase=true;
 		return true;
 	}
@@ -9733,6 +10076,12 @@ final class Emitter{
 		if(!e) return false;
 		if(auto ie=cast(IteExp)e){
 			if(!isQuantum(ty(ie.cond))) return false;
+			if(!ie.then.s.length&&!ie.othw&&!needsClose(ie.then.blscope_)&&!c.when.length){
+				// (Nothing is done, but that there is such a component, see `saidInPlace`.)
+				if(!placeOf(ie.cond,c.at)) return false;
+				c.looks=true; c.there=c.at.there;
+				return true;
+			}
 			if(!c.when.length&&turnsOf(ie,c)) return true;
 			if(ie.othw&&ie.othw.s.length||needsClose(ie.then.blscope_)||ie.othw&&needsClose(ie.othw.blscope_)) return false;
 			Place first;
@@ -9743,13 +10092,13 @@ final class Emitter{
 			if(pf&&gateName(pf)=="P"){
 				if(c.at.column||!plainly(pe.arg)) return false;
 				c.at=first; c.at.there=null; c.phase=true;
-				c.matrix=format("qTurnAll(qTurn(%s))",realCode(pe.arg));
+				c.matrix=format("qTurnAll(%s)",angleCode("qTurn",pe.arg));
 				return true;
 			}
 			return gateOf(ie.then,c);
 		}
 		bool gate(string g,Expression angle){
-			if(g=="rX"||g=="rY"||g=="rZ"){ if(!angle||!plainly(angle)) return false; c.matrix=format("qRot%s(%s)",g[1..$],realCode(angle)); }
+			if(g=="rX"||g=="rY"||g=="rZ"){ if(!angle||!plainly(angle)) return false; c.matrix=angleCode("qRot"~g[1..$],angle); }
 			else if(g=="X"||g=="Y"||g=="Z"||g=="H") c.matrix="q"~g;
 			else return false;
 			return true;
@@ -9857,18 +10206,26 @@ final class Emitter{
 			auto v=ie?cast(Identifier)ie.e:null;
 			if(!v||!ie.a||!v.meaning||!isQVar(v)||cast(void*)v in lifted||!plainly(ie.a)||!isInteger(ie.a)) return false;
 			auto t=cty(ty(v),v), et=cty(ty(ie),ie);
-			if(!isColumn(v)||et.kind!=K.scalar||et.bits!=1||!(t.kind==K.scalar&&!t.signed||t.kind==K.bits)||t.bits<2) return false;
+			if(!isColumn(v)){
+				// (Components of an array that are in columns of their own: then these change places, and no row is touched.)
+				if(!componentsKnown||!isTree(v)||treeOf(v) in lent||!columnArray(t)||!et.word()||t.elems[0].key()!=et.key()) return false;
+				p=Place(format("slqRef\x02(%s,%s,%s)",columnsOf(v),expr(ie.a),siteCode(ie.loc,failsClassically(ie,"slqRef"))));
+				return true;
+			}
+			if(et.kind!=K.scalar||et.bits!=1||!(t.kind==K.scalar&&!t.signed||t.kind==K.bits)||t.bits<2) return false;
 			immutable number=cast(DefineExp)e&&isFixedIntTy(unclassical(ty(v)));
 			p=Place(columnOf(v),format("qBitOf(%s,%s,%s,null)",expr(ie.a),t.bits,siteCode(number?e.loc:ie.loc,failsClassically(ie,"slqBit"))),t.bits);
 			return true;
 		}
 		Place x, y;
 		immutable before=lines.length;
-		if(!place(a,x)||!place(b,y)||x.column!=y.column||lines.length!=before){ lines=lines[0..before]; return false; }
+		if(!place(a,x)||!place(b,y)||!x.word!=!y.word||x.word&&x.column!=y.column||lines.length!=before){ lines=lines[0..before]; return false; }
 		c.exchanged=[x,y];
 		return true;
 	}
 	static string gateCode(Circuit c){
+		if(c.looks) return c.at.word?"{}":format("cast(void)%s",c.at.column);
+		if(c.swapsColumns) return format("qExchange(%s,%s)",c.exchanged[0].column,c.exchanged[1].column);
 		if(c.exchanged.length) return format("qSwapBits(%s,%s)",placeCode(c.exchanged[0]),placeCode(c.exchanged[1]));
 		return c.turns?"qTurnBits"~c.turns:circuitCode("qGateIf",c);
 	}
@@ -9880,9 +10237,12 @@ final class Emitter{
 		else if(!cast(WithExp)e&&!cast(DefineExp)e&&!cast(XorAssignExp)e) return false;
 		Circuit c;
 		immutable before=lines.length;
-		if(!exchangeOf(e,c)&&(!gateOf(e,c)||!c.turns&&!c.when.length&&c.matrix!="qX")){ lines=lines[0..before]; return false; } // (other gates ask by themselves)
+		if(!exchangeOf(e,c)&&(!gateOf(e,c)||!c.turns&&!c.when.length&&c.matrix!="qX"&&!c.looks)){ lines=lines[0..before]; return false; } // (other gates ask by themselves)
+		if(c.looks&&!c.there.length){ if(!c.at.word) line(gateCode(c)~";"); return true; } // (that fails if there is none)
 		auto there=c.there.length?"&&"~c.there:"";
-		if(c.exchanged.length) line(format("if(qLateFor(%s)%s) %s; else{",c.exchanged[0].column,there,gateCode(c)));
+		if(c.swapsColumns){ line(gateCode(c)~";"); return true; }
+		if(c.looks) line(format("if(%s){}else{",c.there));
+		else if(c.exchanged.length) line(format("if(qLateFor(%s)%s) %s; else{",c.exchanged[0].column,there,gateCode(c)));
 		else if(c.turns) line(format("if(qMayGate()%s){ qTurnBits%s; qTurned(); }else{",there,c.turns));
 		else if(c.matrix=="qX"&&!c.at.word&&c.when.length&&!c.there.length) line(format("if(qMayGate()&&%s) %s else if(qFlipsAsFactors(%s)) %s; else{",circuitCode("qOweIf",c),c.phase?"qTurned();":"{}",c.at.column,circuitCode("qGateIf",c)));
 		else line(format("if(qMayGate()%s&&%s) %s else{",there,circuitCode("qOweIf",c),c.phase?"qTurned();":"{}"));
@@ -9895,12 +10255,13 @@ final class Emitter{
 		return true;
 	}
 	// A loop that consists of such statements, each by itself, for a state in which gates wait; nothing if one is something else.
-	bool gatesOnly(Expression loop){
+	// 2: all that it does is that columns change places, in any state.
+	int gatesOnly(Expression loop){
 		auto before=lines, locals_=locals.dup;
 		bool all=true;
 		// (Whether all of them are X on one qubit under conditions, as an oracle that flips a qubit has it: see `qFlipsAsFactors`.)
 		string flips=null;
-		bool others=false, exchanges=false;
+		bool others=false, exchanges=false, rows=false;
 		bool[string] on;
 		placesFail=!skipDead;
 		scope(exit) placesFail=false;
@@ -9908,8 +10269,8 @@ final class Emitter{
 			if(!all||roundsOf(e,&each)) return;
 			Circuit c;
 			if(!exchangeOf(e,c)&&!gateOf(e,c)||c.there.length){ all=false; return; }
-			c.columns(on);
-			if(c.exchanged.length) exchanges=true;
+			if(c.looks){ if(!c.at.word) line(gateCode(c)~";"); return; }
+			if(!c.swapsColumns){ c.columns(on); rows=true; if(c.exchanged.length) exchanges=true; }
 			if(c.matrix=="qX"&&!c.at.word&&c.when.length&&!c.turns&&(!flips||flips==c.at.column)&&!c.at.column.startsWith("slqRef")) flips=c.at.column; else others=true;
 			line(gateCode(c)~";");
 			if(c.phase) line("qTurned();");
@@ -9922,8 +10283,9 @@ final class Emitter{
 		if(exchanges&&!on.length) all=false;
 		if(all&&on.length) lines[guard]=lines[guard].replace("qLoopOfGates()",format("%s(%-(%s,%))",exchanges?"qLateFor":"qLoopOfGates",on.keys.sort()));
 		if(all&&flips&&!others) lines[guard]=lines[guard].replace(")){",")||qFlipsAsFactors("~flips~")){");
-		if(!all){ lines=before; locals=locals_; }
-		return all;
+		if(!all){ lines=before; locals=locals_; return 0; }
+		if(!rows){ lines=lines[0..guard]~("\t".replicate(indent)~"{")~lines[guard+1..$-1]; line("}"); return 2; }
+		return 1;
 	}
 	// `if c { phase(φ); }`, as an oracle has it, also with a phase in the other
 	// block: one loop over the rows that computes the condition and turns the
@@ -9939,7 +10301,7 @@ final class Emitter{
 			auto tmp=format("t%s",tmpCounter++);
 			locals[tmp]="Amp "~tmp~";";
 			// (Computed once, before the condition. If that fails, it fails after it.)
-			line(format("%s = qTurn(%s);",tmp,realCode(a)));
+			line(format("%s = %s;",tmp,angleCode("qTurn",a)));
 			factors[k]=tmp;
 		}
 		if(phaseWhere(ie,factors)){ line("qTurned();"); return true; }
@@ -10067,7 +10429,8 @@ final class Emitter{
 		loopEntry(bdy);
 		loopEntered=bdy;
 		// (Gates on single bits, and factors that one or two decide, wait with others in a state in which gates do: then each goes by itself.)
-		immutable gates=mask=="null"&&!apart&&gatesOnly(loop);
+		immutable gates=mask=="null"&&!apart?gatesOnly(loop):0;
+		if(gates==2) return true;
 		if(gates) indent++;
 		scope(success) if(gates){ indent--; line("}"); }
 		string table, next;
@@ -10075,13 +10438,13 @@ final class Emitter{
 		CTy[void*] tableTy;
 		if(phases){
 			table=format("t%s",tmpCounter++);
-			locals[table]="Amp[] "~table~";";
-			line(format("%s = %s[0..0]; %s.assumeSafeAppend();",table,table,table));
+			locals[table]="QTable!Amp "~table~";";
+			line(table~".length = 0;");
 		}
 		foreach(x;tabled){
 			auto t=cast(void*)x in tabledPlaces?CTy(K.scalar,64,true):cty(ty(x),x), tbl=format("t%s",tmpCounter++);
-			locals[tbl]=t.cname()~"[] "~tbl~";";
-			line(format("%s = %s[0..0]; %s.assumeSafeAppend();",tbl,tbl,tbl));
+			locals[tbl]=format("QTable!(%s) %s;",t.cname(),tbl);
+			line(tbl~".length = 0;");
 			tableOf[cast(void*)x]=tbl; tableTy[cast(void*)x]=t;
 		}
 		if(phases||tabled.length){
@@ -10096,9 +10459,9 @@ final class Emitter{
 						}else line(format("%s ~= qTabled(%s);",tableOf[cast(void*)x],exprAs(x,tableTy[cast(void*)x])));
 					}
 				}
-				if(auto ie=cast(IteExp)e) if(isQuantum(ty(ie.cond))&&phasesOnly(ie,as)){ values(); foreach(a;as) if(a) line(format("%s ~= qTurn(%s);",table,realCode(a))); return; }
+				if(auto ie=cast(IteExp)e) if(isQuantum(ty(ie.cond))&&phasesOnly(ie,as)){ values(); foreach(a;as) if(a) line(format("%s ~= %s;",table,angleCode("qTurn",a))); return; }
 				if(cast(void*)e in maskedIfs){ auto ie=cast(IteExp)e; angles(ie.then); if(ie.othw) angles(ie.othw); return; }
-				if(auto a=plainPhase(e)){ line(format("%s ~= qTurn(%s);",table,realCode(a))); return; }
+				if(auto a=plainPhase(e)){ line(format("%s ~= %s;",table,angleCode("qTurn",a))); return; }
 				values();
 			}
 			angles(loop);
@@ -10265,7 +10628,7 @@ final class Emitter{
 		// (In a full state, what changes columns that are there makes other rows of the same state, as a rule: see `qMoved`.)
 		// (And the components of arrays that it writes, by what the tables say.)
 		string[] arrays=stretchArrays.keys.sort().release, given;
-		foreach(k;arrays) if(stretchArrays[k].length) given~=format("qWritesOf(%s,%-(%s,%));",columnsIn_[k],stretchArrays[k]);
+		foreach(k;arrays) if(stretchArrays[k].length) given~=format("qWritesOf(%s,%-(%s[],%)[]);",columnsIn_[k],stretchArrays[k]);
 		bool moves=(stretchWrites.length||given.length)&&mask=="null";
 		foreach(k;stretchWrites.byKey) if(k !in stretchColumns||k in runBorn) moves=false;
 		if(moves){
@@ -11611,7 +11974,7 @@ final class Emitter{
 			if(!tpl||tpl.e.length!=2) unsupported(at,"rotation arguments");
 			lift(tpl.e[0]);
 			// A rotation is undone by the rotation the other way; the other gates undo themselves.
-			matrix=format("qRot%s(%s(%s))",g[1..$],undo?"-":"",realCode(tpl.e[0])); operand=tpl.e[1];
+			matrix=angleCode("qRot"~g[1..$],tpl.e[0],undo?"-":""); operand=tpl.e[1];
 		}
 		if(undo) operand=undo;
 		auto ot=cty(ty(operand),operand);
@@ -12329,7 +12692,7 @@ final class Emitter{
 			}
 			if(!col) if(auto held=heldBy(re.e,curRet)){
 				if(curRet.kind==K.wide) held~=".c";
-				if(!inBlock){ line("return "~held~";"); return; }
+				if(!inBlock){ line("return "~held.replace("qGive(","qGiven(")~";"); return; }
 				col=tempColumn();
 				line(col~" = "~held~";");
 			}
@@ -12350,7 +12713,7 @@ final class Emitter{
 				leaveBlock(re);
 				return;
 			}
-			line(format("{ auto r = %s; %s = qNew(); return r; }",col,col));
+			line(format("return qGiven(%s);",col));
 			return;
 		}
 		// A value of more than one column is given back as what holds it: the
@@ -12363,7 +12726,7 @@ final class Emitter{
 			else if(auto id=cast(Identifier)re.e){ if(isTree(re.e)&&!(id.constLookup||id.implicitDup)) var=treeOf(re.e); }
 		}
 		if(!var) if(auto held=heldBy(re.e,curRet)){
-			if(!inBlock){ line("return "~held~";"); return; }
+			if(!inBlock){ line("return "~held.replace("qGive(","qGiven(")~";"); return; }
 			var=tempTree(curRet);
 			line(format("%s = %s;",var,held));
 		}
@@ -19121,7 +19484,7 @@ final class Emitter{
 	void returnHeld(){
 		auto h=retHolder;
 		retHolder=null;
-		if(retQuantum&&givesColumn(curRet)) line(format("{ auto r = %s; %s = qNew(); return r; }",h,h));
+		if(retQuantum&&givesColumn(curRet)) line(format("return qGiven(%s);",h));
 		else if(retQuantum) line(format("return qTake(%s);",h));
 		else if(h.length) line("return "~h~";");
 		else line("return "~curRet.cname()~"();");
@@ -26403,6 +26766,7 @@ void qPlace(Col c){
 	qPlace(c);
 }
 void qRelease(Col c){
+	if(c is null) return; // (it has been given away)
 	if(c.aside) qAsideGone(c);
 	// A product that is still owed to it is written before its place goes.
 	if(qLazy.on&&qLazy.c is c) qReal();
@@ -30465,7 +30829,9 @@ void qFill(Col c,long v,Col mask){
 }
 // The column that a function gave back is the column of a variable from here on.
 // (Where a column is given away, its name has another one, for what is released at the end.)
+void qExchange(ref Col a,ref Col b){ auto c=a; a=b; b=c; } // (two components of an array change places)
 Col qGive(ref Col c){ auto r=c; c=qNew(); return r; }
+Col qGiven(ref Col c){ auto r=c; c=null; return r; } // (where the function ends, nothing asks for that name any more)
 // Whether a column is part of what holds a value.
 bool qHolds(R)(R q,Col c){ bool found=false; qEach(q,(Col d){ if(d is c) found=true; }); return found; }
 void qAdopt(ref Col var,Col r,bool own){
@@ -30558,6 +30924,23 @@ void qPhase(double phi,Col mask){
 // computed before they do; should that fail, it is said after them, as one of
 // them may fail, too.
 __gshared SlqError qTurnFailed;
+// What comes of numbers that a program has written out: computed the first time.
+ref const(typeof(f())) qOnce(alias f)(){
+	__gshared bool known; __gshared typeof(f()) v;
+	if(!known){ v=f(); known=true; }
+	return v;
+}
+// Values for the rounds of a loop, one behind the other, in memory that is used again the next time.
+struct QTable(T){
+	T* at; size_t length, room;
+	void opOpAssign(string op:"~")(T x){
+		if(length==room){ room=room?2*room:16; auto a=new T[room]; a[0..length]=at[0..length]; at=a.ptr; }
+		at[length++]=x;
+	}
+	ref inout(T) opIndex(size_t k)inout{ return at[k]; }
+	inout(T)[] opSlice()inout{ return at[0..length]; }
+	void opAssign(typeof(null)){ at=null; length=room=0; } // (something else has it now)
+}
 Amp qTurn(lazy double phi){
 	immutable g=slqGhost;
 	try{ immutable x=phi; return Amp(cos(x),sin(x)); }
