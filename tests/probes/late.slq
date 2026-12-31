@@ -1,0 +1,51 @@
+// Gates in states that are far from full, before something asks for what they do.
+def f[n:!ℕ](x:uint[n],s:!uint[n],k:!ℕ)lifted: uint[n]{
+	y := dup(x);
+	if x[k] { y ⊕= s; }
+	return y*5 + 3;
+}
+def odd[n:!ℕ](a:!uint[n],s:!uint[n]){ p := 0:!𝔹; for i in 0..n { if a[i] && s[i] { p = ¬p; } } return p; }
+// Simon's problem: x and x⊕s have the same value, and what is found for x has an even number of bits in common with s.
+def s1(n:!ℕ){
+	s := (2^(n sub 1)+5) as !uint[n]; x := 0:uint[n];
+	for i in 0..n { x[i] := H(x[i]); }
+	y := f(x,s,n sub 1);
+	for i in 0..n { x[i] := H(x[i]); }
+	(a,b) := measure(x,y);
+	return odd(a,s);
+}
+def s2(n:!ℕ){
+	s := (2^(n sub 1)+5) as !uint[n]; x := 0:uint[n];
+	for i in 0..n { x[i] := H(x[i]); }
+	y := f(x,s,n sub 1);
+	for i in 0..n { x[i] := H(x[i]); }
+	b := measure(y);
+	return odd(measure(x),s);
+}
+def spread(n:!ℕ){ x := 0:uint[n]; for i in 0..n { x[i] := H(x[i]); } y := x·3 + 1; return (x,y); }
+// Gates that others take back.
+def u1(){ (x,y) := spread(4); for i in 0..4 { x[i] := H(x[i]); } for i in 0..4 { x[i] := H(x[i]); } return (x,y); }
+def u2(){ (x,y) := spread(4); for i in 0..4 { x[i] := H(x[i]); if x[i] { phase(π/4); } } for i in 0..3 { if x[i] { phase(π/8); } } for i in 0..4 { if x[i] { phase(-π/4); } x[i] := H(x[i]); } return (x,y); }
+// Bits that change places while gates wait for them.
+def u3(){
+	(x,y) := spread(4);
+	for i in 0..4 { x[i] := H(x[i]); for j in i+1..4 { if x[i] && x[j] { phase(π/2^(j-i)); } } }
+	for i in 0..2 { (x[i],x[3-i]) := (x[3-i],x[i]); }
+	(y[0],y[2]) := (y[2],y[0]);
+	return (x,y);
+}
+def u4(){ (x,y) := spread(3); x[1] := H(x[1]); (x[1],x[2]) := (x[2],x[1]); x[1] := H(x[1]); (x[0],x[1]) := (x[1],x[0]); y += x; return (x,y); }
+// Something asks for some of them: a statement, a condition, a block that works on a state of its own.
+def u5(){ (x,y) := spread(4); q := H(1:𝔹); for i in 0..4 { x[i] := H(x[i]); y[i] := H(y[i]); } if x[2] { q := X(q); } z := x + 1; if y = 3 { phase(0.7); } x[0] := H(x[0]); return (x,y,z,q); }
+def u6(){ (x,y) := spread(3); x[0] := H(x[0]); x[1] := H(x[1]); if y[0] { r := H(0:𝔹); if x[0] { r := X(r); } r := H(r); if r { phase(0.4); } r := H(r); if x[0] { r := X(r); } r := H(r); forget(r=0); x[1] := H(x[1]); } return (x,y); }
+def u7(){ (x,y) := spread(3); v := vector(2,0:𝔹); x[0] := H(x[0]); if x[0] { v[1] := H(v[1]); } if v[1] && ¬x[2] { y[0] := H(y[0]); } if y[0] { v[0] := Y(v[0]); } v[1] := rotY(0.8,v[1]); return (x,y,v); }
+// Others are measured.
+def u8(){ (x,y) := spread(4); for i in 0..4 { y[i] := H(y[i]); } a := H(0:𝔹); b := dup(a); a := H(a); b := H(b); m := measure(y); k := measure(x); (c,d) := measure(a,b); return c=d; }
+// What a phase asks for that waits gets a gate that waits as well.
+def u9(){ x := 1:𝔹; y := 0:𝔹; z := H(0:𝔹); if y { z := H(z); } phase(-0.9); if x && y { phase(-0.9); } if ¬z && x { y := rotY(π/4,y); } anc := H(X(0:𝔹)); anc := H(anc); forget(anc=1); return (x,y,z); }
+def u10(){ (x,y) := spread(3); z := 1:uint[3]; if z+y=2 { phase(0.7); } if y[0] { z[2] := H(z[2]); } if z+y=5 { phase(0.4); } y[1] := H(y[1]); return (x,y,z); }
+// What such gates come down to waits with those of a full state, and is done when their variable is there again.
+def u11(){ x := 0:uint[3]; y := 1:uint[3]; for i in 0..3 { y[i] := H(y[i]); } if y[2] { x[2] := X(x[2]); } x[2] := T(x[2]); if y[2] { x[2] := X(x[2]); } return (x,y); }
+def u12(){ x := 0:uint[3]; y := 1:uint[3]; z := 0:uint[3]; for i in 0..3 { y[i] := H(y[i]); z[i] := H(z[i]); } if y[2] && z[2] { x[2] := X(x[2]); } x[2] := T(x[2]); if y[2] && z[2] { x[2] := X(x[2]); } if y=3 { z[2] := H(z[2]); } return (x,y,z); }
+// A phase on a qubit that is measured then, while others wait: it is a factor of all that is left.
+def u13(){ x := 0:uint[4]; for i in 0..2 { x[i] := rotY(0.7+i,x[i]); } a := 0:𝔹; for i in 2..3 { if ¬x[i] && x[i-1] { a := X(a); } } a := Z(a); m := measure(a); x[0] := H(x[0]); return (m,x); }

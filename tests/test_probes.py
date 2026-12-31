@@ -1868,6 +1868,40 @@ class ProbeTests(unittest.TestCase):
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300, check=False)
                 self.assertRegex(ran.stderr, rf"largest state {rows} rows")
 
+    def test_gates_that_wait_in_states_that_are_not_full(self):
+        import os
+        import subprocess
+        calls = ["s1(4)", "s2(4)", *(f"u{k}()" for k in range(1, 13))]
+        self.superposed("late.slq", calls, "late")
+        for name, settings in {"late1": {"SLQ_LATE": "1", "SLQ_CHECK": "1"}, "late3": {"SLQ_LATE": "1", "SLQ_CHECK": "1", "SLQ_FULL_ROWS": "1"}, "late2": {"SLQ_LATE": "1", "SLQ_ASIDE": "0"}, "late0": {"SLQ_LATE": "0"}}.items():
+            with mock.patch.dict(os.environ, settings):
+                differential.compare_expressions(self, self.tools, self.work, PROBES, ["late.slq"], calls, name, {})
+        # (What is measured is one thing or the other: each run gives one of the two states that are left in the simulator, with the sign that it has there.)
+        def one(tool, seed, **settings):
+            return subprocess.run([tool, "--run=u13()", f"--seed={seed}", str(PROBES / "late.slq")], env={**os.environ, **settings}, text=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300, check=True).stdout
+        left = {one(self.tools.silq, seed) for seed in range(1, 17)}
+        self.assertEqual(len(left), 2)
+        for settings in ({}, {"SLQ_LATE": "1"}, {"SLQ_LATE": "1", "SLQ_CHECK": "1", "SLQ_FULL_ROWS": "1", "SLQ_PASS_BITS": "14"}, {"SLQ_CHECK": "1", "SLQ_FULL_ROWS": "2", "SLQ_PASS_BITS": "3", "SLQ_HOLES": "64"}):
+            with self.subTest(settings=settings):
+                self.assertLessEqual({one(self.tools.slq2d, seed, **settings) for seed in range(1, 9)}, left)
+        # (Simon's problem on n qubits never has more rows than the function has values: with every gate at once it would have 2ⁿ times as many.)
+        for call in ("s1(14)", "s2(14)"):
+            with self.subTest(call=call):
+                ran = subprocess.run([self.tools.slq2d, f"--run={call}", str(PROBES / "late.slq")], env={**os.environ, "SLQ_PROFILE": "1"}, text=True,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300, check=False)
+                self.assertEqual((ran.returncode, ran.stdout.strip()), (0, "0"))
+                self.assertLessEqual(int(re.search(r"largest state (\d+) rows", ran.stderr)[1]), 1 << 14)
+
+    def test_random_programs_whose_gates_wait(self):
+        # Programs that tests/random_late.py makes up.
+        import random_late
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number in [*range(1, 9), 1179, 1227, 1250]:
+            with self.subTest(program=number):
+                wrong, refused = random_late.compare(silq, slq2d, number)
+                self.assertTrue(refused or not wrong, wrong)
+
     def test_what_changes_often_counts_least(self):
         # The order of the columns by which the rows are sorted, as the trace of the runtime has it.
         import os

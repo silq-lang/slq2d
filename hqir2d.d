@@ -2277,7 +2277,7 @@ string vmProgram(string words,bool json){
 private immutable string vmEntry=q"EOD
 void slqEntry0(){
 	qReset();
-	qAsideOn=false; // (the machine reads the words of its rows itself)
+	qAsideOn=qLateOn=false; // (the machine reads the words of its rows itself)
 	hpBegin();
 	HV[] cr; HQ[] qr;
 	if(hqVMainBits) hpRunBits(hqVMain,cr,qr); else hpRun(hqVMain,null,cr,qr);
@@ -2983,19 +2983,10 @@ void hpBegin(){
 // Another word, 0 in all rows. It has no column until something in it is not the same in all rows any more: many
 // qubits are gone again before the list with what makes them is done.
 void hpGrow(){
-	immutable w=qaWords.length, n=64*(w+1);
-	qaWords~=qNew();
-	qaNot~=0; qaReads~=0; qaWrites~=0; qaMaskOf~=0; qaValueOf~=0; qaFixed~=ulong.max; qaMust~=0; qaMay~=0; qaLose~=0; qaFill~=0;
-	if(qaDefs.length<n){
-		immutable m=2*n;
-		qaDefs.length=m; qaTime.length=m; qaCounts.length=m; qaReadBy.length=m; qaLast.length=m; qaAskedAt.length=m; qaPend.length=m; qaHas.length=m;
-		qaTurner.length=m; qaAsker.length=m; qaTurns.length=m; qaAsks.length=m; qaGone.length=m; qaWanted.length=m;
-		hpHeld.length=m; hpFirst.length=m;
-		if(hqVWheres.length) qaEndWhere.length=m;
-	}
-	if(qaConds.length<8*(w+1)+8192) qaConds.length=16*(w+1)+8192;
+	qaGrow(qNew());
+	hpHeld.length=hpFirst.length=qaHas.length;
+	if(hqVWheres.length) qaEndWhere.length=qaHas.length;
 	hpFree~=ulong.max; hpLeft~=0;
-	qaQubits=cast(uint)n;
 }
 // The list is done: those that are 0 now are free. A word that has nothing else needs no column.
 void hpDone(){
