@@ -24,6 +24,8 @@ THREADS = {"SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "2", "SLQ_BUCKET_ROWS": "2"}
 # What is run first is what the others are compared with: every gate at once.
 SMALL = [{"SLQ_FULL_ROWS": "0"},
          {"SLQ_FULL_ROWS": "1", "SLQ_CHECK": "1"},
+         {"SLQ_LATE": "1", "SLQ_CHECK": "1"},
+         {"SLQ_LATE": "1", "SLQ_FULL_ROWS": "2", "SLQ_CHECK": "1"},
          {"SLQ_FULL_ROWS": "4", "SLQ_CHECK": "1", **THREADS},
          {"SLQ_FULL_ROWS": "1", "SLQ_CHECK": "1", "SLQ_PASS_BITS": "1"},
          {"SLQ_FULL_ROWS": "1", "SLQ_CHECK": "1", "SLQ_PASS_BITS": "2", "SLQ_DENSE_ROWS": "0"},

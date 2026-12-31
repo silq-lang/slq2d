@@ -1,0 +1,22 @@
+// A qubit that is the same in all rows, turned while gates wait in a state that is not small, and then in a superposition by itself: what
+// it is then, beside the rows. After each of these the program looks at all of the qubits, and takes back what it has done.
+def begun(){
+	x:=vector(14,1:𝔹);
+	for i in 0..14 { if i≠3 { x[i]:=H(x[i]); } }
+	for j in 0..13 { if j≠3 { if x[13]&&x[j] { phase(0.3/(13-j)); } } }
+	return x;
+}
+def ended(x:𝔹^14){
+	for j in 0..13 { if j≠3 { if x[13]&&x[j] { phase(-0.3/(13-j)); } } }
+	for i in 0..14 { if i≠3 { x[i]:=H(x[i]); } }
+	return x;
+}
+def looked(x:𝔹^14)lifted⇒x[0]&&x[3]||x[5]≠x[13];
+def seen(x:𝔹^14){ if looked(x) { phase(0.4); } if looked(x) { phase(-0.4); } c:=dup(x); forget(c=x); return x; }
+def t1(){ x:=begun(); x[3]:=X(x[3]); x[3]:=H(x[3]); x:=seen(x); x[3]:=H(x[3]); x[3]:=X(x[3]); return ended(x); }
+def t2(){ x:=begun(); x[3]:=Y(x[3]); x[3]:=rotY(3.1,x[3]); x:=seen(x); x[3]:=rotY(-3.1,x[3]); x[3]:=Y(x[3]); return ended(x); }
+def t3(){ x:=begun(); x[3]:=X(x[3]); x[3]:=rotX(0.7,x[3]); x:=seen(x); x[3]:=rotX(-0.7,x[3]); x[3]:=X(x[3]); return ended(x); }
+def t4(){ x:=begun(); x[3]:=Y(x[3]); x:=seen(x); x[3]:=Y(x[3]); return ended(x); }
+def t5(){ x:=begun(); x[3]:=Y(x[3]); x:=seen(x); x[3]:=rotY(0.3,x[3]); x:=seen(x); x[3]:=rotY(-0.3,x[3]); x[3]:=Y(x[3]); return ended(x); }
+def t6(){ x:=begun(); x[3]:=H(x[3]); x[3]:=Z(x[3]); x[3]:=H(x[3]); x:=seen(x); x[3]:=rotX(1.1,x[3]); x:=seen(x); x[3]:=rotX(-1.1,x[3]); x[3]:=H(x[3]); x[3]:=Z(x[3]); x[3]:=H(x[3]); return ended(x); }
+def t7(){ x:=begun(); x[3]:=X(x[3]); x[3]:=H(x[3]); if x[3] { phase(0.6); } x:=seen(x); if x[3] { phase(-0.6); } x[3]:=H(x[3]); x[3]:=X(x[3]); return ended(x); }

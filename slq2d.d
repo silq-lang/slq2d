@@ -29777,10 +29777,16 @@ void qLateOut(){
 				if(!(qaFixed[w]>>b&1)||qAsideCount+k>=qAsides.length){ qaPendOut(at); continue; }
 				immutable s=cast(uint)(qaFirst(w)>>b&1);
 				auto m=&qaPend[at];
+				Amp same=Amp((*m)[6*s],(*m)[6*s+1]), other=Amp((*m)[4-2*s],(*m)[5-2*s]);
+				qaHas[at]=0;
+				// (If it is the other way round there, its two factors change places, and no row changes. In a full state a change of all rows
+				// waits as a gate does, and what stands aside says what the bit is beside what it is in the rows by now.)
+				if(qaNot[w]>>b&1){ immutable x=same; same=other; other=x; qaNot[w]&=~(1UL<<b); }
+				if(!(qNorm(same)>1e-30)){ qaNot[w]|=1UL<<b; same=other; other=Amp(0,0); }
+				if(!(qNorm(other)>1e-30)){ foreach(ref x;qScale) x=qTimes(x,same); continue; }
 				uint its=b;
 				if(c.lateAt !is null) foreach(j,p;c.lateAt) if(p==b) its=cast(uint)j;
-				alone[k++]=QAside(c,1UL<<its,Amp((*m)[6*s],(*m)[6*s+1]),Amp((*m)[4-2*s],(*m)[5-2*s]));
-				qaHas[at]=0;
+				alone[k++]=QAside(c,1UL<<its,same,other);
 			}
 			c.fixed&=qaFixed[w]; // (what was done to it since then can still wait in a full state)
 			qLateTurned(c);

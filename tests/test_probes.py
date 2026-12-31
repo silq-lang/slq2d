@@ -1914,6 +1914,13 @@ class ProbeTests(unittest.TestCase):
                 ran = subprocess.run([self.tools.slq2d, f"--run={call}", "--repeat=60", "--seed=1", "asidemeasured.slq"], cwd=PROBES, text=True, capture_output=True, check=True)
                 self.assertEqual(sorted(set(ran.stdout.split())), found)
 
+    def test_a_known_qubit_that_is_turned_while_gates_wait(self):
+        # Each of these takes back all that it has done.
+        for k in range(1, 8):
+            with self.subTest(function=k):
+                ran = subprocess.run([self.tools.slq2d, f"--run=t{k}()", "turnedknown.slq"], cwd=PROBES, text=True, capture_output=True, check=True)
+                self.assertRegex(ran.stdout, r"^ √(1\.0000000|0\.9999999|1\.0000001) · \|\[1(,1){13}\]⟩\s*$")
+
     def test_gates_that_wait_in_states_that_are_not_full(self):
         import os
         import subprocess
