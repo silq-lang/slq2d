@@ -29229,6 +29229,7 @@ QHidden[] qHide(size_t j,scope const(QAside)[] more){
 // The bits of the columns that are marked (`wanted`) become real.
 void qWantThose(ulong bits){
 	if(qLateCols) qLateOut();
+	if(qChecking) qCheckStands();
 	uint many=0, first=0;
 	foreach(j,ref x;qAsides[0..qAsideCount]) if(x.c.wanted&&(x.flip&bits)){ if(!many) first=cast(uint)j; many++; }
 	if(many==1&&qAsides[first].c.asideAt>=qForks.length&&!qPhantom&&qN&&!qTracing&&qAsideDeals(qAsides[first],qAsides[first].c.isLive)){
@@ -32595,6 +32596,15 @@ bool qMoreRoom(){
 	if(qFull) qOwedFirst();
 	return qFull;
 }
+// What is known to be the same in all rows, and what stands aside, which says what a bit is beside what it is in the rows, goes by the
+// first row: so no gate that waits may be about to change it there.
+void qCheckStands(){
+	foreach(ref t;qTasks[0..qOwed]) if(t.rows is null&&t.bit!=qNoBit&&t.pair==qNoBit&&(t.m[2]!=0||t.m[3]!=0||t.m[4]!=0||t.m[5]!=0)){
+		auto c=qFullCol[t.bit]; immutable flip=qFullFlip[t.bit];
+		if(c.fixed&flip) slqFail("SLQ_CHECK: a gate waits for a qubit that is taken for the same in all rows");
+		foreach(ref x;qAsides[0..qAsideCount]) if(x.c is c&&(x.flip&flip)&&c.asideAt==qForks.length) slqFail("SLQ_CHECK: a gate waits for a qubit that stands aside");
+	}
+}
 void qCheckFull(){
 	if(!qChecking||qOwed||qDense) return;
 	qFull=false; qNotFull=false;
@@ -35268,6 +35278,7 @@ void qPay(bool more=false,bool many=false,size_t tail=size_t.max,bool summed=fal
 	scope(exit) qAsideOn=asides;
 	immutable count=qOwed;
 	if(!count&&!qRun.on){ if(!more) qRowsAgain(); return; }
+	if(qChecking) qCheckStands();
 	qMovedLast=false;
 	auto outer=qCurrent;
 	qProfile("gate");
