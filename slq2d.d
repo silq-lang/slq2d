@@ -33018,6 +33018,25 @@ ulong qWhichBits(scope const(QNeeds)[] needs,ulong free,ulong varied,uint room,u
 		}
 		return r;
 	}
+	// The same for eight sets of bits at once.
+	void several(ref const ulong[8] with_,ref ulong[8] r){
+		static if(is(__vector(ulong[4]))){
+			alias V=__vector(ulong[4]);
+			V[2] asked=void, changed=void, others=void, sum=void;
+			const V nothing=0, high=63, every=all;
+			foreach(k;0..2){ V x=void; x.array=with_[4*k..4*k+4]; others[k]=~x; asked[k]=changed[k]=sum[k]=nothing; }
+			foreach(i,ref t;needs){
+				const V c=t.changes, a=t.asks, one=t.changes!=0?1:0;
+				foreach(k;0..2){
+					const V x=(c&(asked[k]|changed[k]|others[k]))|(a&changed[k]);
+					const V waits=nothing-((x|(nothing-x))>>>high); // (all bits if one of x is set)
+					asked[k]|=a&waits; changed[k]|=c&waits; sum[k]+=one&~waits;
+				}
+				if((i&15)==15){ const V left=(every&~changed[0])|(every&~changed[1]); if((left.array[0]|left.array[1]|left.array[2]|left.array[3])==0) break; }
+			}
+			foreach(k;0..2) r[4*k..4*k+4]=sum[k].array;
+		}else foreach(k,w;with_) r[k]=gates(w);
+	}
 	ulong r=free;
 	uint most=gates(r);
 	while(room){
@@ -33025,11 +33044,14 @@ ulong qWhichBits(scope const(QNeeds)[] needs,ulong free,ulong varied,uint room,u
 		if(!best) break;
 		if(best&varied&&!olds) best=0;
 		if(search||!best){
-			most=best?gates(r|best):most;
-			for(ulong left=all&~r&~best&(olds?ulong.max:~varied);left;left&=left-1){
-				immutable one=left&-left;
-				immutable g=gates(r|one);
-				if(g>most){ most=g; best=one; }
+			// (That one first. Another one has to be better.)
+			ulong left=all&~r&~best&(olds?ulong.max:~varied);
+			for(bool its=best!=0;its||left;its=false){
+				ulong[8] one=0, with_=r, g=void;
+				foreach(k;0..8) if(!k&&its){ one[0]=best; with_[0]|=best; }else if(left){ one[k]=left&-left; with_[k]|=one[k]; left&=left-1; }
+				several(with_,g);
+				if(its) most=cast(uint)g[0];
+				foreach(k;its?1:0..8) if(one[k]&&g[k]>most){ most=cast(uint)g[k]; best=one[k]; }
 			}
 			if(!best) break;
 		}
