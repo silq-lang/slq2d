@@ -4934,8 +4934,9 @@ void qaTurnBases(){
 	qaPause=qaPause<32?2*qaPause:32;
 	if(qaMissed<4) qaMissed++;
 	qaQueueOut();
-	// (Most full states have none, and then it does not take the rows.)
+	// (Most full states have none, and then it does not take the rows; nor what waits, if there is none before that.)
 	if((qOwed||qDense)&&!qHoles&&!qaEveryTime){
+		if(qDense&&qOwed&&!qaAlongSome()) return;
 		if(qOwed) qPay(true);
 		if(qDense&&!qOwed&&!qHoles&&!qaAlongSome()) return;
 	}

@@ -26,12 +26,12 @@ SMALL = [{"SLQ_FULL_ROWS": "0", "SLQ_HOLES": "0"},
          {"SLQ_FULL_ROWS": "1", "SLQ_CHECK": "1"},
          {"SLQ_FULL_ROWS": "1", "SLQ_CHECK": "1", "SLQ_HOLES": "64"},
          {"SLQ_FULL_ROWS": "1", "SLQ_CHECK": "1", "SLQ_HOLES": "8", "SLQ_REFLECT_BITS": "2", "SLQ_DENSE_ROWS": "0"},
-         {"SLQ_FULL_ROWS": "2", "SLQ_CHECK": "1", "SLQ_HOLES": "1024", "SLQ_PASS_BITS": "3", "SLQ_REFLECT_BITS": "2", **THREADS},
+         {"SLQ_FULL_ROWS": "2", "SLQ_CHECK": "1", "SLQ_HOLES": "1024", "SLQ_PASS_BITS": "3", "SLQ_REFLECT_BITS": "2", "SLQ_DENSE_ROWS": "4", "SLQ_MIX": "3", **THREADS},
          {"SLQ_LATE": "1", "SLQ_CHECK": "1"}]
 LARGE = [{"SLQ_FULL_ROWS": "0", "SLQ_HOLES": "0"},
          {"SLQ_THREADS": "1"},
          {"SLQ_THREADS": "1", "SLQ_CHECK": "1", "SLQ_HOLES": "64"},
-         {"SLQ_CHECK": "1", "SLQ_HOLES": "16", "SLQ_REFLECT_BITS": "2", "SLQ_PASS_BITS": "9"},
+         {"SLQ_CHECK": "1", "SLQ_HOLES": "16", "SLQ_REFLECT_BITS": "2", "SLQ_PASS_BITS": "9", "SLQ_MIX": "10"},
          {"SLQ_CHECK": "1", "SLQ_HOLES": "32", "SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "64"},
          {"SLQ_LATE": "1", "SLQ_THREADS": "1", "SLQ_CHECK": "1"}]
 

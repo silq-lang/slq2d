@@ -17,7 +17,7 @@ from random_qasm import Gates, apply
 
 H = Gates(3)
 SETTINGS = [{"SLQ_DENSE_ROWS": "1", "SLQ_FULL_ROWS": "2", "SLQ_QASM_LATE": "1", "SLQ_EXACT": "0"},
-            {"SLQ_DENSE_ROWS": "4", "SLQ_FULL_ROWS": "2", "SLQ_QASM_LATE": "1", "SLQ_CHECK": "1", "SLQ_PASS_BITS": "3"},
+            {"SLQ_DENSE_ROWS": "4", "SLQ_FULL_ROWS": "2", "SLQ_QASM_LATE": "1", "SLQ_CHECK": "1", "SLQ_PASS_BITS": "3", "SLQ_MIX": "3"},
             {"SLQ_DENSE_ROWS": "2", "SLQ_FULL_ROWS": "2", "SLQ_HOLES": "8", "SLQ_CHECK": "1"}, {}]
 
 

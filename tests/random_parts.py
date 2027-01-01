@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from random_circuits import states
 from random_walks import apart
 
-SETTINGS = [{"SLQ_THREADS": "1"}, {"SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "1000", "SLQ_PASS_PAST": "10"}, {"SLQ_THREADS": "1", "SLQ_PASS_BITS": "11"}]
+SETTINGS = [{"SLQ_THREADS": "1"}, {"SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "1000", "SLQ_PASS_PAST": "10"}, {"SLQ_THREADS": "1", "SLQ_PASS_BITS": "11", "SLQ_MIX": "12"}]
 
 
 def circuit(number):
