@@ -494,6 +494,16 @@ def main(){ return CALL; }
             status, text, error = self.run_tool([self.tools.slq2d, f"--seed={seed}", "--match-silq", "byproduct.qasm"], source.parent)
             self.assertEqual(status, 0, error)
             self.assertIn(unsigned(text), possible)
+        # The brackets of the result are those of the type that the simulator finds, which can be another one than the writer of
+        # HQIR, that has the loops made functions. (The circuit has no qubit at all.)
+        source = self.work / "counted.slq"
+        source.write_text("""def fail():⊥{ assert(false); }
+def counted(k:!ℕ){ c:=1; v:=vector(c,0:𝔹); do { k+=1; } while k<2 { c+=1; fail(); } return (c,v.length); }
+def main(){ return (counted(5),(1,1)); }
+""", encoding="utf-8")
+        (self.work / "counted.qasm").write_text('include "stdgates.inc";\nqubit[0] q;\n', encoding="utf-8")
+        expected = self.run_tool([self.tools.silq, "--run", source.name], self.work)
+        self.assertEqual(self.run_tool([self.tools.slq2d, "--match-silq=counted.slq", "counted.qasm"], self.work), expected)
         source = PROBES / "outcomes.slq"
         # Several runs, each with outcomes of its own.
         repeated = self.run_tool([self.tools.slq2d, "--repeat=6", "--seed=2", "--match-silq", "outcomes.qasm"], source.parent)

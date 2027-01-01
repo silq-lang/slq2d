@@ -38489,13 +38489,22 @@ string besideOf(string path,string extension_){
 		if(exists(r)||stem.extension.length==0) return r;
 	}
 }
+// What `silq --compile` writes for a Silq file, with a function that prints the result of `cli.mainFunction`; if it `failed`, why. By
+// another slq2d, as the writer has the loops made functions, which can give the result another type (see `sourceInfo`).
+string writtenApart(string source,ref Cli cli,out bool failed){
+	import std.file : thisExePath;
+	import std.process : execute;
+	auto r=execute([thisExePath]~(cli.library.length?["--library="~cli.library]:null)~[source],["SLQ2D_HQ_WRITE":cli.mainFunction]);
+	failed=r.status!=0;
+	return r.output;
+}
 // The function of a program of HQIR that prints what its `main` gives: its own, or one that Silq's writer makes for it from the
 // Silq file, or none (null).
 string printOf(hqir2d.Program prog,ref SourceInfo info,string source,ref Cli cli){
 	string print=hqir2d.entryName(prog,cli.mainFunction)=="silq_function.main"?"silq_main_print":null;
 	if(print !in prog.fns) print=null;
 	if(print||!info.fd) return print;
-	import std.process : environment, execute;
+	import std.process : environment;
 	// (`SLQ2D_HQ_PRINT=0`: none; `=show`: what the writer made goes to standard error as well.)
 	immutable how=environment.get("SLQ2D_HQ_PRINT","");
 	if(how=="0") return null;
@@ -38509,10 +38518,10 @@ string printOf(hqir2d.Program prog,ref SourceInfo info,string source,ref Cli cli
 		// (One that calls something of the program needs all of it, as `silq --compile` writes it: another
 		// slq2d reads the file for that.)
 		if(!print){
-			import std.file : thisExePath;
-			auto all=execute([thisExePath]~(cli.library.length?["--library="~cli.library]:null)~[source],["SLQ2D_HQ_WRITE":cli.mainFunction]);
-			if(how=="show") stderr.write(all.output);
-			if(all.status==0) print=hqir2d.addPrint(prog,all.output,"slq2d.print.all.");
+			bool failed;
+			auto all=writtenApart(source,cli,failed);
+			if(how=="show") stderr.write(all);
+			if(!failed) print=hqir2d.addPrint(prog,all,"slq2d.print.all.");
 		}
 		return print;
 	}catch(Throwable e){ if(how=="show") stderr.writeln("slq2d: no print function: ",e.msg); return null; } // (a program that the writer cannot write)
@@ -38650,12 +38659,12 @@ int runQasm(string[] files,ref Cli cli){
 		string source;
 		if(cli.matchSilq){
 			source=named(cli.silqFile,"--match-silq",".slq");
-			info=sourceInfo(source,cli.mainFunction,true);
+			info=sourceInfo(source,cli.mainFunction);
 			if(!info.fd) throw new Exception("slq2d: `--match-silq`: the frontend does not take "~source~", or it has no function "~cli.mainFunction);
 			if(!prog){
-				string text;
-				try text=printFunctionText(info.fd,true);
-				catch(Throwable e) throw new Exception("slq2d: `--match-silq`: there is no HQIR of "~source~": "~e.msg);
+				bool failed;
+				auto text=writtenApart(source,cli,failed);
+				if(failed) throw new Exception("slq2d: `--match-silq`: there is no HQIR of "~source~": "~text);
 				prog=new hqir2d.Program;
 				hqir2d.read(prog,text,source);
 			}
@@ -39512,7 +39521,7 @@ int main(string[] args){
 		auto info=sourceInfo(files[0],environment["SLQ2D_HQ_WRITE"],true);
 		if(!info.fd) return 1;
 		try stdout.write(printFunctionText(info.fd,true));
-		catch(Throwable) return 1;
+		catch(Throwable e){ stderr.write(e.msg); return 1; }
 		return 0;
 	}
 	if(qasm) return runQasm(files,cli);
