@@ -8143,7 +8143,7 @@ final class Emitter{
 				// The right operand is a block of the condition that the left one is.
 				if(mask!="null") unsupported(e,"effect in the right operand of && or || under a quantum condition");
 				auto dst=tempColumn();
-				if(and) apartBlocks(x.e1,(){ right(dst); },(){ left(dst); }); else apartBlocks(x.e1,(){ left(dst); },(){ right(dst); });
+				if(and) apartBlocks(x.e1,(){ right(dst); },(){ left(dst); },[x.e2]); else apartBlocks(x.e1,(){ left(dst); },(){ right(dst); },[x.e2]);
 				lifted[cast(void*)e]=Lifted(dst,true,cty(ty(e),e));
 				return;
 			}
@@ -8587,7 +8587,7 @@ final class Emitter{
 		scope(success) sizesFail(ie.type);
 		if(quantum){
 			// Each value on the rows of its own, as a state apart.
-			apartBlocks(ie.cond,(){ branchInto(ie.then); },(){ branchInto(ie.othw); });
+			apartBlocks(ie.cond,(){ branchInto(ie.then); },(){ branchInto(ie.othw); },[ie.then,ie.othw]);
 			lifted[cast(void*)ie]=tree?Lifted(dst,false,t,true):Lifted(dst,q,t);
 			return;
 		}
@@ -11357,6 +11357,20 @@ final class Emitter{
 		flags(cond);
 		return c;
 	}
+	// The state is taken apart for a condition with the column `c`, for blocks that run `inside`. One of these can use up the
+	// variable that the condition is, as in `if z { k:=z; } else { k:=H(z); }`: after it the column of `z` is that of `k`, whose
+	// values no longer say in which of the blocks a row has been.
+	string forkOn(string c,string where,Expression cond,Expression[] inside){
+		bool[string] looked;
+		walk(cond,(x){ if(auto id=cast(Identifier)x) if(id.meaning&&!cast(FunctionDef)id.meaning) looked[id.meaning.getName]=true; });
+		bool given=false;
+		foreach(e;inside) if(e&&!given) walk(e,(x){
+			auto fd=cast(LambdaExp)x?(cast(LambdaExp)x).fd:cast(FunctionDef)x;
+			if(fd) foreach(d;fd.capturedDecls) if(d.getName in looked) given=true;
+			if(auto id=cast(Identifier)x) if(id.meaning&&!id.constLookup&&!id.implicitDup&&id.meaning.getName in looked) given=true;
+		});
+		return "qFork("~c~","~where~(given?",true);":");");
+	}
 	// A conditional under a quantum condition whose blocks do more than
 	// change variables in place: each runs on a state of its own (see the
 	// runtime, "States apart").
@@ -11365,7 +11379,7 @@ final class Emitter{
 			bstmt(ie.then); if(!failed) closeScope(ie.then.blscope_);
 		},ie.othw?(){
 			bstmt(ie.othw); if(!failed) closeScope(ie.othw.blscope_);
-		}:null,[ie.then]);
+		}:null,[ie.then,ie.othw],[ie.then]);
 	}
 	// An index or a bound that the types know to be out of range, and a
 	// function that the frontend cannot turn around where it would run
@@ -11448,7 +11462,8 @@ final class Emitter{
 		foreach(ref set;rebinds) set[key]=true;
 	}
 	// (`firstBlock`: what is translated for the first block, which changes what is classical.)
-	void apartBlocks(Expression cond,void delegate() then,void delegate() othw,Expression[] firstBlock=null){
+	// (`inside`: all that runs in the blocks.)
+	void apartBlocks(Expression cond,void delegate() then,void delegate() othw,Expression[] inside,Expression[] firstBlock=null){
 		enforce(mask=="null","slq2d: internal error: a state apart inside a block that runs in place");
 		string where;
 		auto c=condColumn(cond,where);
@@ -11458,7 +11473,7 @@ final class Emitter{
 		keepAssigned(firstBlock,format("c%s",id),save,restore);
 		if(save.length) line(save.stripRight);
 		immutable atFork=lines.length;
-		line("qFork("~c~","~where~");");
+		line(forkOn(c,where,cond,inside));
 		apart++;
 		rebinds~=(bool[string]).init;
 		auto held=turns();
@@ -11518,7 +11533,7 @@ final class Emitter{
 	// The same for a condition whose second block ends the function where the first goes on: what follows the condition is
 	// done on the state of the first block, and after the second, as in the simulator. That shows in what is printed, and in
 	// what fails first. (`then` says whether the first block gets to its end.)
-	void apartInTurn(IteExp ie,bool delegate() then,void delegate() othw,void delegate() rest){
+	void apartInTurn(IteExp ie,bool delegate() then,void delegate() othw,void delegate() rest,Expression[] inside){
 		enforce(mask=="null","slq2d: internal error: a state apart inside a block that runs in place");
 		string where;
 		auto c=condColumn(ie.cond,where);
@@ -11528,7 +11543,7 @@ final class Emitter{
 		keepAssigned([ie.then],format("c%s",id),save,restore);
 		if(save.length) line(save.stripRight);
 		immutable atFork=lines.length;
-		line("qFork("~c~","~where~");");
+		line(forkOn(c,where,ie.cond,inside));
 		apart++;
 		rebinds~=(bool[string]).init;
 		auto held=holds.dup;
@@ -19642,6 +19657,9 @@ final class Emitter{
 			indent--; line("} while(false);");
 			failed=false;
 		}
+		// (What follows runs in the first block, before the second.)
+		Expression[] first=[ie.then];
+		for(auto c=rest;c;c=c.next) first~=c.of;
 		if(ie.othw&&alwaysReturns(ie.othw)&&!alwaysReturns(ie.then)&&!returnsInside(ie.then)){
 			typeof(lifted) leftLifted;
 			typeof(performed) leftPerformed;
@@ -19667,13 +19685,8 @@ final class Emitter{
 				retBlocks=retBlocks[0..$-1];
 				indent--; line("} while(false);");
 				failed=false;
-			});
-		}else{
-			// (What follows runs in the first block, before the second.)
-			Expression[] first=[ie.then];
-			for(auto c=rest;c;c=c.next) first~=c.of;
-			apartBlocks(ie.cond,(){ block(ie.then,format("R%st",id)); },(){ block(ie.othw,format("R%se",id)); },first);
-		}
+			},first~ie.othw);
+		}else apartBlocks(ie.cond,(){ block(ie.then,format("R%st",id)); },(){ block(ie.othw,format("R%se",id)); },first~ie.othw,first);
 		lifted=wasLifted; performed=wasPerformed;
 		if(!outermost){ leave(retBlocks[$-1]); return; }
 		returnHeld();
@@ -19697,7 +19710,7 @@ final class Emitter{
 		keepAssigned([ie.then],format("c%s",id),save,restore);
 		if(save.length) line(save.stripRight);
 		immutable atFork=lines.length;
-		line("qFork("~c~","~where~");");
+		line(forkOn(c,where,ie.cond,[ie.then,ie.othw]));
 		apart++;
 		rebinds~=(bool[string]).init;
 		void block(CompoundExp b,RetBlock rb){
@@ -30171,6 +30184,7 @@ struct QFork{
 	bool phantom, poisoned; // what the state was before it was taken apart
 	uint deep;
 	bool copied; // one of the two is a copy of the other's rows
+	bool given;  // a block uses up the variable that the condition is: its column can be one of another variable by the end
 }
 __gshared QFork[] qForks;
 __gshared bool qPhantom;  // the rows are there for nothing but that a block can run
@@ -30226,7 +30240,7 @@ void qInstall(ref QTab t){
 }
 // The rows where the 0/1 column c is 1, or 0, are the state from here on;
 // the others wait. Each keeps its rows in the runs and the order that they had.
-void qFork(Col c,int where){
+void qFork(Col c,int where,bool given=false){
 	if(qLateCols){ qMasked++; qLateAll(); qMasked--; } // (what `c` says stays with the rows)
 	if(qAsideCount&&c.aside) qWant(c);
 	if(qGhost&&c !is qPart) qGhostAside();
@@ -30235,7 +30249,7 @@ void qFork(Col c,int where){
 	qPlain();
 	qFullLost();
 	QFork f;
-	f.cond=c; f.one=where!=0; f.phantom=qPhantom; f.poisoned=qPoisoned; f.deep=qDeep;
+	f.cond=c; f.one=where!=0; f.given=given; f.phantom=qPhantom; f.poisoned=qPoisoned; f.deep=qDeep;
 	if(!c.isLive){ qSetLive(c,true); f.made=true; }
 	qReuse();
 	if(c is qPart&&qN0&&qN0<qN){
@@ -30279,7 +30293,7 @@ void qFork(Col c,int where){
 		if(f.made) qSetLive(c,false);
 		qProfile(outer);
 		qWantAll(); qPlain();
-		return qFork(c,where);
+		return qFork(c,where,given);
 	}
 	long* tb, eb;
 	size_t tbytes, ebytes;
@@ -30404,6 +30418,14 @@ bool qUnfork(){
 	auto c=f.cond;
 	immutable exactly=qWhole||qProjecting;
 	Col also=null;
+	// What tells the runs apart becomes a column of its own: 1 where the condition holds.
+	void tellApart(){
+		auto m=qNew();
+		qInstall(e); qFill(m,0,null); m.live=true; e=qStow();
+		qInstall(t); qFill(m,1,null); m.live=true; t=qStow();
+		if(f.made) also=c;
+		c=m; f.one=f.made=true;
+	}
 	bool one=f.phantom||t.phantom||e.phantom, second=t.phantom&&!e.phantom;
 	if(exactly){
 		second=e.deep<t.deep;
@@ -30415,11 +30437,7 @@ bool qUnfork(){
 			else if(f.copied){
 				// (A copy of the rows of the other block is on the same side of the condition. The simulator adds the two, so
 				// that the amplitudes of what is the same in both are twice what they were.)
-				auto m=qNew();
-				qInstall(e); qFill(m,0,null); m.live=true; e=qStow();
-				qInstall(t); qFill(m,1,null); m.live=true; t=qStow();
-				if(f.made) also=c;
-				c=m; f.one=f.made=true;
+				tellApart();
 			}
 		}
 	}
@@ -30437,6 +30455,12 @@ bool qUnfork(){
 		return second;
 	}
 	if(qPairsDiffer) slqFail("encountered quantum-dependent tuple length");
+	// (The qubit of the condition can be gone, or its column that of another variable: `if z { k:=z; } else { k:=H(z); }`.)
+	if(!f.made){
+		bool gone=true;
+		foreach(k;[t.key,e.key]) foreach(x;k) if(x is c) gone=false;
+		if(gone||f.given) tellApart();
+	}
 	// Each as one run in order; then the layout of the one is that of both.
 	qInstall(e); qVerify("the one state before joining",true,true); qOneRun(c,!f.one); qVerify("the one state as a run"); e=qStow();
 	qInstall(t); qVerify("the other state before joining",true,true); qOneRun(c,f.one); qVerify("the other state as a run");

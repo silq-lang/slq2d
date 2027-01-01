@@ -1777,6 +1777,18 @@ class ProbeTests(unittest.TestCase):
         self.superposed("nolonger.slq", [f"n1({h},{h},{h})", f"n2({h},{h})", f"n3({h},{h})", f"n4({h},{h},{h})", f"n5({h},{h})", f"n6({h},{h},{h})", f"n7({h},{h},{h})", f"n8({h},{h},{h})",
                                          f"n9({h},{h},{h},1)", f"n9({h},{h},{h},2)"], "nolonger")
 
+    def test_conditions_that_their_blocks_use_up(self):
+        one, two = "H(0:𝔹)", "H(0:𝔹),rotY(1,0:𝔹)"
+        self.superposed("usedup.slq", [f"u1({one})", f"u2({one})", *(f"u{k}({two})" for k in range(3, 13))], "usedup")
+
+    def test_random_conditions_that_their_blocks_use_up(self):
+        import random_consumed
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number in range(1, 9):
+            with self.subTest(program=number):
+                wrong, refused = random_consumed.compare(silq, slq2d, number)
+                self.assertTrue(refused or not wrong, wrong)
+
     def test_random_changes_match_the_interpreter(self):
         import random_changes
         silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))

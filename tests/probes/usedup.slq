@@ -1,0 +1,17 @@
+// The qubit that a condition is can be used up by its blocks: by the end its column is that of another variable, or nothing's.
+def turn(x:𝔹){ return H(x); }
+def swapped(x:𝔹,y:𝔹){ return (y,H(x)); }
+def u1(x:𝔹){ z:=dup(x); if z { k:=z; } else { k:=H(z); } k:=H(k); return (H(x),k); }
+def u2(x:𝔹){ z:=dup(x); if ¬z { k:=H(z); } else { k:=X(z); k⊕=1; } k:=H(k); return (H(x),k); }
+def u3(x:𝔹,w:𝔹){ z:=x⊕w; if z=0 { k:=turn(z); } else { k:=rotY(0.9,z); if w { k:=X(k); } } return (H(x),H(w),H(k)); }
+def u4(x:𝔹,w:𝔹){ z:=x∧w; if z { z:=turn(z); } else { z:=turn(turn(z)); } return (H(x),H(w),H(z)); }
+def u5(x:𝔹,w:𝔹){ p:=(dup(x),x∧w); if p[0] { q:=p; } else { q:=swapped(p); } return (H(x),H(w),H(q[0]),H(q[1])); }
+def u6(x:𝔹,w:𝔹){ v:=[dup(x),dup(w)]:𝔹[]; if v[1] { u:=v; u[0]:=H(u[0]); } else { u:=v; u[1]:=H(u[1]); } u[0]:=H(u[0]); u[1]:=H(u[1]); return (H(x),H(w),u); }
+def u7(x:𝔹,w:𝔹){ z:=dup(x); k:=if z then turn(z) else z; return (H(x),H(w),H(k)); }
+def u8(x:𝔹,w:𝔹){ z:=x∨w; if z { if w { k:=H(z); } else { k:=z; } } else { k:=turn(z); } return (H(x),H(w),H(k)); }
+def u9(x:𝔹,w:𝔹){ z:=dup(x); if z&&w { k:=turn(z); } else { k:=z; } return (H(x),H(w),H(k)); }
+def u10(x:𝔹,w:𝔹){ z:=dup(x); if z { forget(z=1); w:=turn(w); } else { forget(z=0); w:=X(w); } return (H(x),H(w)); }
+def early(const x:𝔹,const y:𝔹){ z:=x⊕y; if z { k:=H(z); return k; } if x { phase(0.3); } return turn(z); }
+def u11(x:𝔹,w:𝔹){ k:=early(x,w); return (H(x),H(w),H(k)); }
+def looked(const x:𝔹,const y:𝔹,w:𝔹){ for i in 0..3 { z:=x⊕y; if z { k:=turn(z); if y { return (k,w); } k:=turn(k); forget(k=1); } else { w:=turn(w); } } return (H(0:𝔹),w); }
+def u12(x:𝔹,w:𝔹){ (k,l):=looked(x,w,0:𝔹); return (H(x),H(w),H(k),H(l)); }
