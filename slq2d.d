@@ -33873,9 +33873,67 @@ struct QTurns{
 	private static void multiply(double* re,double* im,scope const(double)* x,scope const(double)* y,size_t n){
 		foreach(l;0..n){ immutable a=re[l]*x[l]-im[l]*y[l]; im[l]=re[l]*y[l]+im[l]*x[l]; re[l]=a; }
 	}
+	// Most have to do with a few bits only, and with none of the number of a row. Then there is a table for all that these can be, with eight
+	// numbers for each, as the lowest three bits say them, and each amplitude is multiplied once and not twice.
+	enum uint most=5;                         // bits above these three, at most
+	bool brief;
+	align(64) double[8<<most] briefRe, briefIm;
+	ubyte[128] eight; ubyte[1<<(qPassBits-10)] above; // where the eight are, by bits 3 to 9 of a place and by those above them
+	bool readyBrief(){
+		import core.bitop : popcnt;
+		if(bits<3||outerOwn_||outerPairs) return false;
+		foreach(x;outerWith_[0..bits]) if(x) return false;
+		uint who=own_|7;
+		foreach(uint i;0..bits) if(with_[i]) who|=with_[i]|1u<<i;
+		if(popcnt(who)>3+most) return false;
+		uint[3+most] of=void; uint count=0;
+		foreach(uint i;0..bits) if(who>>i&1) of[count++]=i;
+		briefRe[0]=1; briefIm[0]=0;
+		double[4<<most] a=void, b=void;
+		foreach(j;0..count){
+			// (Twice as many: the same again, times what this bit makes of each.)
+			immutable i=of[j]; immutable n=size_t(1)<<j;
+			immutable f=own_>>i&1?own[i]:Amp(1,0);
+			a[0]=f.re; b[0]=f.im;
+			foreach(k;0..j){
+				immutable m=size_t(1)<<k;
+				immutable g=with_[i]>>of[k]&1?both[i][of[k]]:Amp(1,0);
+				foreach(l;0..m){ a[m+l]=a[l]*g.re-b[l]*g.im; b[m+l]=a[l]*g.im+b[l]*g.re; }
+			}
+			foreach(l;0..n){ briefRe[n+l]=briefRe[l]*a[l]-briefIm[l]*b[l]; briefIm[n+l]=briefRe[l]*b[l]+briefIm[l]*a[l]; }
+		}
+		eight[]=0; above[]=0;
+		foreach(j;3..count){
+			immutable i=of[j];
+			if(i<10){ foreach(g,ref x;eight) if(g>>(i-3)&1) x|=cast(ubyte)(1u<<(j-3)); }
+			else foreach(g,ref x;above) if(g>>(i-10)&1) x|=cast(ubyte)(1u<<(j-3));
+		}
+		return true;
+	}
+	void turnBrief(double* re,double* im,size_t start,uint now) const{
+		immutable end=start+(size_t(1)<<now);
+		version(LDC) if(now>=3){
+			alias V=Lanes!8;
+			for(size_t x=start;x<end;){
+				immutable uint base=above[x>>10];
+				immutable upto=(x|1023)+1<end?(x|1023)+1:end;
+				for(;x<upto;x+=8){
+					immutable k=size_t(base|eight[x>>3&127])<<3;
+					const V u=*cast(const(V)*)(briefRe.ptr+k), v=*cast(const(V)*)(briefIm.ptr+k);
+					auto a=cast(V*)(re+x), b=cast(V*)(im+x);
+					const V p=*a, q=*b;
+					*a=qMulAdd!8(p,u,-(q*v)); *b=qMulAdd!8(p,v,q*u);
+				}
+			}
+			return;
+		}
+		foreach(x;start..end){ immutable k=size_t(above[x>>10]|eight[x>>3&127])<<3|x&7; qTurnParts(re[x],im[x],Amp(briefRe[k],briefIm[k])); }
+	}
 	void ready(){
 		import core.bitop : popcnt, bsf;
 		immutable uint few=bits<qLowBits?bits:qLowBits, more=bits-few, lows=(1u<<few)-1;
+		brief=readyBrief();
+		if(brief) return;
 		low[0].re[0]=1; low[0].im[0]=0;
 		product(low[0].re.ptr,low[0].im.ptr,few,own_&lows,own.ptr,with_.ptr,0,both.ptr);
 		highRe[0]=1; highIm[0]=0;
@@ -33918,6 +33976,7 @@ struct QTurns{
 	// To the places from `start` on, 2^now of them, of a block of which the first row has this number.
 	void turn(size_t number,double* re,double* im,size_t start,uint now) const{
 		import core.bitop : bsf;
+		if(brief){ turnBrief(re,im,start,now); return; }
 		Amp c=Amp(1,0);
 		for(size_t left=number&outerOwn_;left;left&=left-1) c=qTimes(c,outerOwn[bsf(left)]);
 		foreach(ref x;pairs[0..outerPairs]) if((number&x.of)==x.of) c=qTimes(c,x.f);
@@ -33976,12 +34035,11 @@ struct QTurns{
 	}
 }
 QTurns* qTurnsNew(){
-	import core.stdc.stdlib : malloc;
-	auto p=malloc(QTurns.sizeof+64);
+	import core.stdc.stdlib : calloc;
+	// (Most of its 100 KiB are not used: memory that is not touched takes no time.)
+	auto p=calloc(1,QTurns.sizeof+64);
 	if(!p) slqFail("out of memory");
-	auto t=cast(QTurns*)((cast(size_t)p+63)&~size_t(63));
-	*t=QTurns.init;
-	return t;
+	return cast(QTurns*)((cast(size_t)p+63)&~size_t(63));
 }
 // n amplitudes, each times a number of its own, unless there are none, and one for all.
 void qTurnStretch(double* re,double* im,const(double)* x,const(double)* y,double f,double g,size_t n){
