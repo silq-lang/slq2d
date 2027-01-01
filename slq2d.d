@@ -27556,14 +27556,20 @@ __gshared bool qTimed; // the pieces of the open loop are timed: for the profile
 // When the program ends, the threads have to be gone before the garbage
 // collector is: its last collection frees what belongs to threads that it
 // does not wait for, and such a thread crashes when it is next spoken to.
-__gshared Object[] qWorkers; // those that have started: threads 1, 2, …
+__gshared size_t qBegun;            // threads 1 to `qBegun` have been started, or are about to be;
+__gshared shared(void*)[] qWorkers; // these are they, by their numbers less one, as soon as they are there (or 1, if one could not be started)
+__gshared long qStartFrom, qStartTook; shared long qThereAt; // when the first were started, how long that took the thread that did it, and when the last was there
 shared bool qOver;
 shared static ~this(){
-	import core.atomic : atomicStore;
-	if(!qWorkers.length) return;
+	import core.atomic : atomicStore, atomicLoad;
+	import core.thread : Thread;
+	if(!qBegun) return;
 	atomicStore(qOver,true);
-	foreach(k;0..qWorkers.length/8+1) qNaps[k].wake();
-	foreach(thread;qWorkers) slqJoin(thread);
+	foreach(k;0..qBegun/8+1) qNaps[k].wake();
+	foreach(ref x;qWorkers[0..qBegun]){
+		while(!atomicLoad(x)) Thread.yield();
+		if(atomicLoad(x)!is cast(shared(void*))1) slqJoin(cast(Object)cast(void*)atomicLoad(x));
+	}
 }
 // A lock and what threads wait for with it, in a cache line of their own. (The functions import what they are made of: a
 // program is compiled against the text of the runtime, and would read the modules of the system each time.)
@@ -27714,12 +27720,12 @@ void qPinLate(){
 	qPinned=true; qPinSelf(0);
 	atomicStore(qPinNow,true);
 }
-// As many threads as a loop is for, this one among them.
-void qStart(size_t threads){
-	import core.thread : Thread;
+// What the threads need before a loop can be for them.
+void qPrepare(){
 	if(!qLots.length){
 		import core.stdc.stdlib : getenv, calloc;
 		qLots=new shared(ulong)[(qThreads+1)*8];
+		qWorkers=new shared(void*)[qThreads];
 		immutable groups=qThreads/8+1;
 		auto room=cast(size_t)calloc(groups+1,QNap.sizeof);
 		if(!room) slqFail("out of memory");
@@ -27732,17 +27738,35 @@ void qStart(size_t threads){
 			else{ qPinPlan(); qPinSelf(0); }
 		}
 	}
-	static void start(size_t me){
-		auto thread=cast(Thread)slqDeepThread((){ qWorker(me); },slqStackSize()/8);
-		thread.isDaemon=true;
-		qWorkers~=thread;
+}
+// As many threads as a loop is for, this one among them. To start one takes some ten microseconds. So of many every eighth starts the
+// seven after it, and the loop that they are for is open by then: those that are there do what is there to do.
+void qStart(size_t threads){
+	import core.atomic : atomicStore;
+	import core.thread : Thread;
+	static void start(size_t me,size_t upto){ // (this one, and it starts those up to that number)
+		try{
+			auto thread=cast(Thread)slqDeepThread((){ foreach(t;me+1..upto) start(t,t+1); qWorker(me); },slqStackSize()/8);
+			thread.isDaemon=true;
+			atomicStore(qWorkers[me-1],cast(shared(void*))thread);
+		}catch(Throwable t){ foreach(k;me..upto) atomicStore(qWorkers[k-1],cast(shared(void*))1); } // (the others do its part)
 	}
-	while(qWorkers.length+1<threads) start(qWorkers.length+1);
+	import core.time : MonoTime;
+	immutable from=qBegun+1, each=threads-from>8?8:1, began=MonoTime.currTime.ticks;
+	if(!qBegun) qStartFrom=began;
+	qBegun=threads-1;
+	for(size_t t=from;t<threads;t+=each) start(t,t+each<threads?t+each:threads);
+	qStartTook+=MonoTime.currTime.ticks-began;
 }
 void qWorker(size_t me){
 	import core.atomic : atomicLoad, atomicOp, pause;
 	import core.time : MonoTime;
 	slqIsWorker=true;
+	if(qProfiling){
+		import core.atomic : cas;
+		immutable now=MonoTime.currTime.ticks;
+		for(;;){ immutable was=atomicLoad(qThereAt); if(was>=now||cas(&qThereAt,was,now)) break; }
+	}
 	if(qPinMode<=2) qPinSelf(me);
 	auto nap=&qNaps[me/8];
 	ulong last=0;
@@ -27830,8 +27854,8 @@ void qLoopOver(size_t units,size_t pieces,scope void delegate(size_t,size_t) par
 	// (The threads from `active` on take no part; a loop has all of them by default.)
 	immutable threads=active&&active<qThreads?active:qThreads;
 	if(pieces>uint.max/2) pieces=uint.max/2;
-	immutable ready=qWorkers.length+1>=threads;
-	if(!ready) qStart(threads);
+	immutable ready=qBegun+1>=threads;
+	if(!ready) qPrepare();
 	if(qPinMode>2&&!qPinned) qPinLate();
 	qJob=part; qJobUnits=units; qJobPieces=pieces; qJobActive=threads;
 	foreach(t;0..threads) atomicStore(qLots[t*8],(cast(ulong)(pieces*t/threads)<<32)|(pieces*(t+1)/threads));
@@ -27860,6 +27884,7 @@ void qLoopOver(size_t units,size_t pieces,scope void delegate(size_t,size_t) par
 	immutable open=((atomicLoad(qLoop)>>17)+1)<<17|threads<<1|1;
 	atomicStore(qLoop,open);
 	foreach(k;0..(threads+7)/8) if(atomicLoad(qNaps[k].asleep)) qNaps[k].wake();
+	if(!ready) qStart(threads);
 	qInLoop=true; slqInRows=1;
 	qTake(0);
 	qInLoop=false; slqInRows=0;
@@ -27917,6 +27942,7 @@ void qReport(){
 	fprintf(stderr,"slq2d: %10.3f s  in all, of which %.3f s (%.2f%%) outside the loops that threads share\n",whole,whole-split,whole>0?100*(whole-split)/whole:0.0);
 	// Threads that wait, for a loop to reach them or for the last piece of one, are not at work.
 	if(qOffered) fprintf(stderr,"slq2d: threads at work %.0f%% of the time that the loops they share took\n",100.0*qBusy/qOffered);
+	if(qBegun) fprintf(stderr,"slq2d: %llu threads were started, by one in %.2f ms, and the last was there after %.2f ms\n",cast(ulong)qBegun,1000*qStartTook/second,1000*(qThereAt-qStartFrom)/second);
 	if(qMovesMade) fprintf(stderr,"slq2d: the rows of a full state changed places %llu times, %llu times with gates that waited\n",cast(ulong)qMovesMade,cast(ulong)qMovesPaid);
 	if(qGatesInSort) fprintf(stderr,"slq2d: %llu measured gates were applied in the sort of the second run: %llu with no pass after it, %llu sorted into the other block\n",cast(ulong)qGatesInSort,cast(ulong)qGatesSettled,cast(ulong)qGatesAcross);
 	if(qDecided) fprintf(stderr,"slq2d: side by side a thread got %.2f of what it gets alone: %s\n",qRatio,
