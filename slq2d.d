@@ -27979,7 +27979,8 @@ void qReport(){
 		import core.atomic : atomicLoad;
 		long busy=qBusy;
 		foreach(t;0..qThreads) busy+=cast(long)atomicLoad(qLots[t*8+1]);
-		fprintf(stderr,"slq2d: threads at work %.0f%% of the time that the loops they share took\n",100.0*busy/qOffered);
+		fprintf(stderr,"slq2d: threads at work %.0f%% of the time that the loops they share took: %llu loops, %.3f ms each\n",100.0*busy/qOffered,
+			cast(ulong)(atomicLoad(qPool.loop)>>17),1000*split/(atomicLoad(qPool.loop)>>17));
 	}
 	if(qBegun) fprintf(stderr,"slq2d: %llu threads were started, by one in %.2f ms, and the last was there after %.2f ms\n",cast(ulong)qBegun,1000*qStartTook/second,1000*(qThereAt-qStartFrom)/second);
 	if(qMovesMade) fprintf(stderr,"slq2d: the rows of a full state changed places %llu times, %llu times with gates that waited\n",cast(ulong)qMovesMade,cast(ulong)qMovesPaid);
@@ -32430,6 +32431,14 @@ __gshared bool qHoles;            // the state is only amplitudes, and some of i
 __gshared uint qHolesMost=4;      // (0: never)
 __gshared size_t qHolesFrom=4096; // rows, at least, where there are more places; and places that the state keeps then
 __gshared uint qSpreadUsed, qSpreadWait, qSpreadVain; // passes since then; at how many of the next times it is not tried; how often it was in vain
+// So many places at most for a state of so many rows. (Rows that have to be put in order and paired are gone over in several loops for each gate,
+// and places in two for many gates and a statement. The more threads there are, the more each loop costs beside what is done in it. So with many of
+// them there may be more places, up to 64 MiB.)
+size_t qHolesRoom(size_t rows){
+	immutable plain=rows*qHolesMost, more=plain*(qThreads>=16?8:qThreads>=8?4:qThreads>=4?2:1);
+	if(qHolesFrom!=4096||more<=plain) return plain; // (the former: where a test says how many)
+	return more<=1<<22?more:plain>1<<22?plain:1<<22;
+}
 // Whether the state is one in which gates wait after that.
 bool qSpreadOut(){
 	import core.bitop : bsr;
@@ -32444,7 +32453,7 @@ bool qSpreadOut(){
 	uint most=least;
 	// (A small state, in which gates are done one by one, to the last digit, gets places for fewer rows than it has, once
 	// several gates have come one after the other: small angles leave such states, as rows of a very small amplitude go.)
-	if(n>=qHolesFrom) while((size_t(1)<<(most+1))<=n*qHolesMost) most++;
+	if(n>=qHolesFrom) while((size_t(1)<<(most+1))<=qHolesRoom(n)) most++;
 	else if((n&(n-1))&&!inOrder) return false;
 	if(qSpreadWait){ qSpreadWait--; return false; }
 	auto outer=qCurrent;
@@ -32515,7 +32524,7 @@ __gshared uint qHolesAge;
 bool qHolesStay(){
 	if(!qHolesMay()) return false;
 	if(qHoles&&(++qHolesAge&7)) return true;
-	return qRowsThere()*qHolesMost>=qN;
+	return qHolesRoom(qRowsThere())>=qN;
 }
 pragma(inline,true) bool qHolesMay(){ return qDense&&qHolesMost&&qN>=qHolesFrom; }
 // The rows that there are, in order.
