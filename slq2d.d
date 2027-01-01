@@ -332,8 +332,11 @@ final class LastUses{
 		bool[void*] seenTypes, met;
 		Names[void*] inside;    // what occurs in an expression
 		bool marking=true;
+		bool oneRuns;
 	}
-	this(FunctionDef fd){
+	// (`oneRuns`: in a function without a superposition, where one of the blocks of a condition on qubits runs: see `Emitter.usesHere`.)
+	this(FunctionDef fd,bool oneRuns){
+		this.oneRuns=oneRuns;
 		bar(fd.body_);
 		foreach(p;fd.params) barType(p.vtype);
 		beside(fd.body_);
@@ -482,7 +485,7 @@ private:
 	}
 	// The blocks of a condition on qubits run one after the other. For the frontend, each has the variables for itself: what the
 	// first one uses up, the second one still needs as it was, if it reads it.
-	static bool bothRun(IteExp ie){ return !ie.cond.type||!ie.cond.type.isClassical(); }
+	bool bothRun(IteExp ie){ return !oneRuns&&(!ie.cond.type||!ie.cond.type.isClassical()); }
 	void usedInFirst(Expression e,Names other){
 		if(!e||!marking||cast(Type)e||cast(FunctionDef)e||cast(LambdaExp)e) return;
 		long[] path;
@@ -12557,7 +12560,7 @@ final class Emitter{
 			if(!columns&&t.params[i].isConst&&mayHandOver&&ct.kind!=K.fn&&stored(ct)&&!(effect(inst)&8)){
 				auto pi=parameterIndex(inst,t.params[i]);
 				auto bodyFd=bodyOf(inst);
-				if(pi>=0&&bodyFd&&bodyFd.body_&&t.params[i].getName in lastUses(bodyFd).names){
+				if(pi>=0&&bodyFd&&bodyFd.body_&&(t.params[i].getName in lastUses(bodyFd).names||!needsBranch(inst)&&t.params[i].getName in lastUses(bodyFd,true).names)){
 					immutable before=handedUses;
 					if(handsOver(a)){ own|=1UL<<pi; keeps=true; if(handedUses!=before) via=true; }
 				}
@@ -15485,10 +15488,26 @@ final class Emitter{
 	bool[string] lentNames;      // its variables that belong to a caller, or to the function that holds them
 	bool[string] handedNames;    // its `const` parameters that were handed over
 	size_t handedUses;           // how often one of these was the reason that something could be handed on
-	LastUses[void*] lastUsesMemo;
-	LastUses lastUses(FunctionDef fd){
-		if(auto p=cast(void*)fd in lastUsesMemo) return *p;
-		return lastUsesMemo[cast(void*)fd]=new LastUses(fd);
+	LastUses[void*][2] lastUsesMemo;
+	LastUses lastUses(FunctionDef fd,bool oneRuns=false){
+		auto memo=&lastUsesMemo[oneRuns];
+		if(auto p=cast(void*)fd in *memo) return *p;
+		return (*memo)[cast(void*)fd]=new LastUses(fd,oneRuns);
+	}
+	// The same for a use in the function that is being translated. In a function without a superposition one of the blocks of a condition on
+	// qubits runs, and the other one at most as a ghost, before it or after it. So a block can have a value for good that the other one reads
+	// as well. (The ghost after it starts with what was there before, as far as that matters to a ghost: see `changedForOther`. And the ghost
+	// before it has a copy of what it uses up, if the block after it can see what was done to that.)
+	LastUses usesHere(Expression e){
+		auto fd=cur?bodyOf(cur):null;
+		if(!fd||!fd.body_) return null;
+		return lastUses(fd,!branch&&!(ghosting&&shows(e)));
+	}
+	// Whether a ghost can see, or change, what is in a value: something classical, or the lengths of arrays in an array. (It looks at nothing else, and
+	// writes no component of a quantum value.)
+	bool shows(Expression e){
+		static bool nested(CTy t){ return t.elems.any!(x=>t.kind==K.array?hasLengths(x):nested(x)); }
+		return !e.type||hasClassicalPart(ty(e))||nested(cty(ty(e),e));
 	}
 	static FunctionDef bodyOf(Inst inst){ return inst.merged?templateBody(inst.fd):inst.fd; }
 	// ---- Copies that are only read ----
@@ -15607,7 +15626,7 @@ final class Emitter{
 		if(auto p=inst in takenMemo) return *p;
 		bool[string] r;
 		auto body_=bodyOf(inst);
-		auto uses=lastUses(body_);
+		auto uses=lastUses(body_), more=needsBranch(inst)?uses:lastUses(body_,true);
 		void take(Expression e){
 			long[] path;
 			auto id=LastUses.root(e,path);
@@ -15615,7 +15634,7 @@ final class Emitter{
 			try if(e.type&&!stored(cty(ty(e),e))) return; catch(Unsupported){}
 			r[id.meaning.getName]=true;
 		}
-		bool isLast(Expression e){ return (cast(void*)e in uses.last)||(cast(void*)e in uses.needed); }
+		bool isLast(Expression e){ return [uses,more].any!(u=>cast(void*)e in u.last||cast(void*)e in u.needed); }
 		void look(Expression e){
 			if(!e||cast(Type)e||cast(FunctionDef)e||cast(LambdaExp)e) return;
 			if(auto fe=cast(ForgetExp)e){ look(fe.val); return; }
@@ -15652,9 +15671,8 @@ final class Emitter{
 	// Whether the use of a variable, or of a component of one, is the last one of what belongs to the function.
 	bool ends(Expression e){
 		if(!mayHandOver||branch||kernel!is null||!cur) return false;
-		auto fd=bodyOf(cur);
-		if(!fd||!fd.body_||cast(void*)e !in lastUses(fd).last) return false;
-		return belongs(e);
+		auto uses=usesHere(e);
+		return uses&&cast(void*)e in uses.last&&belongs(e);
 	}
 	// Whether a variable, or one with this component, belongs to the function.
 	private bool belongs(Expression e){
@@ -15675,9 +15693,9 @@ final class Emitter{
 	string copied(Expression e,string code){
 		auto whole=dupOf(e.type?ty(e):null)~code~")";
 		if(!mayHandOver||branch||kernel!is null||!cur||cast(void*)e in lifted) return whole;
-		auto fd=bodyOf(cur);
-		if(!fd||!fd.body_) return whole;
-		auto needed=cast(void*)e in lastUses(fd).needed;
+		auto uses=usesHere(e);
+		if(!uses) return whole;
+		auto needed=cast(void*)e in uses.needed;
 		if(!needed||!cast(Identifier)e) return whole;
 		auto t=cty(ty(e),e);
 		if(t.kind!=K.tuple||!code.startsWith("v_")||!code.all!(c=>c=='_'||c>='0'&&c<='9'||c>='a'&&c<='z'||c>='A'&&c<='Z')) return whole;
@@ -16518,9 +16536,8 @@ final class Emitter{
 	}
 	// (See `LastUses.besides`.)
 	bool isBeside(Expression e){
-		if(!cur) return false;
-		auto fd=bodyOf(cur);
-		return fd&&fd.body_&&cast(void*)e in lastUses(fd).besides;
+		auto uses=usesHere(e);
+		return uses&&cast(void*)e in uses.besides;
 	}
 	// Whether a value of the type has storage that a second holder of the
 	// value would share with the first.
@@ -17733,9 +17750,17 @@ final class Emitter{
 			// unless neither block can end.)
 			immutable before=failed;
 			auto held=turns();
+			// (What the block changes that the other one reads is kept for that one, where the ghost is compiled.)
+			auto number=size_t.max;
+			string[string] was;
+			if(ghosts&&!skipDead&&kernel is null&&!settled){
+				number=ghostCounter++;
+				auto names=changedForOther(ie.then,ie.othw);
+				was=copiesOf(keep(names,format("static if (slqG%s) ",number)),names);
+			}
 			if(settled&&!says) noWayHere();
 			else{ auto what=under(ie.cond,true); scope(exit) over(what); line(tmp~" = "~blockValue(ie.then,t,ty(e))~";"); closeScope(ie.then.blscope_); }
-			if(ghosts){ auto now=holds; holds=held.before.dup; ghostBlock(ie.othw,&t); holds=now; }
+			if(ghosts){ auto now=holds; holds=held.before.dup; nextGhost=number; ghostBlock(ie.othw,&t,was); nextGhost=size_t.max; holds=now; }
 			indent--;
 			immutable thenFailed=failed;
 			nextTurn(held);
@@ -20645,6 +20670,16 @@ final class Emitter{
 	bool[string] changedForOther(CompoundExp first,CompoundExp second){
 		if(!first||!second) return null;
 		auto by=touched(first);
+		// (Also what it hands over for good, see `usesHere`.)
+		if(auto fd=!branch&&cur?bodyOf(cur):null) if(fd.body_){
+			auto uses=lastUses(fd,true);
+			walk(first,(x){
+				if(cast(void*)x !in uses.last&&cast(void*)x !in uses.needed) return;
+				long[] path;
+				auto id=LastUses.root(x,path);
+				if(id&&id.meaning) by[id.meaning.getName]=by.get(id.meaning.getName,false)||shows(x);
+			});
+		}
 		bool[string] r;
 		walk(second,(x){
 			auto i=cast(Identifier)x;

@@ -1379,6 +1379,21 @@ class ProbeTests(unittest.TestCase):
                 self.assertNotEqual(program, "")
                 self.assertEqual("slqDup(" in program, copies)
 
+    def test_one_of_two_blocks_runs(self):
+        # In a function without a superposition: so each can have a variable for good that the other one reads as well, also where the
+        # condition is on a quantum value. What is classical in it is as it was for the block that is not taken.
+        import subprocess
+        qubits = [f"{of}({q}:𝔹)" for of in [*(f"c{k}" for k in range(1, 10)), *(f"s{k}" for k in range(1, 5))] for q in (0, 1)]
+        calls = ["chosen(7)", "jobs(9)", "jobs(40)", *qubits, *(f"h({k})" for k in (1, 2, 3, 4, 5, 6, 9))]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["onlyone.slq"], calls, "onlyone")
+        differential.compare_failures(self, self.tools, PROBES, "onlyone.slq", [(f"e1({q}:𝔹)", "index out of bounds") for q in (0, 1)])
+        for call in ("chosen(7)", "jobs(9)"):
+            with self.subTest(call=call):
+                emitted = subprocess.run([self.tools.slq2d, "--emit-d", f"--run={call}", "onlyone.slq"], cwd=PROBES, text=True, capture_output=True, check=True)
+                program = functions_of(emitted.stdout)
+                self.assertIn("_own1(", program)
+                self.assertNotRegex(program, r"slqDupQ?(!\w+)?\(v_") # (no variable is copied)
+
     def test_what_is_only_read_is_not_copied(self):
         # The copy of a component of what a function was lent is one only if something can change one of the two.
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["readonly.slq"], [f"r{k}()" for k in range(1, 21)], "readonly")

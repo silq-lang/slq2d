@@ -1,0 +1,39 @@
+// One of two blocks runs in a function without a superposition, and uses a variable for the last time, which the other one would use as well.
+State:=int[32]^200×int[32]^3;
+def up[n:!ℕ](const w:int[32]^n,i:uint[8])lifted:int[32]^n{ v:=dup(w); v[i]+=1; return v; }
+def chosen(n:!ℕ)lifted{ w:=vector(200,0:int[32]); for _ in 0..n{ w=if w[0]=0 then up(w,1:uint[8]) else up(w,2:uint[8]); } return (w[0],w[1],w[2]); }
+def stepped(const s:State)lifted:State{ (a,b):=dup(s); a[b[0]]+=1; b[0]+=1; return (a,b); }
+def turned(const s:State)lifted:State{ (a,b):=dup(s); b[0]=0:int[32]; b[1]+=1; return (a,b); }
+def ended(const s:State,what:int[32])lifted:State{ (a,b):=dup(s); b[2]+=what; return (a,b); }
+def job(const s:State)lifted:State{
+	what:=s[1][1];
+	return if what<2 then (if s[1][0]<3 then stepped(s) else turned(s)) else if what=2 then (if s[1][2]<5 then ended(s,2:int[32]) else stepped(s)) else dup(s);
+}
+def jobs(n:!ℕ)lifted{ s:=(vector(200,0:int[32]),vector(3,0:int[32])):State; for _ in 0..n{ s=job(s); } return (s[0][0..5],s[1]); }
+
+// With something in it that is classical, or lengths that can change: the block that is not taken, which runs to see whether it fails, sees nothing of the other one.
+def put(const w:!ℕ[],k:!ℕ)lifted:int[8]{ v:=dup(w); v[0]=k; r:=0:!ℕ; for x in v{ r+=x; } return r as int[8]; }
+def cut(const w:!ℕ[][],k:!ℕ)lifted:int[8]{ v:=dup(w); v[0]=[k]; return (v[0][0]+v[1][0]) as int[8]; }
+def grow(const w:int[8][][],k:!ℕ)lifted:int[8]{ v:=dup(w); v[0]=[0:int[8]]; return v[0][0]; }
+def both(const w:int[8][]×!ℕ[],k:!ℕ)lifted:int[8]{ v:=dup(w); v[1][0]=k; v[0][0]+=1; return v[0][0]; }
+def eaten(w:!ℕ[],k:!ℕ)qfree:int[8]{ w[0]=k; return w[0] as int[8]; }
+def added(w:int[8]^3,k:!ℕ)qfree:int[8]^3{ w[0]+=k as int[8]; return w; }
+def c1(const q:𝔹)lifted{ w:=[1,2,3]:!ℕ[]; t:=[5:int[8],6:int[8]]; return if q then put(w,7) else t[w[0]]; }
+def c2(const q:𝔹)lifted{ w:=[1,2,3]:!ℕ[]; t:=[5:int[8],6:int[8]]; return if q then t[w[0]] else put(w,7); }
+def c3(const q:𝔹)lifted{ w:=[[1,2],[3]]:!ℕ[][]; return if q then cut(w,9) else w[0][1] as int[8]; }
+def c4(const q:𝔹)lifted{ w:=[[1:int[8],2:int[8]],[3:int[8]]]:int[8][][]; return if q then grow(w,9) else w[0][1]; }
+def c5(const q:𝔹)lifted{ w:=([1:int[8],2:int[8]]:int[8][],[1,2]:!ℕ[]); t:=[5:int[8],6:int[8]]; return if q then both(w,7) else t[w[1][0]]+w[0][1]; }
+def c6(const q:𝔹)qfree{ w:=[1,2,3]:!ℕ[]; t:=[5:int[8],6:int[8]]; return if q then eaten(w,7) else t[w[0]]; }
+def c7(const q:𝔹)qfree{ w:=vector(3,1:int[8]); w:=if q then added(w,7) else w; w:=if w[0]=1 then w else added(w,9); return w; }
+def c8(const q:𝔹)qfree{ w:=[1,2,3]:!ℕ[]; t:=[5:int[8],6:int[8]]; x:=if q then put(w,7) else t[w[0]]; y:=if q then t[w[0]] else put(w,8); z:=if x=y then eaten(w,9) else t[w[0]]; return (x,y,z); }
+def c9(const q:𝔹)lifted{ w:=[1,2,3]:!ℕ[]; t:=[5:int[8],6:int[8]]; return if q then (if t[1]=6 then put(w,7) else t[w[0]]) else if t[0]=5 then put(w,1)+t[w[0]] else t[w[0]]; }
+// The same as statements.
+def s1(const q:𝔹)lifted{ w:=[1,2,3]:!ℕ[]; t:=[5:int[8],6:int[8]]; v:=0:int[8]; if q{ v=put(w,7); }else{ v=t[w[0]]; } return v; }
+def s2(const q:𝔹)lifted{ w:=[[1:int[8],2:int[8]],[3:int[8]]]:int[8][][]; v:=0:int[8]; if q{ v=grow(w,9); }else{ v=w[0][1]; } return v; }
+def s3(const q:𝔹)qfree{ w:=[1,2,3]:!ℕ[]; t:=[5:int[8],6:int[8]]; v:=0:int[8]; if q{ v=eaten(w,7); }else{ v=t[w[0]]; } return v; }
+def s4(const q:𝔹)lifted{ w:=([1:int[8],2:int[8]]:int[8][],[1,2]:!ℕ[]); t:=[5:int[8],6:int[8]]; v:=0:int[8]; if q{ v=both(w,7); }else{ if t[w[1][0]]=6{ v=both(w,0)+t[0]; }else{ v=t[w[1][0]]; } } return v; }
+// And on a qubit in a superposition.
+def h(k:!ℕ){ q:=H(0:𝔹); r:=0:int[8]; if k=1{ r=c1(q); } if k=2{ r=c2(q); } if k=3{ r=c3(q); } if k=4{ r=c4(q); } if k=5{ r=c5(q); } if k=6{ r=c6(q); } if k=9{ r=c9(q); } return (r,q); }
+// A block that is not taken fails, by what is classical.
+def e1(const q:𝔹)lifted{ w:=[7,2,3]:!ℕ[]; t:=[5:int[8],6:int[8]]; return if q then put(w,1) else t[w[0]]; }
+def main(){}
