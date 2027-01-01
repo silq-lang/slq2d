@@ -34169,7 +34169,6 @@ bool qMovePass(ref const int[64] now,ref bool holes){
 	foreach(b;0..bits) foreach(a;0..p.old) if(p.number[a]==b) p.gaps[k++]=b;
 	const gaps=p.gaps[0..k];
 	shared bool other=false, gone=false;
-	immutable size_t tried=qMover.sure||blocks==1?1:2;
 	void one(size_t t,double* re,double* im,long* words){
 		immutable number=qSpread(t,gaps);
 		const(long)* row=qBuf+number*st;
@@ -34188,19 +34187,18 @@ bool qMovePass(ref const int[64] now,ref bool holes){
 		for(size_t at=0;at<size;at+=piece)
 			if(!qMovesRows(number+p.apart[at>>p.low]+(at&(run-1)),piece,re+at,im+at)){ atomicStore(other,true); return; }
 	}
-	{
-		align(64) double[qPassRows] re=void, im=void;
-		long[64] words=void;
-		immutable tries=blocks>3?qTryBlocks():qFewBlocks();
-		one(0,re.ptr,im.ptr,words.ptr);
-		if(tries) qTriedBlocks(1);
-		if(tried==2&&!atomicLoad(other)) one(blocks-1,re.ptr,im.ptr,words.ptr);
+	// (Where the statement does not fit, the first block says so, or the last one, as a rule.)
+	immutable size_t tries=qTryFirst(blocks), last=!qMover.sure&&blocks>1?1:0, begin=tries?tries:qMover.sure?0:1;
+	void some(size_t from,size_t count,size_t last){ // (these, and the last of all blocks if `last` is 1)
+		if(count+last) qShare(count+last,(count+last)<<p.old,(lo,hi){
+			align(64) double[qPassRows] re=void, im=void;
+			long[64] words=void;
+			foreach(t;lo..hi){ if(atomicLoad(other)) return; one(t<count?from+t:blocks-1,re.ptr,im.ptr,words.ptr); }
+		});
 	}
-	if(blocks>tried&&!atomicLoad(other)) qShare(blocks-tried,n,(lo,hi){
-		align(64) double[qPassRows] re=void, im=void;
-		long[64] words=void;
-		foreach(t;lo..hi){ if(atomicLoad(other)) return; one(t+1,re.ptr,im.ptr,words.ptr); }
-	});
+	some(0,begin,last);
+	if(tries) qTriedBlocks(begin+last);
+	if(!atomicLoad(other)) some(begin,blocks-begin-last,0);
 	if(atomicLoad(other)){ qMover.outside=true; return false; }
 	qCount(n,n);
 	holes=atomicLoad(gone);
@@ -34213,12 +34211,19 @@ bool qMovePass(ref const int[64] now,ref bool holes){
 struct QPart{ size_t start; uint bits; size_t rows; }
 // While the first blocks of a pass go through it as a whole: how large they are on the way, on the average. If gates bring
 // amplitudes together so that there is nothing left in much of a block, that is better than rounds, which go through all of it.
-__gshared bool qTrying; __gshared double qTriedWork=0;
+__gshared bool qTrying; shared long qTriedWork; // (in parts of 1024 of a block)
 bool qTryBlocks(){ qTrying=qPassAt.rawCount!=0; qTriedWork=0; return qTrying; }
-void qTriedBlocks(uint count){ if(qTrying&&qTriedWork>0.6*count) qPlanRounds(qPassAt); qTrying=false; }
+void qTriedBlocks(size_t count){ if(qTrying&&qTriedWork>0.6*1024*count) qPlanRounds(qPassAt); qTrying=false; }
 // If there are too few blocks to try one: what came of the pass before says it.
 __gshared bool qPassLess; // it left fewer rows than there were
 bool qFewBlocks(){ if(qPassAt.rawCount&&!qPassLess) qPlanRounds(qPassAt); return false; }
+// How many of the first blocks are to be tried, 0 if none. (The others wait for them. So with several threads it is one for each, at the same
+// time, and none if there are only a few blocks for each.)
+size_t qTryFirst(size_t blocks){
+	immutable threads=qThreads>1&&qWide(qN)?qThreads:1;
+	if(threads==1) return (blocks>3?qTryBlocks():qFewBlocks())?1:0;
+	return (blocks>=4*threads?qTryBlocks():qFewBlocks())?threads:0;
+}
 // Does all that a pass does to a block. `number`: that of its first row, and `row`: the columns of it. The amplitudes
 // are in `re` and `im` after that, and there already if they `lie` there.
 QPart qDoBlock(size_t number,const(long)* row,double* re,double* im,bool lie=false){
@@ -34310,7 +34315,7 @@ QPart qDoBlock(size_t number,const(long)* row,double* re,double* im,bool lie=fal
 		if(left!=3&&high) narrow();
 	}
 	if(p.roundCount){ both(p.bits); qDoRounds(number,row,re,im); }
-	if(qTrying) qTriedWork+=work/steps.length/(size_t(1)<<p.bits);
+	if(qTrying&&steps.length){ import core.atomic : atomicOp; atomicOp!"+="(qTriedWork,cast(long)(1024*work/steps.length/(size_t(1)<<p.bits))); }
 	immutable rows=qFinish(re+start,im+start,size_t(1)<<bits,p.factor);
 	if(rows!=size_t(1)<<bits) narrow();
 	return QPart(start,bits,rows);
@@ -34461,13 +34466,14 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 			if(st==3) put!3(); else if(st==4) put!4(); else put!0();
 		}
 		qCount(n,n);
-		size_t begin=0; // (the first one is tried)
-		if(blocks>3?qTryBlocks():qFewBlocks()){
-			align(64) double[qPassRows] re=void, im=void;
-			long[64] words=void;
-			one(0,false,re.ptr,im.ptr,words.ptr);
-			qTriedBlocks(1);
-			begin=1;
+		immutable size_t begin=qTryFirst(blocks); // (the first ones are tried)
+		if(begin){
+			qShare(begin,begin<<p.old,(lo,hi){
+				align(64) double[qPassRows] re=void, im=void;
+				long[64] words=void;
+				foreach(t;lo..hi) one(t,false,re.ptr,im.ptr,words.ptr);
+			});
+			qTriedBlocks(begin);
 		}
 		qShare(blocks-begin,n,(lo,hi){
 			align(64) double[qPassRows] re=void, im=void;
@@ -34524,14 +34530,17 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 		if(!room.length) room=new double[6*qPassRows+8];
 		auto at=cast(double*)((cast(size_t)room.ptr+63)&~size_t(63));
 		immutable size_t[3] some=[0,blocks-1,blocks*5/8];
-		long[64] words=void;
 		if(blocks>7) qTryBlocks(); else qFewBlocks();
-		foreach(i,t;some) if(i<blocks){
-			auto x=&tried[tries++];
-			x.t=t; x.re=at+2*i*qPassRows; x.im=at+(2*i+1)*qPassRows;
-			immutable number=qSpread(t,gaps);
-			x.part=qDoBlock(number,rowOf(number,words.ptr),x.re,x.im);
-		}
+		tries=blocks<3?cast(uint)blocks:3;
+		qShare(tries,size_t(tries)<<p.bits,(lo,hi){
+			long[64] words=void;
+			foreach(i;lo..hi){
+				auto x=&tried[i];
+				x.t=some[i]; x.re=at+2*i*qPassRows; x.im=at+(2*i+1)*qPassRows;
+				immutable number=qSpread(x.t,gaps);
+				x.part=qDoBlock(number,rowOf(number,words.ptr),x.re,x.im);
+			}
+		});
 		qTriedBlocks(tries);
 	}
 	auto want=tried[0].part;
