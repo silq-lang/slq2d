@@ -33422,6 +33422,7 @@ struct QTurns{
 	static struct Table{ align(64) double[qLowPlaces] re, im; }
 	Table[8] low;                             // for the lowest six bits; one for each combination of
 	uint crossing, kinds;                     // these high ones, `kinds` in all, or 0 if there are more than fit
+	uint mixed;                               // the low ones that these have factors with
 	bool[8] plain; bool plainHigh;            // all are 1
 	ubyte[qHighPlaces] which;
 	align(64) double[qHighPlaces] highRe, highIm;
@@ -33485,7 +33486,7 @@ struct QTurns{
 		foreach(l;0..n){ immutable a=re[l]*x[l]-im[l]*y[l]; im[l]=re[l]*y[l]+im[l]*x[l]; re[l]=a; }
 	}
 	void ready(){
-		import core.bitop : popcnt;
+		import core.bitop : popcnt, bsf;
 		immutable uint few=bits<qLowBits?bits:qLowBits, more=bits-few, lows=(1u<<few)-1;
 		low[0].re[0]=1; low[0].im[0]=0;
 		product(low[0].re.ptr,low[0].im.ptr,few,own_&lows,own.ptr,with_.ptr,0,both.ptr);
@@ -33493,8 +33494,8 @@ struct QTurns{
 		product(highRe.ptr,highIm.ptr,more,own_>>few,own.ptr+few,with_.ptr+few,few,both.ptr+few);
 		plain[0]=!(own_&lows); plainHigh=!(own_>>few);
 		foreach(i;0..few) if(with_[i]) plain[0]=false;
-		crossing=0;
-		foreach(i;few..bits){ if(with_[i]&lows) crossing|=1u<<(i-few); if(with_[i]&~lows) plainHigh=false; }
+		crossing=mixed=0;
+		foreach(i;few..bits){ if(with_[i]&lows) crossing|=1u<<(i-few); mixed|=with_[i]&lows; if(with_[i]&~lows) plainHigh=false; }
 		immutable uint count=popcnt(crossing);
 		kinds=count<=3?1u<<count:0;
 		Amp[qLowBits] f;
@@ -33503,14 +33504,21 @@ struct QTurns{
 			foreach(i;few..bits) if(set>>(i-few)&1) foreach(l;0..few) if(with_[i]>>l&1) times(is_,l,f[l],both[i][l]);
 			return is_;
 		}
+		if(!kinds){
+			// (Twice as many for each of them. Only for the low ones that they have factors with.)
+			across[0][]=Amp(1,0);
+			foreach(i;0..more){
+				immutable n=size_t(1)<<i;
+				for(uint left=mixed;left;left&=left-1){
+					immutable l=bsf(left), g=with_[few+i]>>l&1?both[few+i][l]:Amp(1,0);
+					foreach(h;0..n) across[n+h][l]=qTimes(across[h][l],g);
+				}
+			}
+			return;
+		}
 		foreach(h;0..1u<<more){
 			uint k=0, at=0;
 			foreach(i;0..more) if(crossing>>i&1){ if(h>>i&1) k|=1u<<at; at++; }
-			if(!kinds){
-				immutable is_=of(h&crossing);
-				foreach(l;0..qLowBits) across[h][l]=is_>>l&1?f[l]:Amp(1,0);
-				continue;
-			}
 			which[h]=cast(ubyte)k;
 			if(!k||(h&~crossing)) continue; // (each once)
 			low[k].re[0]=1; low[k].im[0]=0;
@@ -33549,6 +33557,17 @@ struct QTurns{
 			tables=mine.ptr;
 		}
 		immutable end=start+(size_t(1)<<now);
+		immutable uint both_=mixed|moved&lows;
+		if(!kinds&&!(both_&(both_-1))&&now>=qLowBits&&!(start&(qLowPlaces-1))){
+			// (There is only one such low bit, as between two gates of a Fourier transform: it says which of two numbers it is.)
+			immutable uint b=bsf(both_);
+			for(size_t x=start;x<end;x+=qLowPlaces){
+				immutable h=x>>qLowBits;
+				immutable Amp p=Amp(ar[h],ai[h]), w=mixed>>b&1?across[h][b]:Amp(1,0), g=moved>>b&1?qTimes(w,f[b]):w;
+				qTurnTwoWays(re+x,im+x,plain[0]?null:low[0].re.ptr,low[0].im.ptr,p,qTimes(p,g),b);
+			}
+			return;
+		}
 		for(size_t x=start;x<end;){
 			immutable h=x>>qLowBits, l=x&(qLowPlaces-1), n=qLowPlaces-l<end-x?qLowPlaces-l:end-x;
 			if(kinds||!(h&crossing)&&!(moved&lows)){
@@ -33558,9 +33577,9 @@ struct QTurns{
 			}else{
 				auto t=&mine[0];
 				t.re[0]=ar[h]; t.im[0]=ai[h];
-				Amp[qLowBits] g=across[h];
-				foreach(i;0..few) if(moved>>i&1) g[i]=qTimes(g[i],f[i]);
-				powers(t.re.ptr,t.im.ptr,few,lows,g.ptr);
+				Amp[qLowBits] g=void;
+				foreach(i;0..few) if(both_>>i&1){ g[i]=mixed>>i&1?across[h][i]:Amp(1,0); if(moved>>i&1) g[i]=qTimes(g[i],f[i]); }
+				powers(t.re.ptr,t.im.ptr,few,both_,g.ptr);
 				if(!plain[0]) multiply(t.re.ptr,t.im.ptr,low[0].re.ptr,low[0].im.ptr,1u<<few);
 				qTurnStretch(re+x,im+x,t.re.ptr+l,t.im.ptr+l,1,0,n);
 			}
@@ -33598,6 +33617,28 @@ void qTurnStretch(double* re,double* im,const(double)* x,const(double)* y,double
 	foreach(i;0..n){
 		if(x) qTurnParts(re[i],im[i],Amp(x[i],y[i]));
 		if(!same) qTurnParts(re[i],im[i],Amp(f,g));
+	}
+}
+// 64 of them, each times a number of its own, unless there are none, and times one of two, which bit `b` of its place says.
+void qTurnTwoWays(double* re,double* im,const(double)* x,const(double)* y,Amp p,Amp q,uint b){
+	version(LDC){
+		alias V=Lanes!8;
+		align(64) double[8][2] r=void, s=void; // (for a bit below the third one both are the same)
+		foreach(k;0..2) foreach(l;0..8){ immutable one=(b<3?l>>b&1:k)!=0; r[k][l]=one?q.re:p.re; s[k][l]=one?q.im:p.im; }
+		const V[2] fr=[*cast(V*)&r[0],*cast(V*)&r[1]], fi=[*cast(V*)&s[0],*cast(V*)&s[1]];
+		pragma(inline,true) void all(bool each)(){
+			for(size_t i=0;i<qLowPlaces;i+=8){
+				immutable k=b<3?0:i>>b&1;
+				auto a=cast(V*)(re+i), c=cast(V*)(im+i);
+				V u=*a, v=*c;
+				static if(each){ const V m=*cast(const(V)*)(x+i), n=*cast(const(V)*)(y+i); const V t=qMulAdd!8(u,m,-(v*n)); v=qMulAdd!8(u,n,v*m); u=t; }
+				*a=qMulAdd!8(u,fr[k],-(v*fi[k])); *c=qMulAdd!8(u,fi[k],v*fr[k]);
+			}
+		}
+		if(x) all!true(); else all!false();
+	}else foreach(i;0..qLowPlaces){
+		if(x) qTurnParts(re[i],im[i],Amp(x[i],y[i]));
+		qTurnParts(re[i],im[i],i>>b&1?q:p);
 	}
 }
 // The factors of one bit, for the places for which a condition on others holds.
