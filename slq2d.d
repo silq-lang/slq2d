@@ -27543,9 +27543,17 @@ enum slqHasChunks=__traits(compiles,SlqChunks!().use());
 pragma(inline,true) void slqRowsDone(){ static if(slqHasChunks) SlqChunks!().done(); }
 __gshared size_t qCpus;
 __gshared shared(ulong)[] qLots; // per thread, a cache line each: the pieces left of its share (first<<32 | end), and its time at work
-shared ulong qLoop;              // the number of the loop << 17, how many threads it is for << 1, and 1 while it is open
-shared uint qInside;             // threads that are looking at the open loop
-shared uint qPending;            // its pieces that are not finished
+// What all threads look at or write is in a cache line of its own: one that waits looks for the next loop all the time, and a line that another
+// one writes has to come from there each time. And they write as little of it as can be.
+struct QPool{
+	align(64) shared ulong loop;    // the number of the loop << 17, how many threads it is for << 1, and 1 while it is open
+	align(64) shared uint pending;  // its pieces that are not finished
+	shared uint inside;             // threads that are looking at the open loop
+	align(64) shared ulong[16] has; // for each thread, by its number modulo 1024, a bit: there are pieces left of its share (or, for one of two that have the same bit, there were)
+	align(64) ubyte[64] rest;
+}
+__gshared QPool qPool;
+pragma(inline,true) void qSay(ref shared bool x){ import core.atomic : atomicLoad, atomicStore, MemoryOrder; if(!atomicLoad!(MemoryOrder.raw)(x)) atomicStore(x,true); } // (by many threads)
 __gshared QNap* qNaps;           // where the threads sleep, eight in each
 shared bool qFailed;
 __gshared Throwable qThrown;     // what a piece threw, for the thread that started the loop
@@ -27773,7 +27781,7 @@ void qWorker(size_t me){
 	for(;;){
 		ulong s;
 		// Whether there is another loop, and one for this thread.
-		bool called(){ s=atomicLoad(qLoop); return (s&1)&&s!=last&&me<(s>>1&0xffff); }
+		bool called(){ s=atomicLoad(qPool.loop); return (s&1)&&s!=last&&me<(s>>1&0xffff); }
 		long idle=0;
 		size_t spins=0;
 		bool sleepy=!qSpinTicks;
@@ -27804,20 +27812,24 @@ void qWorker(size_t me){
 		}
 		last=s;
 		// Only while the loop is open is what describes it to be relied on.
-		atomicOp!"+="(qInside,1);
-		if(atomicLoad(qLoop)==s){ qInLoop=true; slqInRows=1; qTake(me); qInLoop=false; slqInRows=0; }
-		atomicOp!"-="(qInside,1);
+		atomicOp!"+="(qPool.inside,1);
+		if(atomicLoad(qPool.loop)==s){ qInLoop=true; slqInRows=1; qTake(me); qInLoop=false; slqInRows=0; }
+		atomicOp!"-="(qPool.inside,1);
 	}
 }
 // The pieces of the open loop that thread `me` gets to do.
 void qTake(size_t me){
 	import core.atomic : atomicLoad, atomicOp, cas;
+	import core.bitop : bsf, ror;
 	import core.time : MonoTime;
 	immutable threads=qJobActive, units=qJobUnits, pieces=qJobPieces;
 	if(me>=threads) return; // (a thread that takes no part in this loop)
 	auto part=qJob;
 	if(qPinMode==2&&!qStays) qPinHere();
 	if(qPinMode>2&&!qPinned&&atomicLoad(qPinNow)){ qPinned=true; qPinSelf(me); }
+	uint did=0;
+	void tell(){ if(did){ atomicOp!"-="(qPool.pending,did); did=0; } }
+	void none(size_t t){ if(threads<=1024) atomicOp!"&="(qPool.has[t>>6&15],~(1UL<<(t&63))); }
 	void piece(size_t k){
 		immutable lo=units/pieces*k+(k<units%pieces?k:units%pieces), hi=units/pieces*(k+1)+(k+1<units%pieces?k+1:units%pieces);
 		immutable began=qTimed?MonoTime.currTime.ticks:0;
@@ -27826,29 +27838,47 @@ void qTake(size_t me){
 		catch(Throwable e){ slqGhost=g; if(cas(&qFailed,false,true)) qThrown=e; }
 		qFence();
 		if(began) atomicOp!"+="(qLots[me*8+1],cast(ulong)(MonoTime.currTime.ticks-began));
-		atomicOp!"-="(qPending,1);
+		did++;
 	}
 	auto mine=&qLots[me*8];
 	for(;;){
 		immutable r=atomicLoad(*mine);
 		immutable first=cast(uint)(r>>32), end=cast(uint)r;
 		if(first>=end) break;
-		if(cas(mine,r,(cast(ulong)(first+1)<<32)|end)) piece(first);
+		if(cas(mine,r,(cast(ulong)(first+1)<<32)|end)){ if(first+1==end) none(me); piece(first); }
 	}
-	foreach(d;1..threads){
-		auto theirs=&qLots[(me+d)%threads*8];
+	tell();
+	void of(size_t t){
+		auto theirs=&qLots[t*8];
 		for(;;){
 			immutable r=atomicLoad(*theirs);
 			immutable first=cast(uint)(r>>32), end=cast(uint)r;
 			if(first>=end) break;
-			if(cas(theirs,r,(cast(ulong)first<<32)|(end-1))) piece(end-1);
+			if(cas(theirs,r,(cast(ulong)first<<32)|(end-1))){ if(first==end-1) none(t); piece(end-1); tell(); }
+		}
+	}
+	if(threads>1024){ foreach(d;1..threads) of((me+d)%threads); return; }
+	// (From the next one on. Which of them have something left is in one place: to look at each would be a cache line for each.)
+	immutable words=(threads+63)>>6;
+	foreach(d;0..words+1){
+		immutable w=((me>>6)+d)%words;
+		immutable uint turn=d==0||d==words?cast(uint)(me+1&63):0;
+		// (The word that has this thread comes first with those after it, and last with those before it.)
+		immutable ulong these=d==0?~((2UL<<(me&63))-1):d==words?(1UL<<(me&63))-1:ulong.max;
+		ulong seen=0;
+		for(;;){
+			immutable left=atomicLoad(qPool.has[w])&these&~seen;
+			if(!left) break;
+			immutable t=bsf(ror(left,turn))+turn&63;
+			seen|=1UL<<t;
+			of(w<<6|t);
 		}
 	}
 }
 // Shares a loop of `pieces` pieces over [0, units) among the threads and
 // takes part in it.
 void qLoopOver(size_t units,size_t pieces,scope void delegate(size_t,size_t) part,bool sample=false,size_t active=0){
-	import core.atomic : atomicLoad, atomicStore, atomicOp, cas, pause;
+	import core.atomic : atomicLoad, atomicStore, atomicOp, cas, pause, MemoryOrder;
 	import core.thread : Thread;
 	import core.time : MonoTime;
 	// (The threads from `active` on take no part; a loop has all of them by default.)
@@ -27858,8 +27888,14 @@ void qLoopOver(size_t units,size_t pieces,scope void delegate(size_t,size_t) par
 	if(!ready) qPrepare();
 	if(qPinMode>2&&!qPinned) qPinLate();
 	qJob=part; qJobUnits=units; qJobPieces=pieces; qJobActive=threads;
-	foreach(t;0..threads) atomicStore(qLots[t*8],(cast(ulong)(pieces*t/threads)<<32)|(pieces*(t+1)/threads));
-	atomicStore(qPending,cast(uint)pieces);
+	// (No thread looks at that before the loop is open.)
+	foreach(ref x;qPool.has[0..threads>1024?16:(threads+63)>>6]) atomicStore!(MemoryOrder.raw)(x,0UL);
+	foreach(t;0..threads){
+		immutable first=pieces*t/threads, end=pieces*(t+1)/threads;
+		atomicStore!(MemoryOrder.raw)(qLots[t*8],(cast(ulong)first<<32)|end);
+		if(first<end){ auto x=&qPool.has[t>>6&15]; atomicStore!(MemoryOrder.raw)(*x,atomicLoad!(MemoryOrder.raw)(*x)|1UL<<(t&63)); }
+	}
+	atomicStore(qPool.pending,cast(uint)pieces);
 	immutable began=qProfiling?MonoTime.currTime.ticks:0;
 	// One piece alone first, if this loop is to say how the threads fare
 	// together: its time against that of the pieces done side by side.
@@ -27868,7 +27904,9 @@ void qLoopOver(size_t units,size_t pieces,scope void delegate(size_t,size_t) par
 	bool sampling=sample&&ready&&pieces>=2*threads;
 	foreach(k;0..(threads+7)/8) sampling&=!atomicLoad(qNaps[k].asleep);
 	qTimed=qProfiling||sampling;
+	long busy=0;
 	if(sampling){
+		foreach(t;0..threads) busy-=cast(long)atomicLoad(qLots[t*8+1]);
 		immutable hi=units/pieces+(units%pieces?1:0);
 		atomicStore(qLots[0],(1UL<<32)|(pieces/threads));
 		immutable t0=MonoTime.currTime.ticks;
@@ -27879,30 +27917,26 @@ void qLoopOver(size_t units,size_t pieces,scope void delegate(size_t,size_t) par
 		qInLoop=false; slqInRows=0;
 		qFence();
 		solo=MonoTime.currTime.ticks-t0; soloUnits=hi;
-		atomicOp!"-="(qPending,1);
+		atomicOp!"-="(qPool.pending,1);
 	}
-	immutable open=((atomicLoad(qLoop)>>17)+1)<<17|threads<<1|1;
-	atomicStore(qLoop,open);
+	immutable open=((atomicLoad(qPool.loop)>>17)+1)<<17|threads<<1|1;
+	atomicStore(qPool.loop,open);
 	foreach(k;0..(threads+7)/8) if(atomicLoad(qNaps[k].asleep)) qNaps[k].wake();
 	if(!ready) qStart(threads);
 	qInLoop=true; slqInRows=1;
 	qTake(0);
 	qInLoop=false; slqInRows=0;
 	// Until all pieces are done, and then until no thread looks at the loop any more.
-	for(size_t i=0;atomicLoad(qPending);i++){ if(qSpinTicks&&(i&4095)!=4095) pause(); else Thread.yield(); }
-	atomicStore(qLoop,open-1);
-	for(size_t i=0;atomicLoad(qInside);i++){ if(qSpinTicks&&(i&4095)!=4095) pause(); else Thread.yield(); }
+	for(size_t i=0;atomicLoad(qPool.pending);i++){ if(qSpinTicks&&(i&4095)!=4095) pause(); else Thread.yield(); }
+	atomicStore(qPool.loop,open-1);
+	for(size_t i=0;atomicLoad(qPool.inside);i++){ if(qSpinTicks&&(i&4095)!=4095) pause(); else Thread.yield(); }
 	qJob=null;
-	if(qTimed){
-		long busy=0;
-		foreach(t;0..threads){ busy+=cast(long)atomicLoad(qLots[t*8+1]); atomicStore(qLots[t*8+1],0UL); }
+	if(sampling){
 		// What a unit took alone, over what it took side by side.
+		foreach(t;0..threads) busy+=cast(long)atomicLoad(qLots[t*8+1]);
 		if(solo>0&&busy>0&&units>soloUnits) qSample(cast(double)solo*(units-soloUnits)/(cast(double)busy*soloUnits));
-		if(began){
-			qOffered+=(MonoTime.currTime.ticks-began)*threads;
-			qBusy+=busy+solo;
-		}
 	}
+	if(began){ qOffered+=(MonoTime.currTime.ticks-began)*threads; qBusy+=solo; }
 	if(qThrown !is null){
 		auto e=qThrown;
 		qThrown=null;
@@ -27941,7 +27975,12 @@ void qReport(){
 	// What is not a loop over rows runs on one thread whatever their number.
 	fprintf(stderr,"slq2d: %10.3f s  in all, of which %.3f s (%.2f%%) outside the loops that threads share\n",whole,whole-split,whole>0?100*(whole-split)/whole:0.0);
 	// Threads that wait, for a loop to reach them or for the last piece of one, are not at work.
-	if(qOffered) fprintf(stderr,"slq2d: threads at work %.0f%% of the time that the loops they share took\n",100.0*qBusy/qOffered);
+	if(qOffered){
+		import core.atomic : atomicLoad;
+		long busy=qBusy;
+		foreach(t;0..qThreads) busy+=cast(long)atomicLoad(qLots[t*8+1]);
+		fprintf(stderr,"slq2d: threads at work %.0f%% of the time that the loops they share took\n",100.0*busy/qOffered);
+	}
 	if(qBegun) fprintf(stderr,"slq2d: %llu threads were started, by one in %.2f ms, and the last was there after %.2f ms\n",cast(ulong)qBegun,1000*qStartTook/second,1000*(qThereAt-qStartFrom)/second);
 	if(qMovesMade) fprintf(stderr,"slq2d: the rows of a full state changed places %llu times, %llu times with gates that waited\n",cast(ulong)qMovesMade,cast(ulong)qMovesPaid);
 	if(qGatesInSort) fprintf(stderr,"slq2d: %llu measured gates were applied in the sort of the second run: %llu with no pass after it, %llu sorted into the other block\n",cast(ulong)qGatesInSort,cast(ulong)qGatesSettled,cast(ulong)qGatesAcross);
@@ -34215,7 +34254,7 @@ bool qMovePass(ref const int[64] now,ref bool holes){
 		}
 		immutable part=qDoBlock(number,row,re,im);
 		if(part.rows!=size){
-			atomicStore(gone,true);
+			qSay(gone);
 			immutable end=part.start+(size_t(1)<<part.bits);
 			re[0..part.start]=0; im[0..part.start]=0;
 			re[end..size]=0; im[end..size]=0;
@@ -34470,16 +34509,16 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 				auto all=qAmpsAt(src,number);
 				immutable part=qDoBlock(number,row,all,all+qImApart,true);
 				parts[t]=part;
-				if(part.rows!=size_t(1)<<part.bits) atomicStore(gone,true);
-				if(part.bits!=p.bits) atomicStore(less,true);
+				if(part.rows!=size_t(1)<<part.bits) qSay(gone);
+				if(part.bits!=p.bits) qSay(less);
 				return;
 			}
 			immutable part=qDoBlock(number,row,re,im);
 			parts[t]=part;
-			if(part.rows!=size_t(1)<<part.bits) atomicStore(gone,true);
-			if(next&&(part.bits!=parts[t-1].bits||part.start!=parts[t-1].start)) atomicStore(other,true);
+			if(part.rows!=size_t(1)<<part.bits) qSay(gone);
+			if(next&&(part.bits!=parts[t-1].bits||part.start!=parts[t-1].start)) qSay(other);
 			if(part.bits!=p.bits){
-				atomicStore(less,true);
+				qSay(less);
 				if(atomicLoad(other)) gone_(number,part); else stale[t]=true;
 			}
 			immutable end=part.start+(size_t(1)<<part.bits);
@@ -34532,7 +34571,7 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 				foreach(t;lo..hi){
 					immutable number=qSpread(t,gaps), base=qSpread(t,w.gaps);
 					immutable part=parts[t], end=part.start+(size_t(1)<<part.bits);
-					if(part.bits!=want.bits) atomicStore(gone,true);
+					if(part.bits!=want.bits) qSay(gone);
 					foreach(r,at;w.runAt) foreach(i,x;w.inRun){
 						immutable j=w.runPlace[r]|x, to=base+at+i;
 						immutable bool there=j>=part.start&&j<end;
@@ -34592,7 +34631,7 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 		shared bool other=false;
 		void give(int words)(const(long)* row,size_t t,double* re,double* im,QPart part){
 			static if(words) enum size_t s=words; else immutable s=st;
-			if(part.rows!=width) atomicStore(gone,true);
+			if(part.rows!=width) qSay(gone);
 			if(part.bits!=want.bits){
 				re[want.start..part.start]=0; im[want.start..part.start]=0;
 				immutable end=part.start+(size_t(1)<<part.bits);
@@ -35250,14 +35289,14 @@ bool qReflect(ref const QReflection r,ref const int[64] now,ref bool holes,const
 			});
 			else stretches(lo,lo+span,(double* re,double* im,size_t c,size_t from,size_t by){ none|=qAddSigned(re,im,c,by,from,v,t,inBlock,pq); });
 		}
-		if(none) atomicStore(gone,true);
+		if(none) qSay(gone);
 	});
 	// (And what the phase before made of its rows, also in the sums of the next one.)
 	foreach(ref o;pres){
 		auto x=at(o.i);
 		x.re+=o.more.re; x.im+=o.more.im;
 		set(o.i,x);
-		if(!(x.re*x.re+x.im*x.im>1e-30)) atomicStore(gone,true);
+		if(!(x.re*x.re+x.im*x.im>1e-30)) qSay(gone);
 		if(fused){
 			immutable s=popcnt(o.i&v2)&1?-1.0:1.0, sw=popcnt(o.i&vb2)&1?-1.0:1.0;
 			auto acc=sums2.ptr+2*(o.i/span);
