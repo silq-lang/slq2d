@@ -6,11 +6,12 @@
 The programs are of different kinds: gates on a state with a row for every number, quantum walks, sums, sorting
 (order finding), a circuit in OpenQASM; states that fit in a cache and such that do not; and loops so short that
 threads can only get in each other's way. Each is built once with slq2d's default flags and run with 1, 2, 4, …
-threads up to the number of cores, with as many as there are CPUs, with one per core that is given a core (`tied`)
-or stays on the one that it is on when it begins (`stay`), and as slq2d does it by itself (`auto`), some times
-each; the fastest run counts, as the time that the program's own profile gives for all it did. What the report has:
-what the processor and its caches are, the versions, how busy the machine was, the table of seconds, and the
-profiles with one thread and with one per core. There are no names of the machine, of users or of directories in it.
+threads up to the number of cores, with as many as there are CPUs, with one per core that is given a core (`tied`),
+or that only after 50 ms (`late`), or then the cores that share a cache (`near`), and as slq2d does it by itself
+(`auto`), some times each; the fastest run counts, as the time that the program's own profile gives for all it did.
+What the report has: what the processor and its caches are, the versions, how busy the machine was, the table of
+seconds, and the profiles with one thread and with one per core. There are no names of the machine, of users or of
+directories in it.
 
 It takes about half an hour on a machine with 64 cores and 10 GiB of free memory (programs that need more than there
 is are left out), and says on the terminal how far it is. `--quick` takes smaller states, for a minute or two; names
@@ -167,7 +168,8 @@ def main():
         columns.append((str(len(allowed)), {"SLQ_THREADS": str(len(allowed))}))
     if not args.threads and count > 1:
         columns.append((f"{count} tied", {"SLQ_THREADS": str(count), "SLQ_PIN": "1"}))
-        columns.append((f"{count} stay", {"SLQ_THREADS": str(count), "SLQ_PIN": "2"}))
+        columns.append((f"{count} late", {"SLQ_THREADS": str(count), "SLQ_PIN": "3"}))
+        columns.append((f"{count} near", {"SLQ_THREADS": str(count), "SLQ_PIN": "4"}))
     columns.append(("auto", {}))
     for name in ("SLQ_THREADS", "SLQ_PIN"):
         os.environ.pop(name, None)

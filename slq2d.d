@@ -27603,8 +27603,13 @@ bool qInLoop; // per thread: at work on a piece, from where no loop is shared ag
 // the system: a thread stays on the CPU that it is on when it takes its
 // first piece, if no other thread of the pool has that core; one that has to
 // share a core tries again at the next loop, by when the system has usually
-// moved it.
-__gshared int[] qPinTo, qCoreOf;
+// moved it. SLQ_PIN=3 is as 1 once threads have shared loops for 50 ms, as a
+// program that is shorter only loses by it, and SLQ_PIN=4 is as 3, but a
+// thread may be on any CPU that has the same last-level cache.
+__gshared int[] qPinTo, qCoreOf, qCacheOf;
+__gshared long qPinFrom; // (the time from which on this happens)
+shared bool qPinNow;
+bool qPinned; // per thread
 __gshared ulong[16] qPinAll; // the CPUs that the process may use: a thread starts out with those of the one that started it, which can have been tied by then
 __gshared shared(ubyte)[] qCoreTaken, qCpuTaken;
 __gshared int qPinMode;
@@ -27631,24 +27636,36 @@ void qPinPlan(){
 		import std.file : readText;
 		import std.string : strip;
 		import std.conv : to;
-		import std.algorithm : sort;
+		import std.algorithm : sort, splitter, findSplit;
 		cpu_set_t allowed;
 		if(sched_getaffinity(0,allowed.sizeof,&allowed)!=0) return;
-		static struct Cpu{ long node, cache, core; int id; }
+		static struct Cpu{ int node, cache, core, id; }
 		Cpu[] cpus;
-		foreach(id;0..cast(int)(8*allowed.sizeof)) if(CPU_ISSET(id,&allowed)){
-			immutable dir="/sys/devices/system/cpu/cpu"~id.to!string~"/";
-			long number(string what){
-				try{
-					auto text=readText(dir~what).strip;
-					size_t end=0;
-					while(end<text.length&&text[end]>='0'&&text[end]<='9') end++;
-					return text[0..end].to!long;
-				}catch(Exception){ return 0; }
+		enum most_=cast(int)(8*allowed.sizeof);
+		auto nodes=new int[most_], cores=new int[most_], caches=new int[most_];
+		nodes[]=-1; cores[]=-1; caches[]=-1;
+		foreach(id;0..most_) if(CPU_ISSET(id,&allowed)){
+			// (What a file says of one CPU of a core or cache, it says of all: that is a third of the files.)
+			int[] numbers(string what){ // as in 0-3,64-67
+				int[] all;
+				try foreach(part;readText("/sys/devices/system/cpu/cpu"~id.to!string~"/"~what).strip.splitter(',')){
+					auto ends=part.findSplit("-");
+					immutable a=ends[0].to!int, b=ends[1].length?ends[2].to!int:a;
+					foreach(x;a..b+1) if(x>=0&&x<most_) all~=x;
+				}catch(Exception){}
+				return all;
 			}
-			cpus~=Cpu(number("topology/physical_package_id"),number("cache/index3/shared_cpu_list"),number("topology/core_id"),id);
+			void same(int[] of,int[] all){ immutable first=all.length?all[0]:0; of[id]=first; foreach(x;all) of[x]=first; }
+			if(cores[id]<0){ auto all=numbers("topology/thread_siblings_list"); same(cores,all.length?all:[id]); }
+			if(caches[id]<0){
+				same(caches,numbers("cache/index3/shared_cpu_list"));
+				auto node=numbers("topology/physical_package_id");
+				foreach(x;0..most_) if(x==id||caches[x]==caches[id]&&nodes[x]<0) nodes[x]=node.length?node[0]:0;
+			}
+			cpus~=Cpu(nodes[id],caches[id],cores[id],id);
 		}
 		if(!cpus.length) return;
+		if(qPinMode==4){ static assert(cpu_set_t.sizeof<=qPinAll.sizeof); *cast(cpu_set_t*)qPinAll.ptr=allowed; qCacheOf=caches; }
 		cpus.sort!((a,b)=>a.node!=b.node?a.node<b.node:a.cache!=b.cache?a.cache<b.cache:a.core!=b.core?a.core<b.core:a.id<b.id);
 		int[] firsts, others;
 		foreach(i,c;cpus){
@@ -27679,13 +27696,23 @@ void qPinPlan(){
 }
 void qPinSelf(size_t me){
 	version(linux){
-		import core.sys.linux.sched : cpu_set_t, sched_setaffinity, CPU_SET;
+		import core.sys.linux.sched : cpu_set_t, sched_setaffinity, CPU_SET, CPU_ISSET;
 		if(qPinMode==2&&me) sched_setaffinity(0,cpu_set_t.sizeof,cast(cpu_set_t*)qPinAll.ptr);
 		if(me>=qPinTo.length) return;
-		cpu_set_t one;
-		CPU_SET(qPinTo[me],&one);
-		sched_setaffinity(0,one.sizeof,&one);
+		cpu_set_t some;
+		CPU_SET(qPinTo[me],&some);
+		if(qCacheOf.length) foreach(x;0..cast(int)qCacheOf.length) if(qCacheOf[x]==qCacheOf[qPinTo[me]]&&CPU_ISSET(x,cast(cpu_set_t*)qPinAll.ptr)) CPU_SET(x,&some);
+		sched_setaffinity(0,some.sizeof,&some);
 	}
+}
+// The thread that shares a loop sees whether it is time for that, and all others when they take their first piece after it.
+void qPinLate(){
+	import core.atomic : atomicStore;
+	import core.time : MonoTime;
+	if(MonoTime.currTime.ticks<qPinFrom) return;
+	qPinPlan();
+	qPinned=true; qPinSelf(0);
+	atomicStore(qPinNow,true);
 }
 // As many threads as a loop is for, this one among them.
 void qStart(size_t threads){
@@ -27700,9 +27727,9 @@ void qStart(size_t threads){
 		foreach(k;0..groups) qNaps[k].init_();
 		auto e=getenv("SLQ_PIN");
 		if(e !is null&&e[0]!='0'&&e[0]!=0){
-			qPinMode=e[0]=='2'?2:1;
-			qPinPlan();
-			qPinSelf(0);
+			qPinMode=e[0]>='2'&&e[0]<='4'?e[0]-'0':1;
+			if(qPinMode>2){ import core.time : MonoTime; qPinFrom=MonoTime.currTime.ticks+(qParallelRows?0:MonoTime.ticksPerSecond/20); }
+			else{ qPinPlan(); qPinSelf(0); }
 		}
 	}
 	static void start(size_t me){
@@ -27716,7 +27743,7 @@ void qWorker(size_t me){
 	import core.atomic : atomicLoad, atomicOp, pause;
 	import core.time : MonoTime;
 	slqIsWorker=true;
-	qPinSelf(me);
+	if(qPinMode<=2) qPinSelf(me);
 	auto nap=&qNaps[me/8];
 	ulong last=0;
 	for(;;){
@@ -27766,6 +27793,7 @@ void qTake(size_t me){
 	if(me>=threads) return; // (a thread that takes no part in this loop)
 	auto part=qJob;
 	if(qPinMode==2&&!qStays) qPinHere();
+	if(qPinMode>2&&!qPinned&&atomicLoad(qPinNow)){ qPinned=true; qPinSelf(me); }
 	void piece(size_t k){
 		immutable lo=units/pieces*k+(k<units%pieces?k:units%pieces), hi=units/pieces*(k+1)+(k+1<units%pieces?k+1:units%pieces);
 		immutable began=qTimed?MonoTime.currTime.ticks:0;
@@ -27804,6 +27832,7 @@ void qLoopOver(size_t units,size_t pieces,scope void delegate(size_t,size_t) par
 	if(pieces>uint.max/2) pieces=uint.max/2;
 	immutable ready=qWorkers.length+1>=threads;
 	if(!ready) qStart(threads);
+	if(qPinMode>2&&!qPinned) qPinLate();
 	qJob=part; qJobUnits=units; qJobPieces=pieces; qJobActive=threads;
 	foreach(t;0..threads) atomicStore(qLots[t*8],(cast(ulong)(pieces*t/threads)<<32)|(pieces*(t+1)/threads));
 	atomicStore(qPending,cast(uint)pieces);
@@ -27892,7 +27921,7 @@ void qReport(){
 	if(qGatesInSort) fprintf(stderr,"slq2d: %llu measured gates were applied in the sort of the second run: %llu with no pass after it, %llu sorted into the other block\n",cast(ulong)qGatesInSort,cast(ulong)qGatesSettled,cast(ulong)qGatesAcross);
 	if(qDecided) fprintf(stderr,"slq2d: side by side a thread got %.2f of what it gets alone: %s\n",qRatio,
 		qTight?"memory sets the pace, so rows go past the cache and products are dealt as they are made".ptr:"they set the pace themselves".ptr);
-	if(qPinTo.length) fprintf(stderr,"slq2d: threads tied to CPUs %d to %d\n",qPinTo[0],qPinTo[$-1]);
+	if(qPinTo.length) fprintf(stderr,"slq2d: threads tied to CPUs %d to %d%s\n",qPinTo[0],qPinTo[$-1],qCacheOf.length?" and those that share a last-level cache with them".ptr:"".ptr);
 	if(qPinMode==2){ import core.atomic : atomicLoad; fprintf(stderr,"slq2d: %d of %llu threads stayed on the CPU that they were on\n",atomicLoad(qStaying),cast(ulong)qThreads); }
 	// How often the state went through memory: a pass over all rows of the largest state counts once.
 	fprintf(stderr,"slq2d: rows read %llu, written %llu: %.1f and %.1f times the largest state; %.1f of the latter past the cache\n",qRowsRead,qRowsWritten,cast(double)qRowsRead/(qPeak?qPeak:1),cast(double)qRowsWritten/(qPeak?qPeak:1),cast(double)qRowsPast/(qPeak?qPeak:1));
