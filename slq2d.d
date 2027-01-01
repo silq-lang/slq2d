@@ -26577,6 +26577,11 @@ pragma(inline,true) void qPut(long* d,const(long)* s,size_t st){
 version(LDC) version(X86_64) version=QStreams;
 version(QStreams) import ldc.llvmasm : __asm;
 __gshared size_t qStreamFrom=0, qDealFrom=size_t.max;
+// What a pass over a full state writes, from so many places on: to another place, where the cache has nothing of it (the state gets larger:
+// 2^25 amplitudes take 9% less time then, on one thread and on two, and 2^23 up to 10% more), or where it has read it. The latter
+// took 3 to 5% more on two processors, whose memory was fast enough for them; what it is worth where many wait for memory has to be
+// seen (SLQ_PASS_PAST=n: both from 2^n places on, or never if n is 0).
+__gshared size_t qGrowPast=1<<24, qPassPast=size_t.max;
 __gshared ulong qRowsPast;
 pragma(inline,true) bool qPast(size_t rows){
 	version(QStreams){
@@ -26600,6 +26605,14 @@ pragma(inline,true) void qFence(){ version(QStreams) __asm("sfence","~{memory}")
 pragma(inline,true) void qStreamWords(long* d,const(long)* s,size_t words){
 	version(QStreams){ foreach(k;0..words) __asm("movnti $1, ($0)","r,r,~{memory}",d+k,s[k]); }
 	else d[0..words]=s[0..words];
+}
+// Amplitudes, whole cache lines of them (`n` is a multiple of 8, and a line begins at `d`).
+pragma(inline,true) void qMovePast(double* d,const(double)* s,size_t n){
+	version(QStreams){
+		static if(__traits(targetHasFeature,"avx512f")){ alias V=__vector(double[8]); for(size_t i=0;i<n;i+=8) __asm("vmovntpd $1, ($0)","r,v,~{memory}",d+i,*cast(const(V)*)(s+i)); }
+		else static if(__traits(targetHasFeature,"avx")){ alias V=__vector(double[4]); for(size_t i=0;i<n;i+=4) __asm("vmovntpd $1, ($0)","r,x,~{memory}",d+i,*cast(const(V)*)(s+i)); }
+		else qStreamWords(cast(long*)d,cast(const(long)*)s,n);
+	}else d[0..n]=s[0..n];
 }
 // Where a loop puts the rows that it writes one after the other. Past the
 // cache they are collected in a buffer of 4 KiB and written out in one go: a
@@ -27262,6 +27275,7 @@ void qConfigure(){
 	if(auto e=getenv("SLQ_EXACT")) qExactLeft=qExactMost=cast(size_t)strtoul(e,null,10);
 	if(auto e=getenv("SLQ_PASS_BITS")){ qPassMost=cast(uint)strtoul(e,null,10); if(qPassMost<1||qPassMost>qPassBits) qPassMost=qPassBits; qRough=true; }
 	if(auto e=getenv("SLQ_REFLECT_BITS")) qReflectFrom=cast(uint)strtoul(e,null,10);
+	if(auto e=getenv("SLQ_PASS_PAST")){ immutable b=strtoul(e,null,10); qGrowPast=qPassPast=b&&b<64?size_t(1)<<b:size_t.max; }
 	if(auto e=getenv("SLQ_HOLES")){ qHolesMost=cast(uint)strtoul(e,null,10); qHolesFrom=1; }
 	if(auto e=getenv("SLQ_DENSE_ROWS")){ qDenseFrom=strtoul(e,null,10); if(!qDenseFrom) qDenseFrom=size_t.max; }
 	if(auto e=getenv("SLQ_NARROW_WORDS")) qNarrowFrom=strtoul(e,null,10);
@@ -34587,6 +34601,7 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 		// is put together after that, and nobody has to write what is gone; as soon as one is seen to be another, it is written.
 		qMore(p.parts,blocks); qMore(p.stale,blocks);
 		auto parts=p.parts[0..blocks]; auto stale=p.stale[0..blocks];
+		immutable past=was&&n>=qPassPast&&!(cast(size_t)src&63);
 		stale[]=false;
 		shared bool less=false, other=false;
 		void gone_(size_t number,QPart part){
@@ -34631,7 +34646,8 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 					auto x=re+at, y=im+at;
 					if(was){
 						auto to=qAmpsAt(src,number+p.apart[at>>p.low]+from);
-						qMove(to,x,upto); qMove(to+qImApart,y,upto);
+						if(past&&!((from|upto)&7)){ qMovePast(to,x,upto); qMovePast(to+qImApart,y,upto); }
+						else{ qMove(to,x,upto); qMove(to+qImApart,y,upto); }
 					}else{
 						auto r=cast(double*)(row+(p.apart[at>>p.low]+from)*w+w-2);
 						foreach(i;0..upto){ r[i*w]=x[i]; r[i*w+1]=y[i]; }
@@ -34640,6 +34656,7 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 				}
 			}
 			if(st==3) put!3(); else if(st==4) put!4(); else put!0();
+			if(past) qFence();
 		}
 		qCount(n,n);
 		immutable size_t begin=qTryFirst(blocks); // (the first ones are tried)
@@ -34729,6 +34746,7 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 		if(dense) qDenseRoom(total); else qRoom(total);
 		auto dst=qOld;
 		immutable len=size_t(1)<<w.run;
+		immutable past=dense&&w.plain&&len>=8&&total>=qGrowPast&&!(cast(size_t)dst&63);
 		shared bool other=false;
 		void give(int words)(const(long)* row,size_t t,double* re,double* im,QPart part){
 			static if(words) enum size_t s=words; else immutable s=st;
@@ -34744,7 +34762,8 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 				immutable where=w.runPlace[r];
 				if(dense){
 					auto x=qAmpsAt(dst,base+at), y=x+qImApart;
-					if(w.plain&&len>=8){ qMove(x,re+where,len); qMove(y,im+where,len); }
+					if(past){ qMovePast(x,re+where,len); qMovePast(y,im+where,len); }
+					else if(w.plain&&len>=8){ qMove(x,re+where,len); qMove(y,im+where,len); }
 					else foreach(i,j;w.inRun){ x[i]=re[where|j]; y[i]=im[where|j]; }
 					continue;
 				}
@@ -34758,6 +34777,7 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 					d+=s;
 				}
 			}
+			if(past) qFence();
 		}
 		void giveOne(const(long)* row,size_t t,double* re,double* im,QPart part){
 			if(st==3) give!3(row,t,re,im,part);
