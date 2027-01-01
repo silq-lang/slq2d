@@ -26609,10 +26609,24 @@ pragma(inline,true) void qStreamWords(long* d,const(long)* s,size_t words){
 // Amplitudes, whole cache lines of them (`n` is a multiple of 8, and a line begins at `d`).
 pragma(inline,true) void qMovePast(double* d,const(double)* s,size_t n){
 	version(QStreams){
-		static if(__traits(targetHasFeature,"avx512f")){ alias V=__vector(double[8]); for(size_t i=0;i<n;i+=8) __asm("vmovntpd $1, ($0)","r,v,~{memory}",d+i,*cast(const(V)*)(s+i)); }
-		else static if(__traits(targetHasFeature,"avx")){ alias V=__vector(double[4]); for(size_t i=0;i<n;i+=4) __asm("vmovntpd $1, ($0)","r,x,~{memory}",d+i,*cast(const(V)*)(s+i)); }
+		import ldc.simd : loadUnaligned;
+		static if(__traits(targetHasFeature,"avx512f")){ alias V=__vector(double[8]); for(size_t i=0;i<n;i+=8) __asm("vmovntpd $1, ($0)","r,v,~{memory}",d+i,loadUnaligned!V(s+i)); }
+		else static if(__traits(targetHasFeature,"avx")){ alias V=__vector(double[4]); for(size_t i=0;i<n;i+=4) __asm("vmovntpd $1, ($0)","r,x,~{memory}",d+i,loadUnaligned!V(s+i)); }
 		else qStreamWords(cast(long*)d,cast(const(long)*)s,n);
 	}else d[0..n]=s[0..n];
+}
+// So many amplitudes from anywhere to anywhere; whole cache lines of them past the cache, if `past`.
+void qMoveTo(double* d,const(double)* s,size_t n,bool past){
+	size_t i=0;
+	version(LDC){
+		import ldc.simd : loadUnaligned;
+		alias V=__vector(double[8]);
+		for(;i<n&&(cast(size_t)(d+i)&63);i++) d[i]=s[i];
+		immutable whole=(n-i)&~size_t(7);
+		if(past){ qMovePast(d+i,s+i,whole); i+=whole; }
+		else for(immutable end=i+whole;i<end;i+=8) *cast(V*)(d+i)=loadUnaligned!V(s+i);
+	}
+	for(;i<n;i++) d[i]=s[i];
 }
 // Where a loop puts the rows that it writes one after the other. Past the
 // cache they are collected in a buffer of 4 KiB and written out in one go: a
@@ -34214,26 +34228,59 @@ bool qMovesRows(size_t lo,size_t n,double* re,double* im){
 	return true;
 }
 // The amplitudes to where they go. (Mostly a few stretches of them: what is added to a number is the same for many.)
+// (Of eight rows, a statement often takes all to places that lie together, one after the other, as `x += y` where x counts least, or
+// in the order that some of their bits turned over make, as `x ⊕= y` does; or each somewhere else.)
 void qMovesPut(const(size_t)* place,const(double)* re,const(double)* im,size_t n){
 	auto target=qOld;
 	size_t i=0;
 	version(LDC){
-		import ldc.simd : loadUnaligned, storeUnaligned;
+		import ldc.simd : loadUnaligned, storeUnaligned, shufflevector;
 		alias V=__vector(double[8]), W=__vector(ulong[8]);
 		static immutable W ramp=[0,1,2,3,4,5,6,7];
-		for(;i+8<=n;i+=8){
-			immutable first=place[i];
-			const W next=first, other=*cast(const(W)*)(place+i)^(next+ramp);
-			if((other.array[0]|other.array[1]|other.array[2]|other.array[3]|other.array[4]|other.array[5]|other.array[6]|other.array[7])==0&&(first&(qLump-1))<=qLump-8){
-				auto p=qAmpsAt(target,first);
-				storeUnaligned!V(loadUnaligned!V(re+i),p); storeUnaligned!V(loadUnaligned!V(im+i),p+qImApart);
-			}else foreach(k;i..i+8){ auto p=qAmpsAt(target,place[k]); p[0]=re[k]; p[qImApart]=im[k]; }
+		immutable past=qN>=qGrowPast&&!(cast(size_t)target&63);
+		while(i+8<=n){
+			immutable first=place[i], last=place[i+7];
+			if(last==first+7){
+				size_t m=0;
+				for(;i+m+8<=n;m+=8){
+					const W next=first+m, x=*cast(const(W)*)(place+i+m)^(next+ramp);
+					if(x.array[0]|x.array[1]|x.array[2]|x.array[3]|x.array[4]|x.array[5]|x.array[6]|x.array[7]) break;
+				}
+				for(size_t k=0;k<m;){
+					immutable to=first+k, room=qLump-(to&(qLump-1)), some=m-k<room?m-k:room;
+					auto p=qAmpsAt(target,to);
+					qMoveTo(p,re+i+k,some,past); qMoveTo(p+qImApart,im+i+k,some,past);
+					k+=some;
+				}
+				i+=m;
+				if(m) continue;
+			}else if(last==(first^7)){
+				const W one=first, x=*cast(const(W)*)(place+i)^(one^ramp);
+				if(!(x.array[0]|x.array[1]|x.array[2]|x.array[3]|x.array[4]|x.array[5]|x.array[6]|x.array[7])){
+					auto p=qAmpsAt(target,first&~size_t(7));
+					const V r=loadUnaligned!V(re+i), s=loadUnaligned!V(im+i);
+					align(64) V[2] made=void;
+					turned: final switch(first&7) static foreach(q;0..8) case q:{
+						made[0]=shufflevector!(V,q,q^1,q^2,q^3,q^4,q^5,q^6,q^7)(r,r); made[1]=shufflevector!(V,q,q^1,q^2,q^3,q^4,q^5,q^6,q^7)(s,s);
+						break turned;
+					}
+					if(past){ qMovePast(p,cast(double*)&made[0],8); qMovePast(p+qImApart,cast(double*)&made[1],8); }
+					else{ storeUnaligned!V(made[0],p); storeUnaligned!V(made[1],p+qImApart); }
+					i+=8;
+					continue;
+				}
+			}
+			// (`qAmpsAt` for each of the eight.)
+			const W at=*cast(const(W)*)(place+i), low=uint.max;
+			align(64) size_t[8] where=void;
+			*cast(W*)where.ptr=at+((at>>>qLumpBits)&low)*(2*qImApart-qLump);
+			static foreach(k;0..8){{ auto p=cast(double*)target+where[k]; p[0]=re[i+k]; p[qImApart]=im[i+k]; }}
+			i+=8;
 		}
+		if(past) qFence();
 	}
 	for(;i<n;i++){ auto p=qAmpsAt(target,place[i]); p[0]=re[i]; p[qImApart]=im[i]; }
 }
-// Those that there are. (What the statement makes of a place without a row is nothing that the state would have, and can be
-// what it makes of another.)
 bool qMovesPutSome(const(size_t)* place,const(ulong)* odd,const(double)* re,const(double)* im,size_t n){
 	auto target=qOld;
 	ulong outside=0;
