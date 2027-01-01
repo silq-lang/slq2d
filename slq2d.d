@@ -33121,6 +33121,38 @@ bool qTurnsOf(ref const QTask t,ref QStep s){
 // the pass does are among them after it. `now`: which bit of the number of a
 // row a known bit is, or -1 if it is the same in all. `once`: the only gates are
 // one on each bit that is the same in all rows; the others are left for the next pass.
+// Of a large state each pass goes through memory, and what is best for one more bit is not what is best for all of them: so other sets are made as well,
+// each from another bit on, and the one counts with which most of what waits is done. (Of what is known to differ in the rows only. With one such bit in
+// two and the next 128 gates, layers of gates on 24 qubits took 10 passes in place of 14, and with all of them 10 too.)
+ulong qBestStart(scope const(QNeeds)[] needs,ulong free,ulong varied,uint room,uint olds,ulong best){
+	import core.bitop : popcnt;
+	static uint done(scope const(QNeeds)[] needs,ulong with_){
+		ulong asked=0, changed=0;
+		uint r=0;
+		foreach(ref t;needs){
+			if((t.changes&(asked|changed|~with_))|(t.asks&changed)){ asked|=t.asks; changed|=t.changes; }
+			else r++;
+		}
+		return r;
+	}
+	if(needs.length<8) return best;
+	auto next=needs.length>128?needs[0..128]:needs;
+	ulong all=0;
+	foreach(ref t;next) all|=t.changes;
+	if((all&~varied)||!olds||popcnt(all&~free)<=room) return best;
+	ulong[32] sets=best; uint[32] made=0;
+	uint n=0, k=0;
+	for(ulong left=all&~free;left&&n<sets.length;left&=left-1) if(!(k++&1)) sets[n++]=left&-left;
+	qShare(n,qN,(lo,hi){
+		foreach(i;lo..hi){
+			sets[i]=qWhichBits(next,free|sets[i],varied,room-1,olds-1,true);
+			made[i]=done(needs,sets[i]);
+		}
+	});
+	uint most=done(needs,best);
+	foreach(i;0..n) if(made[i]>most){ most=made[i]; best=sets[i]; }
+	return best;
+}
 void qPlanPass(uint count,ref bool[qTasks.length] done,ref const int[64] now,uint bits,bool once){
 	import core.bitop : popcnt, bsr;
 	auto p=qPassAt;
@@ -33134,7 +33166,8 @@ void qPlanPass(uint count,ref bool[qTasks.length] done,ref const int[64] now,uin
 	QNeeds[256] needs=void;
 	uint some_=0;
 	foreach(i;0..count) if(!done[i]){ needs[some_++]=qNeedsOf(qTasks[i]); if(some_==needs.length) break; }
-	immutable mine_=qWhichBits(needs[0..some_],free,varied,most-near,olds-near,qN>=size_t(1)<<16);
+	ulong mine_=qWhichBits(needs[0..some_],free,varied,most-near,olds-near,qN>=size_t(1)<<16);
+	if(qN>=size_t(1)<<17&&!once&&most-near>3) mine_=qBestStart(needs[0..some_],free,varied,most-near,olds-near,mine_);
 	// One that is left for a later pass holds up those behind it that it could not change places with: those that change a
 	// bit which the other one asks for or changes. (A statement asks for all; what only turns amplitudes changes none.)
 	ulong chosen=0, asked=0, changed=0; // (of those that are left)
