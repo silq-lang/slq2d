@@ -35452,9 +35452,10 @@ void qPay(bool more=false,bool many=false,size_t tail=size_t.max,bool summed=fal
 __gshared size_t qDenseFrom=1<<14; // rows, at least
 __gshared bool qDenseSmall;        // there are fewer, and only the amplitudes all the same, as the rows move all the time (see `qMoved`)
 void qDenseRoom(size_t n){
-	qRoom(n);
-	immutable least=(n+qLump-1)/qLump*2*qImApart*8;
-	if(qOldBytes<least) qGrow(qOld,qOldBytes,least);
+	// (Room for rows as well, but the pages of only the amplitudes are asked for: a page more is one that the system has to clear.)
+	immutable rows=n*qStride*8, least=(n+qLump-1)/qLump*2*qImApart*8;
+	qGrow(qOld,qOldBytes,rows>least?rows:least);
+	qPrefault(cast(ubyte*)qOld,least);
 }
 // Eight numbers at a time. Two places that differ in one of the lowest three bits are in one of these vectors.
 version(LDC){
