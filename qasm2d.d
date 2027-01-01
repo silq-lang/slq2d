@@ -5205,6 +5205,7 @@ void qaDoLate(uint id){
 	if(!qaTurns[x.target]){
 		if(qaWanted[x.target]){ if(!qaAllOfThem) qaWantedNow(x.target); }else if(qaGone[x.target]) qaLetGo(x.target);
 	}
+	if(qaReadies&&++qaReadySince>32) qaReadyNow();
 }
 void qaNoneLate(){
 	foreach(ref x;qaLate[0..qaLates]){
@@ -5256,6 +5257,7 @@ void qaRunLate(uint needed){
 		auto x=&qaLate[id];
 		if(!x.needed&&x.n&&qaGrows(x.target,*x.m,qaCondsOf(*x))){ qaAdd(qaIdle,qaIdles,id); continue; }
 		if(x.needed) needed--;
+		if(qaReadies&&qaGrows(x.target,*x.m,qaCondsOf(*x))) qaReadyNow();
 		qaDoLate(id);
 		for(auto l=x.next;l;l=qaLateLinks[l-1][1]) if(!--qaLate[qaLateLinks[l-1][0]].waits) push(qaLateLinks[l-1][0]);
 	}
@@ -5300,12 +5302,26 @@ void qaMeasureAt(const(uint)[] places,scope void delegate(size_t,bool) to){
 	foreach(k,ref x;left) x=cast(uint)k;
 	// (What is done for one of them can be the last that another one waits for: that is measured at once then, see `qaDoLate`.)
 	foreach(k,at;places) qaWanted[at]=cast(uint)k+1;
+	// (Of a large full state each look is a pass over it, and what waits for others is, too. So there it is some at a time: ten, as many as
+	// a pass has gates for beside the four lowest bits, or those that are there when none has come for some gates, or the next one makes the state larger.)
+	enum together_=10;
+	uint[together_] readyAt=void, readyK=void;
+	qaReadies=0;
+	qaReadyNow=(){
+		immutable n=qaReadies;
+		qaReadies=0;
+		if(n) qaMeasureNow(readyAt[0..n],(size_t k,bool v){ to(readyK[k],v); });
+	};
 	qaWantedNow=(uint at){
 		immutable k=qaWanted[at]-1;
 		qaWanted[at]=0;
-		if(single(at)) to(k,qaMeasureSingle(at)); else qaMeasureNow((&at)[0..1],(size_t,bool v){ to(k,v); });
+		if(single(at)) to(k,qaMeasureSingle(at));
+		else if(qaNext is null&&qaFullNow()&&qN<<qFullNews>=qDenseFrom){
+			readyAt[qaReadies]=at; readyK[qaReadies++]=k; qaReadySince=0;
+			if(qaReadies==together_) qaReadyNow();
+		}else{ if(qaReadies) qaReadyNow(); qaMeasureNow((&at)[0..1],(size_t,bool v){ to(k,v); }); }
 	};
-	scope(exit) qaWantedNow=null;
+	scope(exit){ qaWantedNow=null; qaReadyNow=null; qaReadies=0; }
 	while(left.length){
 		// Those that nothing late changes, together; one of its own takes no row; then what one of the others needs.
 		size_t n=0, m=0;
@@ -5333,13 +5349,17 @@ void qaMeasureAt(const(uint)[] places,scope void delegate(size_t,bool) to){
 			foreach(k;together?left[0..m]:left[best_..best_+1]) needed+=qaNeedLate(qaTurner[places[k]]-1);
 			qaAllOfThem=together;
 			scope(exit) qaAllOfThem=false;
+			// (The next ones wait for it, see above, if it needs only a few more gates and no other qubit in the rows.)
+			if(qaReadies&&(needed>32||m>1&&least)) qaReadyNow();
 			qaRunLate(needed);
 		}
 		left=left[0..m];
 	}
+	if(qaReadies) qaReadyNow();
 }
 __gshared uint[] qaWanted;                      // by places: which of those that are to be measured, plus 1
 __gshared void delegate(uint) qaWantedNow;
+__gshared void delegate() qaReadyNow; __gshared uint qaReadies, qaReadySince; // measures those that nothing changes any more: so many, and gates since the last one came
 // How many qubits that are factors of the state, each of its own, the gates have that a late one needs: if there are fewer than
 // `least`, or after a look at so many gates, `least`.
 uint qaBrings(uint id,uint least){
@@ -5524,7 +5544,17 @@ ulong qaMeasureBits(size_t w,ulong mask,ulong all){
 	if(mask==all) return cast(ulong)qMeasureCol(c,true);
 	qProfile("measurement");
 	scope(exit) qProfile(null);
-	if(qOwed||qDense) qPay();
+	if(qOwed||qDense){
+		import core.bitop : bsr;
+		qPay(true);
+		if(qDense){
+			// (Where only the amplitudes are there, the bits of a number say it.)
+			ulong only=0; bool fits=true;
+			foreach(b;0..bsr(qN)) if(qFullCol[b] is c&&(qFullFlip[b]&mask)){ only|=1UL<<b; if(qFullFlip[b]&~mask||qFullFlip[b]&(qFullFlip[b]-1)) fits=false; }
+			if(fits) return cast(ulong)qMeasureDense(null,only)[c.slot];
+			qPay();
+		}
+	}
 	qNarrowNow();
 	qReal();
 	auto v=c.v;

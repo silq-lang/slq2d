@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import differential  # noqa: E402
@@ -18,6 +19,7 @@ import random_ands  # noqa: E402
 import random_loops  # noqa: E402
 import random_coins  # noqa: E402
 import random_groups  # noqa: E402
+import random_outcomes  # noqa: E402
 import random_parts  # noqa: E402
 import random_qasm  # noqa: E402
 from random_circuits import states  # noqa: E402
@@ -238,6 +240,16 @@ class QasmTests(unittest.TestCase):
                 status, out, said = self.run_slq2d(self.file("ands.qasm", text), SLQ_PROFILE="1", SLQ_QASM_BASES="0")
                 self.assertEqual((status, out.count("⟩"), out.count("√0.0312500 · |[") + out.count("-"), out.count(",0,1,0]")), (0, 1 << n, 1 << n, 1 << n))
                 self.assertLessEqual(int(re.search(r"largest state (\d+) rows", said)[1]), 1 << n)
+
+    def test_qubits_that_are_measured_one_after_the_other(self):
+        # Made up programs (see random_outcomes.py) that measure the qubits of a full state, with gates in between, some of them many times.
+        with mock.patch.dict(os.environ, {"SLQ2D_CACHE": str(self.work / "cache")}):
+            for seed in range(1, 41):
+                with self.subTest(seed=seed):
+                    self.assertIsNone(random_outcomes.check(self.slq2d, seed, str(self.work)))
+            for seed in range(100, 104):
+                with self.subTest(seed=seed, runs=2000):
+                    self.assertIsNone(random_outcomes.check(self.slq2d, seed, str(self.work), (), 2000))
 
     def test_ands_with_the_same_conditions(self):
         # An "and" after the other on one qubit, each used and taken back, while others ask for the same qubits in between: the `h` between two of them are left out.

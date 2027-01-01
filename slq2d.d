@@ -31641,7 +31641,7 @@ long qMeasureCol(Col c,bool on=false){
 	}
 	if(qOwed||qDense){
 		qPay(true);
-		if(qDense){ Col[1] one=c; immutable r=qMeasureDense(one)[c.slot]; qConst=c; qConstValue=r; return r; }
+		if(qDense){ Col[1] one=c; immutable r=qMeasureDense(one)[c.slot]; if(!qDense){ qConst=c; qConstValue=r; } return r; }
 	}
 	qNarrowNow();
 	qReal();
@@ -31696,7 +31696,7 @@ void qOneRow(){
 // While only the amplitudes of a full state are there: the number of a row says what is in it, and only those that stay
 // are written.
 // (Of several columns at once as well: what a row has in all of its places is returned.)
-const(long)[] qMeasureDense(scope Col[] cs){
+const(long)[] qMeasureDense(scope Col[] cs,ulong only=0){ // (`only`: these bits of a number instead)
 	import std.random : uniform01;
 	import core.bitop : bsf, bsr, popcnt;
 	qGatesHere=0;
@@ -31729,6 +31729,7 @@ const(long)[] qMeasureDense(scope Col[] cs){
 	foreach(b;0..bits){
 		bool asked=false;
 		foreach(c;cs) asked|=qFullCol[b] is c;
+		if(only) asked=(only>>b&1)!=0;
 		if(asked){ mine|=size_t(1)<<b; gaps[g++]=b; }else others[m++]=b;
 	}
 	if(!mine) return qDenseRow;
@@ -31737,6 +31738,43 @@ const(long)[] qMeasureDense(scope Col[] cs){
 	for(size_t left=pick&mine;left;left&=left-1){ immutable b=bsf(left); first[qFullCol[b].slot]^=cast(long)qFullFlip[b]; }
 	immutable rows=size_t(1)<<m;
 	immutable uint low=m<9?m:9;
+	immutable holes=qHoles;
+	if(rows>=qDenseFrom){
+		// (Many of them are only amplitudes again.)
+		uint run=0; // so many of the lowest bits stay as they are: 2^run amplitudes that lie together
+		while(run<low&&others[run]==run) run++;
+		immutable size_t each=size_t(1)<<run;
+		auto starts=new size_t[size_t(1)<<(low-run)];
+		foreach(j,ref at;starts) foreach(b;run..low) if(j>>(b-run)&1) at|=size_t(1)<<others[b];
+		qDenseRoom(rows);
+		auto to=qOld;
+		immutable groups=rows>>low;
+		auto left=new double[groups];
+		qCount(rows,rows);
+		qShare(groups,rows,(lo,hi){
+			foreach(t;lo..hi){
+				size_t from=pick&mine;
+				foreach(b;low..m) if(t>>(b-low)&1) from|=size_t(1)<<others[b];
+				double s=0;
+				foreach(j,at;starts){
+					auto a=qAmpsAt(src,from|at), d=qAmpsAt(to,(t<<low)+(j<<run));
+					if(each==1){ immutable u=a[0], v=a[qImApart]; d[0]=u; d[qImApart]=v; s+=u*u+v*v; continue; }
+					qMove(d,a,each); qMove(d+qImApart,a+qImApart,each);
+					s+=qNorms(d,d+qImApart,each);
+				}
+				left[t]=s;
+			}
+		});
+		double sum=0;
+		foreach(s;left) sum+=s;
+		qDenseRow[0..as]=first[];
+		foreach(b;0..m){ qFullCol[b]=qFullCol[others[b]]; qFullFlip[b]=qFullFlip[others[b]]; }
+		qFlip(rows,0);
+		qFull=true; qNotFull=false;
+		immutable scale=sqrt(total/sum);
+		foreach(ref f;qScale){ f.re*=scale; f.im*=scale; }
+		return first;
+	}
 	auto near=new long[as<<low];
 	auto where=new size_t[size_t(1)<<low];
 	foreach(b;0..low) foreach(j;0..size_t(1)<<low) if(j>>b&1){ near[(qFullCol[others[b]].slot<<low)+j]^=cast(long)qFullFlip[others[b]]; where[j]|=size_t(1)<<others[b]; }
@@ -31765,7 +31803,6 @@ const(long)[] qMeasureDense(scope Col[] cs){
 	});
 	double sum=0;
 	foreach(s;kept) sum+=s;
-	immutable holes=qHoles;
 	qDense=qDenseSmall=qHoles=false;
 	qFlip(rows,0);
 	immutable scale=sqrt(total/sum);

@@ -480,7 +480,8 @@ class Program:
             left -= p
             if abs(k - n * p) > 6 * math.sqrt(n * p * abs(1 - p)) + 4:
                 return "the outcomes %s came %d times in %d runs, their probability is %s" % (bits, k, n, p)
-        if left > 25 / n:
+        # (Of many outcomes some do not come: one of a probability p with (1-p)^n, which times p is less than 1/(e·n).)
+        if left > (25 + 2 ** len(bits) / 2) / n:
             return "outcomes with a probability of %s together were not among those of %d runs" % (left, n)
         return None
 
