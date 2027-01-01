@@ -28061,6 +28061,12 @@ size_t qPieces(size_t rows,size_t most,size_t thr=0){
 	immutable each=(bytes+most*thr-1)/(most*thr);
 	return thr*(each<16?16:each);
 }
+// The threads that take part in a loop over so many rows (see `qThreadBytes`); all of them where tests force loops onto the pool.
+size_t qThreadsFor(size_t rows){
+	if(qParallelRows||!qThreadBytes) return qThreads;
+	immutable can=rows*qStride*8/qThreadBytes;
+	return can>=qThreads?qThreads:can>1?can:1;
+}
 // Calls part(lo, hi) for consecutive pieces of [0, units), which stand for
 // `rows` rows, on several threads if there are enough rows. Pieces never
 // overlap.
@@ -28072,10 +28078,8 @@ void qShare(size_t units,size_t rows,scope void delegate(size_t,size_t) part,siz
 	// also one that is a single piece because there is one thread (see `qGateBlocks`).
 	immutable began=qProfiling&&!qInLoop&&qWide(rows)?MonoTime.currTime.ticks:0;
 	scope(exit) if(began){ immutable t=MonoTime.currTime.ticks-began; qSplit+=t; if(qCurrent.length) qSharedIn[qCurrent]+=t; }
-	// (The threads that take part: see `qThreadBytes`. All of them where tests force loops onto the pool.)
 	if(wide){ if(!qThreads) qInit(); if(qThreads>1) qCaches(); }
-	size_t active=qThreads;
-	if(wide&&!qParallelRows&&qThreadBytes){ immutable can=rows*qStride*8/qThreadBytes; if(can<active) active=can>1?can:1; }
+	immutable active=wide?qThreadsFor(rows):qThreads;
 	size_t pieces=wide&&!qInLoop&&active>1?qPieces(rows,most?most:qItemMax,active):1;
 	if(pieces>units) pieces=units;
 	static if(slqHasChunks) if(wide&&!qInLoop) SlqChunks!().use();
@@ -33373,7 +33377,7 @@ void qPlanPass(uint count,ref bool[qTasks.length] done,ref const int[64] now,uin
 	uint most=qPassMost;
 	// (As many blocks as keep all threads busy: that many bits have to be left, of those that are not the same in all rows.)
 	uint olds=most;
-	if(qThreads>1&&qWide(qN)){ immutable uint some=bsr(qThreads)+3; while(olds>8&&bits<olds+some) olds--; }
+	if(qThreads>1&&qWide(qN)){ immutable those=qThreadsFor(qN); immutable uint some=bsr(those)+3; if(those>1) while(olds>8&&bits<olds+some) olds--; }
 	ulong free=0;
 	foreach(id;0..64) if(now[id]>=0&&now[id]<near) free|=1UL<<id;
 	ulong mine_=qNextBits; // (the pass before has seen to it that these can be in a block)
@@ -34742,7 +34746,7 @@ bool qFewBlocks(){ if(qPassAt.rawCount&&!qPassLess) qPlanRounds(qPassAt); return
 // How many of the first blocks are to be tried, 0 if none. (The others wait for them. So with several threads it is one for each, at the same
 // time, and none if there are only a few blocks for each.)
 size_t qTryFirst(size_t blocks){
-	immutable threads=qThreads>1&&qWide(qN)?qThreads:1;
+	immutable threads=qThreads>1&&qWide(qN)?qThreadsFor(qN):1;
 	if(threads==1) return (blocks>3?qTryBlocks():qFewBlocks())?1:0;
 	return (blocks>=4*threads?qTryBlocks():qFewBlocks())?threads:0;
 }
