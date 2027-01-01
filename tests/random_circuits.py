@@ -39,7 +39,7 @@ LARGE = [{"SLQ_FULL_ROWS": "0"},
          {"SLQ_FULL_ROWS": "64", "SLQ_THREADS": "3", "SLQ_PARALLEL_ROWS": "64"},
          {"SLQ_FULL_ROWS": "64", "SLQ_DENSE_ROWS": "0", "SLQ_PASS_BITS": "9"},
          {"SLQ_PASS_BITS": "11", "SLQ_THREADS": "2", "SLQ_PARALLEL_ROWS": "64", "SLQ_PASS_PAST": "12"},
-         {"SLQ_PASS_BITS": "8", "SLQ_DENSE_ROWS": "256", "SLQ_MIX": "9"}, {"SLQ_CHECK": "1", "SLQ_HOLES": "32"}]
+         {"SLQ_PASS_BITS": "8", "SLQ_DENSE_ROWS": "256", "SLQ_MIX": "9"}, {"SLQ_CHECK": "1", "SLQ_HOLES": "32", "SLQ_PASS_BITS": "16"}]
 
 
 class Circuit:

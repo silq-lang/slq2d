@@ -7,5 +7,5 @@ def step[n:!ℕ](x:𝔹^n,dt:!ℝ)mfree:𝔹^n{
 def main(n:!ℕ,steps:!ℕ){
 	x:=vector(n,0:𝔹);
 	for i in 0..steps { x:=step(x,0.1); }
-	return measure(x).length;
+	return measure(x);
 }

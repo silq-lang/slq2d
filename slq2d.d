@@ -27287,7 +27287,7 @@ void qConfigure(){
 	if(auto e=getenv("SLQ_PROFILE")) qProfiling=e[0]!='0'&&e[0]!=0;
 	if(auto e=getenv("SLQ_FULL_ROWS")){ qFullFrom=strtoul(e,null,10); if(!qFullFrom) qFullFrom=size_t.max; }
 	if(auto e=getenv("SLQ_EXACT")) qExactLeft=qExactMost=cast(size_t)strtoul(e,null,10);
-	if(auto e=getenv("SLQ_PASS_BITS")){ qPassMost=cast(uint)strtoul(e,null,10); if(qPassMost<1||qPassMost>qPassBits) qPassMost=qPassBits; qRough=true; }
+	if(auto e=getenv("SLQ_PASS_BITS")){ qPassMost=cast(uint)strtoul(e,null,10); if(qPassMost<1||qPassMost>qPassBits) qPassMost=qPassBits; qPassAsked=true; qRough=qPassMost<=14; }
 	if(auto e=getenv("SLQ_REFLECT_BITS")) qReflectFrom=cast(uint)strtoul(e,null,10);
 	if(auto e=getenv("SLQ_MIX")){ qMixFrom=cast(uint)strtoul(e,null,10); if(!qMixFrom) qMixFrom=64; }
 	if(auto e=getenv("SLQ_PASS_PAST")){ immutable b=strtoul(e,null,10); qGrowPast=qPassPast=b&&b<64?size_t(1)<<b:size_t.max; }
@@ -33058,8 +33058,30 @@ QKind qKindOf(ref const double[8] m){
 bool qReals(ref const double[8] m){ return m[1]==0&&m[3]==0&&m[5]==0&&m[7]==0; }
 bool qTurnsX(ref const double[8] m){ return m[1]==0&&m[7]==0&&m[2]==0&&m[4]==0; }
 // A pass: what of the state is a block, and what is done to each.
-enum uint qPassBits=14, qFarBits=qPassBits-9;
-__gshared uint qPassMost=qPassBits; // (fewer for tests of what several passes do)
+enum uint qPassBits=16, qFarBits=qPassBits-9;
+// A block is worked on in the second-level cache, where it is there twice while it is read or written: 2^14 amplitudes are 256 KiB. Where a core has
+// 2 MiB of that cache, it is 2^16 in a state of 2^24 or more. (Circuits on 24 qubits then take 6 to 12% less time, a Fourier transform 45%; smaller
+// states as much as before, or up to 10% more with two threads. SLQ_PASS_BITS=n: another number of bits, as fewer for tests of what several passes do.
+// With 14 or fewer no state counts as small, see `qRough`.)
+__gshared uint qPassMost=14;
+__gshared bool qPassAsked;
+// The two arrays that a thread has for the amplitudes of a block.
+struct QBlockRoom{
+	double* re, im;
+	static double* ours; static uint bits; // (of this thread)
+	static QBlockRoom get(){
+		import core.stdc.stdlib : malloc, free;
+		immutable size=size_t(1)<<qPassMost, apart=size+24; // (rows that are a power of two apart are in the same places of a cache: not those of both arrays as well)
+		if(ours is null||bits<qPassMost){
+			free(ours);
+			ours=cast(double*)malloc((2*apart+8)*double.sizeof);
+			if(ours is null) slqFail("out of memory");
+			bits=qPassMost;
+		}
+		auto re=cast(double*)((cast(size_t)ours+63)&~size_t(63));
+		return QBlockRoom(re,re+apart);
+	}
+}
 // Rounding depends on the order of what is done and on how. In a small state, of which somebody may look at every digit,
 // every gate is done by itself and as it is without waiting. A state of 2^12 rows or more, or one that becomes that large, is
 // not looked at like that: gates change places in it, and what they have in common is done once. Nor is what comes after many
@@ -33075,7 +33097,6 @@ bool qExactly(uint known,size_t operations=1){
 	qExactLeft-=cost<qExactLeft?cost:qExactLeft;
 	return true;
 }
-enum size_t qPassRows=size_t(1)<<qPassBits;
 struct QPass{
 	uint bits;                 // a block has 2^bits places
 	uint low, old;             // the lowest `low` bits of a place are the lowest of the number of a row, those up to `old` others of it, and the rest have been the same in all rows so far
@@ -33336,19 +33357,28 @@ void qMix(QPass* p,scope const(QNeeds)[] needs,ulong varied,uint near,uint most)
 void qPlanPass(uint count,ref bool[qTasks.length] done,ref const int[64] now,uint bits,bool once,bool mix){
 	import core.bitop : popcnt, bsr;
 	auto p=qPassAt;
+	QNeeds[512] needs=void;
+	uint some_=0;
+	foreach(i;0..count) if(!done[i]){ needs[some_++]=qNeedsOf(qTasks[i]); if(some_==needs.length) break; }
+	ulong varied=0;
+	foreach(id;0..64) if(now[id]>=0) varied|=1UL<<id;
+	if(!qPassAsked){
+		// (By what the state will be after these gates.)
+		ulong all=varied;
+		foreach(ref x;needs[0..some_]) all|=x.changes;
+		qPassMost=14;
+		if(popcnt(all)>=24){ qCaches(); if(qChunk>=2<<20) qPassMost=16; }
+	}
 	immutable uint few=qPassMost>=8?4:qPassMost/2, near=bits<few?bits:few; // rows that lie together are always in one block
 	uint most=qPassMost;
 	// (As many blocks as keep all threads busy: that many bits have to be left, of those that are not the same in all rows.)
 	uint olds=most;
 	if(qThreads>1&&qWide(qN)){ immutable uint some=bsr(qThreads)+3; while(olds>8&&bits<olds+some) olds--; }
-	ulong free=0, varied=0;
-	foreach(id;0..64) if(now[id]>=0){ varied|=1UL<<id; if(now[id]<near) free|=1UL<<id; }
-	QNeeds[512] needs=void;
-	uint some_=0;
-	foreach(i;0..count) if(!done[i]){ needs[some_++]=qNeedsOf(qTasks[i]); if(some_==needs.length) break; }
+	ulong free=0;
+	foreach(id;0..64) if(now[id]>=0&&now[id]<near) free|=1UL<<id;
 	ulong mine_=qNextBits; // (the pass before has seen to it that these can be in a block)
 	qNextBits=0;
-	if(!mine_||once||(mine_&free)!=free||(mine_&~varied)){
+	if(!mine_||once||(mine_&free)!=free||(mine_&~varied)||popcnt(mine_)>most){
 		mine_=qWhichBits(needs[0..some_<256?some_:256],free,varied,most-near,olds-near,qN>=size_t(1)<<16);
 		if(qN>=size_t(1)<<17&&!once&&most-near>3) mine_=qBestStart(needs[0..some_],free,varied,most-near,olds-near,mine_);
 	}
@@ -34625,9 +34655,9 @@ bool qMovePass(ref const int[64] now,ref bool holes){
 	immutable size_t tries=qTryFirst(blocks), last=!qMover.sure&&blocks>1?1:0, begin=tries?tries:qMover.sure?0:1;
 	void some(size_t from,size_t count,size_t last){ // (these, and the last of all blocks if `last` is 1)
 		if(count+last) qShare(count+last,(count+last)<<p.old,(lo,hi){
-			align(64) double[qPassRows] re=void, im=void;
+			auto room=QBlockRoom.get(); auto re=room.re, im=room.im;
 			long[64] words=void;
-			foreach(t;lo..hi){ if(atomicLoad(other)) return; one(t<count?from+t:blocks-1,re.ptr,im.ptr,words.ptr); }
+			foreach(t;lo..hi){ if(atomicLoad(other)) return; one(t<count?from+t:blocks-1,re,im,words.ptr); }
 		});
 	}
 	some(0,begin,last);
@@ -34953,16 +34983,16 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 		immutable size_t begin=qTryFirst(blocks); // (the first ones are tried)
 		if(begin){
 			qShare(begin,begin<<p.old,(lo,hi){
-				align(64) double[qPassRows] re=void, im=void;
+				auto room=QBlockRoom.get(); auto re=room.re, im=room.im;
 				long[64] words=void;
-				foreach(t;lo..hi) one(t,false,re.ptr,im.ptr,words.ptr);
+				foreach(t;lo..hi) one(t,false,re,im,words.ptr);
 			});
 			qTriedBlocks(begin);
 		}
 		qShare(blocks-begin,n,(lo,hi){
-			align(64) double[qPassRows] re=void, im=void;
+			auto room=QBlockRoom.get(); auto re=room.re, im=room.im;
 			long[64] words=void;
-			foreach(t;lo+begin..hi+begin) one(t,t>lo+begin,re.ptr,im.ptr,words.ptr);
+			foreach(t;lo+begin..hi+begin) one(t,t>lo+begin,re,im,words.ptr);
 		});
 		void mixed(){ if(mixes){ foreach(a;0..p.old) now[p.id[a]]=cast(int)p.becomes[a]; qMixed=true; } }
 		if(!atomicLoad(less)){ holes=atomicLoad(gone); mixed(); return true; }
@@ -35017,7 +35047,8 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 	size_t onTheWay=0;
 	{
 		static __gshared double[] room;
-		if(!room.length) room=new double[6*qPassRows+8];
+		immutable most=size_t(1)<<qPassMost;
+		qMore(room,6*most+8);
 		auto at=cast(double*)((cast(size_t)room.ptr+63)&~size_t(63));
 		immutable size_t[3] some=[0,blocks-1,blocks*5/8];
 		if(blocks>7){ qTryBlocks(); qTrying=true; }else qFewBlocks();
@@ -35026,7 +35057,7 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 			long[64] words=void;
 			foreach(i;lo..hi){
 				auto x=&tried[i];
-				x.t=some[i]; x.re=at+2*i*qPassRows; x.im=at+(2*i+1)*qPassRows;
+				x.t=some[i]; x.re=at+2*i*most; x.im=at+(2*i+1)*most;
 				immutable number=qSpread(x.t,gaps);
 				x.part=qDoBlock(number,rowOf(number,words.ptr),x.re,x.im);
 			}
@@ -35090,16 +35121,16 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 		}
 		immutable size_t most=total>n?total:n;
 		if(blocks>tries) qShare(blocks,most>onTheWay?most:onTheWay,(lo,hi){
-			align(64) double[qPassRows] re=void, im=void;
+			auto room=QBlockRoom.get(); auto re=room.re, im=room.im;
 			long[64] words=void;
 			foreach(t;lo..hi){
 				if(t==0||t==blocks-1||t==blocks*5/8) continue; // (the ones that were tried)
 				if(atomicLoad(other)) return;
 				immutable number=qSpread(t,gaps);
 				auto row=rowOf(number,words.ptr);
-				immutable part=qDoBlock(number,row,re.ptr,im.ptr);
+				immutable part=qDoBlock(number,row,re,im);
 				if(part.bits>want.bits||(part.start>>want.bits)!=(want.start>>want.bits)){ atomicStore(other,true); return; }
-				giveOne(row,t,re.ptr,im.ptr,part);
+				giveOne(row,t,re,im,part);
 			}
 		});
 		if(atomicLoad(other)){
