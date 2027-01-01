@@ -29466,6 +29466,8 @@ void qVerifyNow(string where,bool strict,bool whole){
 		abort();
 	}
 	foreach(c;qKey) if(c.slot==size_t.max&&c !is qPart) fail("a live column without a place",0);
+	// (What is said to be the same in all rows is.)
+	if(!qOwed&&!qDense) foreach(s,c;qOwner) if(c !is null&&c.isLive&&(c.fixed&~c.aside)) foreach(i;1..n) if((qBuf[i*st+s]^qBuf[s])&c.fixed&~c.aside) fail("a bit that is said to be the same in all rows is not",i);
 	foreach(s,c;qOwner) if(c !is null&&c.slot!=s) fail("a column that is not where it is said to be",s);
 	foreach(s;0..qFree<qOwner.length?qFree:qOwner.length) if(qOwner[s] is null) fail("a free place before the first free one",s);
 	if(qPart !is null&&qPart.slot!=size_t.max) foreach(i;0..n) if((qBuf[i*st+qPart.slot]!=0)!=(i>=n0)) fail("the column that tells the runs apart does not",i);
@@ -30780,10 +30782,18 @@ bool qUnfork(){
 	static Col there(Col x){ return x.into !is null?x.into:x; }
 	foreach(x;e.key) if(!there(x).isLive) qSetLive(there(x),true);
 	{
-		// (A bit that is the same in all rows of both, and in both.)
+		// (A bit that is the same in all rows of both, and in both. In the rows of the other state a variable can be in another column,
+		// that which a function returned, while the one that it was in still has its place there: that says nothing.)
 		foreach(x;e.owner) if(x !is null) x.wanted=false;
 		foreach(x;qOwner) if(x !is null) x.wanted=true;
-		foreach(es,x;e.owner) if(x !is null&&x.wanted&&x.into is null){ x.wanted=false; x.fixed&=qN&&e.n&&es<e.fixed.length?e.fixed[es]&~cast(ulong)(qBuf[x.slot]^e.buf[es]):0; }
+		foreach(x;e.key) x.mark=true;
+		foreach(es,x;e.owner) if(x !is null&&(x.mark||x is c)){
+			auto to=x is c?c:there(x);
+			if(!to.wanted) continue;
+			to.wanted=false;
+			to.fixed&=qN&&e.n&&es<e.fixed.length?e.fixed[es]&~cast(ulong)(qBuf[to.slot]^e.buf[es]):0;
+		}
+		foreach(x;e.key) x.mark=false;
 		foreach(x;qOwner) if(x !is null&&x.wanted){ x.wanted=false; x.fixed=0; }
 	}
 	immutable st=qStride, as=qSlots, est=e.stride, eas=e.slots, nt=qN, ne=e.n;

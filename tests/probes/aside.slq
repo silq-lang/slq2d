@@ -43,6 +43,15 @@ def f4(){
 	return (q,a,z,y);
 }
 def f5(){ a:=0:𝔹; b:=0:𝔹; q:=H(0:𝔹); if b { q:=Z(q); } else { repeat 2 { q:=H(q); a:=H(a); q⊕=dup(b); } } return (a,b,q); }
+// (The second block calls a function that returns the variable in another column: what was known of the one that it was in, which still has its
+// place in these rows, is not true of both. `H` and the gates after it took the qubit to be the same in all rows.)
+def turned(q:𝔹){ print(1); return X(q); }
+def inOne(const a:𝔹,q:𝔹){ if ¬a { } else { q:=turned(q); } return q; }
+def f6(){ a:=H(0:𝔹); b:=H(0:𝔹); q:=0:𝔹; q:=inOne(a,q); q:=H(q); a:=H(a); return (a,b,q); }
+def added(x:uint[3]){ print(2); y:=x+3; forget(x=y-3); return y; }
+def inTwo(const a:𝔹,x:uint[3]){ if ¬a { x[2]:=X(x[2]); } else { x:=added(x); } return x; }
+def f7(){ a:=rotY(0.7,0:𝔹); b:=H(0:𝔹); x:=1:uint[3]; x:=inTwo(a,x); for i in 0..3 { x[i]:=rotY(0.4+i,x[i]); } if b { x+=1; } return (a,b,x); }
+def f8(){ a:=rotY(0.7,0:𝔹); b:=rotY(1.1,0:𝔹); q:=0:𝔹; if a { q:=inOne(b,q); } else { q:=turned(q); } q:=H(q); if q { b:=X(b); } return (a,b,q); }
 // Loops of gates: only the qubits that a gate changes something for get rows.
 def g1(n:!ℕ){ q:=vector(n,0:𝔹); for i in 0..n { q[i]:=H(q[i]); } for r in 0..3 { for i in 0..n-1 { if q[i] { q[i+1]:=X(q[i+1]); } } } for i in 0..n { q[i]:=H(q[i]); } return q; }
 def g2(n:!ℕ){ q:=[]:𝔹[]; for i in 0..n { q~=[H(0:𝔹)]; } for r in 0..4 { for i in 0..n { q[i]:=H(q[i]); } } for i in 0..n-1 { q[i+1]⊕=q[i]; } for i in 0..n { q[i]:=H(q[i]); } return q; }

@@ -1933,7 +1933,7 @@ class ProbeTests(unittest.TestCase):
         # A gate on a bit that is the same in all rows makes no rows until something asks for the bit.
         import os
         import subprocess
-        calls = [*(f"t{k}()" for k in range(1, 9)), *(f"m{k}()" for k in range(1, 6)), *(f"f{k}()" for k in range(1, 6)), "g1(5)", "g1(13)", "g2(5)", "g2(13)", "g3(4)", "g4()", "h1()", "h2()", "h3()", "h4()"]
+        calls = [*(f"t{k}()" for k in range(1, 9)), *(f"m{k}()" for k in range(1, 6)), *(f"f{k}()" for k in range(1, 9)), "g1(5)", "g1(13)", "g2(5)", "g2(13)", "g3(4)", "g4()", "h1()", "h2()", "h3()", "h4()"]
         self.superposed("aside.slq", calls, "aside")
         with mock.patch.dict(os.environ, {"SLQ_ASIDE": "0"}):
             differential.compare_expressions(self, self.tools, self.work, PROBES, ["aside.slq"], calls, "aside0", {})
