@@ -34403,7 +34403,7 @@ struct QPart{ size_t start; uint bits; size_t rows; }
 // amplitudes together so that there is nothing left in much of a block, that is better than rounds, which go through all of it.
 __gshared bool qTrying; shared long qTriedWork; // (in parts of 1024 of a block)
 bool qTryBlocks(){ qTrying=qPassAt.rawCount!=0; qTriedWork=0; return qTrying; }
-void qTriedBlocks(size_t count){ if(qTrying&&qTriedWork>0.6*1024*count) qPlanRounds(qPassAt); qTrying=false; }
+void qTriedBlocks(size_t count){ if(qTrying&&qPassAt.rawCount&&qTriedWork>0.6*1024*count) qPlanRounds(qPassAt); qTrying=false; }
 // If there are too few blocks to try one: what came of the pass before says it.
 __gshared bool qPassLess; // it left fewer rows than there were
 bool qFewBlocks(){ if(qPassAt.rawCount&&!qPassLess) qPlanRounds(qPassAt); return false; }
@@ -34441,10 +34441,9 @@ QPart qDoBlock(size_t number,const(long)* row,double* re,double* im,bool lie=fal
 	}
 	// Leaves out halves in which nothing is left.
 	void narrow(){
-		bool some(size_t at,size_t n){ foreach(i;at..at+n) if(re[i]!=0||im[i]!=0) return true; return false; }
 		while(bits){
 			immutable half=size_t(1)<<(bits-1);
-			immutable a=some(start,half), b=some(start+half,half);
+			immutable a=qAnything(re+start,im+start,half), b=qAnything(re+start+half,im+start+half,half);
 			if(a==b) return;
 			bits--; if(b) start+=half;
 		}
@@ -34718,12 +34717,13 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 	static struct Tried{ size_t t; QPart part; double* re, im; }
 	Tried[3] tried;
 	uint tries=0;
+	size_t onTheWay=0;
 	{
 		static __gshared double[] room;
 		if(!room.length) room=new double[6*qPassRows+8];
 		auto at=cast(double*)((cast(size_t)room.ptr+63)&~size_t(63));
 		immutable size_t[3] some=[0,blocks-1,blocks*5/8];
-		if(blocks>7) qTryBlocks(); else qFewBlocks();
+		if(blocks>7){ qTryBlocks(); qTrying=true; }else qFewBlocks();
 		tries=blocks<3?cast(uint)blocks:3;
 		qShare(tries,size_t(tries)<<p.bits,(lo,hi){
 			long[64] words=void;
@@ -34735,6 +34735,8 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 			}
 		});
 		qTriedBlocks(tries);
+		// (Gates can make a block much larger, and others after them smaller again: that is what the threads get to do.)
+		if(blocks>7) onTheWay=cast(size_t)(blocks*(qTriedWork/(1024.0*tries))*size);
 	}
 	auto want=tried[0].part;
 	size_t some=0;
@@ -34789,7 +34791,8 @@ bool qDoPass(ref int[64] now,ref bool holes,bool dense){
 			long[64] words=void;
 			foreach(ref x;tried[0..tries]) giveOne(rowOf(qSpread(x.t,gaps),words.ptr),x.t,x.re,x.im,x.part);
 		}
-		if(blocks>tries) qShare(blocks,total>n?total:n,(lo,hi){
+		immutable size_t most=total>n?total:n;
+		if(blocks>tries) qShare(blocks,most>onTheWay?most:onTheWay,(lo,hi){
 			align(64) double[qPassRows] re=void, im=void;
 			long[64] words=void;
 			foreach(t;lo..hi){
@@ -35843,14 +35846,26 @@ uint qTurnFresh(double* re,double* im,size_t start,uint bits,ref const QStep g){
 	version(LDC) if(n>=8){
 		const V8 v0=m0, v1=m1, v2=m2, v3=m3, eps=least;
 		M8 one=0, two=0;
-		for(size_t j=0;j<n;j+=8){
-			const V8 x=*cast(V8*)(re+start+j), y=*cast(V8*)(im+start+j);
-			const V8 a=x*v0-y*v1, b=x*v1+y*v0, c=x*v2-y*v3, e=x*v3+y*v2;
-			const M8 s=a*a+b*b>eps, t=c*c+e*e>eps;
-			*cast(V8*)(re+base+j)=qOnly(a,s); *cast(V8*)(im+base+j)=qOnly(b,s);
-			*cast(V8*)(re+base+n+j)=qOnly(c,t); *cast(V8*)(im+base+n+j)=qOnly(e,t);
-			one|=s; two|=t;
+		// (`real`: as most are, `h` and a rotation about Y; `same`: and both of the numbers are 1 or -1, as of an `h`, see `QKind.ones`.)
+		void all(bool real_,bool same)(){
+			for(size_t j=0;j<n;j+=8){
+				const V8 x=*cast(V8*)(re+start+j), y=*cast(V8*)(im+start+j);
+				static if(real_){
+					const V8 a=x*v0, b=y*v0, c=x*v2, e=y*v2;
+					const M8 s=a*a+b*b>eps;
+					static if(same) alias t=s;
+					else const M8 t=c*c+e*e>eps;
+				}else{
+					const V8 a=x*v0-y*v1, b=x*v1+y*v0, c=x*v2-y*v3, e=x*v3+y*v2;
+					const M8 s=a*a+b*b>eps, t=c*c+e*e>eps;
+				}
+				*cast(V8*)(re+base+j)=qOnly(a,s); *cast(V8*)(im+base+j)=qOnly(b,s);
+				*cast(V8*)(re+base+n+j)=qOnly(c,t); *cast(V8*)(im+base+n+j)=qOnly(e,t);
+				one|=s; two|=t;
+			}
 		}
+		// (In a small state the sign of a 0 counts, too: see `qExact`.)
+		if(m1!=0||m3!=0||qExact) all!(false,false)(); else if(m0==m2||m0==-m2) all!(true,true)(); else all!(true,false)();
 		foreach(k;0..8) left|=(one.array[k]?1:0)|(two.array[k]?2:0);
 		return left;
 	}
@@ -35864,6 +35879,17 @@ uint qTurnFresh(double* re,double* im,size_t start,uint bits,ref const QStep g){
 	return left;
 }
 // The end of a pass: all amplitudes times a factor, nothing as 0, and how many are something.
+// Whether one of these amplitudes is not 0. (32 at a time: of a block on which gates cancel what others made, half of it is looked at after many of them.)
+bool qAnything(const(double)* re,const(double)* im,size_t n){
+	size_t i=0;
+	version(LDC) for(;i+32<=n;i+=32){
+		auto a=cast(const(M8)*)(re+i), b=cast(const(M8)*)(im+i);
+		const M8 x=(a[0]|b[0]|a[1]|b[1]|a[2]|b[2]|a[3]|b[3])<<1; // (a 0 can have a sign)
+		if(x.array[0]|x.array[1]|x.array[2]|x.array[3]|x.array[4]|x.array[5]|x.array[6]|x.array[7]) return true;
+	}
+	for(;i<n;i++) if(re[i]!=0||im[i]!=0) return true;
+	return false;
+}
 size_t qFinish(double* re,double* im,size_t n,double f){
 	size_t rows=0;
 	version(LDC) if(n>=8){
