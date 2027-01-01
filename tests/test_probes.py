@@ -1789,6 +1789,10 @@ class ProbeTests(unittest.TestCase):
                 wrong, refused = random_consumed.compare(silq, slq2d, number)
                 self.assertTrue(refused or not wrong, wrong)
 
+    def test_functions_that_hold_what_they_replace(self):
+        calls = [f"h{k}({n})" for k in range(1, 6) for n in (0, 1, 3)]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["holding.slq"], calls, "holding")
+
     def test_types_that_ask_something(self):
         # `y:if x then !ℕ else !ℕ^2`, for an `x` that the function is called with as a constant, and for one that is found while it runs.
         bits = ["true", "false", "measure(1:𝔹)", "measure(0:𝔹)"]

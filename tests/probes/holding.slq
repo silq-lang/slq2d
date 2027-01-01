@@ -1,0 +1,10 @@
+// In a loop, a variable gets a function that holds the one that it had before, by way of others.
+def keep(f:!ℕ!→!ℕ)⇒λ(x:!ℕ)⇒f(x);
+def after(f:!ℕ!→!ℕ,g:!ℕ!→!ℕ)⇒λ(x:!ℕ)⇒f(g(x));
+def h1(n:!ℕ){ m:=keep(λ(x:!ℕ)⇒x+1); for i in 0..n { m=keep(λ(x:!ℕ)⇒m(m(x))); } return m(5); }
+def h2(n:!ℕ){ m:=λ(x:!ℕ)⇒x+1; for i in 0..n { m=keep(λ(x:!ℕ)⇒m(x)+i); m=after(m,keep(m)); } return m(5); }
+def h3(n:!ℕ){ m:=keep(λ(x:!ℕ)⇒x+1); k:=m; for i in 0..n { k=after(m,k); m=keep(λ(x:!ℕ)⇒k(x)·2); } return (m(1),k(1)); }
+def h4(n:!ℕ){ m:=(keep(λ(x:!ℕ)⇒x+1),2); for i in 0..n { m=(keep(λ(x:!ℕ)⇒m[0](x)+m[1]),i); } return m[0](0); }
+def back[σ:qtype,τ:qtype](f:σ!→mfree τ)⇒λ(x:τ)mfree⇒reverse(f)(x);
+def both[ρ:*,σ:*,τ:*](f:σ!→mfree τ,g:ρ!→mfree σ)⇒λ(x:ρ)mfree⇒f(g(x));
+def h5(n:!ℕ){ m:=back(λ(x:𝔹)mfree{ return rotZ(0.3,x); }); for i in 0..n { m=back(λ(x:𝔹)mfree{ x:=reverse(both(m,m))(x); return x; }); } return H(m(H(0:𝔹))); }

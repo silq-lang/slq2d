@@ -3692,6 +3692,25 @@ final class Emitter{
 		fieldsOf(set);
 		return set.id in boxed?format("(*(%s).c%s)",v,k):format("(%s).c%s",v,k);
 	}
+	// Whether what a function holds has a value in it that is one of the functions of `set`. (One whose fields are still looked
+	// for can have one.)
+	bool holdsShape(Shape from,Shape set){
+		bool[int] seen;
+		static void shapesIn(CTy t,ref int[] r){ if(t.kind==K.fn&&t.fn>=0) r~=t.fn; foreach(x;t.elems) shapesIn(x,r); }
+		bool look(Shape s){
+			if(s is set) return true;
+			if(s.id in seen) return false;
+			seen[s.id]=true;
+			if(s.isSet) return s.id !in boxed&&s.alts.any!(a=>look(a)); // (what is kept apart ends it)
+			if(s.id !in fieldTable&&s.id !in fieldBusy) fieldsOf(s);
+			auto p=s.id in fieldTable;
+			if(!p) return true;
+			int[] held;
+			foreach(f;*p) shapesIn(f.t,held);
+			return held.any!(k=>look(shapeList[k]));
+		}
+		return look(from);
+	}
 	Field[] fieldsOf(Shape s){
 		if(auto p=s.id in fieldTable) return *p;
 		if(s.isSet){
@@ -3708,6 +3727,8 @@ final class Emitter{
 				if(a.id in fieldBusy){ boxed[s.id]=true; continue; }
 				fieldsOf(a);
 			}
+			// (Also by way of others that were looked at before: `m=keep(λ(x)⇒m(m(x)))`, where `keep` gives a function that holds the one it is given.)
+			if(s.id !in boxed&&s.alts.any!(a=>holdsShape(a,s))) boxed[s.id]=true;
 			immutable box=(s.id in boxed)!is null;
 			auto decl=format("struct C%s { int tag;",s.id);
 			foreach(i,a;s.alts) decl~=format(" C%s%s c%s;",a.id,box?"*":"",i);
