@@ -4896,6 +4896,36 @@ pragma(inline,true) bool qaLookAtBases(){
 	qaFine=4*qaTurnedRows;
 	return false;
 }
+// Whether a pair is along such a direction (1) or across it (0), or neither (-1).
+int qaSide(ref const Amp[2] along,Amp x0,Amp x1){
+	immutable norm=qNorm(x0)+qNorm(x1);
+	Amp r=Amp(0,0);
+	foreach(k;0..2){ immutable a=qTimes(Amp(along[k].re,-along[k].im),k?x1:x0); r.re+=a.re; r.im+=a.im; }
+	immutable a=qNorm(r)/norm;
+	return a>1-1e-9?1:a<1e-9?0:-1;
+}
+// Whether a full state of which there are only the amplitudes has a qubit for which that is so in all of a few pairs.
+bool qaAlongSome(){
+	import core.bitop : bsr;
+	import std.math : sqrt;
+	enum samples=12;
+	immutable n=qN, bits=bsr(n);
+	if(n<256) return true;
+	foreach(k;0..bits) if(qFullFlip[k]&(qFullFlip[k]-1)) return true; // (it is several qubits that change together: the rows have to say what is there)
+	Amp amplitude(size_t i){ auto p=qAmpsAt(qBuf,i); return Amp(p[0],p[qImApart]); }
+	each: foreach(k;0..bits){
+		Amp[2] along;
+		foreach(j;0..samples){
+			immutable i=n/samples*j+n/samples/2, one=size_t(1)<<k;
+			immutable x0=amplitude(i&~one), x1=amplitude(i|one), norm=qNorm(x0)+qNorm(x1);
+			if(!(norm>0)) return true;
+			if(!j){ immutable f=1/sqrt(norm); along=[Amp(x0.re*f,x0.im*f),Amp(x1.re*f,x1.im*f)]; }
+			if(qaSide(along,x0,x1)<0) continue each;
+		}
+		return true;
+	}
+	return false;
+}
 void qaTurnBases(){
 	import core.bitop : bsf;
 	import std.math : sqrt, atan2, rint, abs, PI;
@@ -4904,6 +4934,11 @@ void qaTurnBases(){
 	qaPause=qaPause<32?2*qaPause:32;
 	if(qaMissed<4) qaMissed++;
 	qaQueueOut();
+	// (Most full states have none, and then it does not take the rows.)
+	if((qOwed||qDense)&&!qHoles&&!qaEveryTime){
+		if(qOwed) qPay(true);
+		if(qDense&&!qOwed&&!qHoles&&!qaAlongSome()) return;
+	}
 	if(qOwed||qDense) qPay();
 	qNarrowNow();
 	qReal();
@@ -4989,14 +5024,7 @@ void qaTurnBases(){
 		}
 		return size_t.max;
 	}
-	// Whether a pair is along such a direction (1) or across it (0), or neither (-1).
-	static int side(ref const Amp[2] along,Amp x0,Amp x1){
-		immutable norm=qNorm(x0)+qNorm(x1);
-		Amp r=Amp(0,0);
-		foreach(k,x;[x0,x1]){ immutable a=qTimes(Amp(along[k].re,-along[k].im),x); r.re+=a.re; r.im+=a.im; }
-		immutable a=qNorm(r)/norm;
-		return a>1-1e-9?1:a<1e-9?0:-1;
-	}
+	alias side=qaSide;
 	begin(samples*bits);
 	foreach(j;0..samples){
 		own[j]=rows/samples*j+rows/samples/2;
