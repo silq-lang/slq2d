@@ -1,5 +1,5 @@
 // Lengths that are no numbers, of what comprehensions make.
-// (12 of these fail.)
+// (2 of these fail.)
 def p1(b:!ℕ){ return [i%100 for i in b*3..b+11]; }
 def f1()⇒p1(2^65);
 def p2(b:!ℕ){ return [i%100 for i in b*3..b+11]; }

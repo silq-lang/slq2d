@@ -32,3 +32,7 @@ def vw27(){ t:=[2,3]; z:=vector(t[0],0:!𝔹); t=[3,1]; return (z,(1:!𝔹,1:!�
 def vw28(){ t:=[2,3]; x:=0:!int[t[0]+1]; t=[3,1]; return (x,1:!int[3]); }
 def vw29(){ t:=[3,3]; x:=0:!int[t[0]+1]; t=[3,1]; return (x,1:!int[3]); }
 def vw30(){ t:=[2,3]; x:=0:!int[t[0]+1]; q:=H(0:𝔹); t=[3,1]; return ((x,1:!int[3]),q); }
+// One of two types, as a condition says that a union binds.
+def vw_found(k:!ℕ){ f:=false; i:=0; while ¬f&&i<3 { if i=k { f=true; } else { i+=1; } } if f { r:=i:if f then !ℕ else 𝟙; } else { r:=():if f then !ℕ else 𝟙; } return (f,r); }
+def vw31(){ return (vw_found(2),vw_found(5)); }
+def vw32(){ (f,r):=vw_found(1); return (r,f,(r,r)); }

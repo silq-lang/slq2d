@@ -849,6 +849,246 @@ private:
 	}
 }
 
+// ---- Types that ask something ----
+// `y:if x then !ℕ else !ℕ^2`: in a block of `if x`, or after `if x { return … }`, the frontend lets `y` be used as what it is
+// there. The type of the expression still asks; which one it is say the facts that hold at a place, and these can be told only
+// on a walk through the statements in their order (see `ast.scope_.BlockScope.enter`). So each function is gone through once,
+// and each expression and each variable gets the type that it has where it is. Where that is not the type that the variable
+// has been given, the program says so from here on: `y:!ℕ` for a look at it, and `y:=(y:!ℕ);` before a statement or a block
+// that uses it up or changes it. After that only constants decide such a type; what is not decided is one of several types,
+// whose value says which it is (see `Emitter.optionsOf`).
+final class TypesAtPlaces{
+	private bool[void*] done;  // functions
+	private bool[void*] met;   // variables, whose type is that of the place where they are defined
+	// Nothing to do for a program without such types.
+	static void start(){ if(conditionalTypes) keepsConditions=true; }
+	void function_(FunctionDef fd){
+		if(!conditionalTypes||!fd||cast(void*)fd in done) return;
+		done[cast(void*)fd]=true;
+		immutable outer=BlockScope.outerFactsOnly, keeps=keepsConditions;
+		BlockScope.outerFactsOnly=true; keepsConditions=false;
+		scope(exit){ BlockScope.outerFactsOnly=outer; keepsConditions=keeps; }
+		foreach(p;fd.params) met[cast(void*)p]=true;
+		block(fd.body_,fd.fscope_);
+	}
+	// A function that the frontend makes now: it goes by the facts for that.
+	FunctionDef analyzed(scope FunctionDef delegate() make){
+		immutable keeps=keepsConditions;
+		keepsConditions=false;
+		FunctionDef r;
+		{ scope(exit) keepsConditions=keeps; r=make(); }
+		function_(r);
+		return r;
+	}
+	// The type with the values of its type variables, or null if it asks nothing.
+	private static Expression asking(Expression t){
+		if(!t||!t.isSemCompleted()||t.isLeafType()) return null;
+		keepsConditions=true;
+		auto r=unfoldTypeVariables(t);
+		keepsConditions=false;
+		return conditionalType(r)||hasConditionalType(r)?r:null;
+	}
+	// The type `t` as it is at the current place of the scope.
+	private static Expression at(Expression t,Scope sc){
+		auto u=sc?asking(t):null;
+		if(!u) return t;
+		auto r=withKnownConditions(rescope(u,sc));
+		return same(r,u)?t:r;
+	}
+	private static bool same(Expression a,Expression b){
+		keepsConditions=true;
+		scope(exit) keepsConditions=false;
+		return a is b||unfoldTypeVariables(a).toString()==unfoldTypeVariables(b).toString();
+	}
+	private void variable(Declaration d,Scope sc){
+		auto vd=cast(VarDecl)d;
+		if(!vd||cast(void*)vd in met) return;
+		met[cast(void*)vd]=true;
+		vd.vtype=at(vd.vtype,sc);
+	}
+	private static T made(T)(T e,Expression type,Location loc){ e.type=type; e.loc=loc; e.setSemCompleted(); return e; }
+	// What a variable is, as a value of the type that it has here.
+	static bool[void*] said; // these expressions
+	private static Expression asHere(Expression id,Expression type){
+		auto r=made(new TypeAnnotationExp(id,type,TypeAnnotationType.annotation),type,id.loc);
+		said[cast(void*)r]=true;
+		r.constLookup=id.constLookup; r.implicitDup=id.implicitDup;
+		return r;
+	}
+	// `y:=(y:T);`
+	static bool[void*] added; // these statements
+	private static DefineExp again(VarDecl was,VarDecl now,Location loc){
+		auto use=new Identifier(was.getId); use.meaning=was; use.scope_=was.scope_; use.constLookup=false;
+		auto lhs=new Identifier(now.getId); lhs.meaning=now; lhs.scope_=now.scope_; lhs.constLookup=false;
+		auto r=made(new DefineExp(made(lhs,now.vtype,loc),asHere(made(use,was.vtype,loc),now.vtype)),unit,loc);
+		added[cast(void*)r]=true;
+		return r;
+	}
+	// A statement as the program has it, for `--trace`.
+	private static string[void*] texts;
+	static string written(Expression e){ auto p=cast(void*)e in texts; return p?*p:e.toString(); }
+	// The variable that a use stands for, if its type asks something that is known here.
+	private VarDecl decided(Identifier id,Scope sc,ref Expression type){
+		auto vd=cast(VarDecl)id.meaning;
+		if(!vd||!vd.vtype||cast(void*)vd !in met||!asking(vd.vtype)) return null;
+		type=at(vd.vtype,sc);
+		return same(type,vd.vtype)?null:vd;
+	}
+	private void block(CompoundExp ce,Scope outer,scope void delegate(Scope) last=null){
+		if(!ce) return;
+		texts[cast(void*)ce]=ce.toString();
+		auto bs=cast(BlockScope)ce.blscope_;
+		Scope sc=ce.blscope_?ce.blscope_:outer;
+		if(bs) bs.numCurrentFacts=bs.numEntryFacts;
+		Expression[] all;
+		if(bs) foreach(d;bs.splitVars){
+			auto now=cast(VarDecl)d, was=cast(VarDecl)d.splitFrom;
+			immutable asks=now&&was&&now.vtype&&was.vtype&&(asking(now.vtype)||asking(was.vtype));
+			variable(d,sc);
+			if(asks&&!same(now.vtype,was.vtype)) all~=again(was,now,ce.loc);
+		}
+		foreach(s;ce.s) statement(s,sc,all);
+		ce.s=all;
+		if(last) last(sc);
+		if(bs) bs.numCurrentFacts=size_t.max;
+	}
+	private void statement(Expression e,Scope sc,ref Expression[] all){
+		if(!e) return;
+		texts[cast(void*)e]=e.toString();
+		auto bs=cast(BlockScope)sc;
+		if(bs) bs.enter(e);
+		VarDecl[void*] changed;
+		usedUp(e,false,(Identifier id){
+			if(cast(void*)id.meaning in changed) return;
+			Expression type;
+			auto was=decided(id,sc,type);
+			if(!was) return;
+			auto name=new Identifier(was.name.id); name.loc=was.name.loc;
+			auto now=new VarDecl(name);
+			now.rename=was.rename; now.vtype=type; now.loc=was.loc; now.scope_=was.scope_;
+			now.setSemCompleted();
+			met[cast(void*)now]=true;
+			changed[cast(void*)was]=now;
+			all~=again(was,now,e.loc);
+		});
+		if(changed.length) uses(e,(Identifier id){ if(auto p=cast(void*)id.meaning in changed) id.meaning=*p; });
+		all~=expression(e,sc);
+		if(bs) bs.leave(e);
+		// (What the blocks in it leave behind has the type of the place after it.)
+		void left(CompoundExp ce){ if(ce&&ce.blscope_) foreach(d;ce.blscope_.mergedVars) if(d.mergedInto) variable(d.mergedInto,sc); }
+		if(auto ie=cast(IteExp)e){ left(ie.then); left(ie.othw); }
+		else if(auto fe=cast(ForExp)e) left(fe.bdy);
+		else if(auto we=cast(WhileExp)e) left(we.bdy);
+		else if(auto re=cast(RepeatExp)e) left(re.bdy);
+		else if(auto dw=cast(DoWhileExp)e){ left(dw.bdy); if(dw.exitScope) foreach(d;dw.exitScope.mergedVars) if(d.mergedInto) variable(d.mergedInto,sc); }
+	}
+	// The variables that are used in a statement, except in functions.
+	private static void uses(Expression e,scope void delegate(Identifier) dg){
+		if(!e||cast(LambdaExp)e||cast(FunctionDef)e) return;
+		if(auto id=cast(Identifier)e) if(id.meaning) dg(id);
+		if(auto we=cast(WithExp)e){ foreach(x;[we.trans,we.bdy,we.itrans]) uses(x,dg); return; }
+		foreach(x;e.components) uses(x,dg);
+	}
+	// Those that a statement uses up, or changes in a part of them. (`whole`: they are given a new value.)
+	private static void usedUp(Expression e,bool whole,scope void delegate(Identifier) dg){
+		if(!e||cast(LambdaExp)e||cast(FunctionDef)e) return;
+		if(auto id=cast(Identifier)e){ if(id.meaning&&!whole&&!id.constLookup&&!id.implicitDup) dg(id); return; }
+		if(auto we=cast(WithExp)e){
+			// (`y[0]=3;` takes the component out of `y`, and puts another one there.)
+			if(we.isIndices) foreach(x;we.trans.s) if(auto de=cast(DefineExp)x) usedUp(de.e2,true,dg);
+			foreach(x;[we.trans,we.bdy,we.itrans]) usedUp(x,false,dg);
+			return;
+		}
+		if(auto de=cast(DefineExp)e){ usedUp(de.e2,false,dg); usedUp(de.e1,true,dg); return; }
+		if(auto ae=cast(AssignExp)e){ usedUp(ae.e2,false,dg); usedUp(ae.e1,true,dg); return; }
+		if(auto ae=cast(AAssignExp)e){ usedUp(ae.e2,false,dg); uses(ae.e1,dg); return; }
+		if(whole){
+			if(cast(TupleExp)e||cast(VectorExp)e||cast(CatExp)e||cast(TypeAnnotationExp)e){ foreach(x;e.components) usedUp(x,true,dg); return; }
+			if(auto ie=cast(IndexExp)e){ uses(ie.e,dg); return; }
+			if(auto se=cast(SliceExp)e){ uses(se.e,dg); return; }
+		}
+		foreach(x;e.components) usedUp(x,false,dg);
+	}
+	// An expression with the types that it has here, or what stands for it from here on.
+	private Expression expression(Expression e,Scope sc,bool target=false){
+		if(!e) return null;
+		bool asIs=false; // (the variable, in what says what it is here)
+		scope(exit) if(e.type&&!asIs) e.type=at(e.type,sc);
+		if(auto fd=cast(FunctionDef)e){ function_(fd); return e; }
+		if(auto le=cast(LambdaExp)e){ function_(le.fd); return e; }
+		if(auto ce=cast(CompoundExp)e){ block(ce,sc); return e; }
+		if(auto ce=cast(CommaExp)e){
+			Expression[] all;
+			statement(ce.e1,sc,all); statement(ce.e2,sc,all);
+			while(all.length>2){ all[1]=made(new CommaExp(all[0],all[1]),unit,ce.loc); all=all[1..$]; }
+			ce.e1=all[0]; ce.e2=all[1];
+			return e;
+		}
+		void value(ref Expression x){ x=expression(x,sc); }
+		// (What an operator works on: where nothing says which of the types it is, it is used as one that all of them are.)
+		static Expression common(Expression x){
+			if(!x||!asking(x.type)) return x;
+			auto type=operandType(x.type);
+			return conditionalType(type)||same(type,x.type)?x:asHere(x,type);
+		}
+		void operand(ref Expression x){ x=common(expression(x,sc)); }
+		if(auto le=cast(LetExp)e){ block(le.s,sc,(inner){ le.e=expression(le.e,inner); }); return e; }
+		if(auto ie=cast(IteExp)e){ operand(ie.cond); block(ie.then,sc); block(ie.othw,sc); return e; }
+		if(auto we=cast(WithExp)e){ block(we.trans,sc); block(we.bdy,sc); block(we.itrans,sc); return e; }
+		if(auto fe=cast(ForExp)e){
+			if(auto range=fe.aggr.range){ if(range.left) operand(range.left); if(range.step) operand(range.step); if(range.right) operand(range.right); }
+			block(fe.bdy,sc);
+			return e;
+		}
+		if(auto we=cast(WhileExp)e){ block(we.bdy,sc); we.cond=common(expression(we.cond,we.bdy.blscope_?we.bdy.blscope_:sc)); return e; }
+		if(auto re=cast(RepeatExp)e){ operand(re.num); block(re.bdy,sc); return e; }
+		if(auto dw=cast(DoWhileExp)e){ block(dw.bdy,sc,(inner){ dw.cond=common(expression(dw.cond,inner)); block(dw.reset,inner); }); return e; }
+		if(auto ae=cast(AAssignExp)e){
+			value(ae.e2);
+			expression(ae.e1,sc,true);
+			foreach(r;ae.replacements) variable(r.new_,sc);
+			return e;
+		}
+		if(auto de=cast(DefineExp)e){ value(de.e2); expression(de.e1,sc,true); return e; }
+		if(auto id=cast(Identifier)e){
+			if(auto fd=cast(FunctionDef)id.meaning) function_(fd); // (also one of another file)
+			auto vd=cast(VarDecl)id.meaning;
+			if(!vd) return e;
+			if(target||cast(void*)vd !in met){ variable(vd,sc); return e; }
+			auto type=at(id.type,sc);
+			if(!vd.vtype||!asking(vd.vtype)&&!asking(id.type)||same(type,vd.vtype)) return e;
+			auto r=asHere(id,type);
+			id.type=vd.vtype; asIs=true;
+			return r;
+		}
+		if(target){
+			if(auto ie=cast(IndexExp)e){ expression(ie.e,sc,true); value(ie.a); return e; }
+			if(auto se=cast(SliceExp)e){ expression(se.e,sc,true); value(se.l); value(se.r); return e; }
+			foreach(x;e.components) expression(x,sc,true);
+			return e;
+		}
+		// (The parts of an expression, each where it is.)
+		if(auto ue=cast(AUnaryExp)e){ operand(ue.e); return e; }
+		if(auto be=cast(ABinaryExp)e){
+			if(cast(EqExp)e||cast(NeqExp)e||cast(LtExp)e||cast(LeExp)e||cast(GtExp)e||cast(GeExp)e){ value(be.e1); value(be.e2); }
+			else{ operand(be.e1); operand(be.e2); }
+			return e;
+		}
+		if(auto ce=cast(CallExp)e){ value(ce.e); value(ce.arg); return e; }
+		if(auto te=cast(TupleExp)e){ foreach(ref x;te.e) value(x); return e; }
+		if(auto ve=cast(VectorExp)e){ foreach(ref x;ve.e) value(x); return e; }
+		if(auto ie=cast(IndexExp)e){ operand(ie.e); operand(ie.a); return e; }
+		if(auto se=cast(SliceExp)e){ operand(se.e); operand(se.l); operand(se.r); return e; }
+		if(auto ta=cast(TypeAnnotationExp)e){ value(ta.e); return e; }
+		if(auto re=cast(ReturnExp)e){ value(re.e); return e; }
+		if(auto fe=cast(ForgetExp)e){ value(fe.var); if(fe.val) value(fe.val); return e; }
+		if(auto ae=cast(AssertExp)e){ operand(ae.e); return e; }
+		if(auto fe=cast(FieldExp)e){ operand(fe.e); return e; }
+		foreach(x;e.components) expression(x,sc);
+		return e;
+	}
+}
+
 final class Emitter{
 	alias K=CTy.Kind;
 	// The instance being emitted, and the root of all environments.
@@ -952,9 +1192,24 @@ final class Emitter{
 			if(!arg.type) unsupported(ce,"call of one of several functions with an argument without a type");
 			arg=once(arg);
 		}
+		// (One that cannot be called with this argument is not the one, where the types of functions ask something: see `TypesAtPlaces`.)
+		bool callable(Shape a){
+			if(!conditionalTypes||apart||ce.isSquare||!a.fd||!a.fd.ftype||a.type||!arg.type) return true;
+			auto to=rtIn(a.env,a.fd.ftype.dom), from=ty(arg);
+			if(holdsFunctions(to)||holdsFunctions(from)||typeLike(to)) return true;
+			immutable mark=lines.length;
+			scope(exit){ lines.length=mark; lines.assumeSafeAppend(); }
+			try{
+				auto f=cty(from,null), t=cty(to,null);
+				if(f.key()!=t.key()) coerce("x",f,t,ce,true);
+				return true;
+			}catch(Unsupported) return false;
+		}
+		auto able=iota(sh.alts.length).filter!(k=>callable(sh.alts[k])).array;
+		if(!able.length) able=iota(sh.alts.length).array;
 		Expression chain=null;
-		foreach_reverse(k;0..sh.alts.length){
-			immutable last=k+1==sh.alts.length;
+		foreach_reverse(k;able){
+			immutable last=k==able[$-1];
 			auto alt=new AltExp(last?fun:fun.copy(cargs),k);
 			alt.type=fun.type; alt.loc=apart?ce.arg.loc:ce.e.loc; alt.constLookup=funLookup;
 			alt.setSemCompleted();
@@ -1177,7 +1432,11 @@ final class Emitter{
 	Shape[PairKey] shapeTable;
 	Shape[] shapeList;
 	Inst[string] instTable;
-	static bool isFunTy(Expression t){ return cast(ProductTy)t !is null; }
+	static bool isFunTy(Expression t){
+		if(cast(ProductTy)t) return true;
+		auto ite=conditionalType(t); // (of a program that has such types: one of several functions, whatever it is called with)
+		return ite&&isFunTy(unclassical(branchType(ite,true)))&&isFunTy(unclassical(branchType(ite,false)));
+	}
 	// (⊥ is a subtype of every type, of the type of types too: it is no type for that.)
 	// (This is asked of the same types over and over: what was found out is kept, with the type, for some of them.)
 	static bool isTypeTy(Expression t){
@@ -2507,6 +2766,8 @@ final class Emitter{
 	bool decided(Expression e,out bool holds){
 		if(!knownWidths||!e||!e.type||isQuantum(ty(e))) return false;
 		e=bare(e);
+		// (A parameter that the function is emitted for a constant of.)
+		if(cast(Identifier)e&&isBoolTy(ty(e))){ BigInt v; if(!constValue(e,v)) return false; holds=v!=0; return true; }
 		bool number(Expression x,ref BigInt v){ bool computed; if(!x.type||!isInteger(x)) return false; auto c=constantOf(x,&computed); return c&&constValue(c,v); }
 		bool a,b;
 		if(auto ne=cast(UNotExp)e){ if(!decided(ne.e,a)) return false; holds=!a; return true; }
@@ -2602,6 +2863,7 @@ final class Emitter{
 	}
 	Inst intern(string key,Shape s,bool merged,scope Env delegate() make){
 		if(auto p=key in instTable) return *p;
+		atPlaces.function_(s.fd); // (if nothing but a table of functions has named it so far)
 		auto inst=new Inst(s,make(),merged);
 		inst.name=fname(s.fd);
 		localConstants(merged?templateBody(s.fd):s.fd,inst.env);
@@ -2634,6 +2896,7 @@ final class Emitter{
 	}
 	DefineExp[][FunctionDef] localSizes; // (see `picks`)
 	// The instance of a function none of whose parameters is a type or a function.
+	TypesAtPlaces atPlaces; // (see there)
 	Inst instanceOf(FunctionDef fd){
 		auto de=definingEnv(fd);
 		if(!de) unsupported(fd,"function that is used outside the function it is defined in");
@@ -2974,7 +3237,7 @@ final class Emitter{
 			if(h) h.nerrors=errors;
 			throw irreversible[key]=new ReverseFailure(msg,said);
 		}
-		try rf=reverseFunction(s.fd,inputs);
+		try rf=atPlaces.analyzed(()=>reverseFunction(s.fd,inputs));
 		catch(Exception ex) fails(ex.msg);
 		// (Some functions it cannot reverse without noticing before one of its
 		// assertions does. That stops the simulator, where the program gets there.)
@@ -8591,16 +8854,20 @@ final class Emitter{
 			lifted[cast(void*)ie]=tree?Lifted(dst,false,t,true):Lifted(dst,q,t);
 			return;
 		}
+		bool holds;
+		immutable settled=settledAlways(ie.cond,holds);
 		line("if ("~truth(expr(ie.cond),ie.cond)~") {"); indent++;
 		// (What follows is reached unless neither block can end: see `expr1`.)
 		immutable before=failed;
 		auto held=turns();
-		branchInto(ie.then); indent--;
+		if(settled&&!holds) noWayHere(); else branchInto(ie.then);
+		indent--;
 		immutable thenFailed=failed;
 		nextTurn(held);
 		failed=before;
 		line("} else {"); indent++;
-		branchInto(ie.othw); indent--;
+		if(settled&&holds) noWayHere(); else branchInto(ie.othw);
+		indent--;
 		line("}");
 		endTurns(held);
 		failed=before||(thenFailed&&failed);
@@ -11371,6 +11638,7 @@ final class Emitter{
 		});
 		return "qFork("~c~","~where~(given?",true);":");");
 	}
+	void noWayHere(){ line("assert(0,\"slq: a block that does not run\");"); failed=true; }
 	// A conditional under a quantum condition whose blocks do more than
 	// change variables in place: each runs on a state of its own (see the
 	// runtime, "States apart").
@@ -17436,13 +17704,16 @@ final class Emitter{
 			// take runs as a ghost: see `ghostBlock`.)
 			immutable ghosts=isQuantum(ty(ie.cond))&&(!branch||kernel !is null);
 			if(ghosts&&ghosting){ ghostBoth(ie,&t,tmp); return tmp; }
+			bool says;
+			immutable settled=settledAlways(ie.cond,says);
 			line("if ("~truth(expr(ie.cond),ie.cond)~") {"); indent++;
 			// (A block that cannot end, as one with `t[5]` for a `t` of two
 			// components, does not make what follows the value unreachable,
 			// unless neither block can end.)
 			immutable before=failed;
 			auto held=turns();
-			{ auto what=under(ie.cond,true); scope(exit) over(what); line(tmp~" = "~blockValue(ie.then,t,ty(e))~";"); closeScope(ie.then.blscope_); }
+			if(settled&&!says) noWayHere();
+			else{ auto what=under(ie.cond,true); scope(exit) over(what); line(tmp~" = "~blockValue(ie.then,t,ty(e))~";"); closeScope(ie.then.blscope_); }
 			if(ghosts){ auto now=holds; holds=held.before.dup; ghostBlock(ie.othw,&t); holds=now; }
 			indent--;
 			immutable thenFailed=failed;
@@ -17450,7 +17721,8 @@ final class Emitter{
 			failed=before;
 			line("} else {"); indent++;
 			if(ghosts) ghostBlock(ie.then,&t);
-			{ auto what=under(ie.cond,false); scope(exit) over(what); line(tmp~" = "~blockValue(ie.othw,t,ty(e))~";"); closeScope(ie.othw.blscope_); }
+			if(settled&&says) noWayHere();
+			else{ auto what=under(ie.cond,false); scope(exit) over(what); line(tmp~" = "~blockValue(ie.othw,t,ty(e))~";"); closeScope(ie.othw.blscope_); }
 			indent--;
 			line("}");
 			endTurns(held);
@@ -19286,6 +19558,7 @@ final class Emitter{
 		translating~=e;
 		scope(exit){ translating.length-=1; translating.assumeSafeAppend(); }
 		if(typeDefinition(e)||queried(e)) return;
+		if(conditionalTypes&&contradicted(e)){ noWayHere(); return; }
 		try{ if(branch&&kernel is null) bstmt(e); else sstmt(e); }
 		catch(Exception x){
 			// (What is told of a variable is told with the statement that it is in.)
@@ -19294,6 +19567,26 @@ final class Emitter{
 			{ import std.process: environment; if(environment.get("SLQ2D_SHOW","")=="throws") stderr.writeln(x); }
 			unsupported(e,x.msg[said.length..$]~" in");
 		}
+	}
+	// Whether the function never gets to a statement with the constants that it is emitted for: what a variable is by the facts
+	// at this place (see `TypesAtPlaces`) is not what the constants make of it.
+	bool contradicted(Expression e){
+		bool found=false;
+		void look(Expression x){
+			if(!x||found||cast(CompoundExp)x||cast(LambdaExp)x||cast(FunctionDef)x) return;
+			if(auto ta=cast(TypeAnnotationExp)x) if(cast(void*)ta in TypesAtPlaces.said&&!holdsFunctions(ty(ta))&&!holdsFunctions(ty(ta.e))){
+				auto from=cty(ty(ta.e),ta.e), to=cty(ty(ta),ta);
+				if(from.key()!=to.key()&&!pairs(from)){
+					immutable mark=lines.length;
+					try coerce("x",from,to,ta,true);
+					catch(Unsupported) found=true;
+					lines.length=mark; lines.assumeSafeAppend();
+				}
+			}
+			foreach(y;x.components) look(y);
+		}
+		look(e);
+		return found;
 	}
 	// A statement `__query("type",e)`: the frontend says what it asks as a string, which the statement does not use.
 	// (The simulator has no other use of a string.)
@@ -21365,7 +21658,6 @@ final class Emitter{
 			// (The block that is not for the widths that this function is emitted for can say what makes no sense for them.)
 			bool holds;
 			immutable known=settledAlways(ie.cond,holds);
-			void never(){ line("assert(0,\"slq: a block that does not run\");"); failed=true; }
 			// (Whether a way through the condition gets to its end, the block that the state takes or the ghost of the
 			// other: where none does, nothing goes on after a `return` that the state has taken, as in the simulator,
 			// also as a ghost. See `keeping`.)
@@ -21393,7 +21685,7 @@ final class Emitter{
 				auto names=changedForOther(ie.then,ie.othw);
 				before=copiesOf(keep(names,format("static if (slqG%s) ",number)),names);
 			}
-			if(known&&!holds) never(); else if(ghosts) quantumBlock(ie.then,end); else{ auto what=under(ie.cond,true); block(ie.then); over(what); }
+			if(known&&!holds) noWayHere(); else if(ghosts) quantumBlock(ie.then,end); else{ auto what=under(ie.cond,true); block(ie.then); over(what); }
 			auto both=failed;
 			if(ghosts&&!(known&&holds)){
 				if(runs(ie.othw)){ nextGhost=number; ghostAfter(held,ie.othw,before,fell,ofThen); }
@@ -21406,7 +21698,7 @@ final class Emitter{
 			if(other||ghosts){
 				line("} else {"); indent++;
 				if(ghosts&&!(known&&!holds)) ghostBlock(ie.then,null,null,fell);
-				if(other){ scratch(ie.othw); if(known&&holds) never(); else if(ghosts) quantumBlock(ie.othw,end); else{ auto what=under(ie.cond,false); block(ie.othw); over(what); } }
+				if(other){ scratch(ie.othw); if(known&&holds) noWayHere(); else if(ghosts) quantumBlock(ie.othw,end); else{ auto what=under(ie.cond,false); block(ie.othw); over(what); } }
 				else if(fell.length) line(end~" = true;");
 				if(took.length&&other&&returnsInside(ie.othw)){
 					if(runs(ie.then)) ghostAfter(held,ie.then,copiesOf(ofElse.start,ofElse.others),null,ofElse);
@@ -21414,10 +21706,10 @@ final class Emitter{
 				}
 				indent--;
 			}
-			if(!other) both=false;
 			line("}");
 			endTurns(held);
-			failed=failed&&both;
+			// (Nothing follows `if x { return 3; }` in an instance for an `x` that is true.)
+			failed=other?failed&&both:known&&holds&&both;
 			if(ghosts&&failed) returnKept();
 			else if(fell.length) returnKept(format("!%s && slqRetd",fell));
 			return;
@@ -23730,7 +24022,7 @@ final class Emitter{
 		showHeld();
 		line("if(slqFrames.length){ "~(any&&!fd.isNested?"putchar('\\n'); ":"")~"slqPut(\"`parent ↦ \"); slqFrameUp(); putchar('\\n'); }");
 		line("qDumpEnd();");
-		if(said) line("slqPut("~dString("\nSTATEMENT\n"~said.toString()~"\n\n")~");");
+		if(said) line("slqPut("~dString("\nSTATEMENT\n"~TypesAtPlaces.written(said)~"\n\n")~");");
 		indent--;
 		line("}");
 	}
@@ -23765,7 +24057,7 @@ final class Emitter{
 	// `--trace`: before the statement `s` runs. (A block does not run where no
 	// basis state is left, as after a `return`: then nothing is printed.)
 	void traced(Expression s){
-		if(!tracing) return;
+		if(!tracing||cast(void*)s in TypesAtPlaces.added) return;
 		// (Not one that computes a type: these run where the type is used.)
 		auto f=FrameVars();
 		frameBefore=true;
@@ -38119,6 +38411,9 @@ string printView(Expression t,Id[] bound=null){
 			while(auto u=cast(UnionTy)a){ ia~=u.name?u.name:Id(); a=u.cod; }
 			while(auto u=cast(UnionTy)b){ ib~=u.name?u.name:Id(); b=u.cod; }
 			if(!mentions(a,ia)&&!mentions(b,ib)) return a==b;
+			// (One of two types, `if x then !ℕ else 𝟙`: see `TypesAtPlaces`.)
+			if(auto ite=conditionalType(a)) return alike(branchType(ite,true),b,ia,ib)||alike(branchType(ite,false),b,ia,ib);
+			if(auto ite=conditionalType(b)) return alike(a,branchType(ite,true),ia,ib)||alike(a,branchType(ite,false),ia,ib);
 			auto ca=cast(ClassicalTy)a, cb=cast(ClassicalTy)b;
 			if(ca||cb) return ca&&cb&&alike(ca.inner,cb.inner,ia,ib);
 			// (A vector and a tuple: the same type where the components of the tuple have the type of those of the
@@ -39371,6 +39666,9 @@ int main(string[] args){
 	if(cli.object&&entries.length){ stderr.writeln("error: an object file is for functions that --root names, and there is something to run (--exe is for that)"); return 1; }
 
 	auto em=new Emitter;
+	em.atPlaces=new TypesAtPlaces;
+	TypesAtPlaces.start();
+	foreach(fd;entries~roots) em.atPlaces.function_(fd);
 	em.knownWidths=environment.get("SLQ2D_WIDTHS","1")!="0";
 	em.componentsKnown=environment.get("SLQ2D_COMPONENTS","1")!="0";
 	em.roundsKnown=em.knownWidths;

@@ -1,5 +1,5 @@
 // The same where the result type is a union, and in functions.
-// (19 of these fail.)
+// (17 of these fail.)
 def p1(b:!ℕ){ return [i%100 for i in b*3..b+11]; }
 def f1()⇒p1(30);
 def p2(b:!ℕ){ return ([i%100 for i in b*3..b+11],1); }

@@ -1,0 +1,17 @@
+// The same with qubits: what a variable holds for a basis state is laid out as the type that it has.
+def pair(x:!𝔹,q:𝔹):if x then 𝔹 else 𝔹^2{ if x { return q; } return (q,0:𝔹); }
+def b1(x:!𝔹){ y:=pair(x,H(0:𝔹)); if x { y:=H(y); } else { y[1]:=H(y[1]); } if x { return (y,0:𝔹); } return (y[0],y[1]); }
+def b2(x:!𝔹){ q:=H(0:𝔹); y:=pair(x,dup(q)); if q { if x { y:=X(y); } else { y[1]:=X(y[1]); } } q:=H(q); r:=measure(y,q)[0]; if x { return r=0||r=1; } return r[0]≤1; }
+def b3(x:!𝔹){ q:=H(0:𝔹); y:=pair(x,dup(q)); z:=0:𝔹; if x { if y { z:=X(z); } } else if y[0] { z:=X(z); } z:=H(z); if x { forget(y=q); } else { (a,b):=y; forget(a=q); forget(b=0); } return (H(q),z); }
+def b4(x:!𝔹){ q:=H(0:𝔹); y:=pair(x,q); for i in 0..3 { if x { y:=rotY(0.5,y); } else { y[i%2]:=rotY(0.5,y[i%2]); } } if x { return [y,0:𝔹]; } return y:𝔹^2; }
+def b5(x:!𝔹,q:𝔹){ y:=if x then (q:if x then 𝔹 else !𝔹) else (measure(q):if x then 𝔹 else !𝔹); z:=0:𝔹; with { w:=dup(y); } do { if w { z:=X(z); } } u:=y:𝔹; return (u,H(z)); }
+def b6(x:!𝔹){ y:=[pair(x,H(0:𝔹)),pair(x,H(1:𝔹))]; if x { y[0]:=H(y[0]); if y[0] { y[1]:=X(y[1]); } } else { y[1][0]:=H(y[1][0]); y[0][1]⊕=y[1][0]; } r:=measure(y); return if x then r[0]=0 else r[1][0]=1; }
+def b7(x:!𝔹){ y:=pair(x,H(0:𝔹)); f:=λ(const k:𝔹)lifted⇒if x then y⊕k else y[0]∧k; r:=f(1:𝔹); z:=H(0:𝔹); s:=f(z); if x { return (r,s,z,y,0:𝔹); } return (r,s,z,y[0],y[1]); }
+def under[x:!𝔹](const c:𝔹,y:if x then 𝔹 else 𝔹^2)mfree{ if c { if x { y:=H(y); } else { y[0]:=X(y[0]); y[1]:=H(y[1]); } } return y; }
+def b8(x:!𝔹){ c:=H(0:𝔹); y:=under[x](c,pair(x,H(0:𝔹))); c:=H(c); if x { return (c,y,0:𝔹); } return (c,y[0],y[1]); }
+def b9(x:!𝔹){ c:=H(0:𝔹); y:=pair(x,0:𝔹); y:=under[x](c,y); y:=reverse(under[x])(c,y); c:=H(c); if x { return (c,y,0:𝔹); } return (c,y[0],y[1]); }
+def num(x:!𝔹,q:𝔹):if x then uint[3] else !ℕ×𝔹{ if x { n:=0:uint[3]; n[0]⊕=q; forget(q=n[0]); return n; } return (4,q); }
+def b10(x:!𝔹){ y:=num(x,H(0:𝔹)); if x { y[1]:=X(y[1]); y[2]:=H(y[2]); } else { y[0]+=3; y[1]:=rotY(1,y[1]); } if x { return (y,7,0:𝔹); } (m,b):=y; return (0:uint[3],m,b); }
+def b11(x:!𝔹){ y:=num(x,H(0:𝔹)); dump(); if x { y[1]:=X(y[1]); } dump(); r:=measure(y); return x; }
+def b12(x:!𝔹){ y:=pair(x,H(0:𝔹)); z:=pair(¬x,H(1:𝔹)); if x { (y,z[0]):=(z[0],y); } else { (y[1],z):=(z,y[1]); } if x { return (y,z[0],z[1]); } return (z,y[0],y[1]); }
+def b13(x:!𝔹){ q:=H(0:𝔹); y:=pair(x,dup(q)); if q { phase(0.3); if x { if y { phase(1); } } else { if y[0] { phase(2); } } } if x { forget(y=q); } else { y[0]⊕=q; forget(y=(0:𝔹,0:𝔹)); } return H(q); }

@@ -10,6 +10,7 @@ def earlier(){ x:=H(0:𝔹); y:=early(x); return (x,y); }
 def counted(k:!ℕ):⋃[a:*]. !a×(!a!→!ℕ){ if k==0 { return (3:!ℕ,λ(x:!ℕ)⇒x+1); } return ((true,2:!ℕ),λ(x:!𝔹×!ℕ)⇒x[1]); }
 def uncounted(c:⋃[a:*]. !a×(!a!→!ℕ)){ (v,f):=c; return f(v); }
 def either()⇒(uncounted(counted(0)),uncounted(counted(1)));
-// A function that calls itself with another type each time, as often as the program says: refused by slq2d.
+// A function that calls itself with another type each time, as often as only the running program knows: refused by slq2d.
 def deeper[a:*](x:!a,n:!ℕ):!ℕ{ if n==0 { return 0; } return 1+deeper([x]:!a[],n sub 1); }
-def refused()⇒deeper(1:!ℕ,3);
+def refused(){ n:=1; while measure(H(0:𝔹)) { n+=1; } return deeper(1:!ℕ,n); }
+def deep()⇒deeper(1:!ℕ,3);

@@ -1518,7 +1518,7 @@ class ProbeTests(unittest.TestCase):
         # lengths that the value has where the type mentions what the union binds: `vw7` is `(1,[1,1])` there and
         # was `(1,(1,1))`. (A variable in `dump()` is still written by the type that its value has.) `vw27` to `vw30`:
         # a union whose binder is a vector, from which a length or a width is computed (loopEntryWitness1 was refused).
-        calls = [f"vw{i}()" for i in range(1, 19)] + ["vw19(0)", "vw19(1)", "vw19(2)"] + [f"vw{i}()" for i in range(20, 31)]
+        calls = [f"vw{i}()" for i in range(1, 19)] + ["vw19(0)", "vw19(1)", "vw19(2)"] + [f"vw{i}()" for i in range(20, 33)]
         differential.compare_expressions(self, self.tools, self.work, PROBES, ["views.slq"], calls, "views")
 
     def test_forget_as_a_projection(self):
@@ -1725,13 +1725,13 @@ class ProbeTests(unittest.TestCase):
         # Sizes are computed where the interpreter computes them: `[i for i in 4..n]` with n=3 fails where it is returned, given to a
         # generic function or the value of a conditional, and not where it is only assigned. And a value that is handed over as a
         # whole has the length that `coerce` says.
-        negative = [*range(1, 5), 7, 8, 9, *range(13, 17), *range(18, 26), 29, 30, 34, 38, 40, 41, 42, 45, 47, 51, 52, 54, 56, 57]
+        negative = [*range(1, 5), 7, 8, 9, *range(14, 17), *range(18, 26), 29, 30, 34, 38, 40, 41, 42, 45, 47, 51, 52, 54, 56, 57]
         other = [5, 7, 9, 10, 13, 15, 16, 17, 20, 21, 22, *range(35, 41)]
-        self.superposed("typesizes.slq", [*(f"s{k}()" for k in range(1, 58) if k not in negative and k != 50), *(f"l{k}()" for k in range(1, 41) if k not in other),
+        self.superposed("typesizes.slq", [*(f"s{k}()" for k in range(1, 58) if k not in negative), *(f"l{k}()" for k in range(1, 41) if k not in other),
                                       *(f"u{k}()" for k in range(1, 7)), *(f"n{k}()" for k in range(5, 9))], "typesizes")
         differential.compare_failures(self, self.tools, PROBES, "typesizes.slq", [
             *((f"s{k}()", "result of sub is negative") for k in negative), *((f"l{k}()", "length mismatch for conversion to vector") for k in other),
-            *((f"n{k}()", "index out of bounds") for k in range(1, 5)), ("s50()", "length mismatch for conversion to vector")])
+            *((f"n{k}()", "index out of bounds") for k in range(1, 5))])
 
     def test_random_components_match_the_interpreter(self):
         import random_components
@@ -1789,15 +1789,36 @@ class ProbeTests(unittest.TestCase):
                 wrong, refused = random_consumed.compare(silq, slq2d, number)
                 self.assertTrue(refused or not wrong, wrong)
 
+    def test_types_that_ask_something(self):
+        # `y:if x then !ℕ else !ℕ^2`, for an `x` that the function is called with as a constant, and for one that is found while it runs.
+        bits = ["true", "false", "measure(1:𝔹)", "measure(0:𝔹)"]
+        calls = [f"a{k}({x})" for k in (1, 2, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 19, 20, 26, 27, 28) for x in bits]
+        calls += [f"a3({x},3)" for x in bits] + [f"a{k}({x},{y})" for k in (5, 21, 22) for x in bits for y in bits]
+        calls += [f"a{k}({n})" for k in (16, 17, 24, 25) for n in (0, 1, 2, 4, "2·(measure(1:𝔹) as !ℕ)", "3·(measure(0:𝔹) as !ℕ)", "(measure(1:𝔹) as !ℕ)")]
+        calls += ["a23(true)", "a23(measure(1:𝔹))"]
+        calls += [f"c{k}({x})" for k in range(1, 25) if k not in (13, 14, 19, 20) for x in bits] + [f"c{k}({x},{y})" for k in (19, 20) for x in bits for y in bits]
+        calls += [f"c{k}({n})" for k in (13, 14) for n in (1, 3, 5, "3·(measure(1:𝔹) as !ℕ)", "3·(measure(0:𝔹) as !ℕ)")]
+        differential.compare_expressions(self, self.tools, self.work, PROBES, ["asking.slq"], calls, "asking")
+        differential.compare_failures(self, self.tools, PROBES, "asking.slq", [("a23(measure(0:𝔹))", "assertion failure")])
+        self.superposed("askingqubits.slq", [*(f"b{k}({x})" for k in (1, 2, 3, 4, 6, 7, 8, 9, 10, 12, 13) for x in bits), *(f"b5({x},1:𝔹)" for x in bits)], "askingqubits")
+
+    def test_random_types_that_ask_something(self):
+        import random_asking
+        silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
+        for number in range(1, 13):
+            with self.subTest(program=number):
+                wrong, refused = random_asking.compare(silq, slq2d, number)
+                self.assertTrue(refused or not wrong, wrong)
+
     def test_random_changes_match_the_interpreter(self):
         import random_changes
         silq, slq2d = (str(Path(tool).resolve()) for tool in (self.tools.silq, self.tools.slq2d))
         suite = Path(silq).parent / "test"
         if not suite.is_dir():
             self.skipTest(f"no test suite beside the Silq interpreter ({suite})")
-        # (The fifteenth is ghz4.slq with a `dump()` in its loop: that shows a component which has had no gate yet as a constant in
-        # the simulator, and as part of the state here, see the README.)
-        self.assertEqual(random_changes.campaign(silq, slq2d, suite, [k for k in range(1, 22) if k != 15])[1], [])
+        # (The sixth has a `dump()` in a function that is called for an argument of one that runs backwards, whose other argument is in the
+        # state here already, see the README.)
+        self.assertEqual(random_changes.campaign(silq, slq2d, suite, [k for k in range(1, 22) if k != 6])[1], [])
 
     def test_random_conditions_match_the_interpreter(self):
         # Programs that tests/random_conditions.py makes up: conditions on

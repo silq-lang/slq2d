@@ -238,7 +238,7 @@ def main()
         folder = self.work / "views"
         folder.mkdir(exist_ok=True)
         text = (Path(__file__).resolve().parent / "probes" / "views.slq").read_text(encoding="utf-8")
-        names = ["vw2", "vw3", "vw7", "vw14", "vw15", "vw17", "vw18", "vw21", "vw23", "vw24"]
+        names = ["vw2", "vw3", "vw7", "vw14", "vw15", "vw17", "vw18", "vw21", "vw23", "vw24", "vw31", "vw32"]
         for name in names:
             (folder / f"main_{name}.slq").write_text(text + f"def main(){{ return {name}(); }}\n", encoding="utf-8")
         for form in ["c"] + (["o"] if self.hqir else []):
